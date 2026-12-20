@@ -86,6 +86,7 @@ fn announced(version: i64) -> MetaRead {
     })
 }
 
+#[cfg(test)]
 fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
     let inner = Arc::new(MemoryStore::new());
     inner.put_set(SET, &["alice"]);
