@@ -35,14 +35,16 @@ pub struct Preflight {
 
 /// Classify a request; costs one header lookup when it has no `Origin`.
 pub fn of(headers: &HeaderMap, method: &Method) -> Request {
-    let origins = headers.get_all(header::ORIGIN).iter().count();
-    if origins == 0 {
+    let mut lines = headers.get_all(header::ORIGIN).iter();
+    // an empty first `Origin` counts as no `Origin`
+    if lines.next().is_none_or(HeaderValue::is_empty) {
         return Request::None;
     }
+    let origins = lines.count().saturating_add(1);
     let single = origins == 1;
     let asked = headers
         .get(REQUEST_METHOD)
-        .filter(|_| method == Method::OPTIONS);
+        .filter(|v| method == Method::OPTIONS && !v.is_empty());
     let Some(asked) = asked else {
         return if single {
             Request::Simple
@@ -127,20 +129,8 @@ impl Preflight {
     }
 }
 
-fn vary_has(headers: &HeaderMap, token: &str) -> bool {
-    headers
-        .get_all(header::VARY)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|line| line.split(','))
-        .any(|t| t.trim().eq_ignore_ascii_case(token))
-}
-
-/// The grant of an answer to a request with an `Origin`.
+/// The grant of an answer to a request with an `Origin`; `Vary` is the layer's, on every answer of the policy.
 pub fn grant(headers: &mut HeaderMap) {
-    if !vary_has(headers, "origin") {
-        headers.append(header::VARY, HeaderValue::from_static("Origin"));
-    }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
@@ -151,11 +141,8 @@ pub fn grant(headers: &mut HeaderMap) {
     );
 }
 
-/// `Vary` of a preflight answer, granted or not.
+/// The two `Vary` lines a preflight answer adds to the `Origin` one, granted or not.
 pub fn vary_preflight(headers: &mut HeaderMap) {
-    if !vary_has(headers, "origin") {
-        headers.append(header::VARY, HeaderValue::from_static("Origin"));
-    }
     headers.append(
         header::VARY,
         HeaderValue::from_static("Access-Control-Request-Method"),

@@ -132,10 +132,175 @@ fn simple_rows() -> Vec<CorsRow> {
             want_absent: &[
                 "access-control-allow-origin",
                 "access-control-expose-headers",
-                "vary",
             ],
         },
     ]
+}
+
+const FULL_VARY: &str = "Authorization, X-API-Key, Origin";
+
+/// `Vary: Origin` is on every answer the policy covers, with no `Origin`, an empty one or two of them (a cache must not
+/// serve an answer made without the grant to a page that sent an origin): per route and per class of answer.
+fn vary_rows() -> Vec<CorsRow> {
+    let mut rows = Vec::new();
+    for path in ["/health", "/livez", "/readyz", "/startupz"] {
+        for (name, headers) in [
+            ("no origin", &[][..]),
+            ("empty origin", &[("origin", "")][..]),
+            (
+                "two origins",
+                &[ORIGIN, ("origin", "https://other.example")][..],
+            ),
+        ] {
+            rows.push(CorsRow {
+                name: Box::leak(format!("{path}, {name}").into_boxed_str()),
+                method: Method::GET,
+                path,
+                headers,
+                want_status: 200,
+                want: &[("vary", "Origin")],
+                want_absent: &["access-control-allow-origin"],
+            });
+        }
+        rows.push(CorsRow {
+            name: Box::leak(format!("{path}, wrong method").into_boxed_str()),
+            method: Method::DELETE,
+            path,
+            headers: &[],
+            want_status: 404,
+            want: &[("vary", "Origin")],
+            want_absent: &["access-control-allow-origin"],
+        });
+        rows.push(CorsRow {
+            name: Box::leak(format!("{path}, refused preflight").into_boxed_str()),
+            method: Method::OPTIONS,
+            path,
+            headers: &[ORIGIN, ("access-control-request-method", "TRACE")],
+            want_status: 403,
+            want: &[(
+                "vary",
+                "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+            )],
+            want_absent: &["access-control-allow-origin"],
+        });
+    }
+    rows.extend([
+        CorsRow {
+            name: "ofrep, 401 without an origin",
+            method: Method::POST,
+            path: "/ofrep/v1/evaluate/flags",
+            headers: &[],
+            want_status: 401,
+            want: &[("vary", FULL_VARY)],
+            want_absent: &["access-control-allow-origin"],
+        },
+        CorsRow {
+            name: "404 without an origin",
+            method: Method::GET,
+            path: "/nope",
+            headers: &[],
+            want_status: 404,
+            want: &[("vary", FULL_VARY)],
+            want_absent: &["access-control-allow-origin"],
+        },
+        CorsRow {
+            name: "empty origin is no origin",
+            method: Method::GET,
+            path: "/nope",
+            headers: &[("origin", "")],
+            want_status: 404,
+            want: &[("vary", FULL_VARY)],
+            want_absent: &[
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+            ],
+        },
+        CorsRow {
+            name: "empty request method is a plain OPTIONS with the grant",
+            method: Method::OPTIONS,
+            path: "/ofrep/v1/evaluate/flags",
+            headers: &[ORIGIN, ("access-control-request-method", "")],
+            want_status: 404,
+            want: &[("access-control-allow-origin", "*"), ("vary", FULL_VARY)],
+            want_absent: &["access-control-allow-methods"],
+        },
+    ]);
+    rows
+}
+
+#[tokio::test]
+async fn vary_origin_is_on_every_answer_of_the_policy() {
+    let rig = standard().await;
+    for row in vary_rows() {
+        let mut request = rig.client.request(row.method, rig.url(row.path));
+        for (name, value) in row.headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status().as_u16(), row.want_status, "{}", row.name);
+        for (name, want) in row.want {
+            let got: Vec<_> = response
+                .headers()
+                .get_all(*name)
+                .iter()
+                .map(|v| v.to_str().unwrap())
+                .collect();
+            assert_eq!(got.join(", "), *want, "{}: {name}", row.name);
+        }
+        for name in row.want_absent {
+            assert!(
+                response.headers().get(*name).is_none(),
+                "{}: {name}",
+                row.name
+            );
+        }
+    }
+    // 200 and 304 of a bulk evaluation, without an origin
+    let key = super::decode(super::TENANT);
+    let first = rig
+        .client
+        .post(rig.url("/ofrep/v1/evaluate/flags"))
+        .header("x-api-key", &key)
+        .header("content-type", "application/json")
+        .body("{\"context\":{\"targetingKey\":\"u\"}}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status().as_u16(), 200);
+    assert_eq!(first.headers().get("vary").unwrap(), FULL_VARY);
+    let tag = first.headers().get("etag").unwrap().clone();
+    let second = rig
+        .client
+        .post(rig.url("/ofrep/v1/evaluate/flags"))
+        .header("x-api-key", &key)
+        .header("if-none-match", tag)
+        .header("content-type", "application/json")
+        .body("{\"context\":{\"targetingKey\":\"u\"}}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status().as_u16(), 304);
+    assert_eq!(second.headers().get("vary").unwrap(), FULL_VARY);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_head_404_has_no_content_type_and_no_body_length() {
+    let rig = standard().await;
+    for path in ["/ofrep/v1/evaluate/flags", "/nope"] {
+        let response = rig.client.head(rig.url(path)).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 404, "{path}");
+        assert!(response.headers().get("content-type").is_none(), "{path}");
+        assert_ne!(
+            response
+                .headers()
+                .get("content-length")
+                .map(reqwest::header::HeaderValue::as_bytes),
+            Some(b"24".as_slice()),
+            "{path}"
+        );
+    }
+    rig.stop().await;
 }
 
 #[tokio::test]
@@ -218,7 +383,6 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     }));
     let client = reqwest::Client::new();
     for (path, want_status, want_body) in [
-        ("/info", 200_u16, "{}\n"),
         ("/health", 200, "{\"initialized\":true}\n"),
         ("/livez", 200, "{\"live\":true}\n"),
         ("/nope", 404, "{\"message\":\"Not Found\"}\n"),
@@ -238,6 +402,17 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
         );
         assert_eq!(response.text().await.unwrap(), want_body, "ops {path}");
     }
+    // `/info`: the flag set names with the time they last changed, the lean shape of semaphore, no `Cache-Control`
+    let info = client.get(format!("{ops}/info")).send().await.unwrap();
+    assert_eq!(info.status().as_u16(), 200);
+    assert!(info.headers().get("cache-control").is_none());
+    let info: serde_json::Value = serde_json::from_str(&info.text().await.unwrap()).unwrap();
+    assert!(info["cacheRefresh"].is_string(), "{info}");
+    assert!(
+        info["flagsets"].as_object().is_some_and(|sets| !sets.is_empty()
+            && sets.values().all(serde_json::Value::is_string)),
+        "{info}"
+    );
     // a page of another site is refused, also with a probe
     let refused = client
         .get(format!("{ops}/info"))

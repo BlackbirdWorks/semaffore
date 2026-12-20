@@ -310,6 +310,8 @@ pub struct Loader {
     // listing of another entry is not a stand-in when the listing of this one fails
     entry_objects: HashMap<(String, usize), (EntryIdentity, Vec<ObjectInfo>)>,
     announced: HashMap<String, String>,
+    /// When each flag set last changed, for `/info`.
+    modified: BTreeMap<String, jiff::Timestamp>,
     stats: LoaderStats,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
@@ -384,6 +386,7 @@ impl Loader {
             spec_read: vec![false; count],
             entry_objects: HashMap::new(),
             announced: HashMap::new(),
+            modified: BTreeMap::new(),
             stats: LoaderStats::default(),
             segment_setup: None,
             segment_files: HashMap::new(),
@@ -1258,6 +1261,14 @@ impl Loader {
         }
     }
 
+    /// Remember that a flag set changed, and when (`/info`).
+    fn note_change(&mut self, state: &FlagSetState) {
+        self.announced
+            .insert(state.name.clone(), state.version.clone());
+        self.modified
+            .insert(state.name.clone(), jiff::Timestamp::now());
+    }
+
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
     pub async fn pass(&mut self) -> PassReport {
         let mut failures = 0_usize;
@@ -1320,11 +1331,11 @@ impl Loader {
             let changed = self.announced.get(&state.name) != Some(&state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
-                self.announced
-                    .insert(state.name.clone(), state.version.clone());
+                self.note_change(state);
             }
         }
         self.announced.retain(|name, _| names.contains(name));
+        self.modified.retain(|name, _| names.contains(name));
         self.served.retain(|name, _| names.contains(name));
         self.segment_ids.retain(|name, _| names.contains(name));
         let touched = std::mem::take(&mut self.touched);
@@ -1343,7 +1354,8 @@ impl Loader {
         }
         let flags = states.iter().map(|s| s.flags.len()).sum();
         let sets = states.len();
-        self.registry.store(Snapshot::new(states));
+        self.registry
+            .store(Snapshot::new(states).with_modified(self.modified.clone()));
         self.tell_problems(&live_sets);
         let unread = self.spec_read.iter().any(|read| !read);
         let degraded = failures > 0
