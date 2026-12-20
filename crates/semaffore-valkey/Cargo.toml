@@ -12,6 +12,7 @@ valkey-glide = "=0.10.0"
 futures = "0.3"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
+jiff.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["fs", "time"] }
 tracing = "0.1"

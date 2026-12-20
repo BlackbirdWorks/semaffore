@@ -37,6 +37,12 @@ pub enum WireError {
     /// An S3 connection that cannot be built.
     #[error(transparent)]
     S3(#[from] S3BuildError),
+    /// An exporter in the bootstrap: the usage export is not wired yet, and a configured exporter must never drop counts
+    /// silently.
+    #[error(
+        "exporter {0:?}: the usage export is not built yet; remove the exporter or wait for it"
+    )]
+    ExporterNotBuilt(String),
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
@@ -81,6 +87,9 @@ fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Ent
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    if let Some(name) = bootstrap.exporters.keys().next() {
+        return Err(WireError::ExporterNotBuilt(name.clone()));
+    }
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
