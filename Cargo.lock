@@ -2952,6 +2952,8 @@ dependencies = [
  "futures",
  "jiff",
  "rcgen",
+ "rustls",
+ "rustls-native-certs",
  "semaffore-config",
  "semaffore-core",
  "semaffore-rules",
@@ -2960,6 +2962,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "valkey-glide",
 ]

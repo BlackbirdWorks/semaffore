@@ -535,8 +535,9 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
     }
 }
 
-#[tokio::test]
-async fn tls_with_a_generated_ca_passed_in_the_connection() {
+/// A directory with a CA, a server certificate and its key, generated at run time (no key or certificate is
+/// committed), readable by the container.
+fn tls_material() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
@@ -567,11 +568,17 @@ async fn tls_with_a_generated_ca_passed_in_the_connection() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
+    dir
+}
+
+/// A TLS server (the certificate is signed by the generated CA) and the directory of its material.
+async fn tls_server(tag: &str) -> (tempfile::TempDir, Server) {
+    let dir = tls_material();
     let mount = format!("{}:/tls:ro", dir.path().display());
     let port = free_port();
     let port_text = port.to_string();
     let server = Server::start_with(
-        "tls",
+        tag,
         port,
         &[
             "--tls-port",
@@ -588,6 +595,12 @@ async fn tls_with_a_generated_ca_passed_in_the_connection() {
         &["-v", &mount],
     )
     .await;
+    (dir, server)
+}
+
+#[tokio::test]
+async fn tls_with_a_generated_ca_passed_in_the_connection() {
+    let (dir, server) = tls_server("tls").await;
     server.cli(&[
         "SADD",
         &default_key("", "s", semaffore_config::Layout::Set),
@@ -1754,39 +1767,182 @@ async fn the_start_check_classifies_a_refused_login_as_auth() {
     }
 }
 
-/// The classifier on texts of the client: a refused login, a TLS failure and a refused command end `startup: wait`;
-/// a refused connection, a name that does not resolve and a timeout are cured by waiting. The emulator cannot give a
-/// TLS failure: GLIDE does not answer a plaintext server within the bound of one try (it hangs), so these are the
-/// texts of the client's error kinds, not a capture of a run.
+/// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
+/// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
+/// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
+/// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
 #[test]
-fn the_classifier_names_the_class_of_a_client_error() {
-    for (text, want) in [
-        ("WRONGPASS invalid username-password pair", Class::Auth),
-        ("NOAUTH Authentication required.", Class::Auth),
-        ("AuthenticationFailed: wrong", Class::Auth),
-        ("invalid peer certificate: UnknownIssuer", Class::Tls),
-        (
-            "received corrupt message of type InvalidContentType (tls handshake)",
-            Class::Tls,
-        ),
-        ("Connection refused (os error 111)", Class::Refused),
-        (
-            "failed to lookup address information: Name or service not known",
-            Class::Dns,
-        ),
-        ("operation timed out", Class::Timeout),
-        ("something else", Class::Other),
-    ] {
-        assert_eq!(
-            semaffore_valkey::classify_check(&GlideError::Connection(text.to_owned())),
-            want,
-            "{text}"
+fn the_classifier_decides_by_kind_and_not_by_words_in_the_address() {
+    let mut rows: Vec<(String, GlideError, Class)> = Vec::new();
+    for host in ["tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass"] {
+        for text in [
+            format!("Connection refused (os error 111) {host}:6379"),
+            format!(
+                "Standalone connect failed - IoError: Received error for address `{host}:6379`: Connection refused (os error 111)"
+            ),
+        ] {
+            rows.push((text.clone(), GlideError::Connection(text), Class::Refused));
+        }
+        let text = format!(
+            "Standalone connect failed - IoError: Received error for address `{host}:6379`: timed out\n"
         );
+        rows.push((text.clone(), GlideError::Request(text), Class::Timeout));
+        let text = format!(
+            "Standalone connect failed - IoError: Received error for address `{host}:6379`: failed to lookup address information: Name or service not known"
+        );
+        rows.push((text.clone(), GlideError::Connection(text), Class::Dns));
+    }
+    for (text, class) in [
+        (
+            "WRONGPASS invalid username-password pair or user is disabled.",
+            Class::Auth,
+        ),
+        ("NOAUTH Authentication required.", Class::Auth),
+        (
+            "Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called",
+            Class::Auth,
+        ),
+        (
+            "NOPERM User u has no permissions to run the 'get' command",
+            Class::Permission,
+        ),
+        ("something else", Class::Other),
+        // the words that used to decide are only words
+        (
+            "the tls dns ssl certificate handshake timeout",
+            Class::Other,
+        ),
+    ] {
+        rows.push((text.to_owned(), GlideError::Request(text.to_owned()), class));
+    }
+    for (text, got, want) in rows {
+        assert_eq!(semaffore_valkey::classify_check(&got), want, "{text}");
     }
     assert_eq!(
         semaffore_valkey::classify_check(&GlideError::Timeout("x".to_owned())),
         Class::Timeout
     );
+}
+
+/// A listener that accepts connections and never answers (the port is read back from the bound listener).
+async fn silent_listener() -> (u16, tokio::task::JoinHandle<()>) {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = silent.accept().await {
+            // the connection stays open and unanswered
+            tokio::spawn(async move {
+                let _held = stream;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    (port, task)
+}
+
+/// The class of the REAL errors of the client against real servers and a real closed port, as the start check gives
+/// them (Go: `ClassRefused` from `syscall.ECONNREFUSED`, `ClassDNS` from `*net.DNSError`, `ClassTLS` from
+/// `tls.RecordHeaderError` and x509 errors, `ClassTimeout` from a deadline, `ClassAuth` and `ClassPermission` from
+/// `OfReplyCode`). GLIDE reports a refused port, an unknown name and a failed handshake alike as `timed out`, so
+/// those classes come from the relay's own dial by error kind. The raw error text is in the failure message only.
+#[tokio::test]
+async fn the_start_check_classes_of_real_errors() {
+    let closed = free_port();
+    let (silent_port, silent_task) = silent_listener().await;
+    let plain = Server::start("class-plain").await;
+    let secret = runtime_password("class");
+    let locked = Server::start("class-auth").await;
+    locked.cli(&["CONFIG", "SET", "requirepass", &secret]);
+    let dir = tempfile::tempdir().unwrap();
+    let wrong = dir.path().join("wrong");
+    std::fs::write(&wrong, format!("{secret}-wrong")).unwrap();
+    let acl = Server::start("class-acl").await;
+    acl.cli(&["ACL", "SETUSER", "default", "-smismember"]);
+    let (_tls_dir, tls) = tls_server("class-tls").await;
+    let bound = ", timeouts: {connect: 2s, io: 2s}";
+    let tls_on = format!("{bound}, tls: {{enable: true}}");
+    let wrong_pw = format!("{bound}, password: {{fromFile: \"{}\"}}", wrong.display());
+    let cases: Vec<(&str, String, String, Class)> = vec![
+        (
+            "refused (closed port)",
+            format!("127.0.0.1:{closed}"),
+            bound.to_owned(),
+            Class::Refused,
+        ),
+        (
+            "dns (.invalid)",
+            "nohost.invalid:6379".to_owned(),
+            bound.to_owned(),
+            Class::Dns,
+        ),
+        (
+            "dns, hostile name",
+            "tls-cache.invalid:6379".to_owned(),
+            bound.to_owned(),
+            Class::Dns,
+        ),
+        (
+            "timeout (accepts, never answers)",
+            format!("127.0.0.1:{silent_port}"),
+            bound.to_owned(),
+            Class::Timeout,
+        ),
+        (
+            "tls, untrusted self-signed certificate",
+            tls.address(),
+            tls_on.clone(),
+            Class::Tls,
+        ),
+        // the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
+        // handshake ends at its deadline too: `timeout`, not `tls`
+        (
+            "tls on against a plaintext server",
+            plain.address(),
+            tls_on,
+            Class::Timeout,
+        ),
+        (
+            "tls on against a server that never answers",
+            format!("127.0.0.1:{silent_port}"),
+            format!("{bound}, tls: {{enable: true}}"),
+            Class::Timeout,
+        ),
+        (
+            "auth, wrong password",
+            locked.address(),
+            wrong_pw,
+            Class::Auth,
+        ),
+        (
+            "auth, no password",
+            locked.address(),
+            bound.to_owned(),
+            Class::Auth,
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (name, address, extra, want) in cases {
+        let store = connect(&[address], &extra, &GlideOptions::default()).await;
+        store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
+        let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
+            .await
+            .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
+        if got != Check::Failed(want, "") {
+            let raw = store.ping_error().await;
+            bad.push(format!(
+                "{name}: want {want:?}, got {got:?}, raw error {raw:?}"
+            ));
+        }
+    }
+    // the ACL denial of a probe command
+    let store = acl.store().await;
+    store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
+    let got = store.probe().await;
+    if got != Check::Failed(Class::Permission, "SMISMEMBER") {
+        bad.push(format!("acl denial: got {got:?}"));
+    }
+    silent_task.abort();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A store that is down is not a store that refuses: `Refused`, which waiting cures.

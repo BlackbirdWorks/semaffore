@@ -10,6 +10,7 @@
 //! among the addresses, for example a Global Datastore secondary) is served by [`GlideOptions::read_only_endpoint`].
 //! Errors and logs carry no key, member or credential.
 
+pub mod dial;
 pub mod usage;
 
 use std::collections::{BTreeMap, HashSet};
@@ -242,6 +243,8 @@ pub struct ValkeyStore {
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
     tx: Arc<Transaction>,
+    /// The first address, dialled by the relay itself to tell why a connection cannot be made.
+    dial: Option<dial::Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
@@ -536,6 +539,14 @@ fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::p
     }
 }
 
+/// The read attempts of a connection (`retry.attempts`, at least one).
+fn attempts_of(conn: &ValkeyConnection) -> u32 {
+    conn.retry
+        .and_then(|r| r.attempts)
+        .map_or(DEFAULT_ATTEMPTS, u32::from)
+        .max(1)
+}
+
 /// What a client is made from.
 #[derive(Clone)]
 struct Link {
@@ -655,6 +666,7 @@ impl ValkeyStore {
             None => None,
         };
         let credentials = Self::credentials(name, conn).await?;
+        let dial = dial::Dial::of(&addresses, tls.is_some(), ca.as_deref(), connect_timeout);
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
@@ -705,14 +717,11 @@ impl ValkeyStore {
                 probing: AtomicBool::new(false),
                 tries: AtomicU64::new(0),
             }),
+            dial,
             plan: arc_swap::ArcSwapOption::empty(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
-            attempts: conn
-                .retry
-                .and_then(|r| r.attempts)
-                .map_or(DEFAULT_ATTEMPTS, u32::from)
-                .max(1),
+            attempts: attempts_of(conn),
             lookup_timeout: conn
                 .lookup_timeout
                 .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
@@ -909,6 +918,24 @@ impl ValkeyStore {
         answered
     }
 
+    /// The error a `PING` gets, `None` when it is answered; a `PING` that is not answered in time is a
+    /// [`GlideError::Timeout`]. The text may name the address: it is for the rows that read the real error of the
+    /// client, never for a log.
+    pub async fn ping_error(&self) -> Option<GlideError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("PING");
+        match tokio::time::timeout(
+            self.io_timeout.max(Duration::from_secs(1)),
+            self.run(&pipeline),
+        )
+        .await
+        {
+            Ok(Ok(_)) => None,
+            Ok(Err(err)) => Some(err),
+            Err(_) => Some(GlideError::Timeout("no answer in time".to_owned())),
+        }
+    }
+
     /// Wait until the server answers, for at most `limit`.
     pub async fn wait_up(&self, limit: Duration) -> bool {
         let wait = async {
@@ -959,8 +986,25 @@ impl ValkeyStore {
                 Some(_) => Check::Passed,
                 None => Check::Failed(Class::Other, ""),
             },
-            Ok(Err(err)) => Check::Failed(classify_check(&err), ""),
-            Err(_) => Check::Failed(Class::Timeout, ""),
+            Ok(Err(err)) => Check::Failed(self.failed_class(&err).await, ""),
+            Err(_) => Check::Failed(self.unreached().await, ""),
+        }
+    }
+
+    /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
+    /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
+    async fn failed_class(&self, err: &GlideError) -> Class {
+        match classify_check(err) {
+            Class::Timeout => self.unreached().await,
+            class => class,
+        }
+    }
+
+    /// A try that was not answered: why the connection cannot be made, else a timeout.
+    async fn unreached(&self) -> Class {
+        match &self.dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
+            None => Class::Timeout,
         }
     }
 
@@ -978,11 +1022,11 @@ impl ValkeyStore {
             Ok(Err(err)) if is_denied(&err) => self.note(true),
             Ok(Err(err)) => {
                 self.note(false);
-                return Check::Failed(classify_check(&err), "");
+                return Check::Failed(self.failed_class(&err).await, "");
             }
             Err(_) => {
                 self.note(false);
-                return Check::Failed(Class::Timeout, "");
+                return Check::Failed(self.unreached().await, "");
             }
         }
         let Some(plan) = self.plan.load_full() else {
@@ -993,8 +1037,8 @@ impl ValkeyStore {
             match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
-                Ok(Err(err)) => return Check::Failed(classify_check(&err), ""),
-                Err(_) => return Check::Failed(Class::Timeout, ""),
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
             }
         }
         if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
@@ -1020,8 +1064,8 @@ impl ValkeyStore {
                     Check::Passed
                 }
             }
-            Ok(Err(err)) => Check::Failed(classify_check(&err), ""),
-            Err(_) => Check::Failed(Class::Timeout, ""),
+            Ok(Err(err)) => Check::Failed(self.failed_class(&err).await, ""),
+            Err(_) => Check::Failed(self.unreached().await, ""),
         }
     }
 
@@ -1691,50 +1735,51 @@ fn pipeline_of(commands: &[Vec<String>]) -> glide::pipeline::Pipeline {
     pipeline
 }
 
-/// The class of a client error for the start check (semaphore `connectcheck.Classify` and `OfReplyCode`).
+/// The text of a client error without the address the relay supplied: the client names the address between backticks
+/// (``Received error for address `host:port`: <message>``), and a host name may hold any word.
+fn without_address(message: &str) -> &str {
+    const MARK: &str = "Received error for address `";
+    match message.split_once(MARK) {
+        Some((_, rest)) => rest.split_once("`: ").map_or(rest, |(_, tail)| tail),
+        None => message,
+    }
+}
+
+/// The class of a client error for the start check (semaphore `connectcheck.Classify` and `OfReplyCode`), decided by
+/// the KIND of the error, never by a word anywhere in its text.
 ///
-/// A refused
-/// login (`NOAUTH`, `WRONGPASS`), a TLS failure, a refused command, then what waiting cures (a refused connection, the
-/// name that does not resolve, a timeout). The text of the error is read here and never leaves it.
+/// | what the client gives | Go | class |
+/// |---|---|---|
+/// | the `Timeout` kind, or a message that is exactly `timed out` | `context.DeadlineExceeded` | `timeout` |
+/// | a server reply whose FIRST word is `NOPERM` | `OfReplyCode` | `permission` |
+/// | a server reply whose first word is `WRONGPASS` or `NOAUTH`, or an `invalid username-password` message | `OfReplyCode` | `auth` |
+/// | a message that STARTS with `Connection refused` (the `io::Error` text) | `syscall.ECONNREFUSED` | `refused` |
+/// | a message that STARTS with `failed to lookup address` | `*net.DNSError` | `dns` |
+/// | anything else | | `other` |
+///
+/// The address the relay supplied is cut out before any test ([`without_address`]), so a host name holding `tls`,
+/// `dns` or `noauth` decides nothing. The client reports a failure to make the connection (refused, no such name, TLS)
+/// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`dial`]).
 #[must_use]
 pub fn classify_check(err: &GlideError) -> Class {
-    let (GlideError::Request(message)
-    | GlideError::ExecAbort(message)
-    | GlideError::Connection(message)
-    | GlideError::Closing(message)
-    | GlideError::Configuration(message)
-    | GlideError::CircuitBreaker(message)) = err
-    else {
+    if matches!(err, GlideError::Timeout(_)) {
         return Class::Timeout;
-    };
-    let lower = message.to_ascii_lowercase();
-    match reply_code(err).as_deref() {
+    }
+    let message = without_address(err.message());
+    match reply_code(&GlideError::Request(message.to_owned())).as_deref() {
         Some("NOPERM") => return Class::Permission,
         Some("WRONGPASS" | "NOAUTH") => return Class::Auth,
         _ => {}
     }
-    if lower.contains("wrongpass")
-        || lower.contains("noauth")
-        || lower.contains("authenticationfailed")
-        || lower.contains("authentication failed")
-        || lower.contains("authentication required")
-        || lower.contains("invalid username-password")
+    if message.starts_with("invalid username-password")
+        || message.starts_with("AuthenticationFailed")
     {
         Class::Auth
-    } else if lower.contains("tls")
-        || lower.contains("ssl")
-        || lower.contains("certificate")
-        || lower.contains("handshake")
-    {
-        Class::Tls
-    } else if lower.contains("connection refused") {
+    } else if message.starts_with("Connection refused") {
         Class::Refused
-    } else if lower.contains("failed to lookup")
-        || lower.contains("name or service not known")
-        || lower.contains("dns")
-    {
+    } else if message.starts_with("failed to lookup address") {
         Class::Dns
-    } else if lower.contains("timed out") || lower.contains("timeout") {
+    } else if message.trim_end() == "timed out" || message.starts_with("Connection timed out") {
         Class::Timeout
     } else {
         Class::Other
