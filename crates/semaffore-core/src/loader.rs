@@ -1600,11 +1600,22 @@ impl Loader {
 
     /// A flag set that serves: its keys go to the first flag set that names them.
     fn serve_state(
+        &self,
         def: &SetDef,
         mut state: FlagSetState,
         claimed: &mut Vec<ApiKey>,
         (entries, states): (&mut Vec<LaneEntry>, &mut Vec<FlagSetState>),
     ) {
+        if self.lane.is_some() {
+            // a lane keeps every key: the gather decides the names first, then the keys, over all the places
+            entries.push(LaneEntry {
+                name: def.name.clone(),
+                claim: Vec::new(),
+                state: Some(state.clone()),
+            });
+            states.push(state);
+            return;
+        }
         let before = state.api_keys.len();
         state.api_keys.retain(|k| !claimed.contains(k));
         if state.api_keys.len() != before {
@@ -1704,7 +1715,7 @@ impl Loader {
                 self.served_place.insert(def.name.clone(), def.place);
                 self.note_date(&def.name);
             }
-            Self::serve_state(def, state, &mut claimed, (&mut entries, &mut states));
+            self.serve_state(def, state, &mut claimed, (&mut entries, &mut states));
         }
         self.announce(&states);
         self.forget_sets(&names);

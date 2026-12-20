@@ -6,18 +6,21 @@
 //!
 //! The supervisor owns the [`JoinSet`] of the lanes. A lane delivers what its pass read over a bounded channel, the
 //! supervisor merges the answers in the order of the configuration ([`Gather`]), and then lets the lane go on. A lane
-//! that panics is seen through its join handle, logged once, counted as a failed pass of its place and started again
-//! for its next tick (the Go lane recovers in `poller.safeTick` and goes on). The stop reaches every lane; they are
-//! joined within [`JOIN_BOUND`] and what is left is aborted, so no task outlives [`run_lanes`].
+//! that panics in a pass is caught inside its own task (Go `lane.guardedPass`): the pass is a failed pass of its place
+//! and the lane goes on with the state it holds, so what it served stays served and its backoff grows. The stop reaches
+//! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
+//! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 //!
 //! When the places change ([`LaneControl::reshape`]) the lanes of the places that are gone stop and are joined, the
 //! lanes of new places start, and the lanes of unchanged places keep their state and run on: they look again at once
 //! (`laneSet.follow`: `started.lane.wake()`), then their interval counts from that pass, as it does in Go.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
@@ -72,11 +75,18 @@ fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
         .cloned()
 }
 
-/// One pass of a lane, bounded. A panic is not caught here: it ends the task, and the supervisor sees it.
+/// One pass of a lane, bounded. A panic of the pass is a failed pass (Go `lane.guardedPass`): the loader stays with the
+/// lane, so the flag sets it served stay served.
 async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let limit = tools.env.settings.pass_timeout();
     tokio::select! {
-        done = Box::pin(lane.pass()) => Ended::Done(done),
+        done = AssertUnwindSafe(Box::pin(lane.pass())).catch_unwind() => done.map_or_else(
+            |_| {
+                tracing::error!("a flag source pass panicked; the previous state stays");
+                Ended::Failed
+            },
+            Ended::Done,
+        ),
         () = tools.env.bound.wait(limit) => {
             tracing::warn!("a flag source pass was abandoned at its bound; the previous state stays");
             Ended::Failed
@@ -135,25 +145,19 @@ async fn gated_pass(
     Some(failed)
 }
 
-/// The task of one lane: a pass, then a wait, until it is told to stop. `resume` starts with the wait of a failed pass
-/// (a lane that was started again after a panic).
-async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread, resume: bool) {
+/// The task of one lane: a pass, then a wait, until it is told to stop.
+async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
     let gate = gate_of(&lane, &tools.env);
-    let mut failures: u32 = u32::from(resume);
-    let mut skip = resume;
+    let mut failures: u32 = 0;
     loop {
-        if skip {
-            skip = false;
+        let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
+            return;
+        };
+        failures = if failed {
+            failures.saturating_add(1)
         } else {
-            let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
-                return;
-            };
-            failures = if failed {
-                failures.saturating_add(1)
-            } else {
-                0
-            };
-        }
+            0
+        };
         let delay = tools.env.settings.delay(failures, spread.next_unit());
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
         // steady asks for this place cannot starve its own scheduled reads.
@@ -269,7 +273,6 @@ struct Supervisor {
     env: Arc<Env>,
     spread: Spread,
     gather: Arc<Gather>,
-    blueprint: Loader,
     out: mpsc::Sender<Sent>,
     set: JoinSet<()>,
     running: Vec<Entry>,
@@ -277,7 +280,7 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    fn spawn_lane(&mut self, lane: Loader, resume: bool) {
+    fn spawn_lane(&mut self, lane: Loader) {
         let Some(key) = lane.lane_key().cloned() else {
             return;
         };
@@ -291,7 +294,7 @@ impl Supervisor {
             nudge: Arc::clone(&nudge),
         };
         let spread = self.spread.fork();
-        let abort = self.set.spawn(run_lane(lane, tools, spread, resume));
+        let abort = self.set.spawn(run_lane(lane, tools, spread));
         self.count.started.fetch_add(1, Ordering::SeqCst);
         self.running.push(Entry {
             key,
@@ -304,8 +307,8 @@ impl Supervisor {
         self.count.live.store(self.running.len(), Ordering::SeqCst);
     }
 
-    /// A lane task ended: when it panicked, say so once, count a failed pass of its place and start it again for its
-    /// next tick.
+    /// A lane task ended. The pass catches its own panics, so an end that is a panic is a fault outside a pass: it is
+    /// logged, and the place is not read again (a restart would lose the state the lane holds).
     fn joined(&mut self, ended: Result<(Id, ()), JoinError>) {
         let (id, panicked) = match ended {
             Ok((id, ())) => (id, false),
@@ -316,24 +319,18 @@ impl Supervisor {
         };
         let entry = self.running.remove(position);
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        if !panicked {
-            return;
-        }
-        tracing::error!("a flag source lane panicked; it reads again at its next tick");
-        if let Some(gate) = &entry.gate {
-            gate.abandon();
-        }
-        let (_, lanes) = self.blueprint.into_lanes(Some(&self.gather));
-        if let Some(lane) = lanes
-            .into_iter()
-            .find(|lane| lane.lane_key() == Some(&entry.key))
-        {
-            self.spawn_lane(lane, true);
+        if panicked {
+            tracing::error!("a flag source lane task panicked outside a pass and ended");
+            if let Some(gate) = &entry.gate {
+                gate.abandon();
+            }
         }
     }
 
-    /// Wait for the lanes with these ids to end, at most [`JOIN_BOUND`]; what is left is aborted.
-    async fn join(&mut self, mut pending: Vec<(Id, AbortHandle)>) {
+    /// Wait for the lanes with these ids to end, at most [`JOIN_BOUND`]; what is left is aborted and waited for one more
+    /// [`JOIN_BOUND`]. A lane that is stuck on a blocked thread never reaches an await and is left behind: the number of
+    /// lanes that did not stop is returned.
+    async fn join(&mut self, mut pending: Vec<(Id, AbortHandle)>) -> usize {
         let bound = Arc::clone(&self.env.bound);
         let mut limit = bound.wait(JOIN_BOUND);
         let mut aborted = false;
@@ -345,15 +342,21 @@ impl Supervisor {
                     pending.retain(|(waited, _)| *waited != id);
                     self.joined(ended);
                 }
-                () = &mut limit, if !aborted => {
+                () = &mut limit => {
+                    if aborted {
+                        tracing::error!(left = pending.len(), "lanes did not stop after they were aborted; they are left behind");
+                        return pending.len();
+                    }
                     aborted = true;
                     tracing::warn!(left = pending.len(), "lanes did not end within the bound; they are aborted");
                     for (_, handle) in &pending {
                         handle.abort();
                     }
+                    limit = bound.wait(JOIN_BOUND);
                 }
             }
         }
+        0
     }
 
     /// The places changed.
@@ -376,7 +379,10 @@ impl Supervisor {
         // the lanes that gone are no more known: their end is not a panic to start again
         self.running = kept;
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        self.join(gone).await;
+        let left = self.join(gone).await;
+        if left > 0 {
+            tracing::error!(left, "lanes of removed places are still stuck");
+        }
         for entry in &self.running {
             entry.nudge.notify_one();
         }
@@ -385,11 +391,13 @@ impl Supervisor {
                 .lane_key()
                 .is_some_and(|key| self.running.iter().any(|entry| &entry.key == key));
             if !known {
-                self.spawn_lane(lane, false);
+                self.spawn_lane(lane);
             }
         }
-        self.blueprint = loader;
-        retire_idle(&self.blueprint, &self.env);
+        retire_idle(&loader, &self.env);
+        if self.running.is_empty() {
+            self.gather.settle_empty();
+        }
     }
 
     /// The stop: tell every lane, join them within the bound.
@@ -399,8 +407,8 @@ impl Supervisor {
             entry.stop.send_replace(true);
             pending.push((entry.id, entry.abort));
         }
-        self.join(pending).await;
-        self.count.live.store(0, Ordering::SeqCst);
+        let left = self.join(pending).await;
+        self.count.live.store(left, Ordering::SeqCst);
     }
 }
 
@@ -449,14 +457,18 @@ pub async fn run_lanes(
         env,
         spread,
         gather,
-        blueprint: loader,
         out,
         set: JoinSet::new(),
         running: Vec::new(),
         count,
     };
     for lane in lanes {
-        supervisor.spawn_lane(lane, false);
+        supervisor.spawn_lane(lane);
+    }
+    if supervisor.running.is_empty() {
+        // no place at all: nothing is waited for, so the relay is ready with nothing to serve (semaphore
+        // `flagdata.Consumer`: the first pull is complete when no expected place is left unread)
+        supervisor.gather.settle_empty();
     }
     loop {
         tokio::select! {

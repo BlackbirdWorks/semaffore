@@ -183,6 +183,22 @@ impl Gather {
         drop(slots);
     }
 
+    /// No place is looked at: serve nothing and tell the readiness that the first pull is complete.
+    pub fn settle_empty(&self) {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (snapshot, where_is) = Self::merge(&slots);
+        self.registry.store(snapshot.0);
+        if let Some(map) = &self.place_map {
+            map.replace(where_is);
+        }
+        let unread = slots
+            .outs
+            .iter()
+            .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
+        self.status.pass_done(unread, false, snapshot.1);
+        drop(slots);
+    }
+
     /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.
     fn merge(slots: &Slots) -> ((Snapshot, bool), BTreeMap<String, usize>) {
         let mut names: BTreeSet<&str> = BTreeSet::new();

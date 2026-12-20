@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Arg, Command, value_parser};
 use semaffore::app;
@@ -29,13 +30,26 @@ fn command() -> Command {
         )
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long the runtime waits for its threads after the relay stopped: a lane stuck in a blocking call cannot be
+/// stopped, and must not hold the process.
+const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
+
+fn main() -> ExitCode {
     let matches = command().get_matches();
     let Some(config) = matches.get_one::<PathBuf>("config") else {
         return ExitCode::from(2);
     };
-    match Box::pin(app::run(config)).await {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "semaffore: no runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = match runtime.block_on(Box::pin(app::run(config))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %err, "the relay stopped");
@@ -43,5 +57,7 @@ async fn main() -> ExitCode {
             let _ = writeln!(std::io::stderr(), "semaffore: {}", err.report());
             ExitCode::FAILURE
         }
-    }
+    };
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    code
 }
