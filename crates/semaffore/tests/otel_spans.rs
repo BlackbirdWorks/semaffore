@@ -469,3 +469,42 @@ async fn health_and_skip_decisions_use_the_cleaned_path() {
     call(&app, "GET", "/health/", &[]).await;
     assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_them() {
+    let long = "1".repeat(300);
+    // base64 of a secret-shaped agent text: Go records the agent as the client sent it, and so does this relay
+    let agent = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode("c2stYWdlbnQtdGV4dA==")
+            .unwrap(),
+    )
+    .unwrap();
+    for (entry, want) in [
+        ("2001:db8::1", Some("2001:db8::1")),
+        ("[2001:db8::1]", Some("2001:db8::1")),
+        ("[2001:db8::1]:443", Some("2001:db8::1")),
+        ("203.0.113.7:8080", Some("203.0.113.7")),
+        ("not-an-address", None),
+        (long.as_str(), None),
+    ] {
+        let (app, exporter, _tracer) = app(true, &[]);
+        call(
+            &app,
+            "GET",
+            "/boom",
+            &[("x-forwarded-for", entry), ("user-agent", &agent)],
+        )
+        .await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(
+            attr(&spans[0], "client.address").as_deref(),
+            want,
+            "{entry}"
+        );
+        assert_eq!(
+            attr(&spans[0], "user_agent.original").as_deref(),
+            Some(agent.as_str())
+        );
+    }
+}

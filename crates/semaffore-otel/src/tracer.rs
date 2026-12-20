@@ -327,6 +327,10 @@ impl Span for OtelSpan {
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {
+        // a sampler that dropped the trace records nothing (Go guards with `IsRecording`)
+        if !self.cx.span().is_recording() {
+            return;
+        }
         let value = match value {
             Attr::Str(text) => Value::from(text),
             Attr::Int(number) => Value::from(number),
