@@ -28,6 +28,17 @@ mod rows {
 
     const HEADERS: &str = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
 
+    /// Tells its channel when the handler it sits in is dropped.
+    struct Dropped(Option<oneshot::Sender<()>>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
     fn routes() -> Router {
         Router::new()
             .route("/ok", get(|| async { "ok" }))
@@ -54,11 +65,15 @@ mod rows {
     }
 
     async fn start(limits: Limits) -> Running {
+        start_with(routes(), limits).await
+    }
+
+    async fn start_with(router: Router, limits: Limits) -> Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let _ = serve_any(listener, routes(), None, limits, async {
+            let _ = serve_any(listener, router, None, limits, async {
                 let _ = stopped.await;
             })
             .await;
@@ -382,6 +397,46 @@ mod rows {
             .expect("the listener ends at the bound")
             .expect("task");
         assert_eq!(until_closed(&mut client).await, Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn the_stop_aborts_the_handler_of_an_h2_stream() {
+        let (dropped, gone) = oneshot::channel::<()>();
+        let guard = Arc::new(std::sync::Mutex::new(Some(Dropped(Some(dropped)))));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let router = Router::new().route(
+            "/held",
+            get({
+                let entered = Arc::clone(&entered);
+                move || {
+                    let held = guard.lock().ok().and_then(|mut slot| slot.take());
+                    let entered = Arc::clone(&entered);
+                    async move {
+                        let _held = held;
+                        entered.notify_one();
+                        pending::<&'static str>().await
+                    }
+                }
+            }),
+        );
+        let bound = Duration::from_millis(300);
+        let server = start_with(router, Limits::api(true, bound)).await;
+        let url = format!("http://{}/held", server.address);
+        let client = http_client(true);
+        let request = tokio::spawn(async move { client.get(&url).send().await });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the handler runs");
+        let _ = server.stop.send(());
+        tokio::time::timeout(Duration::from_secs(5), server.task)
+            .await
+            .expect("the listener ends at the bound")
+            .expect("task");
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .expect("the handler future is dropped with the connection")
+            .expect("signalled");
+        request.abort();
     }
 
     #[tokio::test(start_paused = true)]
