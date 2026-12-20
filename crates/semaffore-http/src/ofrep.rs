@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
@@ -444,7 +444,7 @@ fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
 /// `POST /ofrep/v1/evaluate/flags`.
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
-    RawQuery(query): RawQuery,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -465,7 +465,7 @@ pub async fn evaluate_bulk(
     strip_date(state.settings.allow_context_date_time, &mut context);
     // Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the
     // relay look at its sources, once, bounded. A request without the parameters never gets here.
-    if let (Some(raw), Some(check)) = (query.as_deref(), state.settings.config_check.as_deref())
+    if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
         && let Some(target) = configsync::Target::from_query(raw)
         && let snapshot = state.registry.load()
         && configsync::behind(&snapshot, set.as_ref(), &target)

@@ -12,10 +12,10 @@ use semaffore_core::state::{FlagSetState, Snapshot};
 const QUERY_ETAG: &str = "flagConfigEtag";
 const QUERY_LAST_MODIFIED: &str = "flagConfigLastModified";
 
-/// The configuration a request names.
+/// The configuration a request names. The tag is bytes, as a Go string is: a percent escape that is not UTF-8 is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    etag: String,
+    etag: Vec<u8>,
     /// Unix seconds of `flagConfigLastModified`.
     modified: Option<i64>,
 }
@@ -28,8 +28,8 @@ impl Target {
         if !raw.contains("flagConfig") {
             return None;
         }
-        let mut etag: Option<String> = None;
-        let mut modified: Option<String> = None;
+        let mut etag: Option<Vec<u8>> = None;
+        let mut modified: Option<Vec<u8>> = None;
         for pair in raw.split('&') {
             // `url.ParseQuery` refuses a pair with a semicolon
             if pair.contains(';') {
@@ -40,10 +40,10 @@ impl Target {
             let (Some(name), Some(value)) = (decode(name), decode(value)) else {
                 continue;
             };
-            match name.as_str() {
-                QUERY_ETAG if etag.is_none() => etag = Some(value),
-                QUERY_LAST_MODIFIED if modified.is_none() => modified = Some(value),
-                _ => {}
+            if name == QUERY_ETAG.as_bytes() {
+                etag.get_or_insert(value);
+            } else if name == QUERY_LAST_MODIFIED.as_bytes() {
+                modified.get_or_insert(value);
             }
         }
         let target = Self {
@@ -59,29 +59,133 @@ impl Target {
     #[must_use]
     pub fn behind(&self, version: &str, date: Option<Timestamp>) -> bool {
         if !self.etag.is_empty() {
-            return self.etag != version;
+            return self.etag != version.as_bytes();
         }
         matches!((self.modified, date), (Some(named), Some(date)) if named > date.as_second())
     }
 }
 
-/// Unix seconds or an RFC 3339 date-time; anything else is as if it was not sent.
-fn parse_last_modified(value: &str) -> Option<i64> {
+/// Unix seconds or an RFC 3339 date-time; anything else is as if it was not sent (`parseLastModified`).
+fn parse_last_modified(value: &[u8]) -> Option<i64> {
     if value.is_empty() {
         return None;
     }
-    if let Ok(seconds) = value.parse::<i64>() {
+    // `strconv.ParseInt`: an optional sign and decimal digits
+    if let Ok(text) = std::str::from_utf8(value)
+        && let Ok(seconds) = text.parse::<i64>()
+    {
         return (seconds >= 0).then_some(seconds);
     }
-    // `time.RFC3339`: a `T` between the date and the time, nothing looser
-    if value.as_bytes().get(10) != Some(&b'T') {
-        return None;
-    }
-    value.parse::<Timestamp>().ok().map(Timestamp::as_second)
+    rfc3339(value)
 }
 
-/// Percent decoding of a query part, `+` as a space; none for a bad escape.
-fn decode(text: &str) -> Option<String> {
+/// `time.Parse(time.RFC3339, value)` and its `Unix()`: `YYYY-MM-DDTHH:MM:SS`, an optional fraction (`.` or `,` and any
+/// number of digits, dropped), then `Z` or `+hh:mm` / `-hh:mm`. Month 1-12, a day the month has, hour 0-23, minute and
+/// second 0-59; a zone hour up to 24 and a zone minute up to 60, as Go's generic reader takes them.
+fn rfc3339(value: &[u8]) -> Option<i64> {
+    let digits = |from: usize, count: usize| -> Option<i64> {
+        let part = value.get(from..from.checked_add(count)?)?;
+        part.iter().try_fold(0_i64, |sum, byte| {
+            let digit = char::from(*byte).to_digit(10)?;
+            sum.checked_mul(10)?.checked_add(i64::from(digit))
+        })
+    };
+    let at = |index: usize| value.get(index).copied();
+    let (year, month, day) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
+    let (hour, minute, second) = (digits(11, 2)?, digits(14, 2)?, digits(17, 2)?);
+    if at(4)? != b'-' || at(7)? != b'-' || at(10)? != b'T' || at(13)? != b':' || at(16)? != b':' {
+        return None;
+    }
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    if day < 1 || day > days_in(year, month) {
+        return None;
+    }
+    let mut rest = value.get(19..)?;
+    if let [b'.' | b',', first, ..] = rest
+        && first.is_ascii_digit()
+    {
+        let used = rest
+            .iter()
+            .skip(1)
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        rest = rest.get(used.checked_add(1)?..)?;
+    }
+    let offset = match rest {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let zone = |a: &u8, b: &u8| -> Option<i64> {
+                let a = i64::from(char::from(*a).to_digit(10)?);
+                let b = i64::from(char::from(*b).to_digit(10)?);
+                a.checked_mul(10)?.checked_add(b)
+            };
+            let (hours, minutes) = (zone(h1, h2)?, zone(m1, m2)?);
+            if hours > 24 || minutes > 60 {
+                return None;
+            }
+            let seconds = hours
+                .checked_mul(60)?
+                .checked_add(minutes)?
+                .checked_mul(60)?;
+            if *sign == b'-' {
+                seconds.checked_neg()?
+            } else {
+                seconds
+            }
+        }
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day)?;
+    days.checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?
+        .checked_sub(offset)
+}
+
+const fn days_in(year: i64, month: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date.
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let shifted = if month > 2 {
+        month.checked_sub(3)?
+    } else {
+        month.checked_add(9)?
+    };
+    let day_of_year = shifted
+        .checked_mul(153)?
+        .checked_add(2)?
+        .div_euclid(5)
+        .checked_add(day.checked_sub(1)?)?;
+    let day_of_era = year_of_era
+        .checked_mul(365)?
+        .checked_add(year_of_era.div_euclid(4))?
+        .checked_sub(year_of_era.div_euclid(100))?
+        .checked_add(day_of_year)?;
+    era.checked_mul(146_097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719_468)
+}
+
+/// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.
+fn decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(byte) = bytes.next() {
@@ -95,7 +199,7 @@ fn decode(text: &str) -> Option<String> {
             other => out.push(other),
         }
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
 fn hex(byte: u8) -> Option<u8> {
