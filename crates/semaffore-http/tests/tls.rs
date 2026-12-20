@@ -15,7 +15,7 @@ mod rows {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
-    use semaffore_http::listen::{TlsListener, serve_tls};
+    use semaffore_http::listen::{DEFAULT_DRAIN, Limits, TlsListener, serve_tls};
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
         TlsSettings,
@@ -173,9 +173,15 @@ mod rows {
         let address = listener.local_addr().expect("address");
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let _ = serve_tls(listener, routes(gate), tls, async {
-                let _ = stopped.await;
-            })
+            let _ = serve_tls(
+                listener,
+                routes(gate),
+                tls,
+                Limits::api(false, DEFAULT_DRAIN),
+                async {
+                    let _ = stopped.await;
+                },
+            )
             .await;
         });
         Running {

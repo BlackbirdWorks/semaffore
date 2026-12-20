@@ -18,7 +18,7 @@ use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
-use semaffore_http::listen::{TlsListener, serve_any};
+use semaffore_http::listen::{Limits, TlsListener, serve_any};
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
@@ -215,6 +215,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         &parts.address,
         parts.ops_address.as_deref(),
         (parts.main_tls, parts.ops_tls),
+        (
+            Limits::api(parts.h2c.0, parts.shutdown_timeout),
+            Limits::ops(parts.h2c.1, parts.shutdown_timeout),
+        ),
     )
     .await
     {
@@ -443,16 +447,17 @@ async fn bind_all(
     address: &str,
     ops_address: Option<&str>,
     (main_tls, ops_tls): (Option<Identity>, Option<Identity>),
+    (main_limits, ops_limits): (Limits, Limits),
 ) -> Result<Listeners, RunError> {
     let listener = bind("main", address).await?;
     let (tls, protocols) = protocols_of(main_tls.as_ref());
     tracing::info!(address = %address, tls, protocols, "listening");
     let ops = bind_ops(ops_address, ops_tls.as_ref()).await?;
     Ok(Listeners {
-        main: (listener, address.to_owned(), main_tls),
+        main: (listener, address.to_owned(), main_tls, main_limits),
         ops: ops
             .zip(ops_address)
-            .map(|(listener, address)| (listener, address.to_owned(), ops_tls)),
+            .map(|(listener, address)| (listener, address.to_owned(), ops_tls, ops_limits)),
     })
 }
 
@@ -547,8 +552,8 @@ async fn bind_ops(
 
 /// The bound listeners with their addresses, for the error text.
 struct Listeners {
-    main: (TcpListener, String, Option<Identity>),
-    ops: Option<(TcpListener, String, Option<Identity>)>,
+    main: (TcpListener, String, Option<Identity>, Limits),
+    ops: Option<(TcpListener, String, Option<Identity>, Limits)>,
 }
 
 /// Serve the main listener and, when there is one, the ops listener; both drain on the one signal. When either fails,
@@ -566,7 +571,7 @@ async fn serve_listeners(
             _ = halted.wait_for(|stop| *stop) => {}
         }
     };
-    let (main_listener, main_address, main_tls) = listeners.main;
+    let (main_listener, main_address, main_tls, main_limits) = listeners.main;
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
         let result = match tracer {
@@ -575,6 +580,7 @@ async fn serve_listeners(
                     main_listener,
                     Traced::new(router(state.clone()), tracer),
                     main_tls.map(tls_listener),
+                    main_limits,
                     stop_on(drain.clone(), halted.clone()),
                 )
                 .await
@@ -584,6 +590,7 @@ async fn serve_listeners(
                     main_listener,
                     router(state.clone()),
                     main_tls.map(tls_listener),
+                    main_limits,
                     stop_on(drain.clone(), halted.clone()),
                 )
                 .await
@@ -595,7 +602,7 @@ async fn serve_listeners(
             source,
         })
     });
-    let Some((ops_listener, ops_address, ops_tls)) = listeners.ops else {
+    let Some((ops_listener, ops_address, ops_tls, ops_limits)) = listeners.ops else {
         return server.await;
     };
     let ops = Box::pin(async {
@@ -603,6 +610,7 @@ async fn serve_listeners(
             ops_listener,
             ops_router(state.clone()),
             ops_tls.map(tls_listener),
+            ops_limits,
             stop_on(drain.clone(), halted.clone()),
         )
         .await

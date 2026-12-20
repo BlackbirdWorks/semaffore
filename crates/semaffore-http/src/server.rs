@@ -7,7 +7,6 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -18,7 +17,6 @@ use axum::routing::{get, post};
 use futures_util::FutureExt;
 use semaffore_eval::Clock;
 use serde::Serialize;
-use tower_http::timeout::Timeout;
 use tower_service::Service;
 
 use crate::auth::carries_credential;
@@ -31,8 +29,6 @@ use semaffore_core::usage::UsageLedger;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
-/// Default bound of one request.
-pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The settings of the server.
 #[derive(Debug, Clone)]
@@ -47,8 +43,6 @@ pub struct Settings {
     pub version: String,
     /// Keeps `semaphore_cacheable` and `semaphore_defaultRule` out of the metadata (`evaluation.disableSemaphoreMetadata`).
     pub disable_semaphore_metadata: bool,
-    /// Bound of one request.
-    pub request_timeout: Duration,
     /// Where the answers are counted for the usage exporters; none when no exporter is configured.
     pub usage: Option<Arc<UsageLedger>>,
     /// The check that a bulk evaluation behind the relay asks for (`server.configSync`); none: no request waits.
@@ -72,7 +66,6 @@ impl Default for Settings {
             version_header: true,
             version: format!("v{VERSION}"),
             disable_semaphore_metadata: false,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             usage: None,
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),
@@ -388,8 +381,7 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
 }
 
 /// The service of the main port.
-pub fn router(state: AppState) -> MainService<Timeout<Router>> {
-    let request_timeout = state.settings.request_timeout;
+pub fn router(state: AppState) -> MainService<Router> {
     let shared = Arc::new(Shared::of(&state));
     let routes = Router::new()
         .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
@@ -401,7 +393,7 @@ pub fn router(state: AppState) -> MainService<Timeout<Router>> {
         .fallback(fallback)
         .with_state(state);
     MainService {
-        inner: Timeout::with_status_code(routes, StatusCode::REQUEST_TIMEOUT, request_timeout),
+        inner: routes,
         shared,
     }
 }

@@ -1,0 +1,276 @@
+//! The time limits, the drain bound and the protocols of a plain listener, and the sniff of plain HTTP on a TLS port.
+//! Go rows: `server_lifecycle_test.go` (read header, read, write, idle timeouts; the hard stop; h2c). The clock is the
+//! mock clock of the runtime (`start_paused`): a limit is crossed by waiting, never by sleeping.
+
+#[cfg(test)]
+mod rows {
+    use std::future::pending;
+    use std::net::SocketAddr;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::routing::get;
+    use semaffore_http::listen::{
+        DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, READ_HEADER_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT,
+        serve_any, speaks_http,
+    };
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
+    const HEADERS: &str = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
+
+    fn routes() -> Router {
+        Router::new()
+            .route("/ok", get(|| async { "ok" }))
+            .route("/stuck", get(|| async { pending::<&'static str>().await }))
+    }
+
+    struct Running {
+        address: SocketAddr,
+        stop: oneshot::Sender<()>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn start(limits: Limits) -> Running {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = serve_any(listener, routes(), None, limits, async {
+                let _ = stopped.await;
+            })
+            .await;
+        });
+        Running {
+            address,
+            stop,
+            task,
+        }
+    }
+
+    /// What the server sent before it closed the connection.
+    async fn until_closed(stream: &mut TcpStream) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let _ = stream.read_to_end(&mut seen).await;
+        seen
+    }
+
+    async fn connect(address: SocketAddr) -> TcpStream {
+        TcpStream::connect(address).await.expect("connect")
+    }
+
+    /// Whether the connection is still open after `wait` (nothing arrived, no end).
+    async fn still_open(stream: &mut TcpStream, wait: Duration) -> bool {
+        let mut byte = [0_u8; 1];
+        tokio::time::timeout(wait, stream.read(&mut byte))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_inside_the_headers_is_cut_with_no_status() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n")
+            .await
+            .expect("write");
+        let seen = tokio::time::timeout(
+            READ_HEADER_TIMEOUT + Duration::from_secs(1),
+            until_closed(&mut client),
+        )
+        .await
+        .expect("closed at the header limit");
+        assert!(seen.is_empty(), "no status: {seen:?}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_is_not_finished_in_the_read_time_cuts_the_connection_with_no_status() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
+            .await
+            .expect("write");
+        assert!(still_open(&mut client, READ_TIMEOUT - Duration::from_secs(1)).await);
+        let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
+            .await
+            .expect("closed at the read limit");
+        assert!(seen.is_empty(), "no status: {seen:?}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_that_is_not_written_in_the_write_time_cuts_the_connection_on_the_api_only()
+    {
+        let api = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(api.address).await;
+        client
+            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        assert!(still_open(&mut client, WRITE_TIMEOUT - Duration::from_secs(1)).await);
+        let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
+            .await
+            .expect("closed at the write limit");
+        assert!(seen.is_empty(), "no status, no 408: {seen:?}");
+        drop(api.stop);
+        api.task.await.expect("ends");
+
+        let ops = start(Limits::ops(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(ops.address).await;
+        client
+            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        assert!(
+            still_open(&mut client, WRITE_TIMEOUT * 5).await,
+            "the ops listener has no write limit"
+        );
+        drop(ops.stop);
+        ops.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client.write_all(HEADERS.as_bytes()).await.expect("write");
+        let mut answer = [0_u8; 256];
+        let count = client.read(&mut answer).await.expect("read");
+        assert!(
+            answer
+                .get(..count)
+                .is_some_and(|got| got.starts_with(b"HTTP/1.1 200"))
+        );
+        assert!(still_open(&mut client, IDLE_TIMEOUT - Duration::from_secs(1)).await);
+        let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
+            .await
+            .expect("closed at the idle limit");
+        assert!(seen.is_empty());
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
+        let bound = Duration::from_secs(7);
+        let server = start(Limits::api(false, bound)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        assert!(still_open(&mut client, Duration::from_secs(1)).await);
+        let _ = server.stop.send(());
+        tokio::time::timeout(bound + Duration::from_secs(1), server.task)
+            .await
+            .expect("the listener ends at the bound")
+            .expect("task");
+        assert!(until_closed(&mut client).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_peer_that_ignores_the_goaway_does_not_hold_the_stop_past_the_drain_bound() {
+        let bound = Duration::from_secs(7);
+        let server = start(Limits::api(true, bound)).await;
+        let mut client = connect(server.address).await;
+        // the preface and an empty SETTINGS frame; the peer never answers a ping and never closes
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            .await
+            .expect("write");
+        // the settings of the server: it has taken the connection
+        let mut first = [0_u8; 64];
+        assert!(client.read(&mut first).await.expect("read") > 0);
+        let _ = server.stop.send(());
+        tokio::time::timeout(bound + Duration::from_secs(1), server.task)
+            .await
+            .expect("the listener ends at the bound")
+            .expect("task");
+    }
+
+    fn http_client(prior_knowledge: bool) -> reqwest::Client {
+        let builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
+        if prior_knowledge {
+            builder.http2_prior_knowledge().build().expect("client")
+        } else {
+            builder.http1_only().build().expect("client")
+        }
+    }
+
+    #[tokio::test]
+    async fn h2c_prior_knowledge_and_http1_are_both_answered_when_the_listener_lists_h2c() {
+        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let url = format!("http://{}/ok", server.address);
+        let h2 = http_client(true).get(&url).send().await.expect("h2c");
+        assert_eq!(h2.version(), reqwest::Version::HTTP_2);
+        assert_eq!(h2.text().await.expect("body"), "ok");
+        let h1 = http_client(false).get(&url).send().await.expect("h1");
+        assert_eq!(h1.version(), reqwest::Version::HTTP_11);
+        assert_eq!(h1.text().await.expect("body"), "ok");
+        let _ = server.stop.send(());
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test]
+    async fn h2c_prior_knowledge_is_not_served_when_the_listener_does_not_list_h2c() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let url = format!("http://{}/ok", server.address);
+        let h2 = http_client(true).get(&url).send().await;
+        assert!(
+            h2.is_err(),
+            "no HTTP/2 without h2c in the protocols: {:?}",
+            h2.map(|r| r.version())
+        );
+        let h1 = http_client(false).get(&url).send().await.expect("h1");
+        assert_eq!(h1.text().await.expect("body"), "ok");
+        let _ = server.stop.send(());
+        server.task.await.expect("ends");
+    }
+
+    /// A stream that counts the polls of its reads.
+    struct Counted {
+        inner: tokio::io::DuplexStream,
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl AsyncRead for Counted {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_http_prefix_costs_no_wakeup_until_the_next_byte_or_the_deadline() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut held = Vec::new();
+        for _ in 0..200 {
+            let (mut client, server) = tokio::io::duplex(64);
+            client.write_all(b"G").await.expect("write");
+            let mut counted = Counted {
+                inner: server,
+                polls: Arc::clone(&polls),
+            };
+            let decided =
+                tokio::time::timeout(READ_HEADER_TIMEOUT, speaks_http(&mut counted)).await;
+            assert!(decided.is_err(), "no decision on one byte");
+            held.push(client);
+        }
+        // a few polls per connection for the whole deadline, never a loop of 1 ms steps (10 000 per connection)
+        assert!(polls.load(Ordering::Relaxed) <= 200 * 3);
+    }
+}

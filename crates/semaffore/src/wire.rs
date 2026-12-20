@@ -93,6 +93,8 @@ pub struct Parts {
     pub main_tls: Option<Identity>,
     /// The certificate of the ops listener; none for a cleartext one or when there is no ops listener.
     pub ops_tls: Option<Identity>,
+    /// `protocols: [h2c]` on the main and the ops listener: HTTP/2 over cleartext next to HTTP/1.1.
+    pub h2c: (bool, bool),
     /// The bound of the start.
     pub start_timeout: Duration,
     /// The delay between the start of the shutdown and the stop of the listener.
@@ -207,6 +209,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     Ok(Parts {
         main_tls,
         ops_tls,
+        h2c: (
+            speaks_h2c(bootstrap, Role::Api),
+            speaks_h2c(bootstrap, Role::Ops),
+        ),
         loader: LoaderConfig {
             set_sources,
             default_set,
@@ -518,6 +524,11 @@ async fn identities(
         None => None,
     };
     Ok((main, ops))
+}
+
+/// Whether the listener of `role` lists the protocol `h2c`.
+fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
+    listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
 }
 
 /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.

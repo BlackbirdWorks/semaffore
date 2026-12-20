@@ -5,22 +5,24 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
-use hyper::body::Incoming;
+use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
 use tower_service::Service;
 
@@ -28,6 +30,71 @@ use crate::tls::{DEFAULT_INTERVAL, Identity, TlsError};
 
 /// How long a client has to finish the TLS handshake: `ReadHeaderTimeout` of the Go server, 10 seconds.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
+pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// `ReadTimeout` (`defaultReadTimeout`): the time to read a whole request, its body included.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// `WriteTimeout` (`defaultWriteTimeout`) of the main listener, counted from the end of the request headers; the ops
+/// listener has none.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// `IdleTimeout` (`defaultIdleTimeout`): a kept-alive connection may stay silent this long between two requests.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// The graceful stop when nothing else is given: `gracefulShutdownTimeout` of the Go relay.
+pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
+/// `MaxHeaderBytes` of the Go relay (`http.DefaultMaxHeaderBytes`): 1 MiB.
+const MAX_HEADER_BYTES: u32 = 1 << 20;
+/// `MaxConcurrentStreams` of the Go `http2` server.
+const H2_MAX_STREAMS: u32 = 250;
+/// Reset streams that may wait to be accepted, and reset streams the server may answer itself, per connection (the rapid
+/// reset protection; the `h2` defaults, set here so they do not move with the crate).
+const H2_PENDING_RESETS: usize = 20;
+const H2_LOCAL_RESETS: usize = 1024;
+/// A ping on an h2 connection that has been silent this long, and how long its answer may take. The Go server sends none
+/// by default; a bounded value keeps a peer that vanished from holding a task.
+const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
+const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The time limits and the protocols of one listener.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Time to send the request line and the headers; a connection that is slower is closed, with no status.
+    pub read_header: Duration,
+    /// Time to read a whole request, its body included; slower: the connection is closed, with no status.
+    pub read: Duration,
+    /// Time from the end of the headers to the end of the response; none on the ops listener.
+    pub write: Option<Duration>,
+    /// Time a connection may stay silent between two requests.
+    pub idle: Duration,
+    /// Time the connections get to finish after the stop; then they are closed.
+    pub drain: Duration,
+    /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
+    pub h2c: bool,
+}
+
+impl Limits {
+    /// The limits of the main listener.
+    #[must_use]
+    pub const fn api(h2c: bool, drain: Duration) -> Self {
+        Self {
+            read_header: READ_HEADER_TIMEOUT,
+            read: READ_TIMEOUT,
+            write: Some(WRITE_TIMEOUT),
+            idle: IDLE_TIMEOUT,
+            drain,
+            h2c,
+        }
+    }
+
+    /// The limits of the ops listener: no write timeout (it serves long profiles).
+    #[must_use]
+    pub const fn ops(h2c: bool, drain: Duration) -> Self {
+        Self {
+            write: None,
+            ..Self::api(h2c, drain)
+        }
+    }
+}
 
 /// What `net/http` writes to a client that speaks HTTP to a TLS listener.
 const PLAIN_HTTP_ANSWER: &[u8] =
@@ -80,25 +147,28 @@ struct Entry {
     failures: Arc<AtomicU64>,
 }
 
+type Secured = tokio_rustls::server::TlsStream<Prefixed<TcpStream>>;
+
 enum Handshake {
-    Done(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+    Done(Box<Secured>),
     Failed,
 }
 
 impl Entry {
     async fn accept(&self, mut stream: TcpStream) -> Handshake {
         let outcome = tokio::time::timeout(self.timeout, async {
-            match speaks_http(&stream).await {
-                Ok(true) => {
-                    let _ = stream.write_all(PLAIN_HTTP_ANSWER).await;
-                    let _ = stream.shutdown().await;
-                    return Handshake::Failed;
-                }
-                Ok(false) => {}
+            let (http, seen) = match speaks_http(&mut stream).await {
+                Ok(sniffed) => sniffed,
                 Err(_) => return Handshake::Failed,
+            };
+            if http {
+                let _ = stream.write_all(PLAIN_HTTP_ANSWER).await;
+                let _ = stream.shutdown().await;
+                return Handshake::Failed;
             }
+            let replay = Prefixed::new(seen, stream);
             self.acceptor
-                .accept(stream)
+                .accept(replay)
                 .await
                 .map_or(Handshake::Failed, |tls| Handshake::Done(Box::new(tls)))
         })
@@ -115,27 +185,88 @@ impl Entry {
     }
 }
 
-/// Whether the first bytes of the connection are those of an HTTP request, without reading them.
-async fn speaks_http(stream: &TcpStream) -> std::io::Result<bool> {
-    let mut seen = [0_u8; 5];
-    loop {
-        stream.readable().await?;
-        let count = stream.peek(&mut seen).await?;
-        let Some(head) = seen.get(..count).filter(|head| !head.is_empty()) else {
-            return Ok(false);
-        };
-        if !HTTP_PREFIXES.iter().any(|known| known.starts_with(head)) {
-            return Ok(false);
+/// A stream that gives back the bytes already read from it, then reads on.
+pub struct Prefixed<S> {
+    seen: Vec<u8>,
+    given: usize,
+    inner: S,
+}
+
+impl<S> Prefixed<S> {
+    const fn new(seen: Vec<u8>, inner: S) -> Self {
+        Self {
+            seen,
+            given: 0,
+            inner,
         }
-        if head.len() == seen.len() {
-            return Ok(true);
-        }
-        // a part of a method: the rest is on its way
-        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
-/// Serve `service` on `listener` until `shutdown` resolves, then finish the requests in flight.
+impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = &mut *self;
+        if let Some(rest) = this.seen.get(this.given..).filter(|rest| !rest.is_empty()) {
+            let count = rest.len().min(buf.remaining());
+            if let Some(part) = rest.get(..count) {
+                buf.put_slice(part);
+            }
+            this.given = this.given.saturating_add(count);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Whether the first bytes of the stream are those of an HTTP request, and the bytes read to tell.
+///
+/// One awaited read per step: a client that sends part of a method and stops costs no wakeup until the next byte, the
+/// end of the stream or the caller's deadline.
+///
+/// # Errors
+/// The I/O error of the read.
+pub async fn speaks_http<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<(bool, Vec<u8>)> {
+    let mut seen = [0_u8; 5];
+    let mut count = 0;
+    loop {
+        let Some(room) = seen.get_mut(count..) else {
+            return Ok((false, Vec::new()));
+        };
+        let read = stream.read(room).await?;
+        count = count.saturating_add(read);
+        let head = seen.get(..count).unwrap_or_default();
+        if read == 0 || !HTTP_PREFIXES.iter().any(|known| known.starts_with(head)) {
+            return Ok((false, head.to_vec()));
+        }
+        if head.len() == seen.len() {
+            return Ok((true, head.to_vec()));
+        }
+    }
+}
+
+/// Serve `service` on `listener` in cleartext HTTP/1.1 until `shutdown` resolves, then finish the requests in flight
+/// (at most [`DEFAULT_DRAIN`]).
 ///
 /// # Errors
 /// The I/O error of the listener.
@@ -148,7 +279,14 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    accept_loop(listener, service, None, shutdown).await
+    accept_loop(
+        listener,
+        service,
+        None,
+        Limits::api(false, DEFAULT_DRAIN),
+        shutdown,
+    )
+    .await
 }
 
 /// Serve `service` in cleartext, or over TLS when `tls` is set, until `shutdown` resolves.
@@ -159,6 +297,7 @@ pub async fn serve_any<S>(
     listener: TcpListener,
     service: S,
     tls: Option<TlsListener>,
+    limits: Limits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()>
 where
@@ -166,9 +305,9 @@ where
     S::Future: Send,
 {
     let Some(tls) = tls else {
-        return serve(listener, service, shutdown).await;
+        return accept_loop(listener, service, None, limits, shutdown).await;
     };
-    serve_tls(listener, service, tls, shutdown)
+    serve_tls(listener, service, tls, limits, shutdown)
         .await
         .map_err(|error| match error {
             ServeError::Io(io) => io,
@@ -185,6 +324,7 @@ pub async fn serve_tls<S>(
     listener: TcpListener,
     service: S,
     tls: TlsListener,
+    limits: Limits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError>
 where
@@ -197,7 +337,7 @@ where
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
     });
-    let serving = accept_loop(listener, service, Some(entry), shutdown);
+    let serving = accept_loop(listener, service, Some(entry), limits, shutdown);
     let fresh = tls.identity.keep_fresh(tls.waiter.as_ref(), tls.interval);
     tokio::select! {
         served = serving => Ok(served?),
@@ -216,10 +356,18 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
 }
 
+/// What the listener counts of its connections, shared by the connections.
+#[derive(Default)]
+struct Flight {
+    /// Requests in flight on the listener.
+    requests: AtomicUsize,
+}
+
 async fn accept_loop<S>(
     listener: TcpListener,
     service: S,
     entry: Option<Arc<Entry>>,
+    limits: Limits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()>
 where
@@ -227,6 +375,7 @@ where
     S::Future: Send,
 {
     let (drain, drained) = watch::channel(false);
+    let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
     let mut shutdown = pin!(shutdown);
     loop {
@@ -239,12 +388,14 @@ where
                         peer,
                         service.clone(),
                         entry.clone(),
+                        Arc::clone(&flight),
+                        limits,
                         drained.clone(),
                     ));
                 }
                 Err(error) => {
                     // a client that gave up before the accept is not the listener's failure; anything else (no
-                    // descriptor left) is waited out
+                    // descriptor left) is waited out, unless the stop comes first
                     if !matches!(
                         error.kind(),
                         std::io::ErrorKind::ConnectionAborted
@@ -252,7 +403,10 @@ where
                             | std::io::ErrorKind::Interrupted
                     ) {
                         tracing::warn!(error = %error, "accepting a connection failed");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            () = &mut shutdown => break,
+                        }
                     }
                 }
             },
@@ -261,7 +415,29 @@ where
     }
     drop(listener);
     let _ = drain.send(true);
-    while connections.join_next().await.is_some() {}
+    let finished = tokio::time::timeout(limits.drain, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    if finished.is_err() {
+        // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
+        let aborted = connections.len();
+        let cut = flight.requests.load(Ordering::Relaxed);
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+        if cut > 0 {
+            tracing::error!(
+                connections = aborted,
+                in_flight_requests = cut,
+                "the server was closed at the hard stop, requests in flight were cut"
+            );
+        } else {
+            tracing::debug!(
+                connections = aborted,
+                "the server was closed at the hard stop, no request in flight"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -270,6 +446,8 @@ async fn connection<S>(
     peer: SocketAddr,
     service: S,
     entry: Option<Arc<Entry>>,
+    flight: Arc<Flight>,
+    limits: Limits,
     drained: watch::Receiver<bool>,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -277,48 +455,280 @@ async fn connection<S>(
 {
     match entry {
         None => {
-            let builder = Builder::new(TokioExecutor::new()).http1_only();
-            run(builder, TokioIo::new(stream), peer, service, drained).await;
+            let builder = if limits.h2c {
+                builder(Builder::new(TokioExecutor::new()))
+            } else {
+                builder(Builder::new(TokioExecutor::new())).http1_only()
+            };
+            run(builder, stream, peer, service, flight, limits, drained).await;
         }
         Some(entry) => {
             let Handshake::Done(tls) = entry.accept(stream).await else {
                 return;
             };
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
-            let builder = Builder::new(TokioExecutor::new());
+            let builder = builder(Builder::new(TokioExecutor::new()));
             let builder = if h2 {
                 builder.http2_only()
             } else {
                 builder.http1_only()
             };
-            run(builder, TokioIo::new(*tls), peer, service, drained).await;
+            run(builder, *tls, peer, service, flight, limits, drained).await;
         }
+    }
+}
+
+/// The explicit bounds of both protocols.
+fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .max_buf_size(MAX_HEADER_BYTES as usize);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(H2_MAX_STREAMS)
+        .max_header_list_size(MAX_HEADER_BYTES)
+        .max_pending_accept_reset_streams(H2_PENDING_RESETS)
+        .max_local_error_reset_streams(H2_LOCAL_RESETS)
+        .keep_alive_interval(H2_PING_INTERVAL)
+        .keep_alive_timeout(H2_PING_TIMEOUT);
+    builder
+}
+
+/// The request that was cut by a time limit: the connection is closed and no status is written, as `net/http` does.
+#[derive(Debug, thiserror::Error)]
+#[error("the request exceeded a time limit of the connection")]
+struct Cut;
+
+/// A request body that says when it was read to the end.
+struct Watched {
+    inner: Incoming,
+    done: Arc<AtomicBool>,
+}
+
+impl Body for Watched {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None)) || self.inner.is_end_stream() {
+            self.done.store(true, Ordering::Release);
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// The requests of one connection: how many are in flight, how many ended.
+#[derive(Default)]
+struct Requests {
+    active: AtomicUsize,
+    ended: AtomicUsize,
+}
+
+/// Counts a request in flight for as long as it lives.
+struct Enter {
+    connection: Arc<Requests>,
+    listener: Arc<Flight>,
+}
+
+impl Enter {
+    fn new(connection: &Arc<Requests>, listener: &Arc<Flight>) -> Self {
+        connection.active.fetch_add(1, Ordering::AcqRel);
+        listener.requests.fetch_add(1, Ordering::AcqRel);
+        Self {
+            connection: Arc::clone(connection),
+            listener: Arc::clone(listener),
+        }
+    }
+}
+
+impl Drop for Enter {
+    fn drop(&mut self) {
+        self.connection.active.fetch_sub(1, Ordering::AcqRel);
+        self.connection.ended.fetch_add(1, Ordering::AcqRel);
+        self.listener.requests.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Where a connection is in the life of a request, for the read deadline of `net/http`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The headers of a request are being read: `ReadHeaderTimeout`, counted from the first byte of the request (from
+    /// the accept for the first request), never renewed by a byte that trickles in.
+    Reading,
+    /// A request is being answered: its own limits apply.
+    Busy,
+    /// Between two requests: `IdleTimeout`, until the first byte of the next one.
+    Waiting,
+}
+
+/// The stream of a connection with the read deadlines of `net/http`; a read that passes a deadline fails and the
+/// connection ends, with no status.
+struct Guarded<S> {
+    inner: S,
+    requests: Arc<Requests>,
+    ended: usize,
+    limits: Limits,
+    phase: Phase,
+    timer: Pin<Box<Sleep>>,
+}
+
+impl<S> Guarded<S> {
+    fn new(inner: S, requests: Arc<Requests>, limits: Limits) -> Self {
+        Self {
+            inner,
+            requests,
+            ended: 0,
+            limits,
+            phase: Phase::Reading,
+            timer: Box::pin(tokio::time::sleep(limits.read_header)),
+        }
+    }
+
+    fn arm(&mut self, limit: Duration) {
+        self.timer
+            .as_mut()
+            .reset(tokio::time::Instant::now() + limit);
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.requests.active.load(Ordering::Acquire) > 0 {
+            self.phase = Phase::Busy;
+            return Pin::new(&mut self.inner).poll_read(cx, buf);
+        }
+        let ended = self.requests.ended.load(Ordering::Acquire);
+        if self.phase == Phase::Busy || ended != self.ended {
+            self.ended = ended;
+            self.phase = Phase::Waiting;
+            let idle = self.limits.idle;
+            self.arm(idle);
+        }
+        let before = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(read) => {
+                if self.phase == Phase::Waiting && buf.filled().len() > before {
+                    self.phase = Phase::Reading;
+                    let header = self.limits.read_header;
+                    self.arm(header);
+                }
+                Poll::Ready(read)
+            }
+            Poll::Pending => match self.timer.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// The request under the read and write limits of the listener.
+async fn within<F>(call: F, done: &AtomicBool, limits: Limits) -> Result<Response, Cut>
+where
+    F: Future<Output = Response>,
+{
+    let read = async {
+        tokio::time::sleep(limits.read).await;
+        if done.load(Ordering::Acquire) {
+            std::future::pending::<()>().await;
+        }
+    };
+    let write = async {
+        match limits.write {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        response = call => Ok(response),
+        () = read => Err(Cut),
+        () = write => Err(Cut),
     }
 }
 
 async fn run<I, S>(
     builder: Builder<TokioExecutor>,
-    io: TokioIo<I>,
+    stream: I,
     peer: SocketAddr,
     service: S,
+    flight: Arc<Flight>,
+    limits: Limits,
     mut drained: watch::Receiver<bool>,
 ) where
-    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
+    let active = Arc::new(Requests::default());
+    let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits));
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
         let mut service = service.clone();
+        let entered = Enter::new(&active, &flight);
         async move {
-            let mut request = request.map(axum::body::Body::new);
+            let _entered = entered;
+            let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
+            let mut request = request.map(|body| {
+                axum::body::Body::new(Watched {
+                    inner: body,
+                    done: Arc::clone(&done),
+                })
+            });
             request.extensions_mut().insert(ConnectInfo(peer));
-            std::future::poll_fn(|cx| service.poll_ready(cx))
-                .await
-                .map_err(|never| match never {})?;
-            service.call(request).await
+            let call = async {
+                std::future::poll_fn(|cx| service.poll_ready(cx))
+                    .await
+                    .map_err(|never| match never {})?;
+                service.call(request).await
+            };
+            let response = within(
+                async {
+                    call.await
+                        .unwrap_or_else(|never: Infallible| match never {})
+                },
+                &done,
+                limits,
+            )
+            .await?;
+            Ok::<_, Cut>(response)
         }
     });
-    let connection = builder.serve_connection_with_upgrades(io, hyper_service);
+    let connection = builder.serve_connection(io, hyper_service);
     let mut connection = pin!(connection);
     tokio::select! {
         ended = connection.as_mut() => {
