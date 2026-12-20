@@ -475,6 +475,17 @@ impl Log {
 /// again after the owed records were strictly under the bound.
 #[tokio::test]
 async fn the_bound_warning_is_told_once_for_each_episode() {
+    // A global subscriber that is always interested keeps the interest of the callsite on "sometimes" for every thread:
+    // a test that logs on another thread before this one sets its own, with no subscriber at all, would cache
+    // "never" and this test would see no line.
+    static GLOBAL: std::sync::Once = std::sync::Once::new();
+    GLOBAL.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
     let log = Log::default();
     let writer = log.clone();
     let _guard = tracing::subscriber::set_default(
