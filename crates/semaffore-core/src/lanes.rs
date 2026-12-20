@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
 
+use crate::loader::{DefaultSet, SetSource};
 use crate::refresh::PlaceMap;
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
@@ -57,41 +58,48 @@ pub struct LaneOut {
     pub incomplete: bool,
 }
 
+/// What a lane looks at: the identity of a place. A lane whose place is still configured after a change keeps running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaneKey {
+    /// The flag set `default` of the bootstrap file.
+    Default(DefaultSet),
+    /// A place that holds flag set files.
+    Source(SetSource),
+}
+
 /// The last answer of each lane and the merge of them.
 pub struct Gather {
     registry: Arc<Registry>,
     status: Arc<Status>,
     place_map: Option<Arc<PlaceMap>>,
-    /// The place of each lane, by the position of the lane.
-    places: Vec<usize>,
-    slots: Mutex<Vec<Option<LaneOut>>>,
+    inner: Mutex<Slots>,
+}
+
+/// The places in the order of the configuration, each with the last answer of its lane.
+struct Slots {
+    /// The key and the place index of each lane.
+    order: Vec<(LaneKey, usize)>,
+    outs: Vec<Option<LaneOut>>,
 }
 
 impl std::fmt::Debug for Gather {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Gather")
-            .field("lanes", &self.places.len())
-            .finish_non_exhaustive()
+        f.debug_struct("Gather").finish_non_exhaustive()
     }
 }
 
-/// The link of a lane loader to the [`Gather`] it delivers to.
+/// The link of a lane loader to its place.
 #[derive(Debug, Clone)]
 pub struct LaneLink {
-    gather: Arc<Gather>,
-    index: usize,
+    key: LaneKey,
     place: usize,
 }
 
 impl LaneLink {
-    /// A link for the lane at `index`, which looks at `place`.
+    /// A link for the lane that looks at `key`, the place at index `place`.
     #[must_use]
-    pub const fn new(gather: Arc<Gather>, index: usize, place: usize) -> Self {
-        Self {
-            gather,
-            index,
-            place,
-        }
+    pub const fn new(key: LaneKey, place: usize) -> Self {
+        Self { key, place }
     }
 
     /// The place the lane looks at.
@@ -100,47 +108,89 @@ impl LaneLink {
         self.place
     }
 
-    /// Deliver the end of a pass.
-    pub fn publish(&self, out: LaneOut) {
-        self.gather.publish(self.index, out);
+    /// The identity of the place.
+    #[must_use]
+    pub const fn key(&self) -> &LaneKey {
+        &self.key
     }
 }
 
 impl Gather {
-    /// A gather for lanes that look at `places` (in the order of the merge).
+    /// A gather for lanes that look at `order` (the order of the merge, each with its place index).
     #[must_use]
     pub fn new(
         registry: Arc<Registry>,
         status: Arc<Status>,
         place_map: Option<Arc<PlaceMap>>,
-        places: Vec<usize>,
+        order: Vec<(LaneKey, usize)>,
     ) -> Self {
-        let slots = Mutex::new(places.iter().map(|_| None).collect());
+        let outs = order.iter().map(|_| None).collect();
         Self {
             registry,
             status,
             place_map,
-            places,
-            slots,
+            inner: Mutex::new(Slots { order, outs }),
         }
     }
 
-    /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the answers are merged and stored in one step under the lock, so a later answer is never overtaken by an earlier one"
-    )]
-    fn publish(&self, index: usize, out: LaneOut) {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(slot) = slots.get_mut(index) {
+    /// The places changed: keep the answers of the lanes that stay, drop the others, serve the merge of what is left.
+    pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut old: Vec<(LaneKey, Option<LaneOut>)> = std::mem::take(&mut slots.order)
+            .into_iter()
+            .map(|(key, _)| key)
+            .zip(std::mem::take(&mut slots.outs))
+            .collect();
+        slots.outs = order
+            .iter()
+            .map(|(key, _)| {
+                old.iter_mut()
+                    .find(|(known, _)| known == key)
+                    .and_then(|(_, out)| out.take())
+            })
+            .collect();
+        slots.order = order;
+        let (snapshot, where_is) = Self::merge(&slots);
+        self.registry.store(snapshot.0);
+        if let Some(map) = &self.place_map {
+            map.replace(where_is);
+        }
+        // the answers are merged and stored under the lock, so a later answer is never overtaken by an earlier one
+        drop(slots);
+    }
+
+    /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
+    /// a lane that is not a place any more is dropped.
+    pub fn publish(&self, key: &LaneKey, out: LaneOut) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
+            return;
+        };
+        if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
+        let (snapshot, where_is) = Self::merge(&slots);
+        self.registry.store(snapshot.0);
+        if let Some(map) = &self.place_map {
+            map.replace(where_is);
+        }
+        let unread = slots
+            .outs
+            .iter()
+            .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
+        let degraded = slots.outs.iter().flatten().any(|out| out.degraded);
+        self.status.pass_done(unread, degraded, snapshot.1);
+        drop(slots);
+    }
+
+    /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.
+    fn merge(slots: &Slots) -> ((Snapshot, bool), BTreeMap<String, usize>) {
         let mut names: BTreeSet<&str> = BTreeSet::new();
         let mut claimed: Vec<ApiKey> = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
-        for (slot, place) in slots.iter().zip(&self.places) {
+        for (slot, (_, place)) in slots.outs.iter().zip(&slots.order) {
             let Some(out) = slot else { continue };
             for entry in &out.entries {
                 if !names.insert(entry.name.as_str()) {
@@ -168,17 +218,11 @@ impl Gather {
                 states.push(state);
             }
         }
-        let unread = slots
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
-        let degraded = slots.iter().flatten().any(|out| out.degraded);
-        let incomplete = slots.iter().flatten().any(|out| out.incomplete);
+        let incomplete = slots.outs.iter().flatten().any(|out| out.incomplete);
         let empty = states.is_empty() && !incomplete;
-        self.registry
-            .store(Snapshot::new(states).with_modified(modified));
-        if let Some(map) = &self.place_map {
-            map.replace(where_is);
-        }
-        self.status.pass_done(unread, degraded, empty);
+        (
+            (Snapshot::new(states).with_modified(modified), empty),
+            where_is,
+        )
     }
 }

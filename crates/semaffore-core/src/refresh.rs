@@ -226,6 +226,17 @@ impl Refresher {
         self.0.progress.send_replace(());
     }
 
+    /// A pass that began did not end (its lane panicked): it ends as a failed pass.
+    pub fn abandon(&self) {
+        let running = {
+            let state = self.state();
+            state.started > state.finished
+        };
+        if running {
+            self.end(false);
+        }
+    }
+
     /// No lane looks at this place: a call for it ends at once, without a pass.
     pub fn retire(&self) {
         self.state().idle = true;

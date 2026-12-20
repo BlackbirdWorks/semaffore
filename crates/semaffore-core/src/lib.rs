@@ -20,6 +20,7 @@ pub mod secret;
 pub mod segments;
 pub mod source;
 pub mod state;
+pub mod supervisor;
 pub mod text;
 pub mod trace;
 pub mod usage;

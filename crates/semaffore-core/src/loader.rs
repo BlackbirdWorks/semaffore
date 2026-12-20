@@ -28,7 +28,7 @@ use semaffore_eval::{Queries, validate_flags};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
-use crate::lanes::{Gather, LaneEntry, LaneLink, LaneOut};
+use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::segments::SegmentSetup;
@@ -364,6 +364,8 @@ pub struct Loader {
     place_map: Option<Arc<PlaceMap>>,
     // set on the loader of a lane: it hands what it serves to the gather instead of storing it
     lane: Option<LaneLink>,
+    // what the last pass of a lane ended with, until the lane takes it to deliver it
+    outbox: Option<LaneOut>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -439,19 +441,22 @@ impl Loader {
             build_modified: None,
             place_map: None,
             lane: None,
+            outbox: None,
         }
     }
 
     /// Split into one loader for each place, each with state of its own (semaphore: one lane for each place). The
     /// first is the place of the flag set `default`, then the sources in order; what they serve is merged in that
-    /// order by [`Gather`], whichever lane ends first.
+    /// order by the [`Gather`], whichever lane ends first. With a `gather` of lanes that run, the places of that gather
+    /// become the places of this loader (the answers of the places that stay are kept).
     #[must_use]
-    pub fn into_lanes(self) -> Vec<Self> {
+    pub fn into_lanes(&self, gather: Option<&Arc<Gather>>) -> (Arc<Gather>, Vec<Self>) {
         let count = self.cfg.set_sources.len();
         let mut configs = Vec::new();
         if let Some(default) = &self.cfg.default_set {
             configs.push((
                 count,
+                LaneKey::Default(default.clone()),
                 LoaderConfig {
                     set_sources: Vec::new(),
                     default_set: Some(default.clone()),
@@ -466,6 +471,7 @@ impl Loader {
                 .map(|(place, spec)| {
                     (
                         place,
+                        LaneKey::Source(spec.clone()),
                         LoaderConfig {
                             set_sources: vec![spec.clone()],
                             default_set: None,
@@ -473,16 +479,27 @@ impl Loader {
                     )
                 }),
         );
-        let gather = Arc::new(Gather::new(
-            Arc::clone(&self.registry),
-            Arc::clone(&self.status),
-            self.place_map.clone(),
-            configs.iter().map(|(place, _)| *place).collect(),
-        ));
-        configs
+        let order: Vec<(LaneKey, usize)> = configs
+            .iter()
+            .map(|(place, key, _)| (key.clone(), *place))
+            .collect();
+        let gather = gather.map_or_else(
+            || {
+                Arc::new(Gather::new(
+                    Arc::clone(&self.registry),
+                    Arc::clone(&self.status),
+                    self.place_map.clone(),
+                    order.clone(),
+                ))
+            },
+            |running| {
+                running.reshape(order.clone());
+                Arc::clone(running)
+            },
+        );
+        let lanes = configs
             .into_iter()
-            .enumerate()
-            .map(|(index, (place, cfg))| {
+            .map(|(place, key, cfg)| {
                 let mut lane = Self::new(
                     cfg,
                     self.sources.clone(),
@@ -491,10 +508,22 @@ impl Loader {
                 );
                 lane.tracer.clone_from(&self.tracer);
                 lane.segment_setup.clone_from(&self.segment_setup);
-                lane.lane = Some(LaneLink::new(Arc::clone(&gather), index, place));
+                lane.lane = Some(LaneLink::new(key, place));
                 lane
             })
-            .collect()
+            .collect();
+        (gather, lanes)
+    }
+
+    /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
+    #[must_use]
+    pub fn lane_key(&self) -> Option<&LaneKey> {
+        self.lane.as_ref().map(LaneLink::key)
+    }
+
+    /// What the last pass of a lane ended with, to be delivered to the [`Gather`] (once).
+    pub const fn take_out(&mut self) -> Option<LaneOut> {
+        self.outbox.take()
     }
 
     /// The places that have no lane: the flag set `default` when the bootstrap file defines none.
@@ -1611,9 +1640,7 @@ impl Loader {
             degraded,
             incomplete: self.incomplete,
         };
-        if let Some(link) = &self.lane {
-            link.publish(out);
-        }
+        self.outbox = Some(out);
     }
 
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
