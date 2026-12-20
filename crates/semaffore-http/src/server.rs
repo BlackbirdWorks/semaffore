@@ -1,20 +1,29 @@
 //! The HTTP server of the main port: the OFREP routes, the health and the probes, and the headers every answer carries.
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Router, ServiceExt};
+use futures_util::FutureExt;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tokio::net::TcpListener;
-use tower_http::timeout::TimeoutLayer;
+use tower_http::timeout::Timeout;
+use tower_service::Service;
 
 use crate::auth::carries_credential;
+use crate::cors;
 use crate::ofrep;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
@@ -71,39 +80,146 @@ pub struct AppState {
 }
 
 const HEALTH_PATHS: [&str; 4] = ["/health", "/livez", "/readyz", "/startupz"];
-const VARY: &str = "Authorization, X-API-Key, Origin";
+const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Origin");
+const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
+const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
+const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
+const VERSION_HEADERS: [HeaderName; 2] = [
+    HeaderName::from_static("x-semaphore-version"),
+    HeaderName::from_static("x-gofeatureflag-version"),
+];
 
-async fn headers_layer(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let path = request.uri().path().to_owned();
-    let credential = carries_credential(request.headers());
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
+/// What the header layer of the main port reads on every answer, built once.
+struct Shared {
+    registry: Arc<Registry>,
+    version: Option<HeaderValue>,
+}
+
+/// What the main port got from the inner service for one request.
+enum Routed<F> {
+    /// A preflight: answered here, the inner service is not called.
+    Skipped,
+    /// The inner service panicked while it was called.
+    Panicked,
+    /// The future of the inner service.
+    Future(F),
+}
+
+const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
+
+/// The answer of a handler that panicked: 500 and the error body of the Go relay (`message` is the status text). The
+/// panic is logged once, at error level, with no request data: the payload is not read, because it may quote what the
+/// handler held. The panic hook of the process still prints its message and place on stderr.
+fn panic_response() -> Response {
+    tracing::error!("a request handler panicked; the request is answered with 500");
+    let mut response = (StatusCode::INTERNAL_SERVER_ERROR, PANIC_BODY).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
     );
-    let version = state
-        .settings
-        .version_header
-        .then(|| HeaderValue::from_str(&state.settings.version).ok())
-        .flatten();
-    if let Some(version) = version {
-        headers.insert(
-            HeaderName::from_static("x-semaphore-version"),
-            version.clone(),
-        );
-        headers.insert(HeaderName::from_static("x-gofeatureflag-version"), version);
-    }
-    if !HEALTH_PATHS.contains(&path.as_str()) {
-        headers.insert(header::VARY, HeaderValue::from_static(VARY));
-        if credential || state.registry.load().auth_required() {
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-store"),
-            );
+    response
+}
+
+impl Shared {
+    fn of(state: &AppState) -> Self {
+        let settings = &state.settings;
+        Self {
+            registry: Arc::clone(&state.registry),
+            version: settings
+                .version_header
+                .then(|| HeaderValue::from_str(&settings.version).ok())
+                .flatten(),
         }
     }
-    response
+}
+
+/// The service of the main port: the router inside, the headers of every answer outside it.
+///
+/// This is a wrapper around the finished router, not a fallback hop and not a `from_fn` layer: axum boxes and clones a
+/// service per request on those paths, and this relay does not.
+#[derive(Clone)]
+pub struct MainService<S> {
+    inner: S,
+    shared: Arc<Shared>,
+}
+
+impl<S> MainService<S> {
+    /// Wrap `inner` with the headers of the main port and its panic catch. [`router`] uses it; a test may wrap a service
+    /// of its own.
+    #[must_use]
+    pub fn new(inner: S, state: &AppState) -> Self {
+        Self {
+            inner,
+            shared: Arc::new(Shared::of(state)),
+        }
+    }
+}
+
+impl<S> Service<Request> for MainService<S>
+where
+    S: Service<Request, Response = Response, Error = Infallible>,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        let health = HEALTH_PATHS.contains(&request.uri().path());
+        let credential = carries_credential(request.headers());
+        // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
+        let cors = cors::of(request.headers(), request.method());
+        // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
+        // while its future runs, becomes a 500 under the headers below and the process keeps serving
+        let routed = match &cors {
+            cors::Request::Preflight(_) => Routed::Skipped,
+            _ => std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
+                .map_or(Routed::Panicked, Routed::Future),
+        };
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            let mut response = match (&cors, routed) {
+                (cors::Request::Preflight(answer), _) => answer.respond(),
+                (_, Routed::Future(routed)) => {
+                    match AssertUnwindSafe(routed).catch_unwind().await {
+                        Ok(Ok(response)) => response,
+                        Ok(Err(never)) => match never {},
+                        Err(_) => panic_response(),
+                    }
+                }
+                (_, Routed::Skipped | Routed::Panicked) => panic_response(),
+            };
+            let headers = response.headers_mut();
+            // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
+            headers.remove(header::ALLOW);
+            headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
+            if let Some(version) = &shared.version {
+                for name in VERSION_HEADERS {
+                    headers.insert(name, version.clone());
+                }
+            }
+            // `Vary: Origin` is on every answer of the policy, with or without an `Origin` (a cache must not serve the
+            // answer made without a grant to a page that sent one); the probes need no key, so they vary on it alone
+            if health {
+                headers.insert(header::VARY, VARY_ORIGIN);
+            } else {
+                headers.insert(header::VARY, VARY);
+                if credential || shared.registry.load().auth_required() {
+                    headers.insert(header::CACHE_CONTROL, PRIVATE);
+                }
+            }
+            match cors {
+                cors::Request::Simple => cors::grant(headers),
+                cors::Request::Preflight(_) => cors::vary_preflight(headers),
+                cors::Request::None => {}
+            }
+            Ok(response)
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -219,39 +335,173 @@ async fn startupz(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn fallback() -> Response {
+async fn fallback(method: Method) -> Response {
+    // semaphore sends a 404 to a HEAD request with no `Content-Type` and no body
+    if method == Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     ofrep::not_found()
 }
 
-/// The router of the main port.
-pub fn router(state: AppState) -> Router {
-    let timeout = state.settings.request_timeout;
-    Router::new()
-        .route("/ofrep/v1/evaluate/flags/{key}", post(ofrep::evaluate_one))
-        .route("/ofrep/v1/evaluate/flags", post(ofrep::evaluate_bulk))
-        .route("/health", get(health))
-        .route("/livez", get(livez))
-        .route("/readyz", get(readyz))
-        .route("/startupz", get(startupz))
+/// The service of the main port.
+pub fn router(state: AppState) -> MainService<Timeout<Router>> {
+    let request_timeout = state.settings.request_timeout;
+    let shared = Arc::new(Shared::of(&state));
+    let routes = Router::new()
+        .route(
+            "/ofrep/v1/evaluate/flags/{key}",
+            post(ofrep::evaluate_one).fallback(fallback),
+        )
+        .route(
+            "/ofrep/v1/evaluate/flags",
+            post(ofrep::evaluate_bulk).fallback(fallback),
+        )
+        .route("/health", get(health).fallback(fallback))
+        .route("/livez", get(livez).fallback(fallback))
+        .route("/readyz", get(readyz).fallback(fallback))
+        .route("/startupz", get(startupz).fallback(fallback))
         .fallback(fallback)
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            timeout,
-        ))
-        .layer(middleware::from_fn_with_state(state.clone(), headers_layer))
-        .with_state(state)
+        .with_state(state);
+    MainService {
+        inner: Timeout::with_status_code(routes, StatusCode::REQUEST_TIMEOUT, request_timeout),
+        shared,
+    }
 }
 
-/// Serve the main port on `listener` until `shutdown` resolves, then finish the requests in flight.
+const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";
+
+/// Refuses a request that the browser marks as sent by a page of another site (semaphore `RefuseCrossSite`).
+async fn refuse_cross_site(request: Request, next: Next) -> Response {
+    let cross = request
+        .headers()
+        .get_all("sec-fetch-site")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .any(|item| item.trim().eq_ignore_ascii_case("cross-site"));
+    if cross {
+        let mut response = (StatusCode::FORBIDDEN, REFUSED_CROSS_SITE).into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        return response;
+    }
+    next.run(request).await
+}
+
+/// The panic catch of the ops port, as on the main port: a handler that panics is answered with 500 and the process keeps
+/// serving.
+async fn ops_panic_catch(request: Request, next: Next) -> Response {
+    AssertUnwindSafe(next.run(request))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| panic_response())
+}
+
+/// Version and `nosniff` headers of the ops port (no CORS, no `Vary`: the ops routes need no key).
+async fn ops_headers_layer(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
+    headers.remove(header::ALLOW);
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    let version = state
+        .settings
+        .version_header
+        .then(|| HeaderValue::from_str(&state.settings.version).ok())
+        .flatten();
+    if let Some(version) = version {
+        headers.insert(
+            HeaderName::from_static("x-semaphore-version"),
+            version.clone(),
+        );
+        headers.insert(HeaderName::from_static("x-gofeatureflag-version"), version);
+    }
+    response
+}
+
+/// What `/info` says of the flag sets: semaphore `model.InfoResponse` `cacheRefresh` and `flagsets`. This relay keeps no
+/// config generation, OpenTelemetry or TLS facts, so those fields are left out (all are optional there).
+#[derive(Serialize)]
+struct Info {
+    #[serde(rename = "cacheRefresh")]
+    cache_refresh: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    flagsets: BTreeMap<String, String>,
+}
+
+/// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
+const NEVER: &str = "0001-01-01T00:00:00Z";
+
+/// `GET /info` of the ops port; unlike the probes it sends no `Cache-Control`, as semaphore does not.
+async fn info(State(state): State<AppState>) -> Response {
+    let snapshot = state.registry.load();
+    let modified = snapshot.modified();
+    let body = Info {
+        cache_refresh: modified
+            .values()
+            .max()
+            .map_or_else(|| NEVER.to_owned(), ToString::to_string),
+        flagsets: modified
+            .iter()
+            .map(|(name, at)| (name.clone(), at.to_string()))
+            .collect(),
+    };
+    let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
+    bytes.push(b'\n');
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// The router of the ops port: the probes and `/info`, no key, no CORS, cross-site requests refused.
+pub fn ops_router(state: AppState) -> Router {
+    let inner = Router::new()
+        .route("/info", get(info).fallback(fallback))
+        .route("/health", get(health).fallback(fallback))
+        .route("/livez", get(livez).fallback(fallback))
+        .route("/readyz", get(readyz).fallback(fallback))
+        .route("/startupz", get(startupz).fallback(fallback))
+        .fallback(fallback)
+        .layer(middleware::from_fn(refuse_cross_site))
+        .with_state(state.clone());
+    ops_service(inner, state)
+}
+
+/// `routes` under the headers and the panic catch of the ops port. [`ops_router`] uses it; a test may wrap routes of
+/// its own.
+pub fn ops_service(routes: Router, state: AppState) -> Router {
+    Router::new()
+        .fallback_service(routes)
+        .layer(middleware::from_fn(ops_panic_catch))
+        .layer(middleware::from_fn_with_state(state, ops_headers_layer))
+}
+
+/// Serve `service` on `listener` until `shutdown` resolves, then finish the requests in flight.
 ///
 /// # Errors
 /// The I/O error of the listener.
-pub async fn serve(
+pub async fn serve<S>(
     listener: TcpListener,
-    router: Router,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    axum::serve(listener, router)
+    service: S,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()>
+where
+    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    axum::serve(listener, service.into_make_service())
         .with_graceful_shutdown(shutdown)
         .await
 }

@@ -1,5 +1,6 @@
 //! `semaffore --config <bootstrap.yaml>`: the relay.
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -34,10 +35,12 @@ async fn main() -> ExitCode {
     let Some(config) = matches.get_one::<PathBuf>("config") else {
         return ExitCode::from(2);
     };
-    match app::run(config).await {
+    match Box::pin(app::run(config)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %err, "the relay stopped");
+            // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well
+            let _ = writeln!(std::io::stderr(), "semaffore: {}", err.report());
             ExitCode::FAILURE
         }
     }

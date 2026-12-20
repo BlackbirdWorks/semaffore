@@ -48,6 +48,9 @@ pub enum WireError {
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
+    /// The listeners of the file cannot be served.
+    #[error("server.listeners: {0}")]
+    Listeners(&'static str),
 }
 
 /// The parts of a relay made from the bootstrap file.
@@ -62,6 +65,8 @@ pub struct Parts {
     pub settings: Settings,
     /// The address of the client API listener.
     pub address: String,
+    /// The address of the ops listener; none when the bootstrap file defines none (semaphore: off unless defined).
+    pub ops_address: Option<String>,
     /// The bound of the start.
     pub start_timeout: Duration,
     /// The delay between the start of the shutdown and the stop of the listener.
@@ -151,7 +156,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         connection: String::new(),
     });
     let server = &bootstrap.server;
-    let address = api_address(bootstrap);
+    let address = api_address(bootstrap)?;
     let defaults = Settings::default();
     let settings = Settings {
         max_body_bytes: server
@@ -173,6 +178,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         settings,
         address,
+        ops_address: ops_address(bootstrap)?,
         start_timeout: bootstrap
             .start_timeout
             .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
@@ -348,14 +354,40 @@ fn bucket(
     set.map_or(default, semaffore_config::Duration::get)
 }
 
-fn api_address(bootstrap: &Bootstrap) -> String {
-    bootstrap
+/// The ops listener (semaphore `corehttp` listener settings: at most one with the role `ops`).
+fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
+    let mut ops = bootstrap
         .server
         .listeners
         .iter()
-        .find(|l| l.role.unwrap_or(Role::Api) == Role::Api)
+        .filter(|l| l.role == Some(Role::Ops));
+    let first = ops.next();
+    if ops.next().is_some() {
+        return Err(WireError::Listeners("more than one ops listener"));
+    }
+    first
+        .map(|l| {
+            l.address
+                .clone()
+                .ok_or(WireError::Listeners("the ops listener needs an address"))
+        })
+        .transpose()
+}
+
+/// The address of the api listener: one is served, so a second is refused and not left unbound.
+fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
+    let mut api = bootstrap
+        .server
+        .listeners
+        .iter()
+        .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
+    let first = api.next();
+    if api.next().is_some() {
+        return Err(WireError::Listeners("more than one api listener"));
+    }
+    Ok(first
         .and_then(|l| l.address.clone())
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned())
+        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
 }
 
 fn segment_setup(

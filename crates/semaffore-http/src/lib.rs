@@ -5,5 +5,6 @@
 //! protected responses, probes) -> [`server`], [`auth`].
 
 pub mod auth;
+pub mod cors;
 pub mod ofrep;
 pub mod server;
