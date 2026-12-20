@@ -1,0 +1,110 @@
+//! The tracing port: what the relay tells a tracer, and nothing about OpenTelemetry.
+//!
+//! Go to Rust map: `pkgs/tracing` (`Background`, `RequestSpanOptions`, the `semaphore.work` and `semaphore.component`
+//! attributes) and the server span of the `huma-middleware` tracing package. The adapter crate `semaffore-otel`
+//! implements [`Tracer`]; with no tracer configured nobody holds a [`Tracer`] and nothing here is called.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// The part of the relay that does background work (`semaphore.component`, Go `tracing.Component*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Component {
+    /// Flag source passes (Go `ComponentFlagSource`).
+    FlagSource,
+    /// Usage exporter flushes (Go `ComponentExporter`).
+    Exporter,
+}
+
+impl Component {
+    /// The attribute value and the first word of the span name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FlagSource => "flagsource",
+            Self::Exporter => "exporter",
+        }
+    }
+}
+
+/// What the tracer is told when a server span starts. No key, query string, body or context value is in it.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerStart<'a> {
+    /// The request method as the client wrote it.
+    pub method: &'a str,
+    /// The route template (`/ofrep/v1/evaluate/flags/{key}`), none when no route matched.
+    pub route: Option<&'a str>,
+    /// The request path, without the query string.
+    pub path: &'a str,
+    /// The `Host` of the request.
+    pub host: &'a str,
+    /// The peer of the connection.
+    pub peer: Option<SocketAddr>,
+    /// The client address when the caller may be believed (the right-most `X-Forwarded-For` entry), else none.
+    pub client: Option<&'a str>,
+    /// The `User-Agent`.
+    pub user_agent: Option<&'a str>,
+    /// The HTTP version, as `1.1`.
+    pub http_version: &'a str,
+    /// The incoming `traceparent`.
+    pub traceparent: Option<&'a str>,
+    /// The incoming `tracestate`.
+    pub tracestate: Option<&'a str>,
+}
+
+/// How a span ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpanEnd {
+    /// The HTTP status that was sent, for a server span.
+    pub status: Option<u16>,
+    /// The work failed (a panic, or a pass with failures); a server span derives it from the status.
+    pub failed: bool,
+}
+
+/// One open span. Dropping it ends the span; [`Span::finish`] ends it with an outcome.
+pub trait Span: Send {
+    /// End the span with this outcome; a second call is ignored.
+    fn finish(&mut self, end: SpanEnd);
+}
+
+/// The tracer the relay starts spans on.
+pub trait Tracer: Send + Sync {
+    /// Whether the caller is trusted: its `traceparent` is the parent, and `X-Forwarded-For` names the client
+    /// (`observability.tracing.trustedCaller`).
+    fn trusted_caller(&self) -> bool;
+
+    /// Whether a request path starts no trace (`observability.tracing.skipPaths`).
+    fn skips(&self, path: &str) -> bool;
+
+    /// Start the server span of a request (`semaphore.work = request`).
+    fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span>;
+
+    /// Start the root span of one pass of background work, named `<component> <operation>`, in a new trace and never
+    /// under a request (`semaphore.work = background`).
+    fn background(&self, component: Component, operation: &str) -> Box<dyn Span>;
+}
+
+/// A tracer shared by the parts that start spans.
+pub type SharedTracer = Arc<dyn Tracer>;
+
+/// Run `work` inside a background root span when a tracer is set; the span ends with `failed` of the outcome.
+pub async fn traced<T, F>(
+    tracer: Option<&SharedTracer>,
+    component: Component,
+    operation: &str,
+    work: F,
+    failed: impl FnOnce(&T) -> bool,
+) -> T
+where
+    F: Future<Output = T>,
+{
+    let mut span = tracer.map(|tracer| tracer.background(component, operation));
+    let outcome = work.await;
+    if let Some(span) = span.as_mut() {
+        span.finish(SpanEnd {
+            status: None,
+            failed: failed(&outcome),
+        });
+    }
+    outcome
+}

@@ -2796,16 +2796,20 @@ name = "semaffore"
 version = "0.1.0"
 dependencies = [
  "aws-sdk-s3",
+ "axum",
  "base64 0.23.1",
  "clap",
  "getrandom 0.3.4",
  "jiff",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "reqwest",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "semaffore-file",
  "semaffore-http",
+ "semaffore-otel",
  "semaffore-rules",
  "semaffore-s3",
  "semaffore-testhelpers",
@@ -2814,6 +2818,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2908,6 +2913,19 @@ dependencies = [
  "tower-http",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "semaffore-otel"
+version = "0.1.0"
+dependencies = [
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "semaffore-config",
+ "semaffore-core",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

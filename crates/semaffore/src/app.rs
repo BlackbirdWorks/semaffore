@@ -13,8 +13,11 @@ use semaffore_core::poll::{
     Spread, StartGate, TimerWaiter, Waiter, run_after_connections, run_holder,
 };
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, ops_router, router, serve};
+use semaffore_http::traced::Traced;
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -111,6 +114,12 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let bootstrap = Bootstrap::from_yaml(&text)?;
     logging(&bootstrap);
     let parts = from_bootstrap(&bootstrap).await?;
+    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version)?;
+    if let Some(flusher) = &parts.flusher
+        && let Some(tracer) = &telemetry.tracer
+    {
+        flusher.set_tracer(Arc::clone(tracer));
+    }
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
@@ -122,6 +131,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
+    let loader = match &telemetry.tracer {
+        Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
+        None => loader,
+    };
     let listener = bind("main", &parts.address).await?;
     tracing::info!(address = %parts.address, "listening");
     let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
@@ -183,6 +196,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         },
         state,
         drain_rx,
+        telemetry.tracer.clone(),
     );
     let outcome = tokio::select! {
         result = both => result,
@@ -190,6 +204,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     };
     let _ = stop.send(true);
     signal_task.abort();
+    let shutdown_timeout = parts.shutdown_timeout;
     // a fresh timeout for the end of the poller, not the cancelled signal context
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
@@ -197,6 +212,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         // the last flush: the listener is down, so every answer is counted
         let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
     }
+    // the listeners drained and the flusher ended: the last spans go out on a fresh bound, off the runtime
+    telemetry.shutdown(shutdown_timeout).await;
     outcome
 }
 
@@ -251,6 +268,7 @@ async fn serve_listeners(
     listeners: Listeners,
     state: AppState,
     drain: watch::Receiver<bool>,
+    tracer: Option<SharedTracer>,
 ) -> Result<(), RunError> {
     let (halt, halted) = watch::channel(false);
     let stop_on = |mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>| async move {
@@ -261,13 +279,26 @@ async fn serve_listeners(
     };
     let (main_listener, main_address) = listeners.main;
     let server = Box::pin(async {
-        serve(
-            main_listener,
-            router(state.clone()),
-            stop_on(drain.clone(), halted.clone()),
-        )
-        .await
-        .map_err(|source| RunError::Listen {
+        // no tracer: the bare service is served, with no wrapper and no span
+        let result = match tracer {
+            Some(tracer) => {
+                serve(
+                    main_listener,
+                    Traced::new(router(state.clone()), tracer),
+                    stop_on(drain.clone(), halted.clone()),
+                )
+                .await
+            }
+            None => {
+                serve(
+                    main_listener,
+                    router(state.clone()),
+                    stop_on(drain.clone(), halted.clone()),
+                )
+                .await
+            }
+        };
+        result.map_err(|source| RunError::Listen {
             role: "main",
             address: main_address.clone(),
             source,
@@ -357,6 +388,63 @@ pub async fn first_start_end(
         biased;
         gated = gate => gated,
         checked = watchdog => checked,
+    }
+}
+
+/// The OpenTelemetry parts that are on: none when no endpoint is set (Go `OtelService.Enabled`).
+struct Telemetry {
+    tracer: Option<SharedTracer>,
+    otel: Option<Arc<OtelTracer>>,
+    metrics: Option<RuntimeMetrics>,
+}
+
+impl Telemetry {
+    fn start(bootstrap: &Bootstrap, version: &str) -> Result<Self, WireError> {
+        let tracing = bootstrap.observability.tracing.as_ref();
+        if !semaffore_otel::enabled(tracing) {
+            return Ok(Self {
+                tracer: None,
+                otel: None,
+                metrics: None,
+            });
+        }
+        let settings = OtelSettings::from_bootstrap(tracing, version);
+        let otel = Arc::new(
+            OtelTracer::otlp(&settings).map_err(|error| WireError::Telemetry(error.to_string()))?,
+        );
+        let metrics = if semaffore_otel::metrics_enabled(tracing) {
+            Some(
+                RuntimeMetrics::otlp(&settings, &tokio::runtime::Handle::current())
+                    .map_err(|error| WireError::Telemetry(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let tracer: SharedTracer = otel.clone();
+        Ok(Self {
+            tracer: Some(tracer),
+            otel: Some(otel),
+            metrics,
+        })
+    }
+
+    /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
+    async fn shutdown(self, bound: Duration) {
+        let Self { otel, metrics, .. } = self;
+        let ended = tokio::task::spawn_blocking(move || {
+            let traces = otel.map(|otel| otel.shutdown(bound));
+            let measures = metrics.map(|metrics| metrics.shutdown(bound));
+            (traces, measures)
+        })
+        .await;
+        if let Ok((traces, measures)) = ended {
+            if let Some(Err(error)) = traces {
+                tracing::warn!(error = %error, "the last spans were not all exported");
+            }
+            if let Some(Err(error)) = measures {
+                tracing::warn!(error = %error, "the last runtime metrics were not all exported");
+            }
+        }
     }
 }
 

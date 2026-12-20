@@ -6,9 +6,10 @@
 //! wait until the endpoint accepts writes), the retry settings of the exporter entry (`retry`, `onExhausted`: keep or
 //! drop) and the drain at shutdown (one last flush inside `drainTimeout`).
 
+use crate::trace::{self, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -191,6 +192,7 @@ pub struct Flusher {
     read_only: AtomicBool,
     /// True while the owed records are over `max_in_memory`: the warning is told once for each such episode.
     over_bound: AtomicBool,
+    tracer: OnceLock<SharedTracer>,
 }
 
 /// A chunk of one flag set whose answer was lost.
@@ -227,7 +229,13 @@ impl Flusher {
             stats: Arc::new(FlushStats::default()),
             read_only: AtomicBool::new(false),
             over_bound: AtomicBool::new(false),
+            tracer: OnceLock::new(),
         }
+    }
+
+    /// Start a background root span for each flush (`exporter flush`); the first tracer set stays.
+    pub fn set_tracer(&self, tracer: SharedTracer) {
+        let _ = self.tracer.set(tracer);
     }
 
     /// The counters.
@@ -335,6 +343,17 @@ impl Flusher {
 
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
+        trace::traced(
+            self.tracer.get(),
+            Component::Exporter,
+            "flush",
+            self.flush_once(waiter),
+            |()| false,
+        )
+        .await;
+    }
+
+    async fn flush_once(&self, waiter: &dyn Waiter) {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let mut blocked = self.settle_parked().await;
         // the ledger is drained on every flush, whatever is parked

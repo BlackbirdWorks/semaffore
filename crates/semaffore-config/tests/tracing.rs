@@ -1,0 +1,56 @@
+//! The `observability.tracing` keys: what is accepted, what is refused (Go `validator.observability`).
+
+use semaffore_config::{Bootstrap, ConfigError};
+
+fn read(tracing: &str) -> Result<Bootstrap, ConfigError> {
+    Bootstrap::from_yaml(&format!(
+        "version: 2\nobservability:\n  tracing:\n{tracing}"
+    ))
+}
+
+#[test]
+fn tracing_keys_table() {
+    let rows = [
+        (
+            "    otlpEndpoint: \"http://localhost:4318\"\n    sampler: parentbased_traceidratio\n    trustedCaller: true\n",
+            None,
+        ),
+        (
+            "    otlpEndpoint: \"https://collector.example:4318/base\"\n    serviceName: relay\n    skipPaths: [\"/\", \"/internal/*\"]\n",
+            None,
+        ),
+        (
+            "    otlpEndpoint: \"collector:4317\"\n",
+            Some("observability.tracing.otlpEndpoint"),
+        ),
+        (
+            "    otlpEndpoint: \"http://user@collector:4318\"\n",
+            Some("observability.tracing.otlpEndpoint"),
+        ),
+        (
+            "    otlpEndpoint: \"http://collector:0\"\n",
+            Some("observability.tracing.otlpEndpoint"),
+        ),
+        (
+            "    skipPaths: [\"/ok\", \"nope\"]\n",
+            Some("observability.tracing.skipPaths[1]"),
+        ),
+        (
+            "    spanAttributes: {requestHeaders: [x-tenant]}\n",
+            Some("observability.tracing.spanAttributes"),
+        ),
+        ("    sampler: jaeger_remote\n", Some("yaml")),
+    ];
+    for (document, refused) in rows {
+        let result = read(document);
+        match refused {
+            None => assert!(result.is_ok(), "{document}"),
+            Some(path) => {
+                let error = result.expect_err(document);
+                if path != "yaml" {
+                    assert!(error.to_string().contains(path), "{document}: {error}");
+                }
+            }
+        }
+    }
+}

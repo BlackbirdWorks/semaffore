@@ -1,0 +1,245 @@
+//! The server span and the background root span, read from an in-memory exporter behind the tracing port.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::routing::{any, post};
+use base64::Engine;
+use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
+use semaffore_http::traced::Traced;
+use semaffore_otel::{OtelTracer, Settings};
+use tower::ServiceExt;
+
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+const PARENT: &str = "00f067aa0ba902b7";
+
+fn settings(trusted: bool, skip: &[&str]) -> Settings {
+    Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: skip.iter().map(|s| (*s).to_owned()).collect(),
+        trusted_caller: trusted,
+        version: "test".to_owned(),
+    }
+}
+
+fn app(trusted: bool, skip: &[&str]) -> (Traced<Router>, InMemorySpanExporter, Arc<OtelTracer>) {
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(trusted, skip),
+        exporter.clone(),
+    ));
+    let routes = Router::new()
+        .route(
+            "/ofrep/v1/evaluate/flags/{key}",
+            post(|| async { StatusCode::OK }),
+        )
+        .route("/boom", any(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/health", any(|| async { StatusCode::OK }))
+        .route("/internal/x", any(|| async { StatusCode::OK }))
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let shared: SharedTracer = tracer.clone();
+    (Traced::new(routes, shared), exporter, tracer)
+}
+
+async fn call(
+    app: &Traced<Router>,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> StatusCode {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "relay.local");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let Ok(request) = request.body(Body::empty()) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+fn attr(span: &SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.to_string())
+}
+
+#[tokio::test]
+async fn server_span_name_kind_attributes_and_status() {
+    struct Row {
+        method: &'static str,
+        uri: &'static str,
+        name: &'static str,
+        route: Option<&'static str>,
+        status: &'static str,
+        error: bool,
+    }
+    let rows = [
+        Row {
+            method: "POST",
+            uri: "/ofrep/v1/evaluate/flags/abc",
+            name: "POST /ofrep/v1/evaluate/flags/{key}",
+            route: Some("/ofrep/v1/evaluate/flags/{key}"),
+            status: "200",
+            error: false,
+        },
+        Row {
+            method: "GET",
+            uri: "/boom",
+            name: "GET",
+            route: None,
+            status: "500",
+            error: true,
+        },
+        Row {
+            method: "POST",
+            uri: "/nothing",
+            name: "POST",
+            route: None,
+            status: "404",
+            error: false,
+        },
+    ];
+    for row in rows {
+        let (app, exporter, _tracer) = app(false, &[]);
+        call(&app, row.method, row.uri, &[("user-agent", "agent/1")]).await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1, "{}", row.uri);
+        let span = &spans[0];
+        assert_eq!(span.name, row.name);
+        assert_eq!(span.span_kind, SpanKind::Server);
+        assert_eq!(attr(span, "http.route").as_deref(), row.route);
+        assert_eq!(attr(span, "semaphore.work").as_deref(), Some("request"));
+        assert_eq!(
+            attr(span, "http.response.status_code").as_deref(),
+            Some(row.status)
+        );
+        assert_eq!(
+            attr(span, "http.request.method").as_deref(),
+            Some(row.method)
+        );
+        assert_eq!(
+            attr(span, "user_agent.original").as_deref(),
+            Some("agent/1")
+        );
+        assert_eq!(attr(span, "server.address").as_deref(), Some("relay.local"));
+        assert_eq!(
+            matches!(span.status, Status::Error { .. }),
+            row.error,
+            "{}",
+            row.uri
+        );
+    }
+}
+
+#[tokio::test]
+async fn health_probes_and_skipped_paths_start_no_span() {
+    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
+    for uri in ["/health", "/internal/x"] {
+        call(
+            &app,
+            "GET",
+            uri,
+            &[("traceparent", &format!("00-{TRACE}-{PARENT}-01"))],
+        )
+        .await;
+    }
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn trusted_caller_decides_what_a_traceparent_does() {
+    let header = format!("00-{TRACE}-{PARENT}-01");
+    for trusted in [false, true] {
+        let (app, exporter, _tracer) = app(trusted, &[]);
+        call(
+            &app,
+            "POST",
+            "/ofrep/v1/evaluate/flags/k",
+            &[
+                ("traceparent", &header),
+                ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
+            ],
+        )
+        .await;
+        let spans = exporter.get_finished_spans().unwrap();
+        let span = &spans[0];
+        let trace = span.span_context.trace_id().to_string();
+        if trusted {
+            assert_eq!(trace, TRACE);
+            assert_eq!(span.parent_span_id.to_string(), PARENT);
+            assert_eq!(span.links.links.len(), 0);
+            assert_eq!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
+        } else {
+            assert_ne!(trace, TRACE);
+            assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+            assert_eq!(span.links.links.len(), 1);
+            assert_eq!(
+                span.links.links[0].span_context.trace_id().to_string(),
+                TRACE
+            );
+            assert_ne!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_key_targeting_key_or_query_is_exported() {
+    let decode = |text: &str| {
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let api_key = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
+    let targeting = decode("dGFyZ2V0aW5nLXVzZXItNDI=");
+    let (app, exporter, _tracer) = app(true, &[]);
+    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={api_key}&targetingKey={targeting}");
+    call(
+        &app,
+        "POST",
+        &uri,
+        &[
+            ("x-api-key", &api_key),
+            ("authorization", &format!("Bearer {api_key}")),
+            ("baggage", &format!("user={targeting}")),
+        ],
+    )
+    .await;
+    let everything = format!("{:?}", exporter.get_finished_spans().unwrap());
+    assert!(!everything.contains(&api_key));
+    assert!(!everything.contains(&targeting));
+}
+
+#[tokio::test]
+async fn background_span_is_a_new_root_with_its_component() {
+    let (_app, exporter, tracer) = app(true, &[]);
+    let tracer: SharedTracer = tracer;
+    let mut span = tracer.background(Component::Exporter, "flush");
+    span.finish(SpanEnd {
+        status: None,
+        failed: true,
+    });
+    let spans = exporter.get_finished_spans().unwrap();
+    let span = &spans[0];
+    assert_eq!(span.name, "exporter flush");
+    assert_eq!(span.span_kind, SpanKind::Internal);
+    assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    assert_eq!(attr(span, "semaphore.work").as_deref(), Some("background"));
+    assert_eq!(
+        attr(span, "semaphore.component").as_deref(),
+        Some("exporter")
+    );
+    assert!(matches!(span.status, Status::Error { .. }));
+}

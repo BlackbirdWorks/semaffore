@@ -45,6 +45,9 @@ pub enum WireError {
     /// An exporter setting that is wrong or that this relay does not serve yet. The text never holds a value.
     #[error("exporter {0:?}: {1}")]
     Exporter(String, &'static str),
+    /// The OpenTelemetry exporter could not be built. The text names no endpoint.
+    #[error("opentelemetry: {0}")]
+    Telemetry(String),
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
