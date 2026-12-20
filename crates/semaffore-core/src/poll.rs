@@ -512,6 +512,10 @@ const HUNG_FACTOR: u32 = 2;
 struct Running {
     work: BoxFuture<'static, ()>,
     since: Duration,
+    /// The bindings of the pass that ended (every step that tells the pass is alive: `pollEnv.alive`).
+    progress: Arc<std::sync::atomic::AtomicU64>,
+    /// The count of `progress` at `since`.
+    seen: u64,
     warned: bool,
 }
 
@@ -582,6 +586,8 @@ pub async fn run_meta_watch(
             if !work.is_empty() {
                 on_pass(true);
                 let (name, done) = (connection.to_owned(), Arc::clone(&on_pass));
+                let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let alive = Arc::clone(&progress);
                 running = Some(Running {
                     work: Box::pin(async move {
                         for (segments, due) in work {
@@ -589,12 +595,23 @@ pub async fn run_meta_watch(
                             if read.catch_unwind().await.is_err() {
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }
+                            alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         done(false);
                     }),
                     since: now,
+                    progress,
+                    seen: 0,
                     warned: false,
                 });
+            }
+        }
+        if let Some(pass) = &mut running {
+            // a binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`)
+            let done = pass.progress.load(std::sync::atomic::Ordering::Relaxed);
+            if done != pass.seen {
+                pass.seen = done;
+                pass.since = now;
             }
         }
         if let Some(pass) = &mut running

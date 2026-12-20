@@ -375,3 +375,101 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
     );
     read.abort();
 }
+
+/// A store whose metadata read answers when the test lets it (one permit for each read).
+struct Gated(Arc<tokio::sync::Semaphore>);
+
+impl Store for Gated {
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Unavailable) })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            if let Ok(permit) = self.0.acquire().await {
+                permit.forget();
+            }
+            Ok(keys.iter().map(|_| announced(1)).collect())
+        })
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Port of semaphore `TestSerialPullsWithinTheirDeadlinesAreNotHung` (`segbinding_test.go`): three bindings of one
+/// connection are read one after the other, each takes 45 s (under the 60 s pull deadline) and the pass takes 135 s in
+/// all (over twice the deadline); every step tells the pass is alive, so it is not hung and no state line is told.
+#[tokio::test]
+async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
+    let log = capture_logs();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let store: Arc<dyn Store> = Arc::new(Gated(Arc::clone(&gate)));
+    let setup = setup(&[("a", store)], ConnStates::default());
+    let docs = [
+        "segments:\n  - {name: s1, connection: a, mode: snapshot}\n",
+        "segments:\n  - {name: s2, connection: a, mode: snapshot}\n",
+        "segments:\n  - {name: s3, connection: a, mode: snapshot}\n",
+    ];
+    let (registry, handles) = registry(&setup, &docs);
+    for handle in &handles {
+        assert_eq!(handle.0.refresh().await, 0, "the first load");
+    }
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let task = {
+        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
+        tokio::spawn(async move {
+            run_meta_watch(
+                "a",
+                registry,
+                waiter.as_ref(),
+                |limit| limit / 2,
+                hook,
+                stopped,
+            )
+            .await;
+        })
+    };
+    settled(&waiter, 1).await;
+    ticks(&waiter, 6).await;
+    assert_eq!(passes.started(), 1, "one pass reads the three bindings");
+    for _ in 0..3 {
+        ticks(&waiter, 450).await;
+        gate.add_permits(1);
+    }
+    ticks(&waiter, 5).await;
+    assert_eq!(
+        log.lines_with("a segment pass is hung"),
+        0,
+        "{}",
+        log.text()
+    );
+    assert_eq!(log.lines_with("a segment store fails"), 0);
+    let _ = stop.send(true);
+    task.await.unwrap();
+}
+
+/// `count` ticks of the watcher while a pass runs (the pass is not waited for).
+async fn ticks(waiter: &ManualWaiter, count: u64) {
+    for _ in 0..count {
+        let next = waiter.waits().saturating_add(1);
+        waiter.tick();
+        settled(waiter, next).await;
+    }
+}
