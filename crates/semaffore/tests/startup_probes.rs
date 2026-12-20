@@ -38,26 +38,35 @@ async fn probes_answer_503_while_a_connection_is_awaited_and_follow_the_first_pa
     let status = Arc::new(Status::new());
     status.waiting_for_connections(true);
     let (base, _stop) = start(Arc::clone(&status)).await;
-    for (path, key) in [
-        ("/livez", "live"),
-        ("/readyz", "ready"),
-        ("/startupz", "ready"),
+    // `TestReadiness_StartWaiting`: the liveness and the start follow the wait; `/readyz` follows the flag sources until
+    // the first pull is complete (`Readiness.Ready`: `starting`, then `flag-source-unread` or the wait)
+    for (path, key, reason) in [
+        ("/livez", "live", "waiting-for-connections"),
+        ("/readyz", "ready", "starting"),
+        ("/startupz", "ready", "waiting-for-connections"),
     ] {
         let (code, body) = answer(&base, path).await;
         assert_eq!(code, 503, "{path}");
         assert_eq!(body[key], false, "{path}");
-        assert_eq!(body["reason"], "waiting-for-connections", "{path}");
+        assert_eq!(body["reason"], reason, "{path}");
     }
-    // the connection answered, the flag sources were not read yet
-    status.waiting_for_connections(false);
-    assert_eq!(answer(&base, "/livez").await.0, 200);
+    // a source failed its first read while the gate waits: the failure is not hidden
+    status.pass_done(true, false, false);
+    let (_, body) = answer(&base, "/readyz").await;
+    assert_eq!(body["reason"], "flag-source-unread");
+    // the first pull is complete, the gate still waits
+    status.pass_done(false, false, false);
     let (code, body) = answer(&base, "/readyz").await;
     assert_eq!(
         (code, &body["reason"]),
-        (503, &serde_json::json!("starting"))
+        (503, &serde_json::json!("waiting-for-connections"))
     );
-    // the first pass ended
-    status.pass_done(false, false, false);
+    // the connection answered
+    status.waiting_for_connections(false);
+    // the first pass ended: ready, live and started (`TestReadiness_StartWaiting`, the row without a wait)
     assert_eq!(answer(&base, "/readyz").await.0, 200);
-    assert_eq!(answer(&base, "/startupz").await.0, 200);
+    let (code, body) = answer(&base, "/livez").await;
+    assert_eq!((code, &body["live"]), (200, &serde_json::json!(true)));
+    let (code, body) = answer(&base, "/startupz").await;
+    assert_eq!((code, &body["ready"]), (200, &serde_json::json!(true)));
 }

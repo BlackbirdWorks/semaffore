@@ -858,7 +858,7 @@ impl Bootstrap {
             }
             if let Connection::S3(s3) = connection
                 && let Some(mode) = s3.client.get("retryMode")
-                && !matches!(mode.as_str(), Some("standard" | "adaptive"))
+                && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
             {
                 return Err(ConfigError::invalid(
                     format!("connections.{name}.client.retryMode"),

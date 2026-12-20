@@ -288,14 +288,17 @@ impl Status {
         if self.shutting_down.load(Ordering::Acquire) {
             return Readiness::NotReady("shutting-down");
         }
-        if self.is_waiting() {
-            return Readiness::NotReady("waiting-for-connections");
-        }
+        // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
+        // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
+        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait
         if !self.first_pass.load(Ordering::Acquire) {
             return Readiness::NotReady("starting");
         }
         if self.unread.load(Ordering::Acquire) {
             return Readiness::NotReady("flag-source-unread");
+        }
+        if self.is_waiting() {
+            return Readiness::NotReady("waiting-for-connections");
         }
         if self.empty.load(Ordering::Acquire) {
             Readiness::Ready("empty")

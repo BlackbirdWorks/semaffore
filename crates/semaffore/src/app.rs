@@ -89,6 +89,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
+    let listener = TcpListener::bind(&parts.address)
+        .await
+        .map_err(RunError::Listen)?;
+    tracing::info!(address = %parts.address, "listening");
     let (stop, stopped) = watch::channel(false);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
@@ -105,10 +109,6 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         )
         .await;
     });
-    let listener = TcpListener::bind(&parts.address)
-        .await
-        .map_err(RunError::Listen)?;
-    tracing::info!(address = %parts.address, "listening");
     let state = AppState {
         registry,
         status: Arc::clone(&status),

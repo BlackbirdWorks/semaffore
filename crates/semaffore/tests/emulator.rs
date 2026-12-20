@@ -749,7 +749,8 @@ fn names(rig: &Rig, i: usize) -> Vec<String> {
 }
 
 /// Flag files named by one key, by several keys and by a prefix; a deleted file of a prefix leaves the set, a deleted
-/// file named by its key keeps the last good flag set as a whole (`TestConsumer_Handle_UnreadableFileOfOneFlagSet`).
+/// file named by its key keeps its own last good content while the other files serve what they read now
+/// (`TestFileStore_RemovedFlagFileKeepsTheLastGoodVersion`, `TestConsumer_Handle_FailedFileOfASet`).
 #[tokio::test]
 async fn key_forms_and_a_deleted_flag_file() {
     let emulator = Emulator::start("forms").await;
@@ -791,13 +792,17 @@ async fn key_forms_and_a_deleted_flag_file() {
     rig.loader.pass().await;
     assert_eq!(names(&rig, 0), ["fa", "fb", "fc"]);
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
-    // a file named by its key goes: the last good flag set stays as it was
+    // a file named by its key goes: its last good content stays, the changed file below the prefix is served
     emulator.delete(bucket, "one/b.yaml").await;
     emulator
         .put(bucket, "dir/c.yaml", flag_named("fc2", 2))
         .await;
     rig.loader.pass().await;
-    assert_eq!(names(&rig, 0), ["fa", "fb", "fc"], "held as a whole");
+    assert_eq!(
+        names(&rig, 0),
+        ["fa", "fb", "fc2"],
+        "old b stays, new c is served"
+    );
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
     // it comes back: the set is built again from every file
     emulator

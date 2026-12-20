@@ -27,6 +27,11 @@ fn the_retry_mode_is_standard_or_adaptive() {
             want: None,
         },
         Row {
+            name: "empty is the default (`TestFactory_Set_ClientSectionRefused`: the switch has a \"\" case)",
+            client: "{retryMode: \"\"}",
+            want: None,
+        },
+        Row {
             name: "adaptive",
             client: "{retryMode: adaptive}",
             want: None,
