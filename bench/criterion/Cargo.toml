@@ -13,12 +13,20 @@ criterion = { version = "0.8", default-features = false, features = ["async_toki
 semaffore-config = { path = "../../crates/semaffore-config" }
 semaffore-core = { path = "../../crates/semaffore-core" }
 semaffore-eval = { path = "../../crates/semaffore-eval" }
+semaffore-http = { path = "../../crates/semaffore-http" }
 semaffore-testhelpers = { path = "../../crates/semaffore-testhelpers" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 serde_json.workspace = true
+axum = { version = "0.8", default-features = false }
+jiff.workspace = true
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [[bench]]
 name = "evaluation"
+harness = false
+
+[[bench]]
+name = "relay"
 harness = false
 
 [lints]

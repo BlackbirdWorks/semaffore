@@ -1,5 +1,6 @@
 //! The run of the relay: bootstrap, loader, poll loop, server, shutdown by signal.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use semaffore_core::poll::{
 };
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, ops_router, router, serve};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -32,12 +33,40 @@ pub enum RunError {
     /// The bootstrap file asks for something this relay cannot do.
     #[error("bootstrap file: {0}")]
     Wire(#[from] WireError),
-    /// The listener failed.
-    #[error("listener: {0}")]
-    Listen(std::io::Error),
+    /// A listener could not bind or failed while serving; `role` is `main` or `ops`.
+    #[error("{role} listener {address}: {source}")]
+    Listen {
+        /// Which listener.
+        role: &'static str,
+        /// Its address.
+        address: String,
+        /// The I/O error.
+        source: std::io::Error,
+    },
     /// The flag sources were not all read inside `startTimeout`.
     #[error("the flag sources were not read within the start timeout")]
     StartTimeout,
+}
+
+impl RunError {
+    /// The text for the operator on stderr. A YAML error is shown by its position only: serde quotes the offending
+    /// value, which could be a secret. Every other error names the key path and holds no value.
+    #[must_use]
+    pub fn report(&self) -> String {
+        match self {
+            Self::Config(ConfigError::Yaml(error)) => error.location().map_or_else(
+                || "bootstrap file: not valid YAML or does not fit the model".to_owned(),
+                |at| {
+                    format!(
+                        "bootstrap file: yaml: not valid at line {} column {} (the value is not shown)",
+                        at.line(),
+                        at.column()
+                    )
+                },
+            ),
+            other => other.to_string(),
+        }
+    }
 }
 
 struct WallClock;
@@ -93,10 +122,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
-    let listener = TcpListener::bind(&parts.address)
-        .await
-        .map_err(RunError::Listen)?;
+    let listener = bind("main", &parts.address).await?;
     tracing::info!(address = %parts.address, "listening");
+    let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
     let (stop, stopped) = watch::channel(false);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
@@ -135,7 +163,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         settings: Arc::new(parts.settings),
     };
     let (signalled, signal_rx) = watch::channel(false);
-    let (drained, drain_rx) = tokio::sync::oneshot::channel::<()>();
+    let (drained, drain_rx) = watch::channel(false);
     let status_for_signal = Arc::clone(&status);
     let drain_delay = parts.drain_delay;
     let signal_task = tokio::spawn(async move {
@@ -144,32 +172,20 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         let _ = signalled.send(true);
         // keep serving while the load balancer notices `/readyz`
         tokio::time::sleep(drain_delay).await;
-        let _ = drained.send(());
+        let _ = drained.send(true);
     });
-    let start_deadline = parts.start_timeout;
-    // the start fails at `startTimeout` when the flag sources were not all read; after that this never resolves
-    let watchdog = {
-        let status = Arc::clone(&status);
-        let mut signal_rx = signal_rx.clone();
-        async move {
-            let ready = async {
-                while !matches!(status.readiness(), Readiness::Ready(_)) {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-            };
-            tokio::select! {
-                () = ready => std::future::pending::<Result<(), RunError>>().await,
-                () = tokio::time::sleep(start_deadline) => Err(RunError::StartTimeout),
-                _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
-            }
-        }
-    };
+    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
     let gate = start_failure(failed_rx, signal_rx);
-    let server = serve(listener, router(state), async move {
-        let _ = drain_rx.await;
-    });
+    let both = serve_listeners(
+        Listeners {
+            main: (listener, parts.address.clone()),
+            ops: ops_listener.zip(parts.ops_address.clone()),
+        },
+        state,
+        drain_rx,
+    );
     let outcome = tokio::select! {
-        result = server => result.map_err(RunError::Listen),
+        result = both => result,
         ended = first_start_end(gate, watchdog) => ended,
     };
     let _ = stop.send(true);
@@ -182,6 +198,132 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
     }
     outcome
+}
+
+/// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
+async fn start_watchdog(
+    status: Arc<Status>,
+    mut signal_rx: watch::Receiver<bool>,
+    deadline: Duration,
+) -> Result<(), RunError> {
+    let ready = async {
+        while !matches!(status.readiness(), Readiness::Ready(_)) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::select! {
+        () = ready => std::future::pending::<Result<(), RunError>>().await,
+        () = tokio::time::sleep(deadline) => Err(RunError::StartTimeout),
+        _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
+    }
+}
+
+/// Bind a listener; the error names the role and the address.
+async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError> {
+    TcpListener::bind(address)
+        .await
+        .map_err(|source| RunError::Listen {
+            role,
+            address: address.to_owned(),
+            source,
+        })
+}
+
+/// Bind the ops listener when the bootstrap file defines one.
+async fn bind_ops(address: Option<&str>) -> Result<Option<TcpListener>, RunError> {
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    let bound = bind("ops", address).await?;
+    tracing::info!(address = %address, "ops listening");
+    Ok(Some(bound))
+}
+
+/// The bound listeners with their addresses, for the error text.
+struct Listeners {
+    main: (TcpListener, String),
+    ops: Option<(TcpListener, String)>,
+}
+
+/// Serve the main listener and, when there is one, the ops listener; both drain on the one signal. When either fails,
+/// the relay stops with that error: the other listener is drained first.
+async fn serve_listeners(
+    listeners: Listeners,
+    state: AppState,
+    drain: watch::Receiver<bool>,
+) -> Result<(), RunError> {
+    let (halt, halted) = watch::channel(false);
+    let stop_on = |mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>| async move {
+        tokio::select! {
+            _ = drain.wait_for(|done| *done) => {}
+            _ = halted.wait_for(|stop| *stop) => {}
+        }
+    };
+    let (main_listener, main_address) = listeners.main;
+    let server = Box::pin(async {
+        serve(
+            main_listener,
+            router(state.clone()),
+            stop_on(drain.clone(), halted.clone()),
+        )
+        .await
+        .map_err(|source| RunError::Listen {
+            role: "main",
+            address: main_address.clone(),
+            source,
+        })
+    });
+    let Some((ops_listener, ops_address)) = listeners.ops else {
+        return server.await;
+    };
+    let ops = Box::pin(async {
+        serve(
+            ops_listener,
+            ops_router(state.clone()),
+            stop_on(drain.clone(), halted.clone()),
+        )
+        .await
+        .map_err(|source| RunError::Listen {
+            role: "ops",
+            address: ops_address.clone(),
+            source,
+        })
+    });
+    join_listeners(server, ops, &halt).await
+}
+
+/// Run two listener futures to the end; the seam of `serve_listeners`, so a test can pass one that fails.
+///
+/// When one ends first, `halt` is sent so the other drains, and both are awaited; the relay stops with the first error.
+/// A second error is not dropped: it is logged at error level, with the listener name and address its error carries.
+///
+/// # Errors
+/// The [`RunError`] of the listener that failed first, or of the other one when only it failed.
+pub async fn join_listeners(
+    server: impl Future<Output = Result<(), RunError>>,
+    ops: impl Future<Output = Result<(), RunError>>,
+    halt: &watch::Sender<bool>,
+) -> Result<(), RunError> {
+    let mut server = std::pin::pin!(server);
+    let mut ops = std::pin::pin!(ops);
+    let (first, other) = tokio::select! {
+        done = &mut server => {
+            let _ = halt.send(true);
+            (done, ops.await)
+        }
+        done = &mut ops => {
+            let _ = halt.send(true);
+            (done, server.await)
+        }
+    };
+    match (first, other) {
+        (Err(first), Err(second)) => {
+            tracing::error!(error = %second, "a second listener failed while the relay was stopping");
+            Err(first)
+        }
+        (Err(failed), Ok(())) | (Ok(()), Err(failed)) => Err(failed),
+        (Ok(()), Ok(())) => Ok(()),
+    }
 }
 
 /// Run the usage flusher as a watched task.
