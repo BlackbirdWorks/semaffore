@@ -26,6 +26,8 @@ pub struct ProbeSegment {
     pub snapshot: bool,
     /// The declared version key, if any.
     pub version_key: Option<String>,
+    /// The key of the metadata of the segment writer, when the segment follows it.
+    pub meta_key: Option<String>,
 }
 
 /// A command of the snapshot reads that the check probes.
@@ -46,6 +48,8 @@ pub struct ProbePlan {
     pub keys: Vec<String>,
     /// The snapshot reads.
     pub snapshots: Vec<SnapshotProbe>,
+    /// The metadata key of the first segment (by name) that follows it: the `HMGET` of `probeMeta` reads it.
+    pub meta_key: Option<String>,
 }
 
 impl ProbePlan {
@@ -90,6 +94,7 @@ impl ProbePlan {
                 .collect(),
             keys,
             snapshots,
+            meta_key: ordered.iter().find_map(|s| s.meta_key.clone()),
         }
     }
 

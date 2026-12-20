@@ -244,6 +244,8 @@ pub struct ValkeyStore {
     tx: Arc<Transaction>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
+    meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The look for a primary that did not end within [`DISCOVERY_BOUND`] and goes on; ended with the store.
@@ -693,6 +695,7 @@ impl ValkeyStore {
                 tries: AtomicU64::new(0),
             }),
             plan: arc_swap::ArcSwapOption::empty(),
+            meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
             attempts: conn
                 .retry
@@ -912,6 +915,49 @@ impl ValkeyStore {
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
     /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
     pub async fn probe(&self) -> Check {
+        match self.probe_commands_check().await {
+            Check::Passed => self.probe_meta().await,
+            other => other,
+        }
+    }
+
+    /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
+    /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
+    /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
+    async fn probe_meta(&self) -> Check {
+        let Some(key) = self.plan.load_full().and_then(|plan| plan.meta_key.clone()) else {
+            return Check::Passed;
+        };
+        let mut pipeline = pipe();
+        pipeline.cmd("HMGET").arg(&key).arg("version");
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+            Ok(Ok(values)) => match values.first() {
+                Some(ValkeyValue::ServerError(err)) => match err.err_code() {
+                    "WRONGTYPE" => Check::Passed,
+                    "NOPERM" => self.deny_meta(),
+                    _ if err
+                        .details()
+                        .unwrap_or_default()
+                        .contains("unknown command") =>
+                    {
+                        self.deny_meta()
+                    }
+                    _ => Check::Failed(Class::Other, ""),
+                },
+                Some(_) => Check::Passed,
+                None => Check::Failed(Class::Other, ""),
+            },
+            Ok(Err(err)) => Check::Failed(classify_check(&err), ""),
+            Err(_) => Check::Failed(Class::Timeout, ""),
+        }
+    }
+
+    fn deny_meta(&self) -> Check {
+        self.meta_denied.store(true, Ordering::Relaxed);
+        Check::Passed
+    }
+
+    async fn probe_commands_check(&self) -> Check {
         let mut ping = pipe();
         ping.cmd("PING");
         let limit = self.io_timeout.max(Duration::from_secs(1));
@@ -1286,6 +1332,10 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 impl Store for ValkeyStore {
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::Relaxed)
     }
 
     fn round_trip<'a>(

@@ -361,6 +361,16 @@ impl Segments {
         let state = self.states.of(connection);
         let _gate = state.gate.lock().await;
         let now = self.clock.elapsed();
+        if !wants.meta.is_empty()
+            && !state.is_off()
+            && self
+                .stores
+                .get(connection)
+                .is_some_and(|store| store.take_meta_denial())
+        {
+            // the start check was refused the metadata read: the connection starts off (one warning, the retry schedule)
+            state.observe(connection, true, false, now);
+        }
         let meta_on = state.due(now);
         let meta_wanted: Keys = if meta_on {
             wants.meta.clone()

@@ -443,6 +443,7 @@ impl Segments {
                     missing: lookup.spec.missing,
                     snapshot: false,
                     version_key: None,
+                    meta_key: lookup.spec.meta_key.clone(),
                 });
         }
         for (name, snap) in &self.snapshots {
@@ -459,6 +460,7 @@ impl Segments {
                         SnapshotVersion::Key(key) => Some(key.clone()),
                         _ => None,
                     },
+                    meta_key: snap.spec.meta_key.clone(),
                 });
         }
         for (connection, segments) in by_connection {

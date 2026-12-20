@@ -105,6 +105,12 @@ pub trait Store: Send + Sync {
         let _ = plan;
     }
 
+    /// Did the start check find that the user may not read the metadata (`HMGET`, semaphore `probeMeta`)? Answers true
+    /// once: the first read of the metadata of the connection then starts from the denial, as `Init` leaves a provider.
+    fn take_meta_denial(&self) -> bool {
+        false
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

@@ -241,6 +241,8 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
     let segments = segments(server.store().await, YAML);
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
+    // the first tick of the watcher arms its binding (everything is loaded: no read)
+    assert_eq!(tick(&segments, 0).await, 0);
     assert_eq!(
         state(&segments, "snap", "alice").await.0,
         SegmentState::Member
@@ -699,6 +701,8 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     }
     // snapshot: loads, then follows a version change made on the primary
     assert_eq!(segments.refresh().await, 0);
+    // the first tick of the watcher arms its binding (everything is loaded: no read)
+    assert_eq!(tick(&segments, 0).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::NotMember
@@ -1217,7 +1221,10 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     }
     let segments = segments(server.store().await, META_DEFS);
     let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
-    assert_eq!(pass(&segments).await, 0);
+    // the first read of the metadata (one call, three keys), the first load, then the first tick arms the binding
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(tick(&segments, 0).await, 0);
     // three keys, ONE call of the relay; no transaction around the reads
     assert_eq!(segments.stats().meta_reads, 1);
     assert_eq!(server.calls("hmget") - hmget, 3);
@@ -1540,6 +1547,7 @@ fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> Prob
         missing: semaffore_config::MissingKey::NotMember,
         snapshot,
         version_key: version_key.map(str::to_owned),
+        meta_key: None,
     }
 }
 
@@ -1823,4 +1831,50 @@ async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
         .await
         .saturating_add(tick_next(segments).await)
         .saturating_add(segments.refresh().await)
+}
+
+/// Go `Provider.Init` / `probeMeta`: the `HMGET` of the first segment that follows the metadata is sent with the other
+/// probes. A user denied it passes the check, and the connection starts with the following off: its first read sends no
+/// `HMGET` (one warning and the retry schedule are the ones of a refusal found later), a snapshot with no version is read in full.
+#[tokio::test]
+async fn the_start_check_turns_the_metadata_off_when_hmget_is_denied() {
+    let server = Server::start("probe-meta").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "a", "1");
+    server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), META_DEFS);
+    segments.declare_uses();
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(segments.follow_meta().await, 0);
+    // the denial was known at the check: no read of the metadata was sent, and none followed
+    assert_eq!(segments.stats().meta_reads, 0);
+    assert_eq!(segments.meta_of("a"), None);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
+}
+
+/// A user that may read the metadata is checked and followed as before.
+#[tokio::test]
+async fn the_start_check_sends_the_metadata_read_and_follows_when_it_is_allowed() {
+    let server = Server::start("probe-meta-ok").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "a", "1");
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), META_DEFS);
+    segments.declare_uses();
+    let before = server.calls("hmget");
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(server.calls("hmget") - before, 1);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    assert!(segments.meta_of("a").is_some());
 }
