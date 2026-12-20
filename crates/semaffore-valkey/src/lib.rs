@@ -27,8 +27,11 @@ use glide::{
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class};
-use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
+use semaffore_core::segments::{
+    Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
+};
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use thiserror::Error;
 
 /// `COUNT` hint of each `SSCAN` page.
@@ -1314,33 +1317,64 @@ impl ValkeyStore {
     }
 
     /// One attempt of one batch.
-    async fn once(&self, commands: &[&Command]) -> Result<Vec<ValkeyValue>, StoreError> {
+    async fn once(
+        &self,
+        commands: &[&Command],
+        trace: &Trace,
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
         self.start_retry();
         let transaction = self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
-        match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
-            Ok(Ok(values)) => Ok(values),
+        let mut span = client_span(trace, Some("valkey"), transaction, commands);
+        let first = tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await;
+        match first {
+            Ok(Ok(values)) => {
+                span.ok();
+                Ok(values)
+            }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
             Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+                span.fail("the transaction commands are not allowed");
+                drop(span);
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
+                let mut plain = client_span(trace, Some("valkey"), false, commands);
                 match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
-                    Ok(Ok(values)) => Ok(values),
-                    Ok(Err(err)) => Err(classify(&err)),
-                    Err(_) => Err(StoreError::Unavailable),
+                    Ok(Ok(values)) => {
+                        plain.ok();
+                        Ok(values)
+                    }
+                    Ok(Err(err)) => {
+                        plain.fail("the call failed");
+                        Err(classify(&err))
+                    }
+                    Err(_) => {
+                        plain.fail("the call timed out");
+                        Err(StoreError::Unavailable)
+                    }
                 }
             }
-            Ok(Err(err)) => Err(classify(&err)),
-            Err(_) => Err(StoreError::Unavailable),
+            Ok(Err(err)) => {
+                span.fail("the call failed");
+                Err(classify(&err))
+            }
+            Err(_) => {
+                span.fail("the call timed out");
+                Err(StoreError::Unavailable)
+            }
         }
     }
 
     /// One batch with the read retries.
-    async fn batch_retry(&self, commands: &[&Command]) -> Result<Vec<ValkeyValue>, StoreError> {
+    async fn batch_retry(
+        &self,
+        commands: &[&Command],
+        trace: &Trace,
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
         let mut last = StoreError::Unavailable;
         for _ in 0..self.attempts {
-            match self.once(commands).await {
+            match self.once(commands, trace).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1356,10 +1390,14 @@ impl ValkeyStore {
     }
 
     /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together.
-    async fn values(&self, commands: &[Command]) -> Result<Vec<ValkeyValue>, StoreError> {
+    async fn values(
+        &self,
+        commands: &[Command],
+        trace: &Trace,
+    ) -> Result<Vec<ValkeyValue>, StoreError> {
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
-            return self.batch_retry(&all).await;
+            return self.batch_retry(&all, trace).await;
         }
         let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (index, command) in commands.iter().enumerate() {
@@ -1370,7 +1408,7 @@ impl ValkeyStore {
         }
         let calls = groups.values().map(|indexes| async move {
             let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            self.batch_retry(&chosen).await
+            self.batch_retry(&chosen, trace).await
         });
         let answers = futures::future::join_all(calls).await;
         let mut out: Vec<Option<ValkeyValue>> = vec![None; commands.len()];
@@ -1388,6 +1426,39 @@ impl ValkeyStore {
         out.into_iter()
             .map(|v| v.ok_or(StoreError::Protocol))
             .collect()
+    }
+
+    /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
+    /// client span under `trace`.
+    async fn traced_round_trip(
+        &self,
+        commands: &[Command],
+        trace: &Trace,
+    ) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
+        let values = self.values(commands, trace).await?;
+        if values.len() != commands.len() {
+            return Err(StoreError::Protocol);
+        }
+        Ok(commands
+            .iter()
+            .zip(values)
+            .map(|(command, value)| match (command, value) {
+                (Command::Exists { .. }, ValkeyValue::Int(n)) => Ok(Reply::Exists(n > 0)),
+                (Command::Members { ids, .. }, ValkeyValue::Array(items))
+                    if items.len() == ids.len() =>
+                {
+                    Ok(Reply::Flags(
+                        items
+                            .iter()
+                            .map(|item| {
+                                matches!(item, ValkeyValue::Int(1) | ValkeyValue::Boolean(true))
+                            })
+                            .collect(),
+                    ))
+                }
+                _ => Err(StoreError::Protocol),
+            })
+            .collect())
     }
 
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
@@ -1470,32 +1541,15 @@ impl Store for ValkeyStore {
         &'a self,
         commands: &'a [Command],
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        Box::pin(async move {
-            let values = self.values(commands).await?;
-            if values.len() != commands.len() {
-                return Err(StoreError::Protocol);
-            }
-            Ok(commands
-                .iter()
-                .zip(values)
-                .map(|(command, value)| match (command, value) {
-                    (Command::Exists { .. }, ValkeyValue::Int(n)) => Ok(Reply::Exists(n > 0)),
-                    (Command::Members { ids, .. }, ValkeyValue::Array(items))
-                        if items.len() == ids.len() =>
-                    {
-                        Ok(Reply::Flags(
-                            items
-                                .iter()
-                                .map(|item| {
-                                    matches!(item, ValkeyValue::Int(1) | ValkeyValue::Boolean(true))
-                                })
-                                .collect(),
-                        ))
-                    }
-                    _ => Err(StoreError::Protocol),
-                })
-                .collect())
-        })
+        Box::pin(async move { self.traced_round_trip(commands, &Trace::off()).await })
+    }
+
+    fn round_trip_traced<'a>(
+        &'a self,
+        commands: &'a [Command],
+        trace: &'a Trace,
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(self.traced_round_trip(commands, trace))
     }
 
     fn members<'a>(

@@ -108,6 +108,15 @@ impl MemoryStore {
 }
 
 impl Store for MemoryStore {
+    /// The stand-in of a Valkey store: its calls get client spans.
+    fn system(&self) -> Option<&'static str> {
+        Some("valkey")
+    }
+
+    fn transactional(&self) -> bool {
+        true
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],

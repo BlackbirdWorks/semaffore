@@ -99,6 +99,16 @@ pub enum StoreError {
 
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// The `db.system` of the client spans of a call to this store (`valkey`); `None`: no client span.
+    fn system(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Does the store send a call wrapped in `MULTI` and `EXEC`? The client span names and sizes what was sent.
+    fn transactional(&self) -> bool {
+        false
+    }
+
     /// The commands that the segments served from this store need: the start check probes them (semaphore
     /// `Provider.Init`). A store with no start check ignores it.
     fn declare(&self, plan: &super::ProbePlan) {
@@ -116,6 +126,26 @@ pub trait Store: Send + Sync {
         &'a self,
         commands: &'a [Command],
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>>;
+
+    /// [`Store::round_trip`] of one request: each real round trip of the call gets its client span under `trace`. The
+    /// default is one span around the whole call; a store that retries, groups or falls back makes one for each send.
+    fn round_trip_traced<'a>(
+        &'a self,
+        commands: &'a [Command],
+        trace: &'a crate::trace::Trace,
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move {
+            let refs: Vec<&Command> = commands.iter().collect();
+            let mut client = super::client_span(trace, self.system(), self.transactional(), &refs);
+            let reply = self.round_trip(commands).await;
+            match &reply {
+                Ok(_) => client.ok(),
+                Err(error) if client.is_on() => client.fail(&error.to_string()),
+                Err(_) => {}
+            }
+            reply
+        })
+    }
 
     /// Read every member of a set (snapshot mode; `SSCAN` in pages). `None` when the key does not exist.
     fn members<'a>(

@@ -15,18 +15,23 @@ semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-file = { path = "../semaffore-file" }
 semaffore-http = { path = "../semaffore-http" }
+semaffore-otel = { path = "../semaffore-otel" }
 semaffore-s3 = { path = "../semaffore-s3" }
 semaffore-valkey = { path = "../semaffore-valkey" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std"] }
 
 [features]
 # Tests that start the gopherstack emulator in Docker (`task test-emulator`).
 emulator = []
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["trace", "testing"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
 base64.workspace = true
 reqwest = { version = "0.13", default-features = false }

@@ -1,0 +1,134 @@
+//! The client spans of a lookup whose transaction the server refuses: the call that was refused and the plain call
+//! that follows are two round trips, each with its own client span. Feature `emulator`; the container is started by
+//! the test and removed on drop.
+#![cfg(feature = "emulator")]
+#![cfg(test)]
+
+use std::process::Command as Process;
+use std::time::{Duration, Instant};
+
+use opentelemetry::trace::SpanKind;
+use opentelemetry_sdk::trace::InMemorySpanExporter;
+use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::segments::{Command, Store};
+use semaffore_core::trace::{Component, Tracer};
+use semaffore_otel::{OtelTracer, Settings};
+use semaffore_testhelpers::free_port;
+use semaffore_valkey::{GlideOptions, ValkeyStore};
+
+// valkey 9.1
+const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
+
+fn docker(args: &[&str]) -> String {
+    let out = Process::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A Valkey container whose default user may not run `MULTI` or `EXEC`, removed on drop.
+struct Server {
+    id: String,
+    port: u16,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let port = free_port();
+        let name = format!("semaffore-fbspan-{}-{port}", std::process::id());
+        let port_text = port.to_string();
+        let id = docker(&[
+            "run",
+            "--rm",
+            "-d",
+            "--network",
+            "host",
+            "--name",
+            &name,
+            IMAGE,
+            "valkey-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port_text,
+        ]);
+        assert!(!id.is_empty(), "docker run gave no container id");
+        let server = Self { id, port };
+        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+        while server.cli(&["PING"]) != "PONG" {
+            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+        server
+    }
+
+    fn cli(&self, args: &[&str]) -> String {
+        let port = self.port.to_string();
+        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
+        all.extend_from_slice(args);
+        docker(&all)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        docker(&["rm", "-f", &self.id]);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span() {
+    let server = Server::start().await;
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n",
+        server.port
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+        .await
+        .unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let tracer = OtelTracer::with_simple_exporter(
+        &Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            trusted_caller: false,
+            version: "test".to_owned(),
+            ca_pem: None,
+        },
+        exporter.clone(),
+    );
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let trace = root.trace();
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["a".to_owned()],
+    }];
+    let answered = store.round_trip_traced(&commands, &trace).await;
+    assert!(answered.is_ok(), "the plain call after the refusal answers");
+    drop(root);
+    let spans = exporter.get_finished_spans().unwrap();
+    let mut clients: Vec<_> = spans
+        .iter()
+        .filter(|span| span.span_kind == SpanKind::Client)
+        .collect();
+    clients.sort_by_key(|span| span.start_time);
+    let names: Vec<&str> = clients.iter().map(|span| span.name.as_ref()).collect();
+    assert_eq!(names, ["MULTI SMISMEMBER EXEC", "SMISMEMBER"]);
+    assert!(
+        matches!(
+            clients[0].status,
+            opentelemetry::trace::Status::Error { .. }
+        ),
+        "the refused call is an error"
+    );
+    assert!(
+        matches!(clients[1].status, opentelemetry::trace::Status::Ok),
+        "the plain call is ok"
+    );
+    drop(tracer);
+}

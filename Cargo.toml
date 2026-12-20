@@ -8,6 +8,7 @@ members = [
     "crates/semaffore-file",
     "crates/semaffore-s3",
     "crates/semaffore-valkey",
+    "crates/semaffore-otel",
     "crates/semaffore-http",
     "crates/semaffore-testhelpers",
     "crates/semaffore",

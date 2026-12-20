@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -18,6 +19,7 @@ use crate::auth::{Refusal, authenticate};
 use crate::server::AppState;
 use semaffore_core::evaluation;
 use semaffore_core::state::FlagSetState;
+use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 
 const JSON: &str = "application/json";
 const CACHEABLE: &str = "semaphore_cacheable";
@@ -298,6 +300,53 @@ fn error_code(outcome: &Outcome) -> &'static str {
     outcome.error_code.map_or("GENERAL", ErrorCode::as_str)
 }
 
+/// Go `flagEvaluation`: the evaluation under its span, a child of the server span.
+async fn evaluate_in_span(
+    set: Option<&FlagSetState>,
+    flag_key: &str,
+    ctx: &Context,
+    state: &AppState,
+    trace: Option<Extension<Trace>>,
+) -> Option<Outcome> {
+    let mut span = trace
+        .map_or_else(Trace::off, |Extension(trace)| trace)
+        .child("flagEvaluation", SpanKind::Internal);
+    let outcome = match set {
+        Some(set) => {
+            evaluation::evaluate_one_in(set, flag_key, ctx, &*state.clock, &mut span).await
+        }
+        None => None,
+    };
+    if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
+        describe_evaluation(&mut span, flag_key, outcome);
+    }
+    outcome
+}
+
+/// The attributes of the span of a single evaluation (Go `flagEvaluation.*`): the flag key and the outcome, never the
+/// value of the flag or anything of the evaluation context.
+fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome) {
+    span.set_with("flagEvaluation.flagName", || Attr::Str(flag_key.to_owned()));
+    span.set(
+        "flagEvaluation.trackEvents",
+        Attr::Bool(outcome.track_events),
+    );
+    span.set_with("flagEvaluation.variant", || {
+        Attr::Str(outcome.variation.clone())
+    });
+    span.set("flagEvaluation.failed", Attr::Bool(false));
+    span.set_with("flagEvaluation.version", || {
+        Attr::Str(outcome.version.clone().unwrap_or_default())
+    });
+    span.set_with("flagEvaluation.reason", || {
+        Attr::Str(outcome.reason.as_str().to_owned())
+    });
+    span.set_with("flagEvaluation.errorCode", || {
+        Attr::Str(outcome.error_code.map_or("", ErrorCode::as_str).to_owned())
+    });
+    span.set("flagEvaluation.cacheable", Attr::Bool(outcome.cacheable));
+}
+
 fn details(code: Option<ErrorCode>, key: &str) -> String {
     if code == Some(ErrorCode::TargetingKeyMissing) {
         "Error: Empty targeting key".to_owned()
@@ -319,10 +368,11 @@ fn flag_set_of(
     authenticate(&state.registry.load(), headers).map_err(refused)
 }
 
-/// `POST /ofrep/v1/evaluate/flags/{key}`.
+/// `POST /ofrep/v1/evaluate/flags/{flagKey}`.
 pub async fn evaluate_one(
     State(state): State<AppState>,
     Path(flag_key): Path<String>,
+    trace: Option<Extension<Trace>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -359,10 +409,7 @@ pub async fn evaluate_one(
     strip_date(state.settings.allow_context_date_time, &mut context);
     let ctx = eval_context(context);
     let details_text = format!("Error while evaluating the flag: {flag_key}");
-    let outcome = match set.as_ref() {
-        Some(set) => evaluation::evaluate_one(set, &flag_key, &ctx, &*state.clock).await,
-        None => None,
-    };
+    let outcome = evaluate_in_span(set.as_deref(), &flag_key, &ctx, &state, trace).await;
     let Some(outcome) = outcome else {
         // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
@@ -443,6 +490,7 @@ fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
 /// `POST /ofrep/v1/evaluate/flags`.
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
+    trace: Option<Extension<Trace>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -464,10 +512,21 @@ pub async fn evaluate_bulk(
     let wanted = flag_list(&context);
     let ctx = eval_context(context);
     let legacy_only = state.settings.disable_semaphore_metadata;
+    // Go `AllFlagsState`: the span of the bulk evaluation, a child of the server span
+    let mut span = trace
+        .map_or_else(Trace::off, |Extension(trace)| trace)
+        .child("AllFlagsState", SpanKind::Internal);
     let outcomes = match &set {
-        Some(set) => evaluation::evaluate_many(set, &wanted, &ctx, &*state.clock).await,
+        Some(set) => {
+            evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await
+        }
         None => Vec::new(),
     };
+    span.set(
+        "AllFlagsState.numberEvaluation",
+        Attr::Int(i64::try_from(outcomes.len()).unwrap_or(i64::MAX)),
+    );
+    drop(span);
     if let (Some(ledger), Some(set)) = (&state.settings.usage, &set) {
         // the answer holds the flags of the list that the set holds (all when the list is empty), each once, and it
         // counts as well when the client answers 304: it holds the answer and uses its flags (Go `noteBulk`,
