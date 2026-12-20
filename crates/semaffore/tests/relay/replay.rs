@@ -409,8 +409,8 @@ async fn fixtures_of_semaphore_are_replayed() {
             Marker::No => send(&rig, &case, None).await,
             Marker::Literal(tag) => send(&rig, &case, Some(tag)).await,
             Marker::Strong | Marker::Weak => {
-                let first = send(&rig, &case, None).await;
-                let tag = first.1.get("etag").cloned().unwrap_or_default();
+                // the tag the recorded answer of semaphore carries: this relay must take it as its own
+                let tag = expected.headers.get("etag").cloned().unwrap_or_default();
                 let held = if case.marker == Marker::Weak {
                     format!("W/{tag}")
                 } else {
@@ -447,7 +447,7 @@ async fn fixtures_of_semaphore_are_replayed() {
             }
         }
         match (headers.get("etag"), expected.headers.get("etag")) {
-            (Some(got), Some(_)) if etag_shape(got) => {}
+            (Some(got), Some(want)) if etag_shape(got) && got == want => {}
             (None, None) => {}
             (got, want) => problems.push(format!("etag {got:?} vs {want:?}")),
         }
