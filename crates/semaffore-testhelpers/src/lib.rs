@@ -77,6 +77,10 @@ impl Store for MemoryStore {
         Some("valkey")
     }
 
+    fn transactional(&self) -> bool {
+        true
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],

@@ -900,6 +900,10 @@ impl Store for ValkeyStore {
         Some("valkey")
     }
 
+    fn transactional(&self) -> bool {
+        self.atomic
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],

@@ -150,6 +150,9 @@ impl Stats {
     }
 }
 
+/// The Valkey client library caps a span name at this many commands.
+const OPERATION_NAME_LIMIT: usize = 5;
+
 fn count(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(i64::MAX)
 }
@@ -160,7 +163,12 @@ fn count_u64(n: usize) -> u64 {
 
 /// The client span of one call to a store (what the Valkey client library records in Go: a client span named after the
 /// commands, `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens and never the statement).
-fn client_span(trace: &Trace, system: Option<&'static str>, commands: &[Command]) -> Child {
+fn client_span(
+    trace: &Trace,
+    system: Option<&'static str>,
+    transactional: bool,
+    commands: &[Command],
+) -> Child {
     let Some(system) = system.filter(|_| trace.is_on()) else {
         return Child::default();
     };
@@ -171,7 +179,26 @@ fn client_span(trace: &Trace, system: Option<&'static str>, commands: &[Command]
             Command::Exists { .. } => "EXISTS",
         })
         .collect();
-    let operation = names.join(" ");
+    // what was sent: `MULTI` and `EXEC` around the commands of an atomic call, the name capped at 5 commands
+    let mut sent: Vec<&str> = Vec::with_capacity(names.len().saturating_add(2));
+    if transactional {
+        sent.push("MULTI");
+    }
+    sent.extend(names.iter().copied());
+    if transactional {
+        sent.push("EXEC");
+    }
+    let operation = sent
+        .iter()
+        .take(OPERATION_NAME_LIMIT)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wrapper: usize = if transactional {
+        "MULTI".len().saturating_add("EXEC".len())
+    } else {
+        0
+    };
     let size: usize = commands
         .iter()
         .zip(&names)
@@ -183,7 +210,7 @@ fn client_span(trace: &Trace, system: Option<&'static str>, commands: &[Command]
                 Command::Exists { key } => key.len(),
             })
         })
-        .fold(0, usize::saturating_add);
+        .fold(wrapper, usize::saturating_add);
     let mut span = trace.child(&operation, SpanKind::Client);
     span.set("db.system", Attr::Str(system.to_owned()));
     span.set("db.operation", Attr::Str(operation));
@@ -789,11 +816,13 @@ impl Segments {
             Some(store) if !commands.is_empty() => {
                 bump(&self.stats.round_trips, 1);
                 out.tally.store_calls = out.tally.store_calls.saturating_add(1);
-                let mut client = client_span(trace, store.system(), &commands);
+                let mut client =
+                    client_span(trace, store.system(), store.transactional(), &commands);
                 let reply = store.round_trip(&commands).await;
                 match &reply {
                     Ok(_) => client.ok(),
-                    Err(error) => client.fail(&error.to_string()),
+                    Err(error) if client.is_on() => client.fail(&error.to_string()),
+                    Err(_) => {}
                 }
                 drop(client);
                 if reply.is_err() {

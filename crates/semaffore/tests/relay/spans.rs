@@ -144,6 +144,8 @@ fn assert_private(tree: &Tree) {
     for span in &tree.spans {
         let mut texts = vec![span.name.to_string(), format!("{:?}", span.status)];
         texts.extend(span.attributes.iter().map(|kv| kv.value.to_string()));
+        texts.extend(span.attributes.iter().map(|kv| kv.key.to_string()));
+        texts.extend(span.links.iter().map(|link| format!("{link:?}")));
         texts.extend(span.events.iter().map(|event| format!("{event:?}")));
         for text in texts {
             for secret in &secrets {
@@ -160,7 +162,7 @@ async fn single_evaluation_tree_with_lru_miss_and_hit() {
         let (tree, store) = Box::pin(run(path, &context(), warm, true)).await;
         let names: Vec<_> = tree.spans.iter().map(|s| s.name.to_string()).collect();
         let server = tree
-            .named("POST /ofrep/v1/evaluate/flags/{key}")
+            .named("POST /ofrep/v1/evaluate/flags/{flagKey}")
             .unwrap_or_else(|| panic!("{names:?}"));
         assert_eq!(server.span_kind, SpanKind::Server);
         let evaluation = tree.named("flagEvaluation").unwrap();
@@ -202,8 +204,9 @@ async fn single_evaluation_tree_with_lru_miss_and_hit() {
             Some(calls.to_string())
         );
         let client = tree
-            .named("SMISMEMBER EXISTS")
-            .or_else(|| tree.named("SMISMEMBER"));
+            .spans
+            .iter()
+            .find(|span| span.span_kind == SpanKind::Client);
         if warm {
             assert!(client.is_none(), "an LRU hit calls no store");
             assert_eq!(tree.spans.len(), 3);
@@ -216,6 +219,15 @@ async fn single_evaluation_tree_with_lru_miss_and_hit() {
                 attr(client, "db.operation").as_deref(),
                 Some(client.name.as_ref())
             );
+            // the call was sent in MULTI and EXEC, as the Go relay's client library names it
+            assert!(
+                client.name.starts_with("MULTI SMISMEMBER"),
+                "{}",
+                client.name
+            );
+            assert!(client.name.ends_with(" EXEC"), "{}", client.name);
+            let size: i64 = attr(client, "db.stmt_size").unwrap().parse().unwrap();
+            assert!(size > i64::try_from("MULTI SMISMEMBEREXEC".len()).unwrap());
             assert_eq!(tree.spans.len(), 4);
         }
         // the warm-up request of the hit row made the one call

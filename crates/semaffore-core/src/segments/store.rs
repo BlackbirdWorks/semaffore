@@ -53,6 +53,11 @@ pub trait Store: Send + Sync {
         None
     }
 
+    /// Does the store send a call wrapped in `MULTI` and `EXEC`? The client span names and sizes what was sent.
+    fn transactional(&self) -> bool {
+        false
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

@@ -32,7 +32,7 @@ impl Component {
 pub struct ServerStart<'a> {
     /// The request method as the client wrote it.
     pub method: &'a str,
-    /// The route template (`/ofrep/v1/evaluate/flags/{key}`), none when no route matched.
+    /// The route template (`/ofrep/v1/evaluate/flags/{flagKey}`), none when no route matched.
     pub route: Option<&'a str>,
     /// The request path, without the query string.
     pub path: &'a str,

@@ -368,7 +368,7 @@ fn flag_set_of(
     authenticate(&state.registry.load(), headers).map_err(refused)
 }
 
-/// `POST /ofrep/v1/evaluate/flags/{key}`.
+/// `POST /ofrep/v1/evaluate/flags/{flagKey}`.
 pub async fn evaluate_one(
     State(state): State<AppState>,
     Path(flag_key): Path<String>,

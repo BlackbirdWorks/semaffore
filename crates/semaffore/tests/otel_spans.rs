@@ -37,7 +37,7 @@ fn app(trusted: bool, skip: &[&str]) -> (Traced<Router>, InMemorySpanExporter, A
     ));
     let routes = Router::new()
         .route(
-            "/ofrep/v1/evaluate/flags/{key}",
+            "/ofrep/v1/evaluate/flags/{flagKey}",
             post(|| async { StatusCode::OK }),
         )
         .route("/boom", any(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
@@ -88,8 +88,8 @@ async fn server_span_name_kind_attributes_and_status() {
         Row {
             method: "POST",
             uri: "/ofrep/v1/evaluate/flags/abc",
-            name: "POST /ofrep/v1/evaluate/flags/{key}",
-            route: Some("/ofrep/v1/evaluate/flags/{key}"),
+            name: "POST /ofrep/v1/evaluate/flags/{flagKey}",
+            route: Some("/ofrep/v1/evaluate/flags/{flagKey}"),
             status: "200",
             error: false,
         },
@@ -264,7 +264,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         settings: Arc::new(HttpSettings::default()),
     };
     let routes = Router::new().route(
-        "/ofrep/v1/evaluate/flags/{key}",
+        "/ofrep/v1/evaluate/flags/{flagKey}",
         post(|| async {
             if true {
                 std::panic::resume_unwind(Box::new("panic text"));
@@ -292,7 +292,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 1);
     let span = &spans[0];
-    assert_eq!(span.name, "POST /ofrep/v1/evaluate/flags/{key}");
+    assert_eq!(span.name, "POST /ofrep/v1/evaluate/flags/{flagKey}");
     assert_eq!(
         attr(span, "http.response.status_code").as_deref(),
         Some("500")
@@ -329,7 +329,7 @@ async fn an_untrusted_caller_cannot_steer_sampling() {
         let tracer = Arc::new(OtelTracer::with_simple_exporter(&set, exporter.clone()));
         let shared: SharedTracer = tracer;
         let routes = Router::new().route(
-            "/ofrep/v1/evaluate/flags/{key}",
+            "/ofrep/v1/evaluate/flags/{flagKey}",
             post(|| async { StatusCode::OK }),
         );
         let app = Traced::new(routes, shared);

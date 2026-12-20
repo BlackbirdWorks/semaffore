@@ -345,7 +345,7 @@ async fn fallback(method: Method) -> Response {
 
 /// The route templates of the main port, the ones the router is built from: the span of a request names its route from
 /// this table (`http.route`).
-pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{key}";
+pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 
