@@ -299,3 +299,49 @@ f:
         ]
     );
 }
+
+#[test]
+fn a_flag_config_error_keeps_the_rules_that_failed_before_it() {
+    // rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen)
+    let flags = Flags::from_yaml(
+        r#"
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - name: broken
+      query: '{"%":[1]}'
+      variation: off
+    - name: ramp
+      progressiveRollout:
+        initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}
+        end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}
+  defaultRule: {variation: off}
+"#,
+    )
+    .unwrap()
+    .0;
+    let flag = flags.get("f").unwrap();
+    let ctx = Context {
+        key: "u1".into(),
+        ..Context::default()
+    };
+    let got = evaluate(
+        flag,
+        "f",
+        &ctx,
+        &Fixed,
+        &Queries::for_flags([flag]),
+        &semaffore_rules::NoSegments,
+    );
+    assert_eq!(
+        got.error_code.map(semaffore_eval::ErrorCode::as_str),
+        Some("FLAG_CONFIG")
+    );
+    assert_eq!(
+        got.rule_failures,
+        vec![RuleFailure {
+            rule_index: 0,
+            limit: false
+        }]
+    );
+}

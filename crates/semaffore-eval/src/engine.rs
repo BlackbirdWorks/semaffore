@@ -167,9 +167,10 @@ fn flag_metadata(flag: &Flag, rule_name: Option<&str>) -> Map<String, Value> {
     metadata
 }
 
-fn failed(flag: &Flag, code: ErrorCode) -> Outcome {
+/// An error answer; `rule_failures` are those told before the error (none for an exit before any rule ran).
+fn failed(flag: &Flag, code: ErrorCode, rule_failures: Vec<RuleFailure>) -> Outcome {
     Outcome {
-        rule_failures: Vec::new(),
+        rule_failures,
         segment_status: SegmentStatus::None,
         variation: SDK_DEFAULT.to_owned(),
         value: None,
@@ -426,7 +427,7 @@ pub fn evaluate(
     let stepped = schedule::with_due_steps(original, now);
     let flag = stepped.as_ref().unwrap_or(original);
     let Some(key) = bucketing_key(original, ctx) else {
-        return failed(flag, ErrorCode::TargetingKeyMissing);
+        return failed(flag, ErrorCode::TargetingKeyMissing, Vec::new());
     };
     let experiment_over = flag.experimentation.is_some_and(|e| {
         e.start.is_some_and(|s| now < s.unix_nanos())
@@ -445,7 +446,7 @@ pub fn evaluate(
     let mut chosen: Option<(String, Reason, Option<String>, bool)> = None;
     for (rule_index, rule) in rules.iter().enumerate() {
         if key.is_empty() && rule_requires_bucketing(rule) {
-            return failed(flag, ErrorCode::FlagConfig);
+            return failed(flag, ErrorCode::FlagConfig, tally.failures);
         }
         if rule.disable.unwrap_or(false)
             || !rule_matches(rule, ctx, queries, segments, &mut tally, rule_index)
@@ -453,7 +454,7 @@ pub fn evaluate(
             continue;
         }
         let Some(variation) = rule_variation(rule, flag_key, key, now) else {
-            return failed(flag, ErrorCode::FlagConfig);
+            return failed(flag, ErrorCode::FlagConfig, tally.failures);
         };
         let reason = if is_dynamic(rule) {
             Reason::TargetingMatchSplit
@@ -473,13 +474,13 @@ pub fn evaluate(
     } else {
         {
             let Some(default) = flag.default_rule.as_ref() else {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             };
             if key.is_empty() && rule_requires_bucketing(default) {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             }
             let Some(variation) = rule_variation(default, flag_key, key, now) else {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             };
             let reason = if is_dynamic(default) {
                 Reason::Split
