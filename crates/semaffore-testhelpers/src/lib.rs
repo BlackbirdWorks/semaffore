@@ -197,6 +197,7 @@ pub struct MemoryUsageSink {
     /// here by `applied_on_loss`).
     applied_on_loss: std::sync::atomic::AtomicBool,
     settled: AtomicU64,
+    abandoned: AtomicU64,
 }
 
 impl MemoryUsageSink {
@@ -226,6 +227,12 @@ impl MemoryUsageSink {
     #[must_use]
     pub fn settled(&self) -> u64 {
         self.settled.load(Ordering::SeqCst)
+    }
+
+    /// How many attempts were abandoned (`UsageSink::abandon`).
+    #[must_use]
+    pub fn abandoned(&self) -> u64 {
+        self.abandoned.load(Ordering::SeqCst)
     }
 
     /// The batches received so far, in order.
@@ -271,6 +278,10 @@ impl UsageSink for MemoryUsageSink {
             .pop_front()
             .unwrap_or(Settlement::NotApplied);
         Box::pin(async move { answer })
+    }
+
+    fn abandon(&self, _attempt: AttemptId) {
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
     }
 }
 

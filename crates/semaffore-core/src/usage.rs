@@ -85,6 +85,11 @@ pub trait UsageSink: Send + Sync {
         let _ = attempt;
         Box::pin(async { Settlement::NotApplied })
     }
+
+    /// Forget the attempt of a lost answer that will never be settled (the counts were dropped by `onExhausted: drop`).
+    fn abandon(&self, attempt: AttemptId) {
+        let _ = attempt;
+    }
 }
 
 #[derive(Debug, Default)]

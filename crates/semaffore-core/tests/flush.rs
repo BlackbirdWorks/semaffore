@@ -1,5 +1,7 @@
 //! The flusher on a recording sink and injected ticks: no timer, no sleep.
 
+#![cfg(test)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -373,4 +375,138 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
         .map(|(t, f)| (*t, (*f).to_owned()))
         .collect();
     assert_eq!(got, want);
+}
+
+/// Go `settleEarlier` blocks the flag set of the open attempt and no other: the other sets are written, and the ledger
+/// is drained on every flush.
+#[tokio::test]
+async fn a_parked_chunk_blocks_only_its_own_flag_set() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    ledger.count("a", "x", 100);
+    ledger.count("b", "y", 100);
+    sink.apply_when_lost();
+    sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+    sink.settlements([Settlement::Unknown; 2]);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(total(&sink, "a", "x"), 1, "applied, answer lost");
+    assert_eq!(
+        total(&sink, "b", "y"),
+        0,
+        "the flush stopped at the lost chunk"
+    );
+    // set a still cannot be settled: set b is written, the new counts of both arrive in the flush, the ledger is empty
+    ledger.count("a", "x", 200);
+    ledger.count("b", "y", 200);
+    sink.settlements([Settlement::Unknown]);
+    flusher.flush(&*waiter).await;
+    assert_eq!(
+        total(&sink, "b", "y"),
+        2,
+        "set b flushed past the parked set a"
+    );
+    assert_eq!(
+        total(&sink, "a", "x"),
+        1,
+        "set a sends nothing while parked"
+    );
+    assert!(ledger.drain().is_empty(), "the ledger was drained");
+    assert_eq!(
+        flusher.owed_count(),
+        2,
+        "set a: parked and new counts are still owed"
+    );
+    // the store answers: a's first count is settled as applied, its new count goes
+    sink.settlements([Settlement::Applied]);
+    flusher.flush(&*waiter).await;
+    assert_eq!(total(&sink, "a", "x"), 2, "counted once each");
+    assert_eq!(flusher.owed_count(), 0);
+    assert_eq!(flusher.stats().dropped(), 0);
+}
+
+/// `onExhausted: drop` gives up a chunk whose answer was lost: the sink forgets its attempt (no leak).
+#[tokio::test]
+async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let mut settings = quick_retry();
+    settings.retry.on_exhausted = OnExhausted::Drop;
+    let flusher = flusher(&ledger, &sink, settings);
+    ledger.count("s", "a", 100);
+    sink.script([Err(UsageError::Lost(AttemptId(7)))]);
+    sink.settlements([Settlement::Unknown; 2]);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(flusher.stats().dropped(), 1);
+    assert_eq!(sink.abandoned(), 1, "the attempt was abandoned once");
+    assert_eq!(flusher.owed_count(), 0);
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn lines_with(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+/// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
+/// again after the bound has held once.
+#[tokio::test]
+async fn the_bound_warning_is_told_once_for_each_episode() {
+    let log = Log::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = ManualWaiter::new();
+    let settings = FlushSettings {
+        max_in_memory: 1,
+        ..FlushSettings::default()
+    };
+    let flusher = flusher(&ledger, &sink, settings);
+    sink.script([Err(UsageError::ReadOnly); 2]);
+    ledger.count("s", "a", 100);
+    ledger.count("s", "b", 100);
+    flusher.flush(&waiter).await;
+    ledger.count("s", "c", 200);
+    flusher.flush(&waiter).await;
+    assert_eq!(flusher.stats().dropped(), 2, "the counter keeps counting");
+    assert_eq!(log.lines_with("maxEventInMemory"), 1, "told once");
+    // the store takes the one record that is owed: the bound holds again
+    flusher.flush(&waiter).await;
+    assert_eq!(log.lines_with("maxEventInMemory"), 1);
+    // a new episode is told again
+    sink.script([Err(UsageError::ReadOnly)]);
+    ledger.count("s", "a", 300);
+    ledger.count("s", "b", 300);
+    flusher.flush(&waiter).await;
+    assert_eq!(flusher.stats().dropped(), 3);
+    assert_eq!(log.lines_with("maxEventInMemory"), 2, "told again");
 }

@@ -258,6 +258,15 @@ impl ValkeyUsageSink {
         }
     }
 
+    /// Attempts of lost answers that are still open: not settled and not abandoned.
+    #[must_use]
+    pub fn open_attempts(&self) -> usize {
+        self.attempts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// How many writes the server has refused as read-only.
     #[must_use]
     pub fn read_only_refusals(&self) -> u64 {
@@ -515,6 +524,10 @@ impl UsageSink for ValkeyUsageSink {
                 })),
             }
         })
+    }
+
+    fn abandon(&self, attempt: AttemptId) {
+        self.close(attempt);
     }
 
     /// Go `resolve`: `GET` of the marker key of the attempt; the id it holds means the transaction was applied.

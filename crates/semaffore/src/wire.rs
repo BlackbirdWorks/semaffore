@@ -200,7 +200,13 @@ fn unix_seconds() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
+/// A random id of this process start, the kind of Go `newMarker` (`rand.Text`): 128 random bits as hex. When the
+/// system has no random source the id falls back to the time and the process id.
 fn instance_id() -> String {
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes).is_ok() {
+        return format!("{:032x}", u128::from_be_bytes(bytes));
+    }
     let nanos = jiff::Timestamp::now().as_nanosecond();
     format!("{:x}-{:x}", nanos, std::process::id())
 }
@@ -225,9 +231,12 @@ async fn usage_exporter(
         return Err(fail("eventType must be usage"));
     }
     if exporter.read_connection.is_some() {
-        return Err(fail(
-            "readConnection is not supported: semaffore has no usage read route",
-        ));
+        // the key types as in semaphore (it names the connection of the usage read route there): a bootstrap written
+        // for semaphore starts; semaffore has no such route, so the key has no effect
+        tracing::warn!(
+            exporter = %name,
+            "readConnection has no effect: semaffore has no usage read route"
+        );
     }
     if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() || exporter.roll_up {
         return Err(fail(
