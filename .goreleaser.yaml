@@ -130,3 +130,6 @@ release:
   # Created as a draft: the last job of the release workflow publishes it after the signatures and attestations were
   # verified. The image is pushed under a staging tag only.
   draft: true
+  # A rerun deletes the draft of the same name first (a REST lookup by tag never finds a draft, so without this a rerun
+  # creates a second draft with the same tag).
+  replace_existing_draft: true

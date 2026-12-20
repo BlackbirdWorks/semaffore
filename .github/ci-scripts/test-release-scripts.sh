@@ -32,6 +32,14 @@ tags_case "staging tags, pre-releases and junk are ignored" v1.0.1 "staging-1.0.
 tags_case "versions compare as numbers, not text" v1.10.0 "v1.9.0 v1.2.0" "v1.10.0 v1.10 v1 latest"
 if "$here/image-tags.sh" v1.0.0-rc.1-x < /dev/null > /dev/null 2>&1; then bad "image-tags: bad suffix accepted"; else ok "image-tags: bad suffix refused"; fi
 
+# The staging tag of the run must be in the listing: an empty or wrong answer fails closed, nothing is printed.
+if out=$(printf '' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 2>/dev/null); then bad "image-tags: empty listing accepted"; else ok "image-tags: empty listing refused"; fi
+[[ -z "$out" ]] && ok "image-tags: empty listing prints nothing" || bad "image-tags: empty listing printed '$out'"
+if printf 'v0.9.0\nlatest\n' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 > /dev/null 2>&1; then bad "image-tags: listing without staging tag accepted"; else ok "image-tags: listing without staging tag refused"; fi
+got=$(printf 'staging-1.0.0-5\n' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 | tr '\n' ' ' | sed 's/ $//')
+[[ "$got" == "v1.0.0 v1.0 v1 latest" ]] && ok "image-tags: first release with its staging tag listed" || bad "image-tags: first release with staging tag (got '$got')"
+if printf 'staging-1.0.0-50\n' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 > /dev/null 2>&1; then bad "image-tags: other run's staging tag accepted"; else ok "image-tags: other run's staging tag refused"; fi
+
 # --- release-plan.sh: scratch repositories -----------------------------------------------------------------------
 git_q() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 

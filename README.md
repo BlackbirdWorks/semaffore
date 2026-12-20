@@ -78,7 +78,7 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
 - Repository settings the workflow relies on (they are not in the repository): an environment named `release` whose
   deployment branches are limited to `main` (the jobs that create the tag, push, sign, verify and publish declare it, so
   a run started on any other ref cannot reach them even with an edited copy of the workflow file), and `main`
-  protected with `ci-ok` required. A tag ruleset on `v*` limited to owners is a good addition.
+  protected with `ci-ok` required. A tag ruleset on `v*` is possible only if it lets the workflow create the tag: the workflow pushes it with the Actions token, so the ruleset must list the GitHub Actions app as a bypass actor for tag creation (otherwise the `create-tag` job is refused).
 - Verify a release. Every signature and attestation is made by the workflow file as it is on `main`:
 
   ```sh
@@ -88,15 +88,15 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
   cosign verify ghcr.io/blackbirdworks/semaffore:vX.Y.Z \
     --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
   gh attestation verify oci://ghcr.io/blackbirdworks/semaffore:vX.Y.Z --repo BlackbirdWorks/semaffore \
-    --signer-workflow BlackbirdWorks/semaffore/.github/workflows/release.yaml \
-    --cert-identity "$IDENTITY" --source-ref refs/heads/main
+    --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER" \
+    --source-ref refs/heads/main
   # archives: the checksums are signed, the archives match them
   cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
     --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
   sha256sum -c --ignore-missing checksums.txt
   gh attestation verify semaffore_X.Y.Z_Linux_x86_64.tar.gz --repo BlackbirdWorks/semaffore \
-    --signer-workflow BlackbirdWorks/semaffore/.github/workflows/release.yaml \
-    --cert-identity "$IDENTITY" --source-ref refs/heads/main
+    --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER" \
+    --source-ref refs/heads/main
   ```
 
 - When a run fails, what is left behind and what to do (rerun = start `Release` again on `main`, `dry_run` off; the
@@ -106,7 +106,7 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
   - `build` fails: nothing is left (no tag yet). Fix the cause (for example a stale `Cargo.lock`) and start again; if
     the fix is a commit, bump nothing: the tag does not exist.
   - tag created, then `release` fails: a tag on `main` without a release, maybe a draft release with files and a
-    staging image tag. Start the workflow again on the same commit; GoReleaser replaces the draft. If the fix needs a
+    staging image tag. Start the workflow again on the same commit; GoReleaser deletes the draft of the same tag (`replace_existing_draft`) and creates a new one. If the fix needs a
     new commit, delete the tag (`gh api -X DELETE repos/BlackbirdWorks/semaffore/git/refs/tags/vX.Y.Z`) and the draft
     first, or bump the version.
   - signing or `verify` fails: a draft release, a staging image (`staging-<version>-<run id>`, signed or not) and no
