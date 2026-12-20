@@ -179,5 +179,5 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     flusher.flush(&waiter).await;
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 2);
-    assert!(sink.batches().is_empty());
+    assert_eq!(sink.batches().len(), 0);
 }

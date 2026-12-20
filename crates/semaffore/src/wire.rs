@@ -365,9 +365,8 @@ async fn valkey_store(
     if valkey.startup == Some(Startup::Wait) {
         waits.push((name.to_owned(), Arc::clone(&store)));
     } else {
-        // a store that is down never stops the relay: the line says so and the segments follow onError
-        let connected = store.ping().await;
-        tracing::info!(connection = %name, connected, "segment store");
+        // `startup: skip` (Go) does not wait for the store: the state is told when the first lookup sees it change
+        tracing::info!(connection = %name, "segment store configured, not waited for");
     }
     Ok(store)
 }

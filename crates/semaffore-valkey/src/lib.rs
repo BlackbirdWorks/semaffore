@@ -38,6 +38,8 @@ const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default request timeout of the client (ten lookup timeouts, at least one second).
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longest the start looks for a primary at a standalone address (`startup: skip` does not wait for a store).
+pub const DISCOVERY_BOUND: Duration = Duration::from_secs(1);
 /// Default read attempts.
 const DEFAULT_ATTEMPTS: u32 = 3;
 /// Hash slots of a cluster.
@@ -378,7 +380,11 @@ impl ValkeyStore {
                 .map_err(|_| broken())?;
             return Ok((client, true));
         }
-        let Err(err) = Box::pin(link.clone().standalone(false)).await else {
+        // the look for a primary never holds the start for the connect timeout of a store that is down: Go's `skip`
+        // does not wait for the store at all, so the look is bounded and the lazy client takes over
+        let probe =
+            tokio::time::timeout(DISCOVERY_BOUND, Box::pin(link.clone().standalone(false))).await;
+        let Ok(Err(err)) = probe else {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;

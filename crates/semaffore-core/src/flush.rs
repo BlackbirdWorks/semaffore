@@ -169,6 +169,15 @@ impl Flusher {
         Arc::clone(&self.stats)
     }
 
+    /// The uses that are owed: taken from the ledger and not yet written.
+    #[must_use]
+    pub fn owed_count(&self) -> i64 {
+        let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        owed.values()
+            .map(|(count, _)| *count)
+            .fold(0, i64::saturating_add)
+    }
+
     /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
     pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
         loop {
