@@ -11,7 +11,10 @@
 # The version is computed from the highest STABLE vMAJOR.MINOR.PATCH tag (pre-release tags and other tags are
 # ignored, the order of the tag list does not matter): major -> (X+1).0.0, minor -> X.(Y+1).0, patch -> X.Y.(Z+1).
 # No stable tag yet: the first release is v0.1.0 whatever the bump. The tag is created by the run on the commit of main
-# that it built; an existing tag is never reused. The binary gets its version from the tag at build time
+# that it built; an existing tag is never moved. One exception, a repeated run: when the highest stable tag already
+# points at the commit being released (a run that failed after the tag was made), that tag is the version of this run,
+# nothing is tagged again (create-tag=false) and the workflow refuses it when its release is already public. A tag on
+# any other commit only sets the base of the next version. The binary gets its version from the tag at build time
 # (SEMAFFORE_VERSION), Cargo.toml is not the source of the release version. A non-dry run starts on refs/heads/main
 # only and on a commit that is on origin/main.
 set -euo pipefail
@@ -51,7 +54,14 @@ else
   esac
 fi
 [[ "$tag" =~ $release_re ]] || fail "$tag is not a release version (vMAJOR.MINOR.PATCH)"
-git rev-parse -q --verify "refs/tags/$tag" > /dev/null && fail "refusing to overwrite existing tag $tag"
+retag=false
+if [[ -n "$latest" && "$(git rev-parse "refs/tags/$latest^{commit}")" == "$head_commit" ]]; then
+  # A repeated run of the same commit: carry on with the tag that exists, whatever the bump.
+  tag="$latest"
+  retag=true
+elif git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+  fail "refusing to overwrite existing tag $tag"
+fi
 
 if [[ "$dry" == false ]]; then
   # Only main may be released. The dry run is allowed from any ref so a branch can be tested.
@@ -59,14 +69,14 @@ if [[ "$dry" == false ]]; then
   # The commit must be an ancestor of (or equal to) origin/main.
   git rev-parse -q --verify refs/remotes/origin/main > /dev/null || fail "origin/main is not fetched (the checkout needs the full history)"
   git merge-base --is-ancestor "$head_commit" refs/remotes/origin/main || fail "commit $head_commit is not on main"
-  create=true
+  [[ "$retag" == true ]] || create=true
 fi
 echo "Next version: $tag (latest stable tag: ${latest:-none}, bump: $bump)"
 {
   echo "### Release plan"
   echo "- latest stable tag: \`${latest:-none}\`"
   echo "- bump: \`$bump\`"
-  echo "- next version: \`$tag\` (created by this run: \`$create\`)"
+  echo "- next version: \`$tag\` (created by this run: \`$create\`, existing tag on this commit: \`$retag\`)"
   echo "- dry run: \`$dry\`"
 } >> "$summary"
 {

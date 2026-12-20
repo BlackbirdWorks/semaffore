@@ -9,13 +9,19 @@
      architectures and publishes nothing; it may run on any branch. Turn it off for a real release.
 3. A real run: `plan` computes the tag, `build` compiles, `create tag` tags the built commit, `release` pushes the image
    under a staging tag and creates a draft GitHub Release, `images` signs and attests the digest, `verify` checks
-   everything, and only then `publish` gives the digest its version tags and makes the release public.
+   everything (signatures, attestations, and that the image of each platform and the binary of each archive print the
+   version of the tag), and only then `publish` gives the digest its version tag and the moving tags, and makes the
+   release public last. The tag is annotated, made by `github-actions[bot]` and not signed, so GitHub does not mark it
+   verified.
 
 The version reaches the binary at build time: the workflow sets `SEMAFFORE_VERSION` to the tag without the `v`.
 `semaffore --version` prints `semaffore X.Y.Z` and the server version header reports `vX.Y.Z`. `Cargo.toml` keeps a
 placeholder version, so a release needs no commit on the protected `main`.
 
-A failed run leaves a draft release and no version tag on the image. Re-run the failed jobs of the same run.
+A failed run leaves a draft release and no version tag on the image, and removes its own staging image. Start the
+workflow again on `main`: when the highest stable tag already points at the commit, the run uses that tag and creates
+nothing (any `bump`); a tag on another commit only sets the base of the next version; a version whose release is
+public is refused. Only when `publish` failed, re-run the failed job of the same run.
 
 ## What is published
 

@@ -91,9 +91,9 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
     --source-ref refs/heads/main
   ```
 
-- When a run fails, what is left behind and what to do (rerun = start `Release` again on `main`, `dry_run` off; the
-  plan accepts a tag that already exists on the same commit and refuses one on another commit or a version that is
-  already public):
+- When a run fails, what is left behind and what to do (rerun = start `Release` again on `main`, `dry_run` off; when
+  the highest stable tag already points at the commit, the plan uses that tag and creates nothing, whatever the `bump`;
+  a tag on another commit only sets the base of the next version; a version whose release is public is refused):
   - `plan` fails: nothing is left. Fix the cause and start again.
   - `build` fails: nothing is left (no tag yet). Fix the cause (for example a stale `Cargo.lock`) and start again; if
     the fix is a commit, bump nothing: the tag does not exist.
@@ -101,11 +101,15 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
     staging image tag. Start the workflow again on the same commit; GoReleaser deletes the draft of the same tag (`replace_existing_draft`) and creates a new one. If the fix needs a
     new commit, delete the tag (`gh api -X DELETE repos/BlackbirdWorks/semaffore/git/refs/tags/vX.Y.Z`) and the draft
     first, or bump the version.
-  - signing or `verify` fails: a draft release, a staging image (`staging-<version>-<run id>`, signed or not) and no
-    version tag on the image. Fix the cause and start again, or delete the draft and the staging image.
-  - `publish` fails after the draft became public: re-run the failed jobs of that run; every step sets the same digest
-    again. The version tag of the image is set before the release becomes public.
-  - Remove leftover staging images: `gh api --paginate /orgs/BlackbirdWorks/packages/container/semaffore/versions |
+  - `release`, signing or `verify` fails: a draft release and no version tag on the image. The job `cleanup-staging`
+    deletes the staging image of that run (`staging-<version>-<run id>`, the package version whose only tag it is); it
+    never deletes a version that carries another tag. Fix the cause and start again (do not re-run the jobs of that
+    run: its staging image is gone). `verify` runs the image of both platforms by digest and the binary of both
+    archives and compares each `--version` with the tag, so a binary built without the version fails here.
+  - `publish` fails: re-run the failed job of that run; every step sets the same digest again. The order is the
+    version tag, the moving tags (`vX.Y`, `vX`, `latest`), and the release is made public last, so a public release
+    always has its image tags.
+  - Remove leftover staging images by hand (a failed cleanup, a cancelled run): `gh api --paginate /orgs/BlackbirdWorks/packages/container/semaffore/versions |
     .github/ci-scripts/staging-versions.sh` prints the ids of the package versions whose tags are all `staging-*`, then
     `gh api -X DELETE /orgs/BlackbirdWorks/packages/container/semaffore/versions/<id>` for each. A released image keeps
     its `staging-*` tag: GHCR deletes whole package versions, there is no call that removes a single tag, and the
