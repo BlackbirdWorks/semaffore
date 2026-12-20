@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -14,6 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, ServiceExt};
+use futures_util::FutureExt;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -93,6 +95,44 @@ struct Shared {
     version: Option<HeaderValue>,
 }
 
+/// What the main port got from the inner service for one request.
+enum Routed<F> {
+    /// A preflight: answered here, the inner service is not called.
+    Skipped,
+    /// The inner service panicked while it was called.
+    Panicked,
+    /// The future of the inner service.
+    Future(F),
+}
+
+const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
+
+/// The answer of a handler that panicked: 500 and the error body of the Go relay (`message` is the status text). The
+/// panic is logged once, at error level, with no request data: the payload is not read, because it may quote what the
+/// handler held. The panic hook of the process still prints its message and place on stderr.
+fn panic_response() -> Response {
+    tracing::error!("a request handler panicked; the request is answered with 500");
+    let mut response = (StatusCode::INTERNAL_SERVER_ERROR, PANIC_BODY).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+impl Shared {
+    fn of(state: &AppState) -> Self {
+        let settings = &state.settings;
+        Self {
+            registry: Arc::clone(&state.registry),
+            version: settings
+                .version_header
+                .then(|| HeaderValue::from_str(&settings.version).ok())
+                .flatten(),
+        }
+    }
+}
+
 /// The service of the main port: the router inside, the headers of every answer outside it.
 ///
 /// This is a wrapper around the finished router, not a fallback hop and not a `from_fn` layer: axum boxes and clones a
@@ -101,6 +141,18 @@ struct Shared {
 pub struct MainService<S> {
     inner: S,
     shared: Arc<Shared>,
+}
+
+impl<S> MainService<S> {
+    /// Wrap `inner` with the headers of the main port and its panic catch. [`router`] uses it; a test may wrap a service
+    /// of its own.
+    #[must_use]
+    pub fn new(inner: S, state: &AppState) -> Self {
+        Self {
+            inner,
+            shared: Arc::new(Shared::of(state)),
+        }
+    }
 }
 
 impl<S> Service<Request> for MainService<S>
@@ -121,19 +173,25 @@ where
         let credential = carries_credential(request.headers());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
+        // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
+        // while its future runs, becomes a 500 under the headers below and the process keeps serving
         let routed = match &cors {
-            cors::Request::Preflight(_) => None,
-            _ => Some(self.inner.call(request)),
+            cors::Request::Preflight(_) => Routed::Skipped,
+            _ => std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
+                .map_or(Routed::Panicked, Routed::Future),
         };
         let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             let mut response = match (&cors, routed) {
                 (cors::Request::Preflight(answer), _) => answer.respond(),
-                (_, Some(routed)) => {
-                    let Ok(response) = routed.await;
-                    response
+                (_, Routed::Future(routed)) => {
+                    match AssertUnwindSafe(routed).catch_unwind().await {
+                        Ok(Ok(response)) => response,
+                        Ok(Err(never)) => match never {},
+                        Err(_) => panic_response(),
+                    }
                 }
-                (_, None) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                (_, Routed::Skipped | Routed::Panicked) => panic_response(),
             };
             let headers = response.headers_mut();
             // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
@@ -287,14 +345,8 @@ async fn fallback(method: Method) -> Response {
 
 /// The service of the main port.
 pub fn router(state: AppState) -> MainService<Timeout<Router>> {
-    let settings = Arc::clone(&state.settings);
-    let shared = Arc::new(Shared {
-        registry: Arc::clone(&state.registry),
-        version: settings
-            .version_header
-            .then(|| HeaderValue::from_str(&settings.version).ok())
-            .flatten(),
-    });
+    let request_timeout = state.settings.request_timeout;
+    let shared = Arc::new(Shared::of(&state));
     let routes = Router::new()
         .route(
             "/ofrep/v1/evaluate/flags/{key}",
@@ -311,11 +363,7 @@ pub fn router(state: AppState) -> MainService<Timeout<Router>> {
         .fallback(fallback)
         .with_state(state);
     MainService {
-        inner: Timeout::with_status_code(
-            routes,
-            StatusCode::REQUEST_TIMEOUT,
-            settings.request_timeout,
-        ),
+        inner: Timeout::with_status_code(routes, StatusCode::REQUEST_TIMEOUT, request_timeout),
         shared,
     }
 }

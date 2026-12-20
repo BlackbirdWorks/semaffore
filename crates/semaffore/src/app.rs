@@ -1,5 +1,6 @@
 //! The run of the relay: bootstrap, loader, poll loop, server, shutdown by signal.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -259,7 +260,7 @@ async fn serve_listeners(
         }
     };
     let (main_listener, main_address) = listeners.main;
-    let mut server = Box::pin(async {
+    let server = Box::pin(async {
         serve(
             main_listener,
             router(state.clone()),
@@ -275,7 +276,7 @@ async fn serve_listeners(
     let Some((ops_listener, ops_address)) = listeners.ops else {
         return server.await;
     };
-    let mut ops = Box::pin(async {
+    let ops = Box::pin(async {
         serve(
             ops_listener,
             ops_router(state.clone()),
@@ -288,6 +289,23 @@ async fn serve_listeners(
             source,
         })
     });
+    join_listeners(server, ops, &halt).await
+}
+
+/// Run two listener futures to the end; the seam of `serve_listeners`, so a test can pass one that fails.
+///
+/// When one ends first, `halt` is sent so the other drains, and both are awaited; the relay stops with the first error.
+/// A second error is not dropped: it is logged at error level, with the listener name and address its error carries.
+///
+/// # Errors
+/// The [`RunError`] of the listener that failed first, or of the other one when only it failed.
+pub async fn join_listeners(
+    server: impl Future<Output = Result<(), RunError>>,
+    ops: impl Future<Output = Result<(), RunError>>,
+    halt: &watch::Sender<bool>,
+) -> Result<(), RunError> {
+    let mut server = std::pin::pin!(server);
+    let mut ops = std::pin::pin!(ops);
     let (first, other) = tokio::select! {
         done = &mut server => {
             let _ = halt.send(true);
@@ -298,7 +316,14 @@ async fn serve_listeners(
             (done, server.await)
         }
     };
-    first.and(other)
+    match (first, other) {
+        (Err(first), Err(second)) => {
+            tracing::error!(error = %second, "a second listener failed while the relay was stopping");
+            Err(first)
+        }
+        (Err(failed), Ok(())) | (Ok(()), Err(failed)) => Err(failed),
+        (Ok(()), Ok(())) => Ok(()),
+    }
 }
 
 /// Run the usage flusher as a watched task.

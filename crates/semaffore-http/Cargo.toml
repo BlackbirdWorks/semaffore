@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
@@ -25,3 +26,8 @@ base64.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+tokio = { version = "1", features = ["macros", "rt"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
