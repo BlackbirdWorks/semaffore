@@ -15,6 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
+use crate::trace::{self, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -321,6 +322,7 @@ pub struct Loader {
     /// When each flag set last changed, for `/info`.
     modified: BTreeMap<String, jiff::Timestamp>,
     stats: LoaderStats,
+    tracer: Option<SharedTracer>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
     // the version of a segments file whose content was refused (its reason is in `refusals`)
@@ -410,6 +412,7 @@ impl Loader {
             announced: HashMap::new(),
             modified: BTreeMap::new(),
             stats: LoaderStats::default(),
+            tracer: None,
             segment_setup: None,
             segment_files: HashMap::new(),
             segment_refused: HashMap::new(),
@@ -526,6 +529,13 @@ impl Loader {
                 segment: segment.clone(),
             })
             .collect()
+    }
+
+    /// Start a background root span for each pass (`flagsource poll`).
+    #[must_use]
+    pub fn with_tracer(mut self, tracer: SharedTracer) -> Self {
+        self.tracer = Some(tracer);
+        self
     }
 
     /// Serve segments: the segments files named by flag set files are read through the sources, and the dynamic ones
@@ -1186,7 +1196,12 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let handle = SegmentsHandle(Arc::new(setup.build(&definitions)));
+        let built = setup.build(&definitions);
+        built.declare_uses();
+        // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
+        // from then on, off the pass
+        Box::pin(built.follow_meta()).await;
+        let handle = SegmentsHandle(Arc::new(built));
         self.built_segments
             .insert(def.name.clone(), (key, handle.clone()));
         Some(handle)
@@ -1418,7 +1433,7 @@ impl Loader {
             if let Some(handle) = &state.segments {
                 let failed = handle.0.refresh().await;
                 if failed > 0 {
-                    tracing::warn!(flag_set = %state.name, failed, "snapshot segments could not be refreshed, keeping the last good sets");
+                    tracing::warn!(flag_set = %state.name, failed, "segments could not be refreshed (snapshot sets, or the metadata of lookup segments), keeping the last good state");
                 }
             }
         }
@@ -1464,6 +1479,18 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
+        let tracer = self.tracer.clone();
+        trace::traced(
+            tracer.as_ref(),
+            Component::FlagSource,
+            "poll",
+            Box::pin(self.pass_once(only)),
+            |report: &PassReport| report.failures > 0,
+        )
+        .await
+    }
+
+    async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
         let mut rejected = 0_usize;
         self.begin_pass(only);

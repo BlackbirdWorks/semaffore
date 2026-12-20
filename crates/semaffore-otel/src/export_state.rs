@@ -1,0 +1,324 @@
+//! The state lines of the export (Go `withExportState` and `stateExporter`).
+//!
+//! They tell the first batch that was delivered, the
+//! export starting to fail (one warning however many batches fail, a reminder every fifteen minutes) and its recovery.
+//! A line carries a class and a fixed cause, never the text of the client: that text can hold the URL.
+
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use http::{Request, Response};
+use opentelemetry_http::{HttpClient, HttpError};
+use std::time::{Duration, Instant};
+
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::Temporality;
+use opentelemetry_sdk::metrics::data::ResourceMetrics;
+use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+
+/// The time after which an export that keeps failing logs a reminder (Go `exportRemindEvery`).
+const REMIND_EVERY: Duration = Duration::from_mins(15);
+
+/// The closed set of failure classes an operator can act on (Go `connectcheck.Class`, the ones an export can have).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Refused,
+    Timeout,
+    Dns,
+    Tls,
+    Other,
+}
+
+impl Class {
+    /// The class of a client error, from the words of its whole chain (the text itself is never logged).
+    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut text = String::new();
+        let mut refused = false;
+        let mut timed_out = false;
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        while let Some(current) = source {
+            text.push_str(&current.to_string().to_ascii_lowercase());
+            text.push(' ');
+            text.push_str(&format!("{current:?}").to_ascii_lowercase());
+            if let Some(io) = current.downcast_ref::<std::io::Error>() {
+                refused |= io.kind() == std::io::ErrorKind::ConnectionRefused;
+                timed_out |= io.kind() == std::io::ErrorKind::TimedOut;
+            }
+            if let Some(http) = current.downcast_ref::<reqwest::Error>() {
+                timed_out |= http.is_timeout();
+            }
+            source = current.source();
+        }
+        let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+        if has(&[
+            "certificate",
+            "tls",
+            "handshake",
+            "unknownissuer",
+            "invalid peer",
+        ]) {
+            Self::Tls
+        } else if has(&[
+            "dns error",
+            "failed to lookup",
+            "name or service",
+            "resolve",
+        ]) {
+            Self::Dns
+        } else if refused || has(&["refused"]) {
+            Self::Refused
+        } else if timed_out || has(&["timed out", "timeout", "deadline"]) {
+            Self::Timeout
+        } else {
+            Self::Other
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Other => 0,
+            Self::Refused => 1,
+            Self::Timeout => 2,
+            Self::Dns => 3,
+            Self::Tls => 4,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Refused,
+            2 => Self::Timeout,
+            3 => Self::Dns,
+            4 => Self::Tls,
+            _ => Self::Other,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Timeout => "timeout",
+            Self::Dns => "dns",
+            Self::Tls => "tls",
+            Self::Other => "other",
+        }
+    }
+
+    /// What the class means (Go `connectcheck.Cause`).
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::Refused => {
+                "nothing listens at the address: check the host, the port and the firewall"
+            }
+            Self::Timeout => {
+                "no answer within the bound: check the route to the address and the firewall"
+            }
+            Self::Dns => "the name does not resolve: check the host name and the DNS of the relay",
+            Self::Tls => {
+                "the TLS handshake failed: check the https endpoint and the CA bundle of the relay"
+            }
+            Self::Other => "the export failed",
+        }
+    }
+}
+
+/// What the HTTP client saw of the last failed request: its class and the status of the answer (0 when none).
+#[derive(Debug, Default)]
+pub struct Observed {
+    class: AtomicU8,
+    status: AtomicU16,
+}
+
+/// The HTTP client of the exporters: it sends through `reqwest` and notes what a failure was, because the SDK
+/// reduces the error to "network error".
+#[derive(Debug)]
+pub struct ObservingClient {
+    inner: reqwest::blocking::Client,
+    observed: Arc<Observed>,
+}
+
+impl ObservingClient {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: reqwest::blocking::Client, observed: Arc<Observed>) -> Self {
+        Self { inner, observed }
+    }
+}
+
+#[async_trait]
+impl HttpClient for ObservingClient {
+    async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        let result = HttpClient::send_bytes(&self.inner, request).await;
+        if let Err(error) = &result {
+            let status = error
+                .downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                .map_or(0, |code| code.as_u16());
+            self.observed
+                .class
+                .store(Class::of(error.as_ref()).code(), Ordering::Relaxed);
+            self.observed.status.store(status, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    last_told: Option<Instant>,
+    failed: u32,
+    working: bool,
+    failing: bool,
+}
+
+/// What an export tells about its state, once per change.
+#[derive(Debug)]
+struct State {
+    signal: &'static str,
+    observed: Arc<Observed>,
+    inner: Mutex<Inner>,
+}
+
+impl State {
+    const fn new(signal: &'static str, observed: Arc<Observed>) -> Self {
+        Self {
+            signal,
+            observed,
+            inner: Mutex::new(Inner {
+                last_told: None,
+                failed: 0,
+                working: false,
+                failing: false,
+            }),
+        }
+    }
+
+    fn note(&self, items: usize, failed: bool, observed: &Observed) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !failed {
+            if inner.failing {
+                tracing::info!(
+                    signal = self.signal,
+                    failed_batches = inner.failed,
+                    items,
+                    "export recovered"
+                );
+            } else if !inner.working {
+                tracing::info!(
+                    signal = self.signal,
+                    items,
+                    "export delivered its first batch"
+                );
+            }
+            *inner = Inner {
+                working: true,
+                ..Inner::default()
+            };
+            return;
+        }
+        inner.failed = inner.failed.saturating_add(1);
+        let now = Instant::now();
+        if inner.failing
+            && inner
+                .last_told
+                .is_some_and(|told| now.duration_since(told) < REMIND_EVERY)
+        {
+            return;
+        }
+        inner.failing = true;
+        inner.last_told = Some(now);
+        let class = Class::from_code(observed.class.load(Ordering::Relaxed));
+        tracing::warn!(
+            signal = self.signal,
+            error = class.name(),
+            cause = class.cause(),
+            failed_batches = inner.failed,
+            http_status = observed.status.load(Ordering::Relaxed),
+            "export is failing: telemetry is dropped until it recovers"
+        );
+    }
+}
+
+/// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so the
+/// SDK does not log it again for every batch with the text of the client.
+#[derive(Debug)]
+pub struct StateSpanExporter<E> {
+    inner: E,
+    state: State,
+}
+
+impl<E> StateSpanExporter<E> {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
+        Self {
+            inner,
+            state: State::new("traces", observed),
+        }
+    }
+}
+
+impl<E: SpanExporter> SpanExporter for StateSpanExporter<E> {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let items = batch.len();
+        let result = self.inner.export(batch).await;
+        self.state
+            .note(items, result.is_err(), &self.state.observed.clone());
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
+}
+
+/// The same for the metric exporter.
+#[derive(Debug)]
+pub struct StateMetricExporter<E> {
+    inner: E,
+    state: State,
+}
+
+impl<E> StateMetricExporter<E> {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
+        Self {
+            inner,
+            state: State::new("metrics", observed),
+        }
+    }
+}
+
+impl<E: PushMetricExporter> PushMetricExporter for StateMetricExporter<E> {
+    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+        let result = self.inner.export(metrics).await;
+        self.state
+            .note(1, result.is_err(), &self.state.observed.clone());
+        Ok(())
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self) -> Temporality {
+        self.inner.temporality()
+    }
+}

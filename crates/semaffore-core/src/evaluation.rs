@@ -9,12 +9,26 @@ use std::sync::Arc;
 use semaffore_eval::{Clock, Context, Outcome, evaluate};
 use semaffore_rules::{EvalContext, NoSegments, SegmentLookup, SegmentTerm};
 
-use crate::segments::{Prefetched, Segments};
+use crate::segments::{Prefetched, Segments, Tally};
 use crate::state::FlagSetState;
+use crate::trace::{Attr, Child};
 
 /// The memberships of one evaluation (one flag) or of one request (many flags), fetched before the rules run.
 struct Batches {
     groups: Vec<(Arc<Segments>, Prefetched)>,
+}
+
+/// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
+/// cache and asked of the store, and the calls to the store. No call means no client span below it.
+fn describe_store(span: &mut Child, tally: Tally) {
+    if tally.hits == 0 && tally.misses == 0 {
+        return;
+    }
+    let int = |n: u64| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    span.set("semaphore.segment.cache_hits", int(tally.hits));
+    span.set("semaphore.segment.store_lookups", int(tally.misses));
+    span.set("semaphore.segment.coalesced", Attr::Int(0));
+    span.set("semaphore.segment.store_calls", int(tally.store_calls));
 }
 
 impl Batches {
@@ -22,7 +36,9 @@ impl Batches {
         set: &FlagSetState,
         keys: impl IntoIterator<Item = &'a str>,
         ctx: &Context,
+        span: &mut Child,
     ) -> Self {
+        let trace = span.trace();
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
         let mut by_segments: Vec<(Arc<Segments>, Vec<&SegmentTerm>)> = Vec::new();
         for key in keys {
@@ -39,8 +55,17 @@ impl Batches {
         }
         let mut groups = Vec::with_capacity(by_segments.len());
         for (segments, terms) in by_segments {
-            let fetched = segments.prefetch_terms(terms, &eval_ctx).await;
+            let fetched = segments
+                .prefetch_terms_traced(terms, &eval_ctx, &trace)
+                .await;
             groups.push((segments, fetched));
+        }
+        if span.is_on() {
+            let mut total = Tally::default();
+            for (_, fetched) in &groups {
+                total.add(fetched.tally());
+            }
+            describe_store(span, total);
         }
         Self { groups }
     }
@@ -64,8 +89,20 @@ pub async fn evaluate_one(
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
 ) -> Option<Outcome> {
+    evaluate_one_in(set, key, ctx, clock, &mut Child::default()).await
+}
+
+/// [`evaluate_one`] under the span of the evaluation: the segment lookups are its children and it gets the counts of
+/// the cache and the store.
+pub async fn evaluate_one_in(
+    set: &FlagSetState,
+    key: &str,
+    ctx: &Context,
+    clock: &(dyn Clock + Send + Sync),
+    span: &mut Child,
+) -> Option<Outcome> {
     let flag = set.flags.get(key)?;
-    let batches = Batches::gather(set, [key], ctx).await;
+    let batches = Batches::gather(set, [key], ctx, span).await;
     let outcome = evaluate(
         flag,
         key,
@@ -86,12 +123,23 @@ pub async fn evaluate_many<'a>(
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
 ) -> Vec<(&'a str, Outcome)> {
+    evaluate_many_in(set, wanted, ctx, clock, &mut Child::default()).await
+}
+
+/// [`evaluate_many`] under the span of the bulk evaluation.
+pub async fn evaluate_many_in<'a>(
+    set: &'a FlagSetState,
+    wanted: &std::collections::BTreeSet<String>,
+    ctx: &Context,
+    clock: &(dyn Clock + Send + Sync),
+    span: &mut Child,
+) -> Vec<(&'a str, Outcome)> {
     let chosen = || {
         set.flags
             .keys()
             .filter(|key| wanted.is_empty() || wanted.contains(*key))
     };
-    let batches = Batches::gather(set, chosen().map(String::as_str), ctx).await;
+    let batches = Batches::gather(set, chosen().map(String::as_str), ctx, span).await;
     chosen()
         .filter_map(|key| {
             let flag = set.flags.get(key)?;

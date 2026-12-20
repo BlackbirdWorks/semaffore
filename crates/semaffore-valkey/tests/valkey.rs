@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::poll::Waiter;
-use semaffore_core::segments::StoreError;
+use semaffore_core::poll::{Check, Class, Waiter};
+use semaffore_core::segments::{ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::capture_logs;
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -31,10 +32,7 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn free_port() -> u16 {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    probe.local_addr().unwrap().port()
-}
+use semaffore_testhelpers::free_port;
 
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {
@@ -50,6 +48,9 @@ impl Server {
 
     /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts).
     async fn start_with(tag: &str, port: u16, server_args: &[&str], docker_args: &[&str]) -> Self {
+        // the one subscriber of the binary is installed before any store logs, so no callsite is cached as disabled
+        static LOGS: std::sync::Once = std::sync::Once::new();
+        LOGS.call_once(|| drop(capture_logs()));
         let name = format!("semaffore-vk-{}-{tag}", std::process::id());
         let port_text = port.to_string();
         let mut args = vec!["run", "--rm", "-d", "--network", "host", "--name", &name];
@@ -133,6 +134,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
@@ -190,6 +192,8 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
     server.cli(&["SADD", &key, "alice"]);
     server.cli(&["SET", "snap-version", "1"]);
     let segments = segments(server.store().await, DEFS);
+    // the watcher reads the declared key (as the loader does at build), the flag pass loads the set
+    assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(
         state(&segments, "snap", "alice").await.0,
@@ -201,18 +205,83 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
     );
     server.cli(&["SADD", &key, "bob"]);
     // same version: not reloaded
-    segments.refresh().await;
+    assert_eq!(tick(&segments, 6).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::NotMember
     );
     server.cli(&["SET", "snap-version", "2"]);
-    segments.refresh().await;
+    assert_eq!(tick(&segments, 12).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
     );
     assert_eq!(segments.stats().snapshot_loads, 2);
+}
+
+/// A declared `version.key` is read by the watcher in one pipelined call with the metadata, for a snapshot (the set is
+/// pulled again) and for a lookup (the cached answers are dropped); a key that is gone is a change once.
+#[tokio::test]
+async fn declared_version_keys_are_followed_through_the_watcher_call() {
+    const YAML: &str = "segments:
+  - {name: snap, connection: v, mode: snapshot, version: {key: snap-version, interval: 1s}}
+  - {name: look, connection: v, mode: lookup, lru: {hold: false}, version: {key: look-version, interval: 1s}}
+  - {name: plain, connection: v, mode: lookup}
+";
+    let server = Server::start("declared").await;
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    let look = default_key("", "look", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &snap, "alice"]);
+    server.cli(&["SADD", &look, "alice"]);
+    server.cli(&["SET", "snap-version", "1"]);
+    server.cli(&["SET", "look-version", "1"]);
+    let segments = segments(server.store().await, YAML);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    // the first poll of the watcher is due at once (`snapNext` and `lookupNext` start at 0): it reads the version keys, and
+    // the versions are the ones the sets were read under, so nothing is pulled
+    assert_eq!(tick(&segments, 0).await, 0);
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
+    // the writer swaps the members and bumps both versions; the watcher call sees it, no flag pass runs
+    server.cli(&["SREM", &snap, "alice"]);
+    server.cli(&["SADD", &snap, "bob"]);
+    server.cli(&["SREM", &look, "alice"]);
+    server.cli(&["SET", "snap-version", "2"]);
+    // the lookup answer is cached until its version moves
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
+    server.cli(&["SET", "look-version", "2"]);
+    assert_eq!(tick(&segments, 6).await, 0);
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    // the version key is deleted: a change, once
+    server.cli(&["SADD", &look, "alice"]);
+    server.cli(&["DEL", "look-version"]);
+    assert_eq!(tick(&segments, 12).await, 0);
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
 }
 
 #[tokio::test]
@@ -448,7 +517,11 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             },
         )
         .await;
-        let segments = segments(store, &defs);
+        // the start check holds keys of several slots: one transaction for each slot, as the lookups send them
+        let plain: Vec<ProbeSegment> = names.iter().map(|n| seg(n, n, false, None)).collect();
+        store.declare(&ProbePlan::of(&plain));
+        assert_eq!(store.probe().await, Check::Passed, "{atomic}");
+        let segments = segments(Arc::clone(&store), &defs);
         let got = segments.prefetch(&names.map(|n| (n, "alice"))).await;
         let subject = Value::String("alice".to_owned());
         for name in names {
@@ -463,8 +536,9 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
     }
 }
 
-#[tokio::test]
-async fn tls_with_a_generated_ca_passed_in_the_connection() {
+/// A directory with a CA, a server certificate and its key, generated at run time (no key or certificate is
+/// committed), readable by the container.
+fn tls_material() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
@@ -495,11 +569,17 @@ async fn tls_with_a_generated_ca_passed_in_the_connection() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
+    dir
+}
+
+/// A TLS server (the certificate is signed by the generated CA) and the directory of its material.
+async fn tls_server(tag: &str) -> (tempfile::TempDir, Server) {
+    let dir = tls_material();
     let mount = format!("{}:/tls:ro", dir.path().display());
     let port = free_port();
     let port_text = port.to_string();
     let server = Server::start_with(
-        "tls",
+        tag,
         port,
         &[
             "--tls-port",
@@ -516,6 +596,12 @@ async fn tls_with_a_generated_ca_passed_in_the_connection() {
         &["-v", &mount],
     )
     .await;
+    (dir, server)
+}
+
+#[tokio::test]
+async fn tls_with_a_generated_ca_passed_in_the_connection() {
+    let (dir, server) = tls_server("tls").await;
     server.cli(&[
         "SADD",
         &default_key("", "s", semaffore_config::Layout::Set),
@@ -630,6 +716,9 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     }
     // snapshot: loads, then follows a version change made on the primary
     assert_eq!(segments.refresh().await, 0);
+    // the first poll of the watcher is due at once (`snapNext` and `lookupNext` start at 0): it reads the version keys, and
+    // the versions are the ones the sets were read under, so nothing is pulled
+    assert_eq!(tick(&segments, 0).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::NotMember
@@ -637,7 +726,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
     replicated(&primary);
-    segments.refresh().await;
+    tick_next(&segments).await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
@@ -1106,4 +1195,893 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
         server.cli(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
         "7"
     );
+}
+
+const META_DEFS: &str = "segments:
+  - {name: a, connection: v, mode: snapshot}
+  - {name: b, connection: v, mode: snapshot}
+  - {name: l, connection: v, mode: lookup, lru: {hold: false}}
+";
+
+fn meta_key_of(name: &str) -> String {
+    semaffore_core::segments::meta_key("", name)
+}
+
+fn announce(server: &Server, name: &str, version: &str) {
+    server.cli(&[
+        "HSET",
+        &meta_key_of(name),
+        "version",
+        version,
+        "updatedAt",
+        "2026-12-20T10:00:00Z",
+        "layout",
+        "set",
+        "mode",
+        "snapshot",
+        "members",
+        "1",
+    ]);
+}
+
+#[tokio::test]
+async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pulls() {
+    let server = Server::start("meta").await;
+    for name in ["a", "b", "l"] {
+        server.cli(&[
+            "SADD",
+            &default_key("", name, semaffore_config::Layout::Set),
+            "alice",
+        ]);
+        announce(&server, name, "1");
+    }
+    let segments = segments(server.store().await, META_DEFS);
+    let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
+    // the first read of the metadata (one call, three keys), the first load, then the first poll of the watcher, due at
+    // once: the metadata is read again in one call
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(tick(&segments, 0).await, 0);
+    // three keys, ONE call of the relay for each read, two reads (the build, the first poll); no transaction around them
+    assert_eq!(segments.stats().meta_reads, 2);
+    assert_eq!(server.calls("hmget") - hmget, 6);
+    assert_eq!(server.calls("multi"), multi);
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    let status = segments.meta_of("a").unwrap();
+    assert_eq!(
+        (status.meta.version, status.meta.members),
+        (Some(1), Some(1))
+    );
+    assert!(!status.stale);
+    // the same version: nothing is pulled, and the lookup keeps its cached answer without a call
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "bob",
+    ]);
+    assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
+    let trips = segments.stats().round_trips;
+    pass(&segments).await;
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
+    assert_eq!(segments.stats().round_trips, trips);
+    assert_eq!(
+        state(&segments, "a", "bob").await.0,
+        SegmentState::NotMember
+    );
+    // announce a new version of `a` and of the lookup `l`: `a` pulls, `l` asks the store again
+    announce(&server, "a", "2");
+    server.cli(&[
+        "SREM",
+        &default_key("", "l", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "l", "2");
+    pass(&segments).await;
+    assert_eq!(segments.stats().snapshot_loads, 3);
+    assert_eq!(state(&segments, "a", "bob").await.0, SegmentState::Member);
+    assert_eq!(
+        state(&segments, "l", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(segments.stats().round_trips, trips + 1);
+    // a key of another kind is read as no metadata; the snapshot is then read at every refresh
+    server.cli(&["DEL", &meta_key_of("b")]);
+    server.cli(&["SET", &meta_key_of("b"), "x"]);
+    let loads = segments.stats().snapshot_loads;
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segments.meta_of("b"), None);
+}
+
+#[tokio::test]
+async fn a_user_without_hmget_turns_the_following_off() {
+    let server = Server::start("meta-denied").await;
+    let key = default_key("", "a", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    announce(&server, "a", "1");
+    server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    let segments = segments(server.store().await, META_DEFS);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    // off: no second read; the snapshot is read in full at each refresh
+    let loads = segments.stats().snapshot_loads;
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    // both snapshots (`a` and `b`) are read again
+    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segments.meta_of("a"), None);
+    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
+}
+
+#[tokio::test]
+async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again() {
+    let server = Server::start("no-multi").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice", "bob", "carol"]);
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    // the user reaches the keys of the segments only: the try of the transaction must not need any other key
+    server.cli(&["ACL", "SETUSER", "default", "resetkeys", "~semaphore:*"]);
+    let options = GlideOptions {
+        transaction_recheck: Some(Duration::from_millis(50)),
+        ..GlideOptions::default()
+    };
+    let store = connect(&[server.address()], "", &options).await;
+    assert!(store.transaction_enabled());
+    let segments = segments(Arc::clone(&store), DEFS);
+    // the loader tells the store which keys the segments use: the try of the transaction reads the first of them
+    segments.declare_uses();
+    // the first evaluation: refused once, answered by the plain call, the transaction is off
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    assert!(!store.transaction_enabled());
+    // from now on ONE plain call per evaluation: one SMISMEMBER on the server, no MULTI
+    let (smis, multi) = (server.calls("smismember"), server.calls("multi"));
+    let trips = segments.stats().round_trips;
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::Member, false)
+    );
+    assert_eq!(
+        state(&segments, "s", "zed").await,
+        (SegmentState::NotMember, false)
+    );
+    assert_eq!(segments.stats().round_trips, trips + 2);
+    // the two evaluations, and any try of the transaction in the background (its lookup command runs plain when
+    // MULTI is refused): never one inside a MULTI
+    assert!(server.calls("smismember") - smis >= 2);
+    assert_eq!(server.calls("multi"), multi);
+    // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
+    server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    let mut n = 0_u32;
+    while !store.transaction_enabled() {
+        assert!(
+            Instant::now() < deadline,
+            "the transaction was not restored"
+        );
+        n += 1;
+        assert_eq!(
+            state(&segments, "s", &format!("x{n}")).await,
+            (SegmentState::NotMember, false)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(store.transaction_tries() >= 1);
+    let (multi, exec) = (server.calls("multi"), server.calls("exec"));
+    assert_eq!(
+        state(&segments, "s", "carol").await,
+        (SegmentState::Member, false)
+    );
+    assert_eq!(
+        (server.calls("multi") - multi, server.calls("exec") - exec),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_atomic_never_falls_back() {
+    let server = Server::start("explicit-atomic").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store_with(", atomic: true").await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    // the lookup fails (store error: onError notMember, told as failed) and the transaction stays asked for
+    let (got, failed) = state(&segments, "s", "alice").await;
+    assert_eq!((got, failed), (SegmentState::NotMember, true));
+    assert!(store.transaction_enabled());
+}
+
+#[tokio::test]
+async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_transaction_off() {
+    let server = Server::start("no-smismember").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    // MULTI and EXEC are allowed, the lookup command is not: the refusal is read at the queued command
+    server.cli(&["ACL", "SETUSER", "default", "-smismember"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    let (multi, exec) = (server.calls("multi"), server.calls("exec"));
+    for _ in 0..2 {
+        let (got, failed) = state(&segments, "s", "alice").await;
+        assert_eq!((got, failed), (SegmentState::NotMember, true));
+        assert!(store.transaction_enabled());
+    }
+    // both evaluations went through MULTI/EXEC, and no plain rerun was sent
+    assert_eq!(server.calls("multi") - multi, 2);
+    assert_eq!(server.calls("exec") - exec, 2);
+    assert_eq!(store.transaction_tries(), 0);
+}
+
+#[tokio::test]
+async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
+    let server = Server::start("no-exec").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["ACL", "SETUSER", "default", "-exec"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    assert!(!store.transaction_enabled());
+}
+
+/// A TCP proxy to `target` that holds the first connection it gets until the test releases it: the look for a
+/// primary of a client behind it cannot finish before the test says so, whatever the clock does.
+struct GatedFirst {
+    port: u16,
+    gate: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl GatedFirst {
+    async fn start(target: u16) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move {
+                let mut first = true;
+                while let Ok((mut client, _)) = listener.accept().await {
+                    let held = std::mem::take(&mut first).then(|| Arc::clone(&gate));
+                    tokio::spawn(async move {
+                        if let Some(gate) = held {
+                            gate.notified().await;
+                        }
+                        if let Ok(mut server) =
+                            tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                        {
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                        }
+                    });
+                }
+            }
+        });
+        Self { port, gate, task }
+    }
+
+    /// Let the held connection through (a release before the connection arrives is kept).
+    fn release(&self) {
+        self.gate.notify_one();
+    }
+}
+
+impl Drop for GatedFirst {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
+    let (primary, replica) = primary_and_replica("slow-look").await;
+    primary.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    replicated(&primary);
+    let gated = GatedFirst::start(replica.port).await;
+    // the proxy holds the look until `release`: the start ends at the bound without it (a start that waited for the
+    // look would never return), and the endpoint is not known to be read-only while the look is held
+    let store = connect(
+        &[format!("127.0.0.1:{}", gated.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(!store.read_only_endpoint());
+    // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
+    gated.release();
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !store.read_only_endpoint() {
+        assert!(Instant::now() < deadline, "never became read-only");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let segments = segments(store, DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+}
+
+#[tokio::test]
+async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
+    let server = Server::start("meta-time").await;
+    let store = server.store().await;
+    let key = meta_key_of("t");
+    let fields = |at: &str| {
+        server.cli(&[
+            "HSET",
+            &key,
+            "version",
+            "1",
+            "updatedAt",
+            at,
+            "layout",
+            "set",
+            "mode",
+            "snapshot",
+        ]);
+    };
+    for (at, found) in [
+        ("2026-12-20T10:00:00Z", true),
+        ("2026-12-20T10:00:00.123456789+01:00", true),
+        ("2026-12-20 10:00:00Z", false),
+        ("2026-12-20t10:00:00Z", false),
+        ("2026-12-20T10:00:00z", false),
+        ("2026-12-20T10:00:00+0100", false),
+        ("2026-12-20T10:00:00", false),
+    ] {
+        fields(at);
+        let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
+        assert_eq!(
+            matches!(
+                read.first(),
+                Some(semaffore_core::segments::MetaRead::Found(_))
+            ),
+            found,
+            "{at}"
+        );
+    }
+}
+
+fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> ProbeSegment {
+    ProbeSegment {
+        name: name.to_owned(),
+        layout: semaffore_config::Layout::Set,
+        key: key.to_owned(),
+        missing: semaffore_config::MissingKey::NotMember,
+        snapshot,
+        version_key: version_key.map(str::to_owned),
+        meta_key: None,
+    }
+}
+
+/// A password built at run time, never a literal.
+fn runtime_password(tag: &str) -> String {
+    format!("{tag}-{}-{}", std::process::id(), free_port())
+}
+
+async fn probe_with(
+    tag: &str,
+    denied: &[&str],
+    extra: &str,
+    segments: &[ProbeSegment],
+) -> (Check, Arc<ValkeyStore>) {
+    let server = Server::start(tag).await;
+    for command in denied {
+        server.cli(&["ACL", "SETUSER", "default", command]);
+    }
+    let store = server.store_with(extra).await;
+    store.declare(&ProbePlan::of(segments));
+    (store.probe().await, store)
+}
+
+/// Go `Provider.Init`: each probed command has its own consequence. A command the user may not run is
+/// `ClassPermission` (final under `wait`), and the one `MULTI` probe runs only when a lookup command exists.
+#[tokio::test]
+async fn the_start_check_probes_the_commands_the_declared_segments_need() {
+    struct Row {
+        name: &'static str,
+        denied: &'static [&'static str],
+        extra: &'static str,
+        segments: Vec<ProbeSegment>,
+        want: Check,
+    }
+    let lookup = seg("lookup", "k:lookup", false, None);
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let rows = [
+        Row {
+            name: "all allowed",
+            denied: &[],
+            extra: "",
+            segments: vec![lookup.clone(), snapshot.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "no SMISMEMBER with a set lookup",
+            denied: &["-smismember"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Failed(Class::Permission, "SMISMEMBER"),
+        },
+        Row {
+            name: "no SSCAN with a snapshot",
+            denied: &["-sscan"],
+            extra: "",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(Class::Permission, "SSCAN"),
+        },
+        Row {
+            name: "no SSCAN with no snapshot",
+            denied: &["-sscan"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "no GET with a declared version key",
+            denied: &["-get"],
+            extra: "",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(Class::Permission, "GET"),
+        },
+        Row {
+            name: "no GET with no declared version key",
+            denied: &["-get"],
+            extra: "",
+            segments: vec![seg("snap", "k:snap", true, None)],
+            want: Check::Passed,
+        },
+        Row {
+            name: "explicit atomic, no MULTI, a lookup",
+            denied: &["-multi", "-exec"],
+            extra: ", atomic: true",
+            segments: vec![lookup.clone()],
+            want: Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            ),
+        },
+        Row {
+            name: "unset atomic, no MULTI, a lookup: the mode goes off and the check passes",
+            denied: &["-multi", "-exec"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "explicit atomic, no MULTI, a snapshot (Go probes its set key as a lookup too)",
+            denied: &["-multi", "-exec"],
+            extra: ", atomic: true",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            ),
+        },
+    ];
+    for row in rows {
+        let (got, _) = probe_with("probe-table", row.denied, row.extra, &row.segments).await;
+        assert_eq!(got, row.want, "{}", row.name);
+    }
+}
+
+/// No lookup command in the plan: no `MULTI` probe (`probeTransaction`: `len(cmds) == 0`).
+#[tokio::test]
+async fn the_transaction_probe_runs_only_with_a_lookup_command() {
+    let server = Server::start("probe-no-lookup").await;
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store_with(", atomic: true").await;
+    store.declare(&ProbePlan {
+        snapshots: vec![SnapshotProbe::Scan("k:snap".to_owned())],
+        ..ProbePlan::default()
+    });
+    assert_eq!(store.probe().await, Check::Passed);
+    store.declare(&ProbePlan {
+        sets: vec![("k:set".to_owned(), false)],
+        ..ProbePlan::default()
+    });
+    assert!(matches!(
+        store.probe().await,
+        Check::Failed(Class::Other, _)
+    ));
+    assert!(
+        store.transaction_enabled(),
+        "an explicit atomic never falls back"
+    );
+}
+
+/// `atomic` unset: the probe only selects the mode, with one warning, and the check passes.
+#[tokio::test]
+async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_is_unset() {
+    let server = Server::start("probe-plain").await;
+    let log = capture_logs();
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store().await;
+    store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(store.probe().await, Check::Passed);
+    assert!(!store.transaction_enabled());
+    assert_eq!(
+        log.lines_with("MULTI or EXEC permission"),
+        1,
+        "{}",
+        log.text()
+    );
+}
+
+/// A connection no segment uses is not checked past `PING`: `NotUsed`, which waiting cures.
+#[tokio::test]
+async fn a_connection_that_no_segment_uses_is_not_used() {
+    let server = Server::start("probe-unused").await;
+    let store = server.store().await;
+    assert_eq!(store.probe().await, Check::Failed(Class::NotUsed, ""));
+}
+
+/// A refused login ends `startup: wait` at once (`ErrCredentials`): the wrong password and no password at all.
+#[tokio::test]
+async fn the_start_check_classifies_a_refused_login_as_auth() {
+    let password = runtime_password("auth");
+    let port = free_port();
+    let server = Server::start_with("probe-auth", port, &[], &[]).await;
+    server.cli(&["CONFIG", "SET", "requirepass", &password]);
+    let dir = tempfile::tempdir().unwrap();
+    let wrong = dir.path().join("wrong");
+    std::fs::write(&wrong, format!("{password}-wrong")).unwrap();
+    let wrong_pw = server
+        .store_with(&format!(
+            ", password: {{fromFile: \"{}\"}}",
+            wrong.display()
+        ))
+        .await;
+    let none = server.store().await;
+    let right = dir.path().join("right");
+    std::fs::write(&right, &password).unwrap();
+    let right_pw = server
+        .store_with(&format!(
+            ", password: {{fromFile: \"{}\"}}",
+            right.display()
+        ))
+        .await;
+    for (name, store, want) in [
+        ("wrong password", &wrong_pw, Check::Failed(Class::Auth, "")),
+        ("no password", &none, Check::Failed(Class::Auth, "")),
+        (
+            "right password",
+            &right_pw,
+            Check::Failed(Class::NotUsed, ""),
+        ),
+    ] {
+        assert_eq!(store.probe().await, want, "{name}");
+    }
+}
+
+/// The classifier on the TEXT shapes of the client's errors. Go (`connectcheck.Classify`) decides by error type; the
+/// client gives one flattened text, so the rows pin that the decision reads the kind and the START of the message
+/// and never a word inside it, nor the address the relay supplied: a host named `tls-cache`, `dns-01`, `ssl-proxy`,
+/// `noauth-db` or `wrongpass` is class `refused` for a refused connection, as Go's `ECONNREFUSED` is.
+#[test]
+fn the_classifier_decides_by_kind_and_not_by_words_in_the_address() {
+    let mut rows: Vec<(String, GlideError, Class)> = Vec::new();
+    for host in ["tls-cache", "dns-01", "ssl-proxy", "noauth-db", "wrongpass"] {
+        for text in [
+            format!("Connection refused (os error 111) {host}:6379"),
+            format!(
+                "Standalone connect failed - IoError: Received error for address `{host}:6379`: Connection refused (os error 111)"
+            ),
+        ] {
+            rows.push((text.clone(), GlideError::Connection(text), Class::Refused));
+        }
+        let text = format!(
+            "Standalone connect failed - IoError: Received error for address `{host}:6379`: timed out\n"
+        );
+        rows.push((text.clone(), GlideError::Request(text), Class::Timeout));
+        let text = format!(
+            "Standalone connect failed - IoError: Received error for address `{host}:6379`: failed to lookup address information: Name or service not known"
+        );
+        rows.push((text.clone(), GlideError::Connection(text), Class::Dns));
+    }
+    for (text, class) in [
+        (
+            "WRONGPASS invalid username-password pair or user is disabled.",
+            Class::Auth,
+        ),
+        ("NOAUTH Authentication required.", Class::Auth),
+        (
+            "Standalone connect failed - IoError: Received error for address `h:6379`: NOAUTH: HELLO must be called",
+            Class::Auth,
+        ),
+        (
+            "NOPERM User u has no permissions to run the 'get' command",
+            Class::Permission,
+        ),
+        ("something else", Class::Other),
+        // the words that used to decide are only words
+        (
+            "the tls dns ssl certificate handshake timeout",
+            Class::Other,
+        ),
+    ] {
+        rows.push((text.to_owned(), GlideError::Request(text.to_owned()), class));
+    }
+    for (text, got, want) in rows {
+        assert_eq!(semaffore_valkey::classify_check(&got), want, "{text}");
+    }
+    assert_eq!(
+        semaffore_valkey::classify_check(&GlideError::Timeout("x".to_owned())),
+        Class::Timeout
+    );
+}
+
+/// A listener that accepts connections and never answers (the port is read back from the bound listener).
+async fn silent_listener() -> (u16, tokio::task::JoinHandle<()>) {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = silent.accept().await {
+            // the connection stays open and unanswered
+            tokio::spawn(async move {
+                let _held = stream;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    (port, task)
+}
+
+/// The class of the REAL errors of the client against real servers and a real closed port, as the start check gives
+/// them (Go: `ClassRefused` from `syscall.ECONNREFUSED`, `ClassDNS` from `*net.DNSError`, `ClassTLS` from
+/// `tls.RecordHeaderError` and x509 errors, `ClassTimeout` from a deadline, `ClassAuth` and `ClassPermission` from
+/// `OfReplyCode`). GLIDE reports a refused port, an unknown name and a failed handshake alike as `timed out`, so
+/// those classes come from the relay's own dial by error kind. The raw error text is in the failure message only.
+#[tokio::test]
+async fn the_start_check_classes_of_real_errors() {
+    let closed = free_port();
+    let (silent_port, silent_task) = silent_listener().await;
+    let plain = Server::start("class-plain").await;
+    let secret = runtime_password("class");
+    let locked = Server::start("class-auth").await;
+    locked.cli(&["CONFIG", "SET", "requirepass", &secret]);
+    let dir = tempfile::tempdir().unwrap();
+    let wrong = dir.path().join("wrong");
+    std::fs::write(&wrong, format!("{secret}-wrong")).unwrap();
+    let acl = Server::start("class-acl").await;
+    acl.cli(&["ACL", "SETUSER", "default", "-smismember"]);
+    let (_tls_dir, tls) = tls_server("class-tls").await;
+    let bound = ", timeouts: {connect: 2s, io: 2s}";
+    let tls_on = format!("{bound}, tls: {{enable: true}}");
+    let wrong_pw = format!("{bound}, password: {{fromFile: \"{}\"}}", wrong.display());
+    let cases: Vec<(&str, String, String, Class)> = vec![
+        (
+            "refused (closed port)",
+            format!("127.0.0.1:{closed}"),
+            bound.to_owned(),
+            Class::Refused,
+        ),
+        (
+            "dns (.invalid)",
+            "nohost.invalid:6379".to_owned(),
+            bound.to_owned(),
+            Class::Dns,
+        ),
+        (
+            "dns, hostile name",
+            "tls-cache.invalid:6379".to_owned(),
+            bound.to_owned(),
+            Class::Dns,
+        ),
+        (
+            "timeout (accepts, never answers)",
+            format!("127.0.0.1:{silent_port}"),
+            bound.to_owned(),
+            Class::Timeout,
+        ),
+        (
+            "tls, untrusted self-signed certificate",
+            tls.address(),
+            tls_on.clone(),
+            Class::Tls,
+        ),
+        // the plaintext server waits for the end of a line the ClientHello does not have and answers nothing, so Go's
+        // handshake ends at its deadline too: `timeout`, not `tls`
+        (
+            "tls on against a plaintext server",
+            plain.address(),
+            tls_on,
+            Class::Timeout,
+        ),
+        (
+            "tls on against a server that never answers",
+            format!("127.0.0.1:{silent_port}"),
+            format!("{bound}, tls: {{enable: true}}"),
+            Class::Timeout,
+        ),
+        (
+            "auth, wrong password",
+            locked.address(),
+            wrong_pw,
+            Class::Auth,
+        ),
+        (
+            "auth, no password",
+            locked.address(),
+            bound.to_owned(),
+            Class::Auth,
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (name, address, extra, want) in cases {
+        let store = connect(&[address], &extra, &GlideOptions::default()).await;
+        store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
+        let got = tokio::time::timeout(Duration::from_secs(30), store.probe())
+            .await
+            .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
+        if got != Check::Failed(want, "") {
+            let raw = store.ping_error().await;
+            bad.push(format!(
+                "{name}: want {want:?}, got {got:?}, raw error {raw:?}"
+            ));
+        }
+    }
+    // the ACL denial of a probe command
+    let store = acl.store().await;
+    store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
+    let got = store.probe().await;
+    if got != Check::Failed(Class::Permission, "SMISMEMBER") {
+        bad.push(format!("acl denial: got {got:?}"));
+    }
+    silent_task.abort();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A store that is down is not a store that refuses: `Refused`, which waiting cures.
+#[tokio::test]
+async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting() {
+    let port = free_port();
+    let store = connect(
+        &[format!("127.0.0.1:{port}")],
+        ", atomic: true",
+        &GlideOptions::default(),
+    )
+    .await;
+    let got = store.probe().await;
+    let Check::Failed(class, _) = got else {
+        panic!("expected a failure, got {got:?}");
+    };
+    assert!(class.cured_by_waiting_gated(), "{class:?}");
+    assert_ne!(class, Class::Auth);
+}
+
+/// One tick of the watcher of the connection `v` at `at` seconds of its own time (a step of more than the default
+/// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
+async fn tick(segments: &semaffore_core::segments::Segments, at: u64) -> usize {
+    let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
+    segments.watch_pass("v", due).await
+}
+
+thread_local! {
+    /// The time of the watcher of the current test (each test runs on its own thread).
+    static WATCH_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One tick of the watcher, six seconds after the last one of this test.
+async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
+    let at = WATCH_AT.get().saturating_add(6);
+    WATCH_AT.set(at);
+    tick(segments, at).await
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the watcher pulls what is due, the flag pass loads what
+/// never loaded).
+async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+    segments
+        .follow_meta()
+        .await
+        .saturating_add(tick_next(segments).await)
+        .saturating_add(segments.refresh().await)
+}
+
+/// Go `Provider.Init` / `probeMeta`: the `HMGET` of the first segment that follows the metadata is sent with the other
+/// probes. A user denied it passes the check, and the connection starts with the following off: its first read sends no
+/// `HMGET` (one warning and the retry schedule are the ones of a refusal found later), a snapshot with no version is read in full.
+#[tokio::test]
+async fn the_start_check_turns_the_metadata_off_when_hmget_is_denied() {
+    let server = Server::start("probe-meta").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "a", "1");
+    server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), META_DEFS);
+    segments.declare_uses();
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(segments.follow_meta().await, 0);
+    // the denial was known at the check: no read of the metadata was sent, and none followed
+    assert_eq!(segments.stats().meta_reads, 0);
+    assert_eq!(segments.meta_of("a"), None);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
+}
+
+/// A user that may read the metadata is checked and followed as before.
+#[tokio::test]
+async fn the_start_check_sends_the_metadata_read_and_follows_when_it_is_allowed() {
+    let server = Server::start("probe-meta-ok").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "a", "1");
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), META_DEFS);
+    segments.declare_uses();
+    let before = server.calls("hmget");
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(server.calls("hmget") - before, 1);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    assert!(segments.meta_of("a").is_some());
+}
+
+#[test]
+fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
+    assert_eq!(slot_of("foo"), 12182);
+    assert_eq!(slot_of("bar"), 5061);
+    assert_eq!(
+        slot_of("{user1000}.following"),
+        slot_of("{user1000}.followers")
+    );
+    let commands = vec![
+        words(&["EXISTS", "foo"]),
+        words(&["EXISTS", "{user1000}.following"]),
+        words(&["SMISMEMBER", "bar", "init-probe"]),
+        words(&["EXISTS", "{user1000}.followers"]),
+    ];
+    let groups = semaffore_valkey::slot_groups(&commands);
+    let keys: Vec<Vec<&str>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .filter_map(|words| words.get(1).map(String::as_str))
+                .collect()
+        })
+        .collect();
+    let slot_order = {
+        let mut slots = vec![
+            (slot_of("foo"), vec!["foo"]),
+            (slot_of("bar"), vec!["bar"]),
+            (
+                slot_of("{user1000}.following"),
+                vec!["{user1000}.following", "{user1000}.followers"],
+            ),
+        ];
+        slots.sort_by_key(|(slot, _)| *slot);
+        slots.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
+    };
+    assert_eq!(keys, slot_order);
 }

@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, Once};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
-    Awaited, PollSettings, Spread, StartGate, Waiter, run_after_connections,
+    Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Spread, StartGate, Waiter,
+    run_after_connections,
 };
 use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
@@ -813,31 +814,66 @@ async fn an_unusable_flag_set_file_holds_its_flag_set_whole() {
     }
 }
 
+const START_LIMIT: Duration = Duration::from_secs(30);
+
 /// A `startup: wait` store that the test brings up (`up`), or that never answers (`never`).
 struct Switch {
     up: watch::Receiver<bool>,
-    never: bool,
 }
 
 impl Awaited for Switch {
-    fn wait_up(&self, _: Duration) -> BoxFuture<'_, bool> {
+    fn check(&self) -> BoxFuture<'_, Check> {
         Box::pin(async move {
-            if self.never {
-                return false;
+            if *self.up.borrow() {
+                Check::Passed
+            } else {
+                Check::Failed(Class::Timeout, "")
             }
-            let mut up = self.up.clone();
-            up.wait_for(|up| *up).await.is_ok()
         })
+    }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        store_target()
     }
 }
 
-/// A waiter that the test drives: each tick releases one wait.
-struct Release(tokio::sync::Mutex<mpsc::Receiver<()>>);
+fn store_target() -> semaffore_core::poll::Target {
+    semaffore_core::poll::Target {
+        kind: "valkey",
+        endpoint: "db:6379".to_owned(),
+        dial_bound: Duration::from_secs(5),
+    }
+}
+
+fn store_failed(name: &str, class: Class) -> semaffore_core::poll::StartFailed {
+    semaffore_core::poll::StartFailed {
+        name: name.to_owned(),
+        target: store_target(),
+        class,
+    }
+}
+
+/// A waiter that the test drives: the pause between two tries of the check returns at once, the bound of the check
+/// ends at once when `limit_ends` and never otherwise, and each other wait (the pause of the poll loop) takes one tick.
+struct Release {
+    ticks: tokio::sync::Mutex<mpsc::Receiver<()>>,
+    limit_ends: bool,
+}
 
 impl Waiter for Release {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let _ = self.0.lock().await.recv().await;
+            if delay == CHECK_RETRY_EVERY {
+                tokio::task::yield_now().await;
+            } else if delay == START_LIMIT {
+                if self.limit_ends {
+                    tokio::task::yield_now().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } else {
+                let _ = self.ticks.lock().await.recv().await;
+            }
         })
     }
 }
@@ -851,7 +887,7 @@ struct Wired {
     up: watch::Sender<bool>,
     tick: mpsc::Sender<()>,
     stop: watch::Sender<bool>,
-    task: JoinHandle<Result<(), String>>,
+    task: JoinHandle<Result<(), semaffore_core::poll::StartFailed>>,
     server: Option<oneshot::Sender<()>>,
 }
 
@@ -860,14 +896,18 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
     let (tick, ticks) = mpsc::channel(4);
     let (stop, stopped) = watch::channel(false);
     status.waiting_for_connections(true);
-    let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx, never });
+    let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx });
     let gate = StartGate {
         waits: vec![("store".to_owned(), awaited)],
-        limit: Duration::from_secs(30),
+        limit: START_LIMIT,
         status: Arc::clone(status),
+        tally: Arc::new(semaffore_core::poll::Tally::new(1)),
     };
     let task = tokio::spawn(async move {
-        let waiter = Release(tokio::sync::Mutex::new(ticks));
+        let waiter = Release {
+            ticks: tokio::sync::Mutex::new(ticks),
+            limit_ends: never,
+        };
         run_after_connections(
             gate,
             loader,
@@ -1024,7 +1064,10 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
     mem.put("f.yaml", &flag_file(1));
     let (loader, registry, status) = wired_rig(&mem);
     let wired = wire(loader, &registry, &status, true);
-    assert_eq!(wired.task.await.unwrap(), Err("store".to_owned()));
+    assert_eq!(
+        wired.task.await.unwrap(),
+        Err(store_failed("store", Class::Timeout))
+    );
     assert!(!matches!(status.readiness(), Readiness::Ready(_)));
     // a store that is still awaited when the stop comes: the task ends at once with no error
     let (loader, registry, status) = wired_rig(&mem);
@@ -1093,6 +1136,7 @@ const STATIC_SEGMENTS: &str = "segments:\n  - name: beta\n    members: [alice]\n
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1195,12 +1239,14 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
         },
     ];
     for row in rows {
-        let (failed_tx, failed_rx) = oneshot::channel::<String>();
+        let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
         let (signal_tx, signal_rx) = watch::channel(false);
         if row.signalled {
             signal_tx.send(true).unwrap();
         }
-        failed_tx.send("store".to_owned()).unwrap();
+        failed_tx
+            .send(store_failed("store", Class::Timeout))
+            .unwrap();
         let gate = tokio::spawn(semaffore::app::start_failure(failed_rx, signal_rx));
         // the task runs on this thread: a few turns are enough for it to resolve when it does
         for _ in 0..16 {
@@ -1211,7 +1257,8 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
             assert!(
                 matches!(
                     gate.await.unwrap(),
-                    Err(semaffore::app::RunError::StartTimeout)
+                    Err(semaffore::app::RunError::ConnectionFailed(text))
+                        if text == store_failed("store", Class::Timeout).text()
                 ),
                 "{}",
                 row.name
@@ -1226,13 +1273,18 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
 #[tokio::test]
 async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     let sink = capture();
-    let (failed_tx, failed_rx) = oneshot::channel::<String>();
+    let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);
-    failed_tx.send("store-one".to_owned()).unwrap();
+    failed_tx
+        .send(store_failed("store-one", Class::Timeout))
+        .unwrap();
     let gate = semaffore::app::start_failure(failed_rx, signal_rx);
     let watchdog = std::future::ready(Err(semaffore::app::RunError::StartTimeout));
     let ended = semaffore::app::first_start_end(gate, watchdog).await;
-    assert!(matches!(ended, Err(semaffore::app::RunError::StartTimeout)));
+    assert!(
+        matches!(&ended, Err(semaffore::app::RunError::ConnectionFailed(text)) if text.contains("\"store-one\" (valkey at db:6379) did not connect, error=timeout")),
+        "{ended:?}"
+    );
     assert_eq!(sink.count("store-one"), 1);
 }
 
@@ -1255,6 +1307,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     stores.insert("mem".to_owned(), store.clone());
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1327,6 +1380,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     stores.insert("mem".to_owned(), store);
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1358,6 +1412,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1502,4 +1557,80 @@ async fn a_failing_file_of_a_held_flag_set_stays_failing_until_the_set_file_is_u
     rig.loader.pass().await;
     assert_eq!(sink.count(NOT_FAILING), 1);
     assert_eq!(value(&rig, "fb").await, Some(2));
+}
+
+const DENIED_WARNING: &str = "may not read the metadata";
+const DYNAMIC_SEGMENTS: &str = "segments:\n  - {name: sa, connection: c, mode: snapshot}\n";
+
+/// A rig whose segments file names one snapshot segment on the connection `c`, whose store denies the metadata read.
+fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(
+        &semaffore_core::segments::meta_key("", "sa"),
+        semaffore_core::segments::MetaRead::Denied,
+    );
+    let mut rig = rig_over(mem);
+    let shared: Arc<dyn Store> = store.clone();
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::from([("c".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    (rig, store)
+}
+
+/// The state of a denied metadata read belongs to the connection (semaphore keeps it on the provider, which outlives a
+/// reload, `valkeysegment.disableMeta`): a reload that rebuilds the segments neither warns again nor reads again
+/// before the one minute is up.
+#[tokio::test]
+async fn a_reload_keeps_the_denial_of_the_metadata_of_a_connection() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    let (mut rig, store) = denied_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(DENIED_WARNING), 1);
+    assert_eq!(store.meta_calls(), 1);
+    // another definition: the segments are built again
+    mem.put(
+        "segs.yaml",
+        &format!("{DYNAMIC_SEGMENTS}  - {{name: other, members: [alice]}}\n"),
+    );
+    rig.loader.pass().await;
+    assert!(
+        rig.registry
+            .load()
+            .resolve(KEY)
+            .and_then(|s| s.segments.clone())
+            .is_some_and(|h| h.0.defines("other")),
+        "the segments were rebuilt"
+    );
+    assert_eq!(sink.count(DENIED_WARNING), 1, "told once");
+    assert_eq!(store.meta_calls(), 1, "not read before the retry is due");
+}
+
+/// The state belongs to the connection, not to the segments that follow it (the provider outlives them): when no
+/// segment follows the connection for a while and one comes back, the denial is still there (no new warning, no read
+/// before the retry is due).
+#[tokio::test]
+async fn the_denial_of_a_connection_outlives_the_segments_that_follow_it() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    let (mut rig, store) = denied_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(DENIED_WARNING), 1);
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    rig.loader.pass().await;
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    rig.loader.pass().await;
+    assert_eq!(
+        sink.count(DENIED_WARNING),
+        1,
+        "the state is the connection's"
+    );
+    assert_eq!(store.meta_calls(), 1);
 }

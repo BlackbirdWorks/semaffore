@@ -1,0 +1,539 @@
+//! The server span and the background root span, read from an in-memory exporter behind the tracing port.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::routing::{any, post};
+use base64::Engine;
+use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
+use semaffore_http::traced::Traced;
+use semaffore_otel::{OtelTracer, Settings};
+use tower::ServiceExt;
+
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+const PARENT: &str = "00f067aa0ba902b7";
+
+fn settings(trusted: bool, skip: &[&str]) -> Settings {
+    Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: skip.iter().map(|s| (*s).to_owned()).collect(),
+        trusted_caller: trusted,
+        version: "test".to_owned(),
+        ca_pem: None,
+    }
+}
+
+fn app(trusted: bool, skip: &[&str]) -> (Traced<Router>, InMemorySpanExporter, Arc<OtelTracer>) {
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(trusted, skip),
+        exporter.clone(),
+    ));
+    let routes = Router::new()
+        .route(
+            "/ofrep/v1/evaluate/flags/{flagKey}",
+            post(|| async { StatusCode::OK }),
+        )
+        .route("/echo", post(|body: String| async move { body }))
+        .route("/boom", any(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/health", any(|| async { StatusCode::OK }))
+        .route("/internal/x", any(|| async { StatusCode::OK }))
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let shared: SharedTracer = tracer.clone();
+    (Traced::new(routes, shared), exporter, tracer)
+}
+
+async fn call(
+    app: &Traced<Router>,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> StatusCode {
+    let mut request = Request::builder().method(method).uri(uri);
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        request = request.header("host", "relay.local");
+    }
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let Ok(request) = request.body(Body::empty()) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+fn attr(span: &SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.to_string())
+}
+
+#[tokio::test]
+async fn server_span_name_kind_attributes_and_status() {
+    struct Row {
+        method: &'static str,
+        uri: &'static str,
+        name: &'static str,
+        route: Option<&'static str>,
+        status: &'static str,
+        error: bool,
+    }
+    let rows = [
+        Row {
+            method: "POST",
+            uri: "/ofrep/v1/evaluate/flags/abc",
+            name: "POST /ofrep/v1/evaluate/flags/{flagKey}",
+            route: Some("/ofrep/v1/evaluate/flags/{flagKey}"),
+            status: "200",
+            error: false,
+        },
+        Row {
+            method: "GET",
+            uri: "/boom",
+            name: "GET",
+            route: None,
+            status: "500",
+            error: true,
+        },
+        Row {
+            method: "POST",
+            uri: "/nothing",
+            name: "POST",
+            route: None,
+            status: "404",
+            error: false,
+        },
+    ];
+    for row in rows {
+        let (app, exporter, _tracer) = app(false, &[]);
+        call(&app, row.method, row.uri, &[("user-agent", "agent/1")]).await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1, "{}", row.uri);
+        let span = &spans[0];
+        assert_eq!(span.name, row.name);
+        assert_eq!(span.span_kind, SpanKind::Server);
+        assert_eq!(attr(span, "http.route").as_deref(), row.route);
+        assert_eq!(attr(span, "semaphore.work").as_deref(), Some("request"));
+        assert_eq!(
+            attr(span, "http.response.status_code").as_deref(),
+            Some(row.status)
+        );
+        assert_eq!(
+            attr(span, "http.request.method").as_deref(),
+            Some(row.method)
+        );
+        assert_eq!(
+            attr(span, "user_agent.original").as_deref(),
+            Some("agent/1")
+        );
+        assert_eq!(attr(span, "server.address").as_deref(), Some("relay.local"));
+        assert_eq!(
+            matches!(span.status, Status::Error { .. }),
+            row.error,
+            "{}",
+            row.uri
+        );
+    }
+}
+
+#[tokio::test]
+async fn health_probes_and_skipped_paths_start_no_span() {
+    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
+    for uri in ["/health", "/internal/x"] {
+        call(
+            &app,
+            "GET",
+            uri,
+            &[("traceparent", &format!("00-{TRACE}-{PARENT}-01"))],
+        )
+        .await;
+    }
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn trusted_caller_decides_what_a_traceparent_does() {
+    let header = format!("00-{TRACE}-{PARENT}-01");
+    for trusted in [false, true] {
+        let (app, exporter, _tracer) = app(trusted, &[]);
+        call(
+            &app,
+            "POST",
+            "/ofrep/v1/evaluate/flags/k",
+            &[
+                ("traceparent", &header),
+                ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
+            ],
+        )
+        .await;
+        let spans = exporter.get_finished_spans().unwrap();
+        let span = &spans[0];
+        let trace = span.span_context.trace_id().to_string();
+        if trusted {
+            assert_eq!(trace, TRACE);
+            assert_eq!(span.parent_span_id.to_string(), PARENT);
+            assert_eq!(span.links.links.len(), 0);
+            assert_eq!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
+        } else {
+            assert_ne!(trace, TRACE);
+            assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+            assert_eq!(span.links.links.len(), 1);
+            assert_eq!(
+                span.links.links[0].span_context.trace_id().to_string(),
+                TRACE
+            );
+            assert_ne!(attr(span, "client.address").as_deref(), Some("203.0.113.7"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_key_targeting_key_or_query_is_exported() {
+    let decode = |text: &str| {
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let api_key = decode("c2tfdGVzdF9rZXlfdmFsdWU=");
+    let targeting = decode("dGFyZ2V0aW5nLXVzZXItNDI=");
+    let (app, exporter, _tracer) = app(true, &[]);
+    let uri = format!("/ofrep/v1/evaluate/flags/k?apikey={api_key}&targetingKey={targeting}");
+    call(
+        &app,
+        "POST",
+        &uri,
+        &[
+            ("x-api-key", &api_key),
+            ("authorization", &format!("Bearer {api_key}")),
+            ("baggage", &format!("user={targeting}")),
+        ],
+    )
+    .await;
+    let everything = format!("{:?}", exporter.get_finished_spans().unwrap());
+    assert!(!everything.contains(&api_key));
+    assert!(!everything.contains(&targeting));
+}
+
+#[tokio::test]
+async fn background_span_is_a_new_root_with_its_component() {
+    let (_app, exporter, tracer) = app(true, &[]);
+    let tracer: SharedTracer = tracer;
+    let mut span = tracer.background(Component::Exporter, "flush");
+    span.finish(SpanEnd {
+        status: None,
+        failed: true,
+        ..SpanEnd::default()
+    });
+    let spans = exporter.get_finished_spans().unwrap();
+    let span = &spans[0];
+    assert_eq!(span.name, "exporter flush");
+    assert_eq!(span.span_kind, SpanKind::Internal);
+    assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    assert_eq!(attr(span, "semaphore.work").as_deref(), Some("background"));
+    assert_eq!(
+        attr(span, "semaphore.component").as_deref(),
+        Some("exporter")
+    );
+    assert!(matches!(span.status, Status::Error { .. }));
+}
+
+#[tokio::test]
+async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
+    use semaffore_core::state::{Registry, Status as Readiness};
+    use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let state = AppState {
+        registry: Arc::new(Registry::new()),
+        status: Arc::new(Readiness::new()),
+        clock: Arc::new(semaffore_testhelpers::FixedClock(
+            jiff::Timestamp::UNIX_EPOCH,
+        )),
+        settings: Arc::new(HttpSettings::default()),
+    };
+    let routes = Router::new().route(
+        "/ofrep/v1/evaluate/flags/{flagKey}",
+        post(|| async {
+            if true {
+                std::panic::resume_unwind(Box::new("panic text"));
+            }
+            StatusCode::OK
+        }),
+    );
+    // the order of the wiring: the span outside the headers and the panic catch, so it sees the 500
+    // kept alive: dropping the tracer shuts the exporter down and clears it
+    let shared: SharedTracer = tracer.clone();
+    let app = Traced::new(MainService::new(routes, &state), shared);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ofrep/v1/evaluate/flags/abc")
+                .header("host", "relay.local")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response.headers().contains_key("x-content-type-options"));
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    let span = &spans[0];
+    assert_eq!(span.name, "POST /ofrep/v1/evaluate/flags/{flagKey}");
+    assert_eq!(
+        attr(span, "http.response.status_code").as_deref(),
+        Some("500")
+    );
+    assert!(matches!(span.status, Status::Error { .. }));
+}
+
+#[tokio::test]
+async fn an_untrusted_caller_cannot_steer_sampling() {
+    use semaffore_config::Sampler;
+    struct Row {
+        sampler: Sampler,
+        flags: &'static str,
+        want_spans: usize,
+    }
+    let rows = [
+        // the remote "sampled" flag does not force a span when the sampler says off
+        Row {
+            sampler: Sampler::ParentbasedAlwaysOff,
+            flags: "01",
+            want_spans: 0,
+        },
+        // the remote "not sampled" flag does not drop a span when the sampler says on
+        Row {
+            sampler: Sampler::ParentbasedAlwaysOn,
+            flags: "00",
+            want_spans: 1,
+        },
+    ];
+    for row in rows {
+        let exporter = InMemorySpanExporter::default();
+        let mut set = settings(false, &[]);
+        set.sampler = Some(row.sampler);
+        let tracer = Arc::new(OtelTracer::with_simple_exporter(&set, exporter.clone()));
+        let shared: SharedTracer = tracer;
+        let routes = Router::new().route(
+            "/ofrep/v1/evaluate/flags/{flagKey}",
+            post(|| async { StatusCode::OK }),
+        );
+        let app = Traced::new(routes, shared);
+        let header = format!("00-{TRACE}-{PARENT}-{}", row.flags);
+        call(
+            &app,
+            "POST",
+            "/ofrep/v1/evaluate/flags/k",
+            &[("traceparent", &header)],
+        )
+        .await;
+        assert_eq!(
+            exporter.get_finished_spans().unwrap().len(),
+            row.want_spans,
+            "{}",
+            row.flags
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_trace_headers_are_no_parent_and_no_link() {
+    let long = "a".repeat(5000);
+    let rows: [(&str, &str); 5] = [
+        ("garbage", ""),
+        (
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "",
+        ),
+        (
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "",
+        ),
+        (
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "a=b",
+        ),
+        ("", long.as_str()),
+    ];
+    for trusted in [false, true] {
+        for (traceparent, tracestate) in rows {
+            let (app, exporter, _tracer) = app(trusted, &[]);
+            let mut headers = vec![("tracestate", tracestate)];
+            if !traceparent.is_empty() {
+                headers.push(("traceparent", traceparent));
+            }
+            let status = call(&app, "POST", "/ofrep/v1/evaluate/flags/k", &headers).await;
+            assert_eq!(status, StatusCode::OK);
+            let spans = exporter.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1, "{traceparent}");
+            assert_eq!(spans[0].links.links.len(), 0, "{traceparent}");
+            assert_eq!(
+                spans[0].parent_span_id,
+                opentelemetry::trace::SpanId::INVALID,
+                "{traceparent}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn query_is_never_exported_as_the_go_relay_does() {
+    // the Go relay replaces the URL of the traced request by one without query before huma-middleware reads it, so the
+    // server span has no `url.query`, whatever the keys are
+    let (app, exporter, _tracer) = app(false, &[]);
+    call(
+        &app,
+        "POST",
+        "/ofrep/v1/evaluate/flags/abc?X-Amz-Signature=c2VjcmV0&plain=1",
+        &[],
+    )
+    .await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(&spans[0], "url.query"), None);
+    assert_eq!(
+        attr(&spans[0], "url.path").as_deref(),
+        Some("/ofrep/v1/evaluate/flags/abc")
+    );
+    for kv in &spans[0].attributes {
+        assert!(!kv.value.to_string().contains("plain"));
+    }
+}
+
+#[tokio::test]
+async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records() {
+    let (app, exporter, _tracer) = app(false, &[]);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/echo")
+        .version(axum::http::Version::HTTP_2)
+        .header("host", "relay.local")
+        .body(Body::from("twelve bytes"))
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap();
+    // no body at all: neither size is recorded
+    call(&app, "GET", "/boom", &[]).await;
+    let long = format!("/{}", "a".repeat(5000));
+    call(&app, "GET", &long, &[]).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 3);
+    let echo = &spans[0];
+    assert_eq!(attr(echo, "http.request.body.size").as_deref(), Some("12"));
+    assert_eq!(attr(echo, "http.response.body.size").as_deref(), Some("12"));
+    assert_eq!(
+        attr(echo, "network.protocol.version").as_deref(),
+        Some("2.0")
+    );
+    let empty = &spans[1];
+    assert_eq!(attr(empty, "http.request.body.size"), None);
+    assert_eq!(attr(empty, "http.response.body.size"), None);
+    assert_eq!(
+        attr(empty, "network.protocol.version").as_deref(),
+        Some("1.1")
+    );
+    let path = attr(&spans[2], "url.path").unwrap();
+    assert!(path.ends_with("...[cut: 5001 bytes]"), "{}", path.len());
+    assert_eq!(path.len(), 2048 + "...[cut: 5001 bytes]".len());
+}
+
+#[tokio::test]
+async fn health_and_skip_decisions_use_the_cleaned_path() {
+    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
+    for uri in [
+        "//health",
+        "/%68ealth",
+        "/a/../health",
+        "/internal/./x",
+        "//internal//x",
+    ] {
+        call(&app, "GET", uri, &[]).await;
+    }
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
+    // a trailing slash is another path: traced
+    call(&app, "GET", "/health/", &[]).await;
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_them() {
+    let long = "1".repeat(300);
+    // base64 of a secret-shaped agent text: Go records the agent as the client sent it, and so does this relay
+    let agent = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode("c2stYWdlbnQtdGV4dA==")
+            .unwrap(),
+    )
+    .unwrap();
+    for (entry, want) in [
+        ("2001:db8::1", Some("2001:db8::1")),
+        ("[2001:db8::1]", Some("2001:db8::1")),
+        ("[2001:db8::1]:443", Some("2001:db8::1")),
+        ("203.0.113.7:8080", Some("203.0.113.7")),
+        ("not-an-address", None),
+        (long.as_str(), None),
+    ] {
+        let (app, exporter, _tracer) = app(true, &[]);
+        call(
+            &app,
+            "GET",
+            "/boom",
+            &[("x-forwarded-for", entry), ("user-agent", &agent)],
+        )
+        .await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(
+            attr(&spans[0], "client.address").as_deref(),
+            want,
+            "{entry}"
+        );
+        assert_eq!(
+            attr(&spans[0], "user_agent.original").as_deref(),
+            Some(agent.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_host_header_is_split_without_brackets() {
+    let rows = [
+        ("[::1]:8080", "::1", Some("8080")),
+        ("[::1]", "::1", None),
+        ("relay.local:8080", "relay.local", Some("8080")),
+        ("relay.local", "relay.local", None),
+    ];
+    for (host, want_address, want_port) in rows {
+        let (app, exporter, _tracer) = app(false, &[]);
+        call(&app, "POST", "/echo", &[("host", host)]).await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1, "{host}");
+        assert_eq!(
+            attr(&spans[0], "server.address").as_deref(),
+            Some(want_address),
+            "{host}"
+        );
+        assert_eq!(
+            attr(&spans[0], "server.port").as_deref(),
+            want_port,
+            "{host}"
+        );
+    }
+}

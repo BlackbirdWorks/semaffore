@@ -25,13 +25,7 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use semaffore_testhelpers::free_port;
 
 /// A Valkey container, removed on drop.
 struct Server {
@@ -171,4 +165,145 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }
     let _ = stop.send(());
     let _ = task.await;
+}
+
+/// The state of a relay whose flag set holds a lookup segment on the Valkey at `port`.
+async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (
+            "flagsets/s.yaml",
+            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+        ),
+        ("flags.yaml", FLAGS),
+        (
+            "segs.yaml",
+            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+        ),
+    ] {
+        let target = dir.path().join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+    let yaml = format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+        dir.path().display(),
+        port
+    );
+    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
+        .await
+        .unwrap();
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    let mut loader = Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::clone(&registry),
+        Arc::clone(&status),
+    )
+    .with_segments(parts.segment_setup);
+    loader.pass().await;
+    let state = AppState {
+        registry,
+        status,
+        clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
+        settings: Arc::new(parts.settings),
+    };
+    (state, dir)
+}
+
+/// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
+/// of `segmentLookups`, named after what was sent (`MULTI` ... `EXEC`).
+#[tokio::test]
+async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use opentelemetry::trace::SpanKind;
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use semaffore_core::trace::SharedTracer;
+    use semaffore_http::traced::Traced;
+    use semaffore_otel::{OtelTracer, Settings};
+    use tower::ServiceExt;
+
+    let server = Server::start("traced", None).await;
+    let key = default_key("", "beta", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    let (state, _dir) = lookup_state(server.port).await;
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            trusted_caller: false,
+            version: "test".to_owned(),
+            ca_pem: None,
+        },
+        exporter.clone(),
+    ));
+    let shared: SharedTracer = tracer.clone();
+    let app = Traced::new(router(state), shared);
+    // a member the LRU has not seen asks the store again
+    for (path, user, lookups_parent) in [
+        ("/ofrep/v1/evaluate/flags/gated", "alice", "flagEvaluation"),
+        ("/ofrep/v1/evaluate/flags", "carol", "AllFlagsState"),
+    ] {
+        exporter.reset();
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"context":{{"userId":"{user}"}}}}"#
+            )))
+            .unwrap();
+        assert!(
+            app.clone()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let spans = exporter.get_finished_spans().unwrap();
+        let find = |name: &str| spans.iter().find(|span| span.name == name).unwrap();
+        let lookups = find("segmentLookups");
+        assert_eq!(
+            find(lookups_parent).span_context.span_id(),
+            lookups.parent_span_id,
+            "{path}"
+        );
+        let client = spans
+            .iter()
+            .find(|span| span.span_kind == SpanKind::Client)
+            .unwrap_or_else(|| panic!("{path}: no client span"));
+        assert_eq!(
+            client.parent_span_id,
+            lookups.span_context.span_id(),
+            "{path}"
+        );
+        assert_eq!(client.name, "MULTI SMISMEMBER EXEC", "{path}");
+        let attribute = |key: &str| {
+            client
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == key)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(attribute("db.system").as_deref(), Some("valkey"));
+        assert_eq!(
+            attribute("db.operation").as_deref(),
+            Some("MULTI SMISMEMBER EXEC")
+        );
+        assert!(attribute("db.stmt_size").is_some());
+        assert_eq!(client.status, opentelemetry::trace::Status::Ok, "{path}");
+        // the id of the member is in no name, attribute or event
+        for span in &spans {
+            let text = format!("{span:?}");
+            assert!(!text.contains("alice"), "{path}: {} leaks", span.name);
+        }
+    }
+    drop(tracer);
 }

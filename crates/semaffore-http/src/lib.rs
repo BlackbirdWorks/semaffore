@@ -9,3 +9,4 @@ pub mod configsync;
 pub mod cors;
 pub mod ofrep;
 pub mod server;
+pub mod traced;

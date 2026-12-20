@@ -1,0 +1,505 @@
+//! The tracer: Go `OtelService.InitTracing` and the server span of the tracing middleware.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use opentelemetry::propagation::{Extractor, TextMapPropagator};
+use opentelemetry::trace::{
+    Link, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
+};
+use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
+use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::trace::{
+    BatchSpanProcessor, Sampler as SdkSampler, SdkTracer, SdkTracerProvider, Span as SdkSpan,
+    SpanExporter,
+};
+use semaffore_config::{Sampler, Tracing};
+use semaffore_core::trace::{
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as CoreKind, Trace, Tracer,
+};
+
+use crate::export_state::StateSpanExporter;
+use crate::{BUILD_FAILED, OtelError, env, http_client, resource, signal_url};
+
+const WORK: &str = "semaphore.work";
+const COMPONENT: &str = "semaphore.component";
+const SCOPE: &str = "semaphore";
+
+/// What the tracer is built from.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// `observability.tracing.otlpEndpoint`; none: `OTEL_EXPORTER_OTLP_ENDPOINT` applies.
+    pub endpoint: Option<String>,
+    /// `observability.tracing.serviceName`; none: `OTEL_SERVICE_NAME`, then `semaffore`.
+    pub service_name: Option<String>,
+    /// `observability.tracing.sampler`; none: `OTEL_TRACES_SAMPLER`, then `parentbased_always_on`.
+    pub sampler: Option<Sampler>,
+    /// `observability.tracing.skipPaths`.
+    pub skip_paths: Vec<String>,
+    /// `observability.tracing.trustedCaller`.
+    pub trusted_caller: bool,
+    /// The version of the relay, reported as `service.version`.
+    pub version: String,
+    /// The PEM of an extra CA certificate for an `https` collector (`OTEL_EXPORTER_OTLP_CERTIFICATE`, read by the
+    /// caller); none: the system roots only.
+    pub ca_pem: Option<Vec<u8>>,
+}
+
+impl Settings {
+    /// The settings of the `tracing` block (an absent block is the default one).
+    #[must_use]
+    pub fn from_bootstrap(tracing: Option<&Tracing>, version: &str) -> Self {
+        let none = (None, None, None, &[][..], false);
+        let (endpoint, service_name, sampler, skip_paths, trusted_caller) =
+            tracing.map_or(none, |t| {
+                (
+                    t.otlp_endpoint.clone(),
+                    t.service_name.clone(),
+                    t.sampler,
+                    t.skip_paths.as_slice(),
+                    t.trusted_caller,
+                )
+            });
+        Self {
+            endpoint: endpoint.filter(|e| !e.is_empty()),
+            service_name: service_name.filter(|e| !e.is_empty()),
+            sampler,
+            skip_paths: skip_paths.to_vec(),
+            trusted_caller,
+            version: version.to_owned(),
+            ca_pem: None,
+        }
+    }
+}
+
+/// Whether a signal is on (Go `signalOn`).
+///
+/// `OTEL_SDK_DISABLED` not `true`, the exporter variable of the signal not
+/// `none`, and an endpoint (the file, the general variable or the one of the signal) or an exporter variable set.
+#[must_use]
+pub fn signal_on(tracing: Option<&Tracing>, endpoint_var: &str, exporter_var: &str) -> bool {
+    if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        return false;
+    }
+    let exporter = env(exporter_var);
+    if exporter.as_deref() == Some("none") {
+        return false;
+    }
+    tracing.is_some_and(|t| t.otlp_endpoint.as_ref().is_some_and(|e| !e.is_empty()))
+        || env("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
+        || env(endpoint_var).is_some()
+        || exporter.is_some()
+}
+
+/// Whether tracing is on (Go `Enabled`).
+#[must_use]
+pub fn enabled(tracing: Option<&Tracing>) -> bool {
+    signal_on(
+        tracing,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_TRACES_EXPORTER",
+    )
+}
+
+/// The exact paths and the prefixes (`/internal/*`) that start no trace (Go `tracing.NewPathSet`).
+#[derive(Debug, Default)]
+struct SkipPaths {
+    exact: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+impl SkipPaths {
+    fn new(entries: &[String]) -> Self {
+        let mut set = Self::default();
+        for entry in entries {
+            match entry.strip_suffix('*') {
+                Some(prefix) => set.prefixes.push(prefix.to_owned()),
+                None => set.exact.push(entry.clone()),
+            }
+        }
+        set
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        self.exact.iter().any(|e| e == path)
+            || self.prefixes.iter().any(|p| path.starts_with(p.as_str()))
+    }
+}
+
+/// The OTLP tracer.
+#[derive(Debug)]
+pub struct OtelTracer {
+    provider: SdkTracerProvider,
+    tracer: SdkTracer,
+    trusted: bool,
+    skip: SkipPaths,
+}
+
+struct Carrier<'a> {
+    traceparent: Option<&'a str>,
+    tracestate: Option<&'a str>,
+}
+
+impl Extractor for Carrier<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        match key {
+            "traceparent" => self.traceparent,
+            "tracestate" => self.tracestate,
+            _ => None,
+        }
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        vec!["traceparent", "tracestate"]
+    }
+}
+
+fn sampler(kind: Sampler) -> SdkSampler {
+    let ratio = env("OTEL_TRACES_SAMPLER_ARG")
+        .and_then(|arg| arg.parse::<f64>().ok())
+        .filter(|r| (0.0..=1.0).contains(r))
+        .unwrap_or(1.0);
+    let parent = |inner| SdkSampler::ParentBased(Box::new(inner));
+    match kind {
+        Sampler::AlwaysOn => SdkSampler::AlwaysOn,
+        Sampler::AlwaysOff => SdkSampler::AlwaysOff,
+        Sampler::Traceidratio => SdkSampler::TraceIdRatioBased(ratio),
+        Sampler::ParentbasedAlwaysOn => parent(SdkSampler::AlwaysOn),
+        Sampler::ParentbasedAlwaysOff => parent(SdkSampler::AlwaysOff),
+        Sampler::ParentbasedTraceidratio => parent(SdkSampler::TraceIdRatioBased(ratio)),
+    }
+}
+
+impl OtelTracer {
+    /// The tracer that exports over OTLP/HTTP (protobuf) in batches.
+    ///
+    /// # Errors
+    /// [`OtelError::Exporter`] when the exporter cannot be built.
+    pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
+        let (client, observed) = http_client(settings.ca_pem.as_deref())?;
+        let mut builder = OtlpSpanExporter::builder()
+            .with_http()
+            .with_http_client(client);
+        if let Some(endpoint) = &settings.endpoint {
+            builder = builder.with_endpoint(signal_url(endpoint, "v1/traces"));
+        }
+        let exporter = builder
+            .build()
+            .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
+        Ok(Self::with_exporter(
+            settings,
+            StateSpanExporter::new(exporter, observed),
+        ))
+    }
+
+    /// The tracer on an exporter of the caller's choice (a test uses an in-memory one).
+    #[must_use]
+    pub fn with_exporter<E: SpanExporter + 'static>(settings: &Settings, exporter: E) -> Self {
+        let mut builder = SdkTracerProvider::builder()
+            .with_span_processor(BatchSpanProcessor::builder(exporter).build())
+            .with_resource(resource(
+                settings.service_name.as_deref(),
+                &settings.version,
+            ));
+        if let Some(kind) = settings.sampler {
+            builder = builder.with_sampler(sampler(kind));
+        }
+        Self::from_provider(builder.build(), settings)
+    }
+
+    /// The tracer on a provider that exports at once (a test reads the spans right after the request).
+    #[must_use]
+    pub fn with_simple_exporter<E: SpanExporter + 'static>(
+        settings: &Settings,
+        exporter: E,
+    ) -> Self {
+        let mut builder = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter)
+            .with_resource(resource(
+                settings.service_name.as_deref(),
+                &settings.version,
+            ));
+        if let Some(kind) = settings.sampler {
+            builder = builder.with_sampler(sampler(kind));
+        }
+        Self::from_provider(builder.build(), settings)
+    }
+
+    fn from_provider(provider: SdkTracerProvider, settings: &Settings) -> Self {
+        use opentelemetry::trace::TracerProvider as _;
+        Self {
+            tracer: provider.tracer(SCOPE),
+            provider,
+            trusted: settings.trusted_caller,
+            skip: SkipPaths::new(&settings.skip_paths),
+        }
+    }
+
+    /// Flush the spans that are queued and stop the exporter, within `bound`. Blocking: call it off the runtime, on a
+    /// fresh bound, after the listeners drained.
+    ///
+    /// # Errors
+    /// The text of the SDK error (the flush ran out of time, or the exporter failed).
+    pub fn shutdown(&self, bound: Duration) -> Result<(), String> {
+        self.provider
+            .shutdown_with_timeout(bound)
+            .map_err(|error| error.to_string())
+    }
+}
+
+struct OtelSpan {
+    tracer: SdkTracer,
+    cx: Context,
+    ended: bool,
+}
+
+impl OtelSpan {
+    fn boxed(tracer: &SdkTracer, span: SdkSpan) -> Box<dyn Span> {
+        Box::new(Self {
+            tracer: tracer.clone(),
+            cx: Context::new().with_span(span),
+            ended: false,
+        })
+    }
+}
+
+/// The context that children start from.
+struct OtelParent {
+    tracer: SdkTracer,
+    cx: Context,
+}
+
+impl Parent for OtelParent {
+    fn child(&self, name: &str, kind: CoreKind) -> Box<dyn Span> {
+        let builder = self
+            .tracer
+            .span_builder(name.to_owned())
+            .with_kind(match kind {
+                CoreKind::Internal => SpanKind::Internal,
+                CoreKind::Client => SpanKind::Client,
+            });
+        let span = self.tracer.build_with_context(builder, &self.cx);
+        OtelSpan::boxed(&self.tracer, span)
+    }
+}
+
+impl Span for OtelSpan {
+    fn finish(&mut self, end: SpanEnd) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        let span = self.cx.span();
+        for (key, bytes) in [
+            ("http.request.body.size", end.request_body),
+            ("http.response.body.size", end.response_body),
+        ] {
+            if bytes > 0 {
+                span.set_attribute(KeyValue::new(key, i64::try_from(bytes).unwrap_or(i64::MAX)));
+            }
+        }
+        if let Some(status) = end.status {
+            span.set_attribute(KeyValue::new(
+                "http.response.status_code",
+                i64::from(status),
+            ));
+            // a 5xx is an error, a 4xx is not; a code outside 100..=599 is invalid (Go `spanStatus`)
+            if status >= 500 || !(100..600).contains(&status) {
+                span.set_status(Status::error(if (100..600).contains(&status) {
+                    String::new()
+                } else {
+                    format!("Invalid HTTP status code {status}")
+                }));
+            }
+        } else if end.failed {
+            span.set_status(Status::error(String::new()));
+        }
+        span.end();
+    }
+
+    fn trace(&self) -> Trace {
+        Trace::on(Arc::new(OtelParent {
+            tracer: self.tracer.clone(),
+            cx: self.cx.clone(),
+        }))
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        // a sampler that dropped the trace records nothing (Go guards with `IsRecording`)
+        if !self.cx.span().is_recording() {
+            return;
+        }
+        let value = match value {
+            Attr::Str(text) => Value::from(text),
+            Attr::Int(number) => Value::from(number),
+            Attr::Bool(flag) => Value::from(flag),
+            Attr::Strs(list) => Value::Array(Array::String(
+                list.into_iter().map(StringValue::from).collect(),
+            )),
+        };
+        self.cx.span().set_attribute(KeyValue::new(key, value));
+    }
+
+    fn fail(&mut self, description: &str) {
+        self.cx
+            .span()
+            .set_status(Status::error(description.to_owned()));
+    }
+
+    fn ok(&mut self) {
+        self.cx.span().set_status(Status::Ok);
+    }
+}
+
+impl Drop for OtelSpan {
+    fn drop(&mut self) {
+        self.finish(SpanEnd::default());
+    }
+}
+
+fn standard_method(method: &str) -> bool {
+    matches!(
+        method,
+        "CONNECT" | "DELETE" | "GET" | "HEAD" | "OPTIONS" | "PATCH" | "POST" | "PUT" | "TRACE"
+    )
+}
+
+fn method_attributes(method: &str, attrs: &mut Vec<KeyValue>) {
+    let upper = method.to_ascii_uppercase();
+    if method.is_empty() {
+        attrs.push(KeyValue::new("http.request.method", "_OTHER"));
+        return;
+    }
+    if standard_method(&upper) {
+        attrs.push(KeyValue::new("http.request.method", upper));
+    } else {
+        attrs.push(KeyValue::new("http.request.method", "_OTHER"));
+    }
+    if !standard_method(method) {
+        attrs.push(KeyValue::new(
+            "http.request.method_original",
+            method.to_owned(),
+        ));
+    }
+}
+
+/// The host name and the port of a `Host` header; a bracketed IPv6 address loses its brackets (`[::1]:8080` gives
+/// `::1` and 8080), as `otelhttp` splits it with `net.SplitHostPort`.
+fn host_port(host: &str) -> (String, Option<i64>) {
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((address, "")) => (address.to_owned(), None),
+            Some((address, after)) => match after.strip_prefix(':').map(str::parse::<u16>) {
+                Some(Ok(port)) => (address.to_owned(), Some(i64::from(port))),
+                _ => (address.to_owned(), None),
+            },
+            None => (host.to_owned(), None),
+        };
+    }
+    match host.rsplit_once(':') {
+        // more than one colon without brackets is a bare IPv6 address: no port
+        Some((name, port)) if !name.contains(':') => port.parse::<u16>().map_or_else(
+            |_| (host.to_owned(), None),
+            |p| (name.to_owned(), Some(i64::from(p))),
+        ),
+        _ => (host.to_owned(), None),
+    }
+}
+
+fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
+    let mut attrs = Vec::with_capacity(14);
+    let (host, port) = host_port(start.host);
+    attrs.push(KeyValue::new("server.address", host));
+    attrs.push(KeyValue::new("url.scheme", "http"));
+    if let Some(port) = port.filter(|p| *p != 80) {
+        attrs.push(KeyValue::new("server.port", port));
+    }
+    method_attributes(start.method, &mut attrs);
+    let peer: Option<SocketAddr> = start.peer;
+    if let Some(peer) = peer {
+        attrs.push(KeyValue::new("network.peer.address", peer.ip().to_string()));
+        attrs.push(KeyValue::new("network.peer.port", i64::from(peer.port())));
+    }
+    if let Some(agent) = start.user_agent.filter(|a| !a.is_empty()) {
+        attrs.push(KeyValue::new("user_agent.original", agent.to_owned()));
+    }
+    let client = start
+        .client
+        .map(str::to_owned)
+        .or_else(|| peer.map(|p| p.ip().to_string()));
+    if let Some(client) = client {
+        attrs.push(KeyValue::new("client.address", client));
+    }
+    if !start.path.is_empty() {
+        attrs.push(KeyValue::new("url.path", start.path.to_owned()));
+    }
+    attrs.push(KeyValue::new(
+        "network.protocol.version",
+        start.http_version.to_owned(),
+    ));
+    if let Some(route) = start.route {
+        attrs.push(KeyValue::new("http.route", route.to_owned()));
+    }
+    attrs.push(KeyValue::new(WORK, "request"));
+    attrs
+}
+
+impl Tracer for OtelTracer {
+    fn trusted_caller(&self) -> bool {
+        self.trusted
+    }
+
+    fn skips(&self, path: &str) -> bool {
+        self.skip.matches(path)
+    }
+
+    fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
+        let name = match (
+            standard_method(&start.method.to_ascii_uppercase()),
+            start.route,
+        ) {
+            (true, Some(route)) => format!("{} {route}", start.method.to_ascii_uppercase()),
+            (true, None) => start.method.to_ascii_uppercase(),
+            (false, Some(route)) => format!("HTTP {route}"),
+            (false, None) => "HTTP".to_owned(),
+        };
+        let carrier = Carrier {
+            traceparent: start.traceparent,
+            tracestate: start.tracestate,
+        };
+        let remote = TraceContextPropagator::new().extract(&carrier);
+        let remote_context: SpanContext = remote.span().span_context().clone();
+        let mut builder: SpanBuilder = self
+            .tracer
+            .span_builder(name)
+            .with_kind(SpanKind::Server)
+            .with_attributes(server_attributes(start));
+        let parent = if self.trusted {
+            remote
+        } else {
+            // an untrusted caller starts a new trace; its traceparent is a link, never the parent
+            if remote_context.is_valid() {
+                builder = builder.with_links(vec![Link::with_context(remote_context)]);
+            }
+            Context::new()
+        };
+        let span = self.tracer.build_with_context(builder, &parent);
+        OtelSpan::boxed(&self.tracer, span)
+    }
+
+    fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
+        let builder = self
+            .tracer
+            .span_builder(format!("{} {operation}", component.name()))
+            .with_kind(SpanKind::Internal)
+            .with_attributes(vec![
+                KeyValue::new(WORK, "background"),
+                KeyValue::new(COMPONENT, component.name()),
+            ]);
+        // a new root: the empty context carries no span, whatever request is running
+        let span = self.tracer.build_with_context(builder, &Context::new());
+        OtelSpan::boxed(&self.tracer, span)
+    }
+}

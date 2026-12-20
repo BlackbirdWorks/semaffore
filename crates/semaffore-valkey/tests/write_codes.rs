@@ -42,6 +42,30 @@ fn decided() -> Vec<Row> {
             refused("NOPERM", Some("hincrby")),
         ),
         (
+            "noperm for a user whose name holds a quote (the server forbids spaces, not quotes)",
+            request(&format!(
+                "{SIGNALLED}PermissionDenied: User to-run-the-'z has no permissions to run the 'set' command"
+            )),
+            Some("NOPERM"),
+            refused("NOPERM", Some("set")),
+        ),
+        (
+            "noperm for a user named like the end of the text",
+            request(&format!(
+                "{SIGNALLED}PermissionDenied: User x'-command has no permissions to run the 'hincrby' command"
+            )),
+            Some("NOPERM"),
+            refused("NOPERM", Some("hincrby")),
+        ),
+        (
+            "noperm on a subcommand",
+            request(&format!(
+                "{SIGNALLED}PermissionDenied: User u has no permissions to run the 'config|get' command"
+            )),
+            Some("NOPERM"),
+            refused("NOPERM", Some("config|get")),
+        ),
+        (
             "wrongtype",
             request("WRONGTYPE: Operation against a key holding the wrong kind of value"),
             Some("WRONGTYPE"),

@@ -13,31 +13,12 @@ use semaffore_core::evaluation::{evaluate_many, evaluate_one};
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
 use semaffore_eval::{Clock, Context, Queries};
+use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
 impl Clock for Fixed {
     fn now(&self) -> Timestamp {
         Timestamp::UNIX_EPOCH
-    }
-}
-
-#[derive(Clone, Default)]
-struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
 
@@ -75,14 +56,7 @@ f:
 
 #[tokio::test]
 async fn failing_evaluations_are_counted_and_told_once_until_a_reload() {
-    let log = Log::default();
-    let writer = log.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish(),
-    );
+    let log = capture_logs();
     let counter = Arc::new(AtomicU64::new(0));
     let ctx = Context {
         key: "a-user-key".into(),

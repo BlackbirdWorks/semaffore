@@ -705,6 +705,49 @@ pub struct Tracing {
     pub trusted_caller: bool,
 }
 
+impl Tracing {
+    // Go `validator.observability`: skipPaths entries start with `/`; `otlpEndpoint` is an `http` or `https` URL with a
+    // host, no user name or password (the text of the error never quotes it).
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (index, entry) in self.skip_paths.iter().enumerate() {
+            if !entry.starts_with('/') {
+                return Err(ConfigError::invalid(
+                    format!("observability.tracing.skipPaths[{index}]"),
+                    "expected a path that starts with /, an entry ending in * is a prefix",
+                ));
+            }
+        }
+        if let Some(endpoint) = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty())
+            && !valid_otlp_endpoint(endpoint)
+        {
+            return Err(ConfigError::invalid(
+                "observability.tracing.otlpEndpoint",
+                "expected an http or https URL with a host and no user name or password",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn valid_otlp_endpoint(endpoint: &str) -> bool {
+    let Some(rest) = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let port_ok = |port: &str| port.parse::<u16>().is_ok_and(|p| p > 0);
+    let host_ok = match authority.rsplit_once(':') {
+        Some((host, port)) if !authority.ends_with(']') => !host.is_empty() && port_ok(port),
+        _ => !authority.is_empty(),
+    };
+    host_ok
+        && !authority.contains('@')
+        && !authority.contains(char::is_whitespace)
+        && !rest.contains(char::is_whitespace)
+}
+
 /// The `observability` block.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -887,6 +930,11 @@ impl Bootstrap {
                 ));
             }
             if let Connection::Valkey(valkey) = connection {
+                if valkey.sentinel.is_some() {
+                    return Err(ConfigError::not_supported(format!(
+                        "connections.{name}.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses)"
+                    )));
+                }
                 if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
                     errs.push(ConfigError::invalid(
                         format!("connections.{name}"),
@@ -938,6 +986,11 @@ impl Bootstrap {
                     format!("server.listeners[{index}].name"),
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
+            }
+        }
+        if let Some(tracing) = &self.observability.tracing {
+            if let Err(err) = tracing.validate() {
+                errs.push(err);
             }
         }
         if let Err(err) = self.refuse_unserved_server_keys() {
@@ -1265,6 +1318,7 @@ fn refuse_out_of_scope(root: &Value) -> Result<(), ConfigError> {
         &["server", "collector"],
         &["server", "inProcessEvaluation"],
         &["server", "ops", "pprof", "enabled"],
+        &["observability", "tracing", "spanAttributes"],
     ] {
         refuse_if_present(root, path)?;
     }
