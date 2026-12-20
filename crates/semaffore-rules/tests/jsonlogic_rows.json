@@ -942,12 +942,6 @@
   "want": true
  },
  {
-  "name": "merge: null fails",
-  "query": "{\"merge\":null}",
-  "context": {},
-  "want": "error"
- },
- {
   "name": "merge: flattens one level",
   "query": "{\"===\":[{\"reduce\":[{\"merge\":[[1,2],3,[4]]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|1|2|3|4\"]}",
   "context": {},
@@ -1124,5 +1118,11 @@
    "a": 1
   },
   "want": false
- }
+ },
+ {"name": "review: a float literal with 17 digits equals its text", "query": "{\"==\":[123456789.12345679,\"123456789.12345679\"]}", "context": {}, "want": true},
+ {"name": "review: cat writes a float literal as Go does", "query": "{\"===\":[{\"cat\":[123456789.12345679]},\"123456789.12345679\"]}", "context": {}, "want": true},
+ {"name": "review: contains_none with a list inside a list fails (isEqualValue panics)", "query": "{\"contains_none\":[[1,[2]],[[2]]]}", "context": {}, "want": "error"},
+ {"name": "review: not of contains_all with a list inside a list fails", "query": "{\"!\":{\"contains_all\":[[1,[2]],[[2]]]}}", "context": {}, "want": "error"},
+ {"name": "review: contains_any with an object inside an object fails", "query": "{\"contains_any\":[[{\"a\":1,\"b\":2}],[{\"a\":1,\"b\":2}]]}", "context": {}, "want": "error"},
+ {"name": "contains_all: a list and a scalar are not equal, no failure", "query": "{\"contains_all\":[[1,[2]],[1]]}", "context": {}, "want": true}
 ]

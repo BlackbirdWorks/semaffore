@@ -6,8 +6,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use semaffore_rules::jsonlogic::{
+    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+};
 use semaffore_rules::{
-    EvalContext, JsonLogicError, Match, ParseError, Query, SegmentLookup, SegmentState,
+    EvalContext, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentLookup, SegmentState,
 };
 use serde_json::{Map, Value, json};
 
@@ -72,7 +75,7 @@ fn recognition_follows_is_json_object() {
 
 #[test]
 fn load_errors() {
-    let rows: [(&str, &str, JsonLogicError); 4] = [
+    let rows: [(&str, &str, JsonLogicError); 7] = [
         (
             "empty object (ValidateJsonLogic)",
             "{}",
@@ -87,6 +90,21 @@ fn load_errors() {
         (
             "unknown operator in a list",
             r#"{"and":[{"nope":1}]}"#,
+            JsonLogicError::Invalid,
+        ),
+        (
+            "ValidateJsonLogic: ! of null",
+            r#"{"!":null}"#,
+            JsonLogicError::Invalid,
+        ),
+        (
+            "ValidateJsonLogic: !! of null",
+            r#"{"!!":null}"#,
+            JsonLogicError::Invalid,
+        ),
+        (
+            "ValidateJsonLogic: abs of null",
+            r#"{"abs":null}"#,
             JsonLogicError::Invalid,
         ),
     ];
@@ -145,14 +163,19 @@ fn build(next: &mut dyn FnMut() -> u64, ops: &[&str], depth: u32) -> Value {
             0 => Value::Null,
             1 => json!(true),
             2 => json!(pick % 100),
-            3 => json!("a.b"),
+            3 => json!(
+                ["a.b", "items", "tags", "current", "accumulator"]
+                    .get(usize::try_from(next() % 5).unwrap_or(0))
+                    .copied()
+                    .unwrap_or("a.b")
+            ),
             4 => json!(-0.5),
             5 => json!(""),
             _ => json!("targetingKey"),
         };
     }
     if pick % 5 == 1 {
-        let len = next() % 4;
+        let len = next() % 7;
         return Value::Array(
             (0..len)
                 .map(|_| build(next, ops, depth.saturating_sub(1)))
@@ -160,7 +183,12 @@ fn build(next: &mut dyn FnMut() -> u64, ops: &[&str], depth: u32) -> Value {
         );
     }
     let op = ops
-        .get(usize::try_from(next() % 33).unwrap_or(0))
+        .get(
+            usize::try_from(next())
+                .unwrap_or(0)
+                .checked_rem(ops.len())
+                .unwrap_or(0),
+        )
         .copied()
         .unwrap_or("var");
     let mut map = Map::new();
@@ -212,12 +240,26 @@ fn arbitrary_documents_do_not_panic() {
         "inSegment",
         "nope",
         "map",
+        "filter",
+        "reduce",
+        "all",
+        "some",
+        "none",
+        "merge",
+        "substr",
+        "set",
     ];
-    let attrs = attributes(&json!({"a": {"b": [1, "x"]}, "n": 3, "s": "text"}));
+    let attrs = attributes(&json!({
+        "a": {"b": [1, "x"]},
+        "n": 3,
+        "s": "text",
+        "items": [{"n": 1, "t": "a"}, {"n": 2, "t": "b"}, 3, "four", [5, 6], null],
+        "tags": ["a", "b", "c"]
+    }));
     let ctx = EvalContext::new(&attrs, "k", true);
     let mut compiled = 0_u32;
     for _ in 0..20_000 {
-        let doc = build(&mut next, &ops, 5).to_string();
+        let doc = build(&mut next, &ops, 8).to_string();
         if let Ok(query) = Query::parse(&doc) {
             compiled += 1;
             let _ = query.evaluate(&ctx, &Members::default());
@@ -482,7 +524,7 @@ fn work_is_bounded_with_a_typed_error() {
     // the Go library has no limit: 100 000 steps of array operators per evaluation here
     let attrs = attributes(&json!({"n": 1}));
     let ctx = EvalContext::new(&attrs, "k", false);
-    let big = vec!["1"; 60_000].join(",");
+    let big = vec!["1"; 15_000].join(",");
     let one = format!(r#"{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}"#);
     let two = format!(
         r#"{{"and":[{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}},{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}]}}"#
@@ -499,4 +541,155 @@ fn work_is_bounded_with_a_typed_error() {
         Query::parse(doubling).unwrap().matches(&ctx),
         Err(semaffore_rules::EvalError::JsonLogicLimit)
     );
+}
+
+#[test]
+fn validation_follows_is_valid() {
+    // ValidateJsonLogic: a null inside a list is skipped, a var with a null name is a var, several keys are data
+    for ok in [
+        r#"{"!":[null]}"#,
+        r#"{"var":null}"#,
+        r#"{"==":[null,null]}"#,
+        r#"{"and":[true,{"var":"a"}],"x":null}"#,
+        r#"{"if":[{"var":"a"},1,null]}"#,
+    ] {
+        assert!(Query::parse(ok).is_ok(), "{ok}");
+    }
+}
+
+#[test]
+fn a_document_past_the_reader_limit_says_so() {
+    // 129 levels: the JSON reader stops at 128 on its own; the answer is the nesting limit, not a syntax error
+    let deep = format!("{}1{}", r#"{"!":"#.repeat(129), "}".repeat(129));
+    assert!(semaffore_rules::jsonlogic::is_json_logic(&deep));
+    assert!(matches!(
+        Query::parse(&deep),
+        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
+    ));
+}
+
+fn counted(doc: &str, attrs: &Value) -> (Result<Match, semaffore_rules::EvalError>, Usage) {
+    let attrs = attributes(attrs);
+    let ctx = EvalContext::new(&attrs, "k", false);
+    // a document that does not compile is an error that no row expects
+    JsonLogic::compile(doc).map_or(
+        (
+            Err(semaffore_rules::EvalError::JsonLogic),
+            Usage { steps: 0, bytes: 0 },
+        ),
+        |(compiled, _)| compiled.evaluate_counted(&ctx, &mut |_| Ok(Match::No)),
+    )
+}
+
+fn many(item: &str, count: usize) -> String {
+    vec![item; count].join(",")
+}
+
+#[test]
+fn hostile_shapes_end_in_the_limit_after_bounded_work() {
+    let ones = |n: usize| many("1", n);
+    let big_text = "x".repeat(600_000);
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "in over a long list inside a filter",
+            format!(
+                r#"{{"filter":[[{}],{{"in":[{{"var":""}},[{}]]}}]}}"#,
+                ones(1000),
+                many("0", 100_000)
+            ),
+        ),
+        (
+            "set of a long list inside a map",
+            format!(
+                r#"{{"map":[[{}],{{"set":[{{"a":1,"b":2}},"k",[{}]]}}]}}"#,
+                ones(100),
+                many("7", 100_000)
+            ),
+        ),
+        (
+            "cat of a long text inside a map",
+            format!(
+                r#"{{"map":[[{}],{{"cat":["{big_text}","y"]}}]}}"#,
+                ones(50_000)
+            ),
+        ),
+        (
+            "merge of long lists inside a map",
+            format!(
+                r#"{{"map":[[{}],{{"merge":[[{}],[{}]]}}]}}"#,
+                ones(1000),
+                ones(50_000),
+                ones(50_000)
+            ),
+        ),
+        (
+            "substr of a long text inside a map",
+            format!(
+                r#"{{"map":[[{}],{{"substr":["{big_text}",1,5]}}]}}"#,
+                ones(50_000)
+            ),
+        ),
+        (
+            "contains_all of two long lists",
+            format!(
+                r#"{{"contains_all":[[{}],[{}]]}}"#,
+                many("0", 30_000),
+                many("0", 30_000)
+            ),
+        ),
+        (
+            "in on a long text inside a filter",
+            format!(
+                r#"{{"filter":[[{}],{{"in":["q","{big_text}"]}}]}}"#,
+                ones(50_000)
+            ),
+        ),
+    ];
+    for (name, doc) in &rows {
+        let (result, usage) = counted(doc, &json!({}));
+        assert_eq!(
+            result,
+            Err(semaffore_rules::EvalError::JsonLogicLimit),
+            "{name}"
+        );
+        assert!(usage.steps <= MAX_STEPS, "{name}: {usage:?}");
+        assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{name}: {usage:?}");
+    }
+}
+
+#[test]
+fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
+    // a stored value is charged: a few copies of a long list are refused before they are kept
+    let doc = format!(
+        r#"{{"map":[[{}],{{"set":[{{"a":1,"b":2}},"k",[{}]]}}]}}"#,
+        many("1", 100),
+        many("7", 20_000)
+    );
+    let (result, usage) = counted(&doc, &json!({}));
+    assert_eq!(result, Err(semaffore_rules::EvalError::JsonLogicLimit));
+    assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
+    // an ordinary rule
+    let (result, usage) = counted(
+        r#"{"and":[{"in":[{"var":"c"},["fr","de","nl"]]},{"some":[{"var":"tags"},{"==":[{"var":""},"b"]}]}]}"#,
+        &json!({"c": "de", "tags": ["a", "b"]}),
+    );
+    assert_eq!(result, Ok(Match::Yes));
+    assert!(usage.steps < 50 && usage.bytes < 1000, "{usage:?}");
+}
+
+#[test]
+fn the_document_has_its_own_bounds() {
+    let nodes = format!(r#"{{"and":[{}]}}"#, many("true", MAX_JSONLOGIC_NODES + 1));
+    assert!(matches!(
+        JsonLogic::compile(&nodes),
+        Err(JsonLogicError::Limit(_))
+    ));
+    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", MAX_JSONLOGIC_BYTES));
+    assert!(matches!(
+        JsonLogic::compile(&text),
+        Err(JsonLogicError::Limit(_))
+    ));
+    // a long list of plain values is one node
+    let list = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
+    assert!(JsonLogic::compile(&list).is_ok());
 }

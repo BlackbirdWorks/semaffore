@@ -10,8 +10,13 @@
 use semaffore_rules::{EvalContext, Query};
 use serde_json::{Map, Value};
 
-/// Rows the evaluator decides differently on purpose, with the reason.
-const KEPT: [(&str, &str); 0] = [];
+/// Rows the evaluator decides differently on purpose, with the reason: a bare `null` as the operand of an operator is
+/// refused when the flags are loaded (the library's `IsValid`, which semaphore applies), where the corpus was recorded
+/// with `ApplyInterface`, which evaluates it.
+const KEPT: [(&str, &str); 1] = [(
+    r#"{"!":null}"#,
+    "an operand null is refused at load by IsValid",
+)];
 
 fn outcome(rule: &Value, context: &Value) -> Result<bool, String> {
     let text = rule.to_string();
@@ -40,7 +45,7 @@ fn corpus_recorded_from_the_library() {
             _ => false,
         };
         let line = format!("{rule} {context}");
-        if !same && !KEPT.iter().any(|(kept, _)| line.starts_with(kept)) {
+        if !same && !KEPT.iter().any(|(kept, _)| line.contains(kept)) {
             failures.push(format!("{line}: want {want:?} got {got:?}"));
         }
     }

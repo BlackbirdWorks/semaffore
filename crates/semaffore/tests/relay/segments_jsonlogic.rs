@@ -125,7 +125,7 @@ async fn member_non_member_and_store_error_follow_on_error() {
             &["alice"],
         );
         store.set_down(row.down);
-        let rig = rig(&store).await;
+        let rig = Box::pin(rig(&store)).await;
         let got = single(
             &rig,
             row.flag,
@@ -154,7 +154,7 @@ async fn two_segments_in_one_rule_are_one_call_to_the_store() {
             &["alice"],
         );
     }
-    let rig = rig(&store).await;
+    let rig = Box::pin(rig(&store)).await;
     let got = single(
         &rig,
         "both",

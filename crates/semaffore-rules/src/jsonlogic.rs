@@ -8,6 +8,8 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::ops::Deref;
+use std::rc::Rc;
 
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -15,9 +17,7 @@ use thiserror::Error;
 use crate::ast::SegmentTerm;
 use crate::context::EvalContext;
 use crate::eval::{EvalError, Match};
-use crate::limits::{
-    Limit, LimitError, MAX_QUERY_BYTES, MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
-};
+use crate::limits::{Limit, LimitError, MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS};
 use crate::num::{float_to_int, go_parse_float, int_to_float};
 
 /// Why a JSON Logic document is refused when the flags are loaded.
@@ -71,7 +71,16 @@ fn json_depth(value: &Value) -> usize {
 pub fn is_json_logic(text: &str) -> bool {
     let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r']);
     (trimmed.starts_with('{') || trimmed.starts_with("null"))
-        && serde_json::from_str::<Option<Map<String, Value>>>(text).is_ok()
+        && match serde_json::from_str::<Option<Map<String, Value>>>(text) {
+            Ok(_) => true,
+            // the reader's own limit (128 levels): the document is still JSON Logic, and `compile` says what is wrong
+            Err(error) => too_deep(&error),
+        }
+}
+
+/// Did the JSON reader stop at its own nesting limit.
+fn too_deep(error: &serde_json::Error) -> bool {
+    error.is_syntax() && error.to_string().starts_with("recursion limit exceeded")
 }
 
 /// A compiled JSON Logic query.
@@ -86,15 +95,26 @@ impl JsonLogic {
     /// # Errors
     /// [`JsonLogicError`] for a document that is not valid or exceeds a limit.
     pub fn compile(text: &str) -> Result<(Self, Vec<SegmentTerm>), JsonLogicError> {
-        if text.len() > MAX_QUERY_BYTES {
+        if text.len() > MAX_JSONLOGIC_BYTES {
             return Err(LimitError {
                 limit: Limit::Bytes,
                 value: text.len(),
-                max: MAX_QUERY_BYTES,
+                max: MAX_JSONLOGIC_BYTES,
             }
             .into());
         }
-        let doc: Value = serde_json::from_str(text).map_err(|_| JsonLogicError::Invalid)?;
+        let doc: Value = serde_json::from_str(text).map_err(|error| {
+            if too_deep(&error) {
+                LimitError {
+                    limit: Limit::Nesting,
+                    value: MAX_JSON_DEPTH.saturating_add(1),
+                    max: MAX_JSON_DEPTH,
+                }
+                .into()
+            } else {
+                JsonLogicError::Invalid
+            }
+        })?;
         // the library accepts an object at the top of a query (and nothing else, null included)
         if !doc.is_object() {
             return Err(JsonLogicError::Invalid);
@@ -108,11 +128,17 @@ impl JsonLogic {
             }
             .into());
         }
+        let segments = has_in_segment(&doc);
+        // semaphore checks `IsValid` of the library only where the document has no `inSegment`
+        if !segments && !valid_logic(&doc) {
+            return Err(JsonLogicError::Invalid);
+        }
         let mut compiler = Compiler {
             nodes: 0,
             terms: Vec::new(),
+            binding: has_array_op(&doc),
         };
-        let root = if has_in_segment(&doc) {
+        let root = if segments {
             compiler.skeleton(&doc, "$", 0)?
         } else {
             Skel::Leaf(compiler.expr(&doc, 0)?)
@@ -129,14 +155,24 @@ impl JsonLogic {
         ctx: &EvalContext<'a>,
         term: &mut dyn FnMut(usize) -> Result<Match, EvalError>,
     ) -> Result<Match, EvalError> {
-        let budget = Budget(Cell::new(MAX_STEPS));
+        self.evaluate_counted(ctx, term).0
+    }
+
+    /// [`Self::evaluate`], and what the evaluation used of its budget (for tests and measurements).
+    pub fn evaluate_counted<'a>(
+        &'a self,
+        ctx: &EvalContext<'a>,
+        term: &mut dyn FnMut(usize) -> Result<Match, EvalError>,
+    ) -> (Result<Match, EvalError>, Usage) {
+        let budget = Budget::new();
         let env = Env {
             ctx,
             scope: Scope::Top,
             binders: None,
             budget: &budget,
         };
-        self.root.eval(&env, term)
+        let result = self.root.eval(&env, term);
+        (result, budget.usage())
     }
 }
 
@@ -258,6 +294,8 @@ struct Rule {
     expr: Box<Expr>,
     /// An object: only an object can be applied to an element in the library (`apply`).
     is_map: bool,
+    /// Steps one element costs: one, and one for each node of the rule (the work of applying it).
+    cost: usize,
 }
 
 /// The arguments of an operator: a literal list, or one expression that may yield a list.
@@ -357,6 +395,55 @@ fn has_in_segment(node: &Value) -> bool {
     }
 }
 
+/// Does the document name an array operator anywhere (a document that does not never binds a variable).
+fn has_array_op(node: &Value) -> bool {
+    match node {
+        Value::Object(map) => map.iter().any(|(key, arg)| {
+            matches!(
+                key.as_str(),
+                "map" | "filter" | "reduce" | "all" | "some" | "none"
+            ) || has_array_op(arg)
+        }),
+        Value::Array(list) => list.iter().any(has_array_op),
+        _ => false,
+    }
+}
+
+/// An operator the library knows (its table of operators, and `var`).
+fn known_operator(name: &str) -> bool {
+    matches!(
+        name,
+        "var" | "and" | "or" | "if" | "?:" | "map" | "filter" | "reduce" | "all" | "some" | "none"
+    ) || op_of(name).is_some()
+}
+
+/// `ValidateJsonLogic` of the library (`IsValid`): a `var` with a name, number or null is valid as it stands; an object
+/// of several keys is data; an object of one key needs a known operator and a valid operand; a list is valid when its
+/// lists and objects are; a bare `null` is not valid (an operand `null` of an operator is refused).
+fn valid_logic(node: &Value) -> bool {
+    match node {
+        Value::Object(map) => {
+            if matches!(
+                map.get("var"),
+                Some(Value::String(_) | Value::Number(_) | Value::Null)
+            ) {
+                return true;
+            }
+            let mut entries = map.iter();
+            match (entries.next(), entries.next()) {
+                (None, _) => false,
+                (Some((name, operand)), None) => known_operator(name) && valid_logic(operand),
+                _ => true,
+            }
+        }
+        Value::Array(list) => list
+            .iter()
+            .all(|item| !matches!(item, Value::Array(_) | Value::Object(_)) || valid_logic(item)),
+        Value::Null => false,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) => true,
+    }
+}
+
 const fn is_scalar(value: &Value) -> bool {
     !matches!(value, Value::Array(_) | Value::Object(_))
 }
@@ -364,6 +451,8 @@ const fn is_scalar(value: &Value) -> bool {
 struct Compiler {
     nodes: usize,
     terms: Vec<SegmentTerm>,
+    /// The document has an array operator: only then can a `var` read the data of an element first.
+    binding: bool,
 }
 
 fn segment_error(path: &str, reason: &str) -> JsonLogicError {
@@ -376,11 +465,11 @@ fn segment_error(path: &str, reason: &str) -> JsonLogicError {
 impl Compiler {
     fn count(&mut self, depth: usize) -> Result<(), JsonLogicError> {
         self.nodes = self.nodes.saturating_add(1);
-        if self.nodes > MAX_TOKENS {
+        if self.nodes > MAX_JSONLOGIC_NODES {
             return Err(LimitError {
                 limit: Limit::Tokens,
                 value: self.nodes,
-                max: MAX_TOKENS,
+                max: MAX_JSONLOGIC_NODES,
             }
             .into());
         }
@@ -517,7 +606,7 @@ impl Compiler {
                 return Ok(Expr::Var {
                     path: split_path(text),
                     default: None,
-                    bindable: !(text.is_empty() || text.starts_with('.')),
+                    bindable: self.binding && !(text.is_empty() || text.starts_with('.')),
                 });
             }
             Value::Array(list) => match list.first().and_then(name) {
@@ -532,14 +621,14 @@ impl Compiler {
                     return Ok(Expr::Var {
                         path: split_path(&first),
                         default,
-                        bindable: true,
+                        bindable: self.binding,
                     });
                 }
                 None if list.is_empty() => {
                     return Ok(Expr::Var {
                         path: Vec::new(),
                         default: None,
-                        bindable: true,
+                        bindable: self.binding,
                     });
                 }
                 None => {}
@@ -549,7 +638,7 @@ impl Compiler {
                     return Ok(Expr::Var {
                         path: split_path(&text),
                         default: None,
-                        bindable: true,
+                        bindable: self.binding,
                     });
                 }
             }
@@ -569,9 +658,16 @@ impl Compiler {
             ArrOp::Reduce => 3,
             ArrOp::All | ArrOp::Some | ArrOp::None => 1,
         };
-        for item in list {
-            self.expr(item, depth)?;
-        }
+        // each operand is compiled once
+        let mut compiled = list
+            .iter()
+            .map(|item| {
+                let before = self.nodes;
+                let expr = self.expr(item, depth)?;
+                Ok::<_, JsonLogicError>((expr, self.nodes.saturating_sub(before)))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter();
         if list.len() < needed {
             return Ok(match op {
                 ArrOp::Map | ArrOp::Filter => Expr::Lit(Value::Array(Vec::new())),
@@ -579,24 +675,19 @@ impl Compiler {
                 ArrOp::All | ArrOp::Some | ArrOp::None => Expr::Fail,
             });
         }
-        let subject = match list.first() {
-            Some(Value::Array(items)) => SubjectSrc::Raw(items.clone()),
-            Some(node @ Value::Object(_)) => SubjectSrc::Expr(Box::new(self.expr(node, depth)?)),
+        let first = compiled.next().map(|(expr, _)| expr);
+        let subject = match (list.first(), first) {
+            (Some(Value::Array(items)), _) => SubjectSrc::Raw(items.clone()),
+            (Some(Value::Object(_)), Some(expr)) => SubjectSrc::Expr(Box::new(expr)),
             _ => SubjectSrc::Nil,
         };
-        let rule = list
-            .get(1)
-            .map(|node| {
-                Ok::<_, JsonLogicError>(Rule {
-                    expr: Box::new(self.expr(node, depth)?),
-                    is_map: node.is_object(),
-                })
-            })
-            .transpose()?;
+        let rule = compiled.next().map(|(expr, nodes)| Rule {
+            expr: Box::new(expr),
+            is_map: list.get(1).is_some_and(Value::is_object),
+            cost: nodes.saturating_add(1),
+        });
         let init = if op == ArrOp::Reduce {
-            list.get(2)
-                .map(|node| self.expr(node, depth).map(Box::new))
-                .transpose()?
+            compiled.next().map(|(expr, _)| Box::new(expr))
         } else {
             None
         };
@@ -773,26 +864,186 @@ fn format_number(number: f64) -> String {
     }
 }
 
-/// Most steps of one evaluation.
+/// Longest JSON Logic document, in bytes.
 ///
-/// Each element an array operator visits, each element it produces and each cost of a
-/// copy counts as one. The Go library has no such limit; a flag file is not trusted to stay small.
+/// The query language allows 8 MiB; a targeting rule written by a person is a few KiB, and a rule with a list of ten thousand identifiers is about 200 KiB, so 1 MiB is never reached by a real
+/// rule. The Go library has no such limit.
+pub const MAX_JSONLOGIC_BYTES: usize = 1 << 20;
+
+/// Most nodes (operations, lists and values) in one compiled JSON Logic document.
+///
+/// A list of plain values is one node,
+/// whatever its length; a real rule has tens of nodes, so 10 000 is never reached by one. The Go library has no such
+/// limit.
+pub const MAX_JSONLOGIC_NODES: usize = 10_000;
+
+/// Most steps of one evaluation: the bound on the WORK of a rule.
+///
+/// One step is one element an operator reads or
+/// produces, `1 + n` for each element an array operator visits with a rule of `n` nodes, and one for every
+/// [`BYTES_PER_STEP`] bytes of text it reads. The Go library has no such limit; a flag file is not trusted to stay small.
 pub const MAX_STEPS: usize = 100_000;
 
-/// Longest text a `cat` or a `reduce` may build, in bytes. The Go library has no such limit.
-pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// Bytes of text that cost one step.
+pub const BYTES_PER_STEP: usize = 64;
 
-/// The work left in one evaluation.
-struct Budget(Cell<usize>);
+/// Most bytes one evaluation may produce: the bound on its MEMORY.
+///
+/// Every text, every list slot and every object the
+/// evaluator builds counts (a literal borrowed from the document or the context does not), and so does each copy, so
+/// the peak of live values stays under it. The Go library has no such limit.
+pub const MAX_PRODUCED_BYTES: usize = 16 << 20;
+
+/// What a list slot is charged, in bytes.
+const SLOT_BYTES: usize = 32;
+
+/// What one evaluation used of its budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// Steps spent, of [`MAX_STEPS`].
+    pub steps: usize,
+    /// Bytes produced, of [`MAX_PRODUCED_BYTES`].
+    pub bytes: usize,
+}
+
+/// The work and memory left in one evaluation.
+struct Budget {
+    steps: Cell<usize>,
+    bytes: Cell<usize>,
+}
 
 impl Budget {
-    fn spend(&self, steps: usize) -> Result<(), EvalError> {
-        let left = self.0.get();
+    const fn new() -> Self {
+        Self {
+            steps: Cell::new(MAX_STEPS),
+            bytes: Cell::new(MAX_PRODUCED_BYTES),
+        }
+    }
+
+    const fn usage(&self) -> Usage {
+        Usage {
+            steps: MAX_STEPS.saturating_sub(self.steps.get()),
+            bytes: MAX_PRODUCED_BYTES.saturating_sub(self.bytes.get()),
+        }
+    }
+
+    /// Spend `steps`, before the work they pay for.
+    fn touch(&self, steps: usize) -> Result<(), EvalError> {
+        let left = self.steps.get();
         if steps > left {
             return Err(EvalError::JsonLogicLimit);
         }
-        self.0.set(left.saturating_sub(steps));
+        self.steps.set(left.saturating_sub(steps));
         Ok(())
+    }
+
+    /// Read `bytes` of text.
+    fn work(&self, bytes: usize) -> Result<(), EvalError> {
+        self.touch(bytes.div_ceil(BYTES_PER_STEP))
+    }
+
+    /// Build `bytes` of new values.
+    fn produce(&self, bytes: usize) -> Result<(), EvalError> {
+        let left = self.bytes.get();
+        if bytes > left {
+            return Err(EvalError::JsonLogicLimit);
+        }
+        self.touch(bytes / BYTES_PER_STEP)?;
+        self.bytes.set(left.saturating_sub(bytes));
+        Ok(())
+    }
+
+    /// Read and build a list of `slots` elements.
+    fn slots(&self, slots: usize) -> Result<(), EvalError> {
+        self.touch(slots)?;
+        self.produce(slots.saturating_mul(SLOT_BYTES))
+    }
+
+    /// Build a copy of `value`.
+    fn copy(&self, value: &Value) -> Result<(), EvalError> {
+        self.produce(json_weight(value, self.bytes.get()))
+    }
+}
+
+/// What a copy of `value` costs, in bytes; the sum stops growing once it is past `cap`.
+fn json_weight(value: &Value, cap: usize) -> usize {
+    let mut total = 0_usize;
+    let mut todo = vec![value];
+    while let Some(node) = todo.pop() {
+        total = total.saturating_add(SLOT_BYTES);
+        match node {
+            Value::String(text) => total = total.saturating_add(text.len()),
+            Value::Array(list) => todo.extend(list.iter()),
+            Value::Object(map) => {
+                for (name, member) in map {
+                    total = total.saturating_add(name.len());
+                    todo.push(member);
+                }
+            }
+            _ => {}
+        }
+        if total > cap {
+            break;
+        }
+    }
+    total
+}
+
+/// A text: borrowed from the document or the context, or made while evaluating (shared, so a copy costs nothing).
+#[derive(Debug, Clone)]
+enum Text<'a> {
+    Borrowed(&'a str),
+    Made(Rc<str>),
+}
+
+impl Text<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Made(text) => text,
+        }
+    }
+}
+
+impl Deref for Text<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for Text<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+/// An array or an object: borrowed from the document or the context, or made while evaluating (`set`).
+#[derive(Debug, Clone)]
+enum Doc<'a> {
+    Borrowed(&'a Value),
+    Made(Rc<Value>),
+}
+
+impl<'a> Doc<'a> {
+    /// The value, when it is borrowed from the document or the context.
+    const fn borrowed(&self) -> Option<&'a Value> {
+        match self {
+            Self::Borrowed(value) => Some(value),
+            Self::Made(_) => None,
+        }
+    }
+}
+
+impl Deref for Doc<'_> {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Borrowed(value) => value,
+            Self::Made(value) => value,
+        }
     }
 }
 
@@ -841,17 +1092,18 @@ impl<'e, 'a> Env<'e, 'a> {
     }
 }
 
-/// A value while evaluating: scalars by value, strings and containers borrowed from the document or the context.
+/// A value while evaluating: scalars by value, texts and containers borrowed from the document or the context, or
+/// shared when made here. A copy of a value never copies its content.
 #[derive(Debug, Clone)]
 enum Val<'a> {
     Null,
     Bool(bool),
     Num(f64),
-    Str(Cow<'a, str>),
-    /// An array or an object, borrowed or made while evaluating (`set`).
-    Json(Cow<'a, Value>),
+    Str(Text<'a>),
+    /// An array or an object.
+    Json(Doc<'a>),
     /// An array made while evaluating.
-    List(Vec<Self>),
+    List(Rc<[Self]>),
     /// The whole context (`{"var": ""}`).
     Data,
 }
@@ -864,6 +1116,34 @@ enum Kind {
     Str,
     Obj,
     Arr,
+}
+
+/// The elements of an array, in place.
+#[derive(Clone, Copy)]
+enum Elems<'x> {
+    Raw(&'x [Value]),
+    Vals(&'x [Val<'x>]),
+}
+
+impl<'x> Elems<'x> {
+    const fn len(&self) -> usize {
+        match self {
+            Self::Raw(list) => list.len(),
+            Self::Vals(list) => list.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<Cow<'x, Val<'x>>> {
+        match self {
+            Self::Raw(list) => list.get(index).map(|v| Cow::Owned(Val::from_json(v))),
+            Self::Vals(list) => list.get(index).map(Cow::Borrowed),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Cow<'x, Val<'x>>> {
+        let this = *self;
+        (0..this.len()).filter_map(move |index| this.get(index))
+    }
 }
 
 fn float_eq(left: f64, right: f64) -> bool {
@@ -887,21 +1167,52 @@ fn child_of<'v>(container: &'v Value, part: &str) -> Option<&'v Value> {
 }
 
 impl<'a> Val<'a> {
+    /// A value of the document or the context, borrowed.
     fn from_json(value: &'a Value) -> Self {
         match value {
-            Value::Array(_) | Value::Object(_) => Self::Json(Cow::Borrowed(value)),
-            other => Self::from_owned(other),
-        }
-    }
-
-    /// A value copied out of a document that is not borrowed for `'a`.
-    fn from_owned(value: &Value) -> Self {
-        match value {
+            Value::Array(_) | Value::Object(_) => Self::Json(Doc::Borrowed(value)),
+            Value::String(s) => Self::Str(Text::Borrowed(s)),
             Value::Null => Self::Null,
             Value::Bool(b) => Self::Bool(*b),
             Value::Number(n) => Self::Num(n.as_f64().unwrap_or(f64::NAN)),
-            Value::String(s) => Self::Str(Cow::Owned(s.clone())),
-            other => Self::Json(Cow::Owned(other.clone())),
+        }
+    }
+
+    /// A value copied out of a document made while evaluating.
+    fn from_made(value: &Value) -> Self {
+        match value {
+            Value::Array(_) | Value::Object(_) => Self::Json(Doc::Made(Rc::new(value.clone()))),
+            Value::String(s) => Self::Str(Text::Made(Rc::from(s.as_str()))),
+            Value::Null => Self::Null,
+            Value::Bool(b) => Self::Bool(*b),
+            Value::Number(n) => Self::Num(n.as_f64().unwrap_or(f64::NAN)),
+        }
+    }
+
+    fn made_text(text: String) -> Self {
+        Self::Str(Text::Made(Rc::from(text)))
+    }
+
+    fn list(items: Vec<Self>) -> Self {
+        Self::List(Rc::from(items))
+    }
+
+    /// What a copy of this value in a document costs, in bytes (stops growing past `cap`).
+    fn weight(&self, cap: usize) -> usize {
+        match self {
+            Self::Str(text) => SLOT_BYTES.saturating_add(text.len()),
+            Self::Json(doc) => json_weight(doc, cap),
+            Self::List(list) => {
+                let mut total = SLOT_BYTES;
+                for item in list.iter() {
+                    total = total.saturating_add(item.weight(cap));
+                    if total > cap {
+                        break;
+                    }
+                }
+                total
+            }
+            _ => SLOT_BYTES,
         }
     }
 
@@ -912,51 +1223,98 @@ impl<'a> Val<'a> {
             Self::Bool(b) => Value::Bool(*b),
             Self::Num(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
             Self::Str(s) => Value::String(s.to_string()),
-            Self::Json(value) => value.as_ref().clone(),
+            Self::Json(value) => (**value).clone(),
             Self::List(list) => Value::Array(list.iter().map(Self::to_json).collect()),
         }
     }
 
     /// The element or member `part` of an array or an object.
-    fn child(&self, part: &str) -> Option<Self> {
+    fn child(&self, part: &str, budget: &Budget) -> Result<Option<Self>, EvalError> {
         match self {
-            Self::Json(Cow::Borrowed(container)) => child_of(container, part).map(Self::from_json),
-            Self::Json(Cow::Owned(container)) => child_of(container, part).map(Self::from_owned),
+            Self::Json(doc @ Doc::Borrowed(_)) => Ok(doc
+                .borrowed()
+                .and_then(|container| child_of(container, part))
+                .map(Self::from_json)),
+            Self::Json(Doc::Made(container)) => match child_of(container, part) {
+                Some(found) => {
+                    budget.copy(found)?;
+                    Ok(Some(Self::from_made(found)))
+                }
+                None => Ok(None),
+            },
             Self::List(list) => {
-                let position = float_to_int(parse_float(part)?.trunc())?;
-                list.get(usize::try_from(position).ok()?).cloned()
+                let Some(position) = parse_float(part)
+                    .and_then(|n| float_to_int(n.trunc()))
+                    .and_then(|n| usize::try_from(n).ok())
+                else {
+                    return Ok(None);
+                };
+                Ok(list.get(position).cloned())
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
-    const fn kind(&self) -> Kind {
+    fn kind(&self) -> Kind {
         match self {
             Self::Null => Kind::Null,
             Self::Bool(_) => Kind::Bool,
             Self::Num(_) => Kind::Num,
             Self::Str(_) => Kind::Str,
-            Self::Json(json) => match json {
-                Cow::Borrowed(Value::Array(_)) | Cow::Owned(Value::Array(_)) => Kind::Arr,
-                _ => Kind::Obj,
-            },
-            Self::List(_) => Kind::Arr,
+            Self::Json(_) | Self::List(_) => {
+                if self.is_array() {
+                    Kind::Arr
+                } else {
+                    Kind::Obj
+                }
+            }
             Self::Data => Kind::Obj,
         }
     }
 
-    /// The elements, when this is an array.
-    fn items(&self) -> Option<Vec<Self>> {
+    fn is_array(&self) -> bool {
         match self {
-            Self::Json(Cow::Borrowed(Value::Array(list))) => {
-                Some(list.iter().map(Self::from_json).collect())
-            }
-            Self::Json(Cow::Owned(Value::Array(list))) => {
-                Some(list.iter().map(Self::from_owned).collect())
-            }
-            Self::List(list) => Some(list.clone()),
+            Self::Json(doc) => matches!(**doc, Value::Array(_)),
+            Self::List(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The elements, in place, when this is an array.
+    fn elems(&self) -> Option<Elems<'_>> {
+        match self {
+            Self::Json(doc) => match &**doc {
+                Value::Array(list) => Some(Elems::Raw(list)),
+                _ => None,
+            },
+            Self::List(list) => Some(Elems::Vals(list)),
             _ => None,
         }
+    }
+
+    /// The elements as a list of values, when this is an array; the list costs `budget`.
+    fn items(&self, budget: &Budget) -> Result<Option<Vec<Self>>, EvalError> {
+        Ok(match self {
+            Self::Json(doc @ Doc::Borrowed(_)) => match doc.borrowed() {
+                Some(Value::Array(list)) => {
+                    budget.slots(list.len())?;
+                    Some(list.iter().map(Self::from_json).collect())
+                }
+                _ => None,
+            },
+            Self::Json(Doc::Made(container)) => match &**container {
+                Value::Array(list) => {
+                    budget.copy(container)?;
+                    Some(list.iter().map(Self::from_made).collect())
+                }
+                _ => None,
+            },
+            Self::List(list) => {
+                budget.slots(list.len())?;
+                Some(list.to_vec())
+            }
+            _ => None,
+        })
     }
 
     /// `javascript.IsTrue`.
@@ -965,7 +1323,7 @@ impl<'a> Val<'a> {
             Self::Bool(b) => *b,
             Self::Num(n) => !float_eq(*n, 0.0),
             Self::Str(s) => !s.is_empty(),
-            Self::Json(json) => match json.as_ref() {
+            Self::Json(json) => match &**json {
                 Value::Array(list) => !list.is_empty(),
                 Value::Object(map) => !map.is_empty(),
                 _ => false,
@@ -998,35 +1356,37 @@ impl<'a> Val<'a> {
         match self {
             Self::Num(n) => Ok(Cow::Owned(format_number(*n))),
             Self::Null => Ok(Cow::Borrowed("")),
-            Self::Str(s) => Ok(Cow::Borrowed(s.as_ref())),
+            Self::Str(s) => Ok(Cow::Borrowed(s.as_str())),
             _ => Err(EvalError::JsonLogic),
         }
     }
 
     /// The library's `toJSString`, for `in` on a string.
-    fn js_string(&self) -> String {
+    fn js_string(&self, budget: &Budget) -> Result<String, EvalError> {
         match self {
-            Self::Null => "null".to_owned(),
-            Self::Bool(b) => b.to_string(),
-            Self::Num(n) => format_number(*n),
-            Self::Str(s) => s.to_string(),
-            Self::Data => "[object Object]".to_owned(),
-            Self::Json(_) | Self::List(_) => self.items().map_or_else(
-                || "[object Object]".to_owned(),
-                |items| {
-                    items
-                        .iter()
-                        .map(|item| {
-                            if matches!(item, Self::Null) {
-                                String::new()
-                            } else {
-                                item.js_string()
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",")
-                },
-            ),
+            Self::Null => Ok("null".to_owned()),
+            Self::Bool(b) => Ok(b.to_string()),
+            Self::Num(n) => Ok(format_number(*n)),
+            Self::Str(s) => {
+                budget.produce(s.len())?;
+                Ok(s.to_string())
+            }
+            Self::Data => Ok("[object Object]".to_owned()),
+            Self::Json(_) | Self::List(_) => {
+                let Some(elems) = self.elems() else {
+                    return Ok("[object Object]".to_owned());
+                };
+                budget.touch(elems.len())?;
+                let mut parts = Vec::new();
+                for item in elems.iter() {
+                    parts.push(if matches!(*item, Val::Null) {
+                        String::new()
+                    } else {
+                        item.js_string(budget)?
+                    });
+                }
+                Ok(parts.join(","))
+            }
         }
     }
 }
@@ -1071,17 +1431,23 @@ fn same_value(a: &Val<'_>, b: &Val<'_>) -> Result<bool, EvalError> {
     })
 }
 
-/// `in`: a text contains, or a list holds (a nested pair is a range).
-fn contained(a: &Val<'_>, b: &Val<'_>) -> Result<bool, EvalError> {
+/// `in`: a text contains, or a list holds (a nested pair is a range). Works on the list in place.
+fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
     if let Val::Str(haystack) = b {
-        return Ok(haystack.contains(a.js_string().as_str()));
+        budget.work(haystack.len())?;
+        let needle = match a {
+            Val::Str(text) => Cow::Borrowed(text.as_str()),
+            other => Cow::Owned(other.js_string(budget)?),
+        };
+        return Ok(haystack.contains(needle.as_ref()));
     }
-    let Some(list) = b.items() else {
+    let Some(list) = b.elems() else {
         return Ok(false);
     };
-    for element in &list {
-        if let Some(range) = element.items() {
-            let (Some(low), Some(high)) = (range.first(), range.get(1)) else {
+    budget.touch(list.len())?;
+    for element in list.iter() {
+        if let Some(range) = element.elems() {
+            let (Some(low), Some(high)) = (range.get(0), range.get(1)) else {
                 return Err(EvalError::JsonLogic);
             };
             let value = a.number();
@@ -1092,7 +1458,7 @@ fn contained(a: &Val<'_>, b: &Val<'_>) -> Result<bool, EvalError> {
             if float_eq(element.number(), *n) {
                 return Ok(true);
             }
-        } else if same_value(element, a)? {
+        } else if same_value(&element, a)? {
             return Ok(true);
         }
     }
@@ -1107,7 +1473,7 @@ fn truthy_result(value: &Val<'_>) -> bool {
         Val::Bool(b) => *b,
         Val::Str(s) => !s.is_empty(),
         Val::Num(n) => n.is_finite() && !(float_eq(*n, 0.0) && n.is_sign_positive()),
-        Val::Json(json) => match json.as_ref() {
+        Val::Json(json) => match &**json {
             Value::Array(list) => !list.is_empty(),
             _ => true,
         },
@@ -1125,7 +1491,7 @@ fn encodable(value: &Val<'_>) -> bool {
     }
 }
 
-fn compare(op: Cmp, left: &Val<'_>, right: &Val<'_>) -> Result<bool, EvalError> {
+fn compare(op: Cmp, left: &Val<'_>, right: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
     Ok(match op {
         Cmp::Eq => equals(left, right),
         Cmp::Ne => !equals(left, right),
@@ -1135,7 +1501,7 @@ fn compare(op: Cmp, left: &Val<'_>, right: &Val<'_>) -> Result<bool, EvalError> 
         Cmp::Le => less(left, right) || equals(left, right),
         Cmp::Gt => less(right, left),
         Cmp::Ge => less(right, left) || equals(right, left),
-        Cmp::In => contained(left, right)?,
+        Cmp::In => contained(left, right, budget)?,
     })
 }
 
@@ -1147,10 +1513,10 @@ enum Evaluated<'a> {
 
 impl<'a> Evaluated<'a> {
     /// The list of the arguments, or `None` for one value that is not a list.
-    fn list(self) -> Option<Vec<Val<'a>>> {
+    fn list(self, budget: &Budget) -> Result<Option<Vec<Val<'a>>>, EvalError> {
         match self {
-            Self::List(list) => Some(list),
-            Self::One(value) => value.items(),
+            Self::List(list) => Ok(Some(list)),
+            Self::One(value) => value.items(budget),
         }
     }
 }
@@ -1170,42 +1536,57 @@ impl Args {
         };
         let value = only.eval(env)?;
         Ok(value
-            .items()
+            .items(env.budget)?
             .map_or_else(|| Evaluated::One(value.clone()), Evaluated::List))
     }
 }
 
 /// `var` on the context: `None` is a missing value (the default applies).
-fn lookup<'a>(path: &[String], ctx: &EvalContext<'a>) -> Option<Val<'a>> {
+fn lookup<'a>(path: &[String], env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
     let Some((first, rest)) = path.split_first() else {
-        return Some(Val::Data);
+        return Ok(Some(Val::Data));
     };
+    let ctx = env.ctx;
     let current = match first.as_str() {
         "anonymous" => Val::Bool(ctx.anonymous),
-        "key" | "targetingKey" => Val::Str(Cow::Borrowed(ctx.key)),
-        name => Val::from_json(ctx.attributes.get(name)?),
+        "key" | "targetingKey" => Val::Str(Text::Borrowed(ctx.key)),
+        name => match ctx.attributes.get(name) {
+            Some(found) => Val::from_json(found),
+            None => return Ok(None),
+        },
     };
-    walk(current, rest)
+    walk(current, rest, env.budget)
 }
 
-fn walk<'a>(start: Val<'a>, rest: &[String]) -> Option<Val<'a>> {
+fn walk<'a>(
+    start: Val<'a>,
+    rest: &[String],
+    budget: &Budget,
+) -> Result<Option<Val<'a>>, EvalError> {
     let mut current = start;
     for part in rest {
-        current = current.child(part)?;
+        match current.child(part, budget)? {
+            Some(child) => current = child,
+            None => return Ok(None),
+        }
     }
-    match current {
+    Ok(match current {
         Val::Null => None,
         found => Some(found),
-    }
+    })
 }
 
 /// `var` in a scope; `None` is a missing value.
-fn lookup_in<'a>(path: &[String], scope: Scope<'_, 'a>, ctx: &EvalContext<'a>) -> Option<Val<'a>> {
+fn lookup_in<'a>(
+    path: &[String],
+    scope: Scope<'_, 'a>,
+    env: &Env<'_, 'a>,
+) -> Result<Option<Val<'a>>, EvalError> {
     match scope {
-        Scope::Top | Scope::Elem(Val::Data) => lookup(path, ctx),
+        Scope::Top | Scope::Elem(Val::Data) => lookup(path, env),
         Scope::Elem(data) => match path.split_first() {
-            None => Some(data.clone()),
-            Some(_) => walk(data.clone(), path),
+            None => Ok(Some(data.clone())),
+            Some(_) => walk(data.clone(), path, env.budget),
         },
         Scope::Reduce {
             current,
@@ -1213,41 +1594,54 @@ fn lookup_in<'a>(path: &[String], scope: Scope<'_, 'a>, ctx: &EvalContext<'a>) -
             kind,
         } => {
             let Some((first, rest)) = path.split_first() else {
-                return Some(Val::Json(Cow::Owned(reduce_context(
+                return Ok(Some(reduce_context(
                     current,
                     accumulator,
                     kind,
-                ))));
+                    env.budget,
+                )?));
             };
             let start = match first.as_str() {
                 "current" => current.clone(),
                 "accumulator" => accumulator.clone(),
-                "valueType" => Val::Str(Cow::Borrowed(kind)),
-                _ => return None,
+                "valueType" => Val::Str(Text::Borrowed(kind)),
+                _ => return Ok(None),
             };
-            walk(start, rest)
+            walk(start, rest, env.budget)
         }
     }
 }
 
-fn reduce_context(current: &Val<'_>, accumulator: &Val<'_>, kind: &str) -> Value {
+fn reduce_context<'a>(
+    current: &Val<'a>,
+    accumulator: &Val<'a>,
+    kind: &str,
+    budget: &Budget,
+) -> Result<Val<'a>, EvalError> {
+    let cap = MAX_PRODUCED_BYTES;
+    budget.produce(
+        current
+            .weight(cap)
+            .saturating_add(accumulator.weight(cap))
+            .saturating_add(SLOT_BYTES),
+    )?;
     let mut map = Map::new();
     map.insert("current".to_owned(), current.to_json());
     map.insert("accumulator".to_owned(), accumulator.to_json());
     map.insert("valueType".to_owned(), Value::String(kind.to_owned()));
-    Value::Object(map)
+    Ok(Val::Json(Doc::Made(Rc::new(Value::Object(map)))))
 }
 
 /// The data of a scope as one value.
-fn scope_value<'a>(scope: Scope<'_, 'a>) -> Val<'a> {
+fn scope_value<'a>(scope: Scope<'_, 'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
     match scope {
-        Scope::Top => Val::Data,
-        Scope::Elem(data) => data.clone(),
+        Scope::Top => Ok(Val::Data),
+        Scope::Elem(data) => Ok(data.clone()),
         Scope::Reduce {
             current,
             accumulator,
             kind,
-        } => Val::Json(Cow::Owned(reduce_context(current, accumulator, kind))),
+        } => reduce_context(current, accumulator, kind, env.budget),
     }
 }
 
@@ -1255,7 +1649,7 @@ fn scope_value<'a>(scope: Scope<'_, 'a>) -> Val<'a> {
 fn lookup_var_value<'a>(
     value: Val<'a>,
     scope: Scope<'_, 'a>,
-    ctx: &EvalContext<'a>,
+    env: &Env<'_, 'a>,
 ) -> Result<Val<'a>, EvalError> {
     match &value {
         Val::Null => {
@@ -1264,10 +1658,10 @@ fn lookup_var_value<'a>(
                 _ => Val::Null,
             });
         }
-        Val::Str(text) if text.is_empty() => return Ok(scope_value(scope)),
+        Val::Str(text) if text.is_empty() => return scope_value(scope, env),
         _ => {}
     }
-    let (name, default) = match value.items() {
+    let (name, default) = match value.items(env.budget)? {
         Some(list) => {
             let default = if list.len() == 2 {
                 list.get(1).cloned()
@@ -1276,7 +1670,7 @@ fn lookup_var_value<'a>(
             };
             match list.into_iter().next() {
                 Some(first) => (first, default),
-                None => return Ok(scope_value(scope)),
+                None => return scope_value(scope, env),
             }
         }
         None => (value, None),
@@ -1289,19 +1683,22 @@ fn lookup_var_value<'a>(
         Val::Str(_) | Val::Num(_) => name.text()?.into_owned(),
         _ => return Err(EvalError::JsonLogic),
     };
-    Ok(lookup_in(&split_path(&text), scope, ctx).unwrap_or(default))
+    Ok(lookup_in(&split_path(&text), scope, env)?.unwrap_or(default))
 }
 
 impl Expr {
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
         match self {
             Self::Lit(value) => Ok(Val::from_json(value)),
-            Self::List(items) => Ok(Val::List(
-                items
-                    .iter()
-                    .map(|item| item.eval(env))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )),
+            Self::List(items) => {
+                env.budget.slots(items.len())?;
+                Ok(Val::list(
+                    items
+                        .iter()
+                        .map(|item| item.eval(env))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            }
             Self::Fail => Err(EvalError::JsonLogic),
             Self::Var {
                 path,
@@ -1316,12 +1713,12 @@ impl Expr {
                 if *bindable
                     && let Some(found) = bound(env.binders, env, &mut |scope, at| {
                         let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
-                        Ok(lookup_in(path, scope, env.ctx).or(fallback))
+                        Ok(lookup_in(path, scope, env)?.or(fallback))
                     })?
                 {
                     return Ok(found);
                 }
-                Ok(lookup_in(path, env.scope, env.ctx)
+                Ok(lookup_in(path, env.scope, env)?
                     .or(fallback)
                     .unwrap_or(Val::Null))
             }
@@ -1329,11 +1726,11 @@ impl Expr {
                 let value = name.eval(&env.unbound())?;
                 if let Some(found) = bound(env.binders, env, &mut |scope, at| {
                     let value = name.eval(at)?;
-                    lookup_var_value(value, scope, env.ctx).map(Some)
+                    lookup_var_value(value, scope, env).map(Some)
                 })? {
                     return Ok(found);
                 }
-                lookup_var_value(value, env.scope, env.ctx)
+                lookup_var_value(value, env.scope, env)
             }
             Self::Not { operand, twice } => {
                 let truth = operand.eval(env)?.is_true();
@@ -1364,7 +1761,7 @@ impl Expr {
             Self::Cmp { op, left, right } => {
                 let left = left.eval(env)?;
                 let right = right.eval(env)?;
-                Ok(Val::Bool(compare(*op, &left, &right)?))
+                Ok(Val::Bool(compare(*op, &left, &right, env.budget)?))
             }
             Self::Op { op, args } => op.apply(args.eval(env)?, env),
             Self::Array {
@@ -1412,10 +1809,13 @@ impl SubjectSrc {
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Subject<'a>, EvalError> {
         Ok(match self {
             Self::Nil => Subject::Nil,
-            Self::Raw(list) => Subject::List(list.iter().map(Val::from_json).collect()),
+            Self::Raw(list) => {
+                env.budget.slots(list.len())?;
+                Subject::List(list.iter().map(Val::from_json).collect())
+            }
             Self::Expr(expr) => {
                 let value = expr.eval(env)?;
-                match value.items() {
+                match value.items(env.budget)? {
                     Some(items) => Subject::List(items),
                     None if matches!(value, Val::Null) => Subject::Nil,
                     None => Subject::Other(value),
@@ -1456,10 +1856,10 @@ fn eval_map_filter<'a>(
     env: &Env<'_, 'a>,
 ) -> Result<Val<'a>, EvalError> {
     let Some(rule) = rule else {
-        return Ok(Val::List(Vec::new()));
+        return Ok(Val::list(Vec::new()));
     };
     let Some(items) = elements(subject.eval(env)?)? else {
-        return Ok(Val::List(Vec::new()));
+        return Ok(Val::list(Vec::new()));
     };
     let binder = Binder {
         scope: env.scope,
@@ -1467,19 +1867,22 @@ fn eval_map_filter<'a>(
     };
     let mut out = Vec::new();
     for item in &items {
-        env.budget.spend(1)?;
+        env.budget.touch(rule.cost)?;
         if op == ArrOp::Filter {
             let result = rule
                 .expr
                 .eval(&env.with(Scope::Elem(item), Some(&binder)))?;
             if result.is_true() {
+                env.budget.slots(1)?;
                 out.push(item.clone());
             }
         } else {
-            out.push(rule.expr.eval(&env.with(Scope::Elem(item), env.binders))?);
+            let result = rule.expr.eval(&env.with(Scope::Elem(item), env.binders))?;
+            env.budget.slots(1)?;
+            out.push(result);
         }
     }
-    Ok(Val::List(out))
+    Ok(Val::list(out))
 }
 
 /// `all`, `some` and `none`.
@@ -1506,7 +1909,7 @@ fn eval_quantifier<'a>(
         up: env.binders,
     };
     for item in &items {
-        env.budget.spend(1)?;
+        env.budget.touch(rule.cost)?;
         let truth = rule
             .expr
             .eval(&env.with(Scope::Elem(item), Some(&binder)))?
@@ -1543,7 +1946,7 @@ fn eval_reduce<'a>(
         if matches!(item, Val::Null) {
             continue;
         }
-        env.budget.spend(1)?;
+        env.budget.touch(rule.cost)?;
         if !rule.is_map {
             return Err(EvalError::JsonLogic);
         }
@@ -1559,11 +1962,9 @@ fn eval_reduce<'a>(
             "bool" => Val::Bool(result.is_true()),
             "number" => Val::Num(result.number()),
             _ => {
-                let text = result.text()?.into_owned();
-                if text.len() > MAX_STRING_BYTES {
-                    return Err(EvalError::JsonLogicLimit);
-                }
-                Val::Str(Cow::Owned(text))
+                let text = result.text()?;
+                env.budget.produce(text.len())?;
+                Val::made_text(text.into_owned())
             }
         };
     }
@@ -1577,7 +1978,7 @@ fn numbers(list: &[Val<'_>]) -> impl Iterator<Item = f64> {
 impl Op {
     fn apply<'a>(self, args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
         match self {
-            Self::Cmp(cmp) => Self::compare_many(cmp, args),
+            Self::Cmp(cmp) => Self::compare_many(cmp, args, env.budget),
             Self::Not | Self::NotNot => {
                 let truth = match args {
                     Evaluated::List(list) => list.first().is_none_or(|first| !first.is_true()),
@@ -1603,21 +2004,20 @@ impl Op {
                 Evaluated::List(list) => {
                     let mut out = String::new();
                     for item in &list {
-                        out.push_str(&item.text()?);
-                        if out.len() > MAX_STRING_BYTES {
-                            return Err(EvalError::JsonLogicLimit);
-                        }
+                        let text = item.text()?;
+                        env.budget.produce(text.len())?;
+                        out.push_str(&text);
                     }
-                    Ok(Val::Str(Cow::Owned(out)))
+                    Ok(Val::made_text(out))
                 }
             },
             Self::Missing => Self::missing(args, env),
             Self::MissingSome => Self::missing_some(args, env),
             Self::ContainsAll | Self::ContainsAny | Self::ContainsNone => {
-                Ok(Val::Bool(self.contains(args)))
+                self.contains(args, env.budget)
             }
             Self::Merge => Self::merge(args, env),
-            Self::Substr => Self::substr(args),
+            Self::Substr => Self::substr(args, env),
             Self::Set => Self::set(args, env),
         }
     }
@@ -1631,28 +2031,30 @@ impl Op {
         };
         let mut out = Vec::new();
         for value in list {
-            if let Some(items) = value.items() {
-                env.budget.spend(items.len())?;
+            if let Some(items) = value.items(env.budget)? {
+                env.budget.slots(items.len())?;
                 out.extend(items);
             } else {
-                env.budget.spend(1)?;
+                env.budget.slots(1)?;
                 out.push(value);
             }
         }
-        Ok(Val::List(out))
+        Ok(Val::list(out))
     }
 
     /// `substr` of the library, which counts runes.
-    fn substr(args: Evaluated<'_>) -> Result<Val<'_>, EvalError> {
-        let list = args.list().ok_or(EvalError::JsonLogic)?;
+    fn substr<'a>(args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
+        let list = args.list(env.budget)?.ok_or(EvalError::JsonLogic)?;
         let (Some(text), Some(start)) = (list.first(), list.get(1)) else {
             return Err(EvalError::JsonLogic);
         };
-        let runes: Vec<char> = text.text()?.chars().collect();
+        let text = text.text()?;
+        env.budget.work(text.len())?;
+        let runes: Vec<char> = text.chars().collect();
         let length = int_to_float(i64::try_from(runes.len()).unwrap_or(i64::MAX));
         let start = start.number().trunc();
         if start >= length {
-            return Ok(Val::Str(Cow::Borrowed("")));
+            return Ok(Val::Str(Text::Borrowed("")));
         }
         let mut from = 0_usize;
         if start > -length {
@@ -1674,7 +2076,7 @@ impl Op {
             let available =
                 int_to_float(i64::try_from(runes.len().saturating_sub(from)).unwrap_or(0));
             if n.is_nan() || n <= -available {
-                return Ok(Val::Str(Cow::Borrowed("")));
+                return Ok(Val::Str(Text::Borrowed("")));
             }
             if n < 0.0 {
                 let drop = usize::try_from(float_to_int(-n).unwrap_or(0)).unwrap_or(0);
@@ -1685,16 +2087,16 @@ impl Op {
             }
         }
         if to <= from {
-            return Ok(Val::Str(Cow::Borrowed("")));
+            return Ok(Val::Str(Text::Borrowed("")));
         }
-        Ok(Val::Str(Cow::Owned(
-            runes.get(from..to).unwrap_or_default().iter().collect(),
-        )))
+        let out: String = runes.get(from..to).unwrap_or_default().iter().collect();
+        env.budget.produce(out.len())?;
+        Ok(Val::made_text(out))
     }
 
     /// `set`: a copy of an object with one property replaced (`setProperty`).
     fn set<'a>(args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
-        let Some(list) = args.list() else {
+        let Some(list) = args.list(env.budget)? else {
             return Ok(Val::Null);
         };
         let Some(first) = list.first() else {
@@ -1707,16 +2109,26 @@ impl Op {
         let Val::Json(object) = first else {
             return Ok(first.clone());
         };
-        let (Value::Object(map), Val::Str(property)) = (object.as_ref(), property) else {
+        let (Value::Object(map), Val::Str(property)) = (&**object, property) else {
             return Ok(first.clone());
         };
-        env.budget.spend(copy_cost(object.as_ref()))?;
+        // the copy of the object, the stored value and the name
+        let cap = env.budget.bytes.get();
+        env.budget.produce(
+            json_weight(object, cap)
+                .saturating_add(value.weight(cap))
+                .saturating_add(property.len()),
+        )?;
         let mut modified = map.clone();
         modified.insert(property.to_string(), value.to_json());
-        Ok(Val::Json(Cow::Owned(Value::Object(modified))))
+        Ok(Val::Json(Doc::Made(Rc::new(Value::Object(modified)))))
     }
 
-    fn compare_many(cmp: Cmp, args: Evaluated<'_>) -> Result<Val<'_>, EvalError> {
+    fn compare_many<'a>(
+        cmp: Cmp,
+        args: Evaluated<'a>,
+        budget: &Budget,
+    ) -> Result<Val<'a>, EvalError> {
         let list = match args {
             Evaluated::List(list) => list,
             // a value that is not a list: the library panics, except for `===`
@@ -1727,17 +2139,23 @@ impl Op {
         if cmp == Cmp::In {
             let a = list.first().ok_or(EvalError::JsonLogic)?;
             let null = Val::Null;
-            return Ok(Val::Bool(contained(a, list.get(1).unwrap_or(&null))?));
+            return Ok(Val::Bool(contained(
+                a,
+                list.get(1).unwrap_or(&null),
+                budget,
+            )?));
         }
         let (Some(a), Some(b)) = (list.first(), list.get(1)) else {
             return Ok(Val::Bool(matches!(cmp, Cmp::Ne | Cmp::StrictNe)));
         };
         let Some(c) = list.get(2).filter(|_| list.len() == 3) else {
-            return Ok(Val::Bool(compare(cmp, a, b)?));
+            return Ok(Val::Bool(compare(cmp, a, b, budget)?));
         };
         Ok(Val::Bool(match cmp {
-            Cmp::Lt | Cmp::Le | Cmp::Gt | Cmp::Ge => compare(cmp, a, b)? && compare(cmp, b, c)?,
-            _ => compare(cmp, a, b)?,
+            Cmp::Lt | Cmp::Le | Cmp::Gt | Cmp::Ge => {
+                compare(cmp, a, b, budget)? && compare(cmp, b, c, budget)?
+            }
+            _ => compare(cmp, a, b, budget)?,
         }))
     }
 
@@ -1796,78 +2214,84 @@ impl Op {
         let mut out = Vec::new();
         for name in names {
             if is_missing(&name, env)? {
+                env.budget.slots(1)?;
                 out.push(name);
             }
         }
-        Ok(Val::List(out))
+        Ok(Val::list(out))
     }
 
     fn missing_some<'a>(args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
-        let list = args.list().ok_or(EvalError::JsonLogic)?;
+        let list = args.list(env.budget)?.ok_or(EvalError::JsonLogic)?;
         let (Some(number), Some(names)) = (list.first(), list.get(1)) else {
             return Err(EvalError::JsonLogic);
         };
         let wanted = float_to_int(number.number()).unwrap_or(i64::MIN);
-        let Some(names) = names.items().filter(|names| !names.is_empty()) else {
-            return Ok(Val::List(Vec::new()));
+        let Some(names) = names.items(env.budget)?.filter(|names| !names.is_empty()) else {
+            return Ok(Val::list(Vec::new()));
         };
         let mut out = Vec::new();
         let mut found: i64 = 0;
         for name in names {
             if is_missing(&name, env)? {
+                env.budget.slots(1)?;
                 out.push(name);
             } else {
                 found = found.saturating_add(1);
             }
         }
-        Ok(Val::List(if wanted > found { out } else { Vec::new() }))
+        Ok(Val::list(if wanted > found { out } else { Vec::new() }))
     }
 
-    fn contains(self, args: Evaluated<'_>) -> bool {
+    /// `contains_all`, `contains_any` and `contains_none`; a list inside a list fails, as the Go comparison panics.
+    fn contains<'a>(self, args: Evaluated<'a>, budget: &Budget) -> Result<Val<'a>, EvalError> {
         let none = self == Self::ContainsNone;
         let pair = match args {
             Evaluated::List(list) => list,
-            Evaluated::One(_) => return none,
+            Evaluated::One(_) => return Ok(Val::Bool(none)),
         };
         let (Some(search), Some(check), 2) = (pair.first(), pair.get(1), pair.len()) else {
-            return none;
+            return Ok(Val::Bool(none));
         };
-        let (Some(search), Some(check)) = (search.items(), check.items()) else {
-            return none;
+        let (Some(search), Some(check)) = (search.elems(), check.elems()) else {
+            return Ok(Val::Bool(none));
         };
-        let holds = |item: &Val<'_>| search.iter().any(|have| same_scalar(have, item));
-        match self {
-            Self::ContainsAll => check.iter().all(holds),
-            Self::ContainsAny => check.iter().any(holds),
-            _ => !check.iter().any(holds),
+        budget.touch(search.len().saturating_add(check.len()))?;
+        budget.touch(search.len().saturating_mul(check.len()))?;
+        let holds = |item: &Val<'_>| -> Result<bool, EvalError> {
+            for have in search.iter() {
+                if same_value(&have, item)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let mut all = true;
+        let mut any = false;
+        for item in check.iter() {
+            if holds(&item)? {
+                any = true;
+                if self != Self::ContainsAll {
+                    break;
+                }
+            } else {
+                all = false;
+                if self == Self::ContainsAll {
+                    break;
+                }
+            }
         }
+        Ok(Val::Bool(match self {
+            Self::ContainsAll => all,
+            Self::ContainsAny => any,
+            _ => !any,
+        }))
     }
-}
-
-/// The cost of copying a value, in steps.
-fn copy_cost(value: &Value) -> usize {
-    match value {
-        Value::Array(list) => list
-            .iter()
-            .fold(1_usize, |sum, item| sum.saturating_add(copy_cost(item))),
-        Value::Object(map) => map
-            .values()
-            .fold(1_usize, |sum, item| sum.saturating_add(copy_cost(item))),
-        _ => 1,
-    }
-}
-
-/// `isEqualValue` of the library, for the `contains_*` operators.
-fn same_scalar(a: &Val<'_>, b: &Val<'_>) -> bool {
-    matches!(a, Val::Null) && matches!(b, Val::Null)
-        || matches!((a, b), (Val::Bool(x), Val::Bool(y)) if x == y)
-        || matches!((a, b), (Val::Num(x), Val::Num(y)) if float_eq(*x, *y))
-        || matches!((a, b), (Val::Str(x), Val::Str(y)) if x == y)
 }
 
 /// Is the variable named by `name` missing: absent, null or the empty string.
 fn is_missing<'a>(name: &Val<'a>, env: &Env<'_, 'a>) -> Result<bool, EvalError> {
-    let found = lookup_var_value(name.clone(), env.scope, env.ctx)?;
+    let found = lookup_var_value(name.clone(), env.scope, env)?;
     Ok(match found {
         Val::Null => true,
         Val::Str(text) => text.is_empty(),
