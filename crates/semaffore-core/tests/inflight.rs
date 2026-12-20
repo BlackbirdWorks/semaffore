@@ -99,6 +99,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
     });
     let shared: Arc<dyn Store> = gated.clone();
     let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -121,7 +122,7 @@ async fn ask(segments: &Segments, id: &str) -> SegmentState {
 #[tokio::test]
 async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
     let (segments, store, gated) = rig(LOOKUP);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     gated.armed.store(true, Ordering::SeqCst);
     let asking = {
         let segments = Arc::clone(&segments);
@@ -131,7 +132,7 @@ async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
     // the writer adds bob and announces version 2 while the lookup is on its way
     store.put_set(SET, &["alice", "bob"]);
     store.put_meta(META, announced(2));
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     gated.release.notify_one();
     // the evaluation that asked before the change gets what the store said then
     assert_eq!(asking.await.unwrap(), NotMember);
@@ -142,7 +143,7 @@ async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
 #[tokio::test]
 async fn a_held_set_read_across_a_version_change_is_not_kept() {
     let (segments, store, gated) = rig(HELD);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     gated.armed.store(true, Ordering::SeqCst);
     let holding = {
         let segments = Arc::clone(&segments);
@@ -151,10 +152,18 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     gated.entered.notified().await;
     store.put_set(SET, &["alice", "bob"]);
     store.put_meta(META, announced(2));
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     gated.release.notify_one();
     assert_eq!(holding.await.unwrap(), 0);
     // the old set was dropped, not held: bob is looked up and found, and the holder reads again at once
     assert_eq!(ask(&segments, "bob").await, Member);
     assert_eq!(segments.held_wait(), Some(std::time::Duration::ZERO));
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+    segments
+        .follow_meta()
+        .await
+        .saturating_add(segments.refresh().await)
 }

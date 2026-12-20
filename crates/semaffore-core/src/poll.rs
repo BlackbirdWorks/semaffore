@@ -7,6 +7,7 @@ use semaffore_config::FlagSets;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
+use crate::segments::Segments;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -282,6 +283,43 @@ pub async fn run_holder(
         }
         if *stop.borrow() {
             return;
+        }
+    }
+}
+
+/// Read the metadata of the segment writer of one connection every `interval` until `stop` turns true.
+///
+/// Semaphore: the poll of a binding reads the versions off the request path, one call for all the segments of the
+/// connection (`segmentruntime` `RefreshVersions`). Here the call covers the segments of every flag set of the current
+/// snapshot, so a change of the segments at a reload needs no restart. A slow or failing read delays only this
+/// connection's next tick: the flag passes and the other connections have their own tasks.
+pub async fn run_meta_watch(
+    connection: &str,
+    registry: Arc<Registry>,
+    interval: Duration,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            () = waiter.wait(interval) => {}
+            _ = stop.changed() => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+        let snapshot = registry.load();
+        let sets: Vec<&Segments> = snapshot
+            .sets()
+            .filter_map(|state| state.segments.as_ref().map(|handle| handle.0.as_ref()))
+            .collect();
+        // a stop ends a read that hangs
+        let unread = tokio::select! {
+            unread = Segments::watch_pass(&sets, connection) => unread,
+            _ = stop.changed() => return,
+        };
+        if unread > 0 {
+            tracing::warn!(connection = %connection, unread, "the metadata of lookup segments could not be read, the cached answers live until their ttl");
         }
     }
 }

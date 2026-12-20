@@ -51,6 +51,8 @@ pub struct SegmentSetup {
     pub lru: Option<LruSettings>,
     /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
     pub max_id: usize,
+    /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
+    pub states: super::ConnStates,
 }
 
 impl std::fmt::Debug for SegmentSetup {
@@ -66,6 +68,7 @@ impl SegmentSetup {
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
         let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
+        segments.set_states(self.states.clone());
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }

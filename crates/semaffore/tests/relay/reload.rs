@@ -1110,6 +1110,7 @@ const STATIC_SEGMENTS: &str = "segments:\n  - name: beta\n    members: [alice]\n
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1280,6 +1281,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     stores.insert("mem".to_owned(), store.clone());
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1352,6 +1354,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     stores.insert("mem".to_owned(), store);
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1383,6 +1386,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1542,6 +1546,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
     let mut rig = rig_over(mem);
     let shared: Arc<dyn Store> = store.clone();
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("c".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -1581,10 +1586,11 @@ async fn a_reload_keeps_the_denial_of_the_metadata_of_a_connection() {
     assert_eq!(store.meta_calls(), 1, "not read before the retry is due");
 }
 
-/// A connection that no segment follows any more has no denial to keep: when a segment of it comes back, the state is
-/// new (one warning again).
+/// The state belongs to the connection, not to the segments that follow it (the provider outlives them): when no
+/// segment follows the connection for a while and one comes back, the denial is still there (no new warning, no read
+/// before the retry is due).
 #[tokio::test]
-async fn a_reload_drops_the_denial_of_a_connection_that_disappeared() {
+async fn the_denial_of_a_connection_outlives_the_segments_that_follow_it() {
     let sink = capture();
     let mem = segments_bucket();
     mem.put("segs.yaml", DYNAMIC_SEGMENTS);
@@ -1595,6 +1601,10 @@ async fn a_reload_drops_the_denial_of_a_connection_that_disappeared() {
     rig.loader.pass().await;
     mem.put("segs.yaml", DYNAMIC_SEGMENTS);
     rig.loader.pass().await;
-    assert_eq!(sink.count(DENIED_WARNING), 2, "a new state warns again");
-    assert_eq!(store.meta_calls(), 2);
+    assert_eq!(
+        sink.count(DENIED_WARNING),
+        1,
+        "the state is the connection's"
+    );
+    assert_eq!(store.meta_calls(), 1);
 }

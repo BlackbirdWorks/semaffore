@@ -7,9 +7,10 @@
 
 mod build;
 mod lru;
+mod meta;
 mod store;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,6 +22,7 @@ use serde_json::Value;
 
 pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
+pub use meta::{ConnState, ConnStates};
 pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
 
 /// The key prefix of a segment that names no key.
@@ -252,6 +254,8 @@ pub struct Segments {
     stats: Stats,
     max_id: usize,
     meta: Mutex<MetaTable>,
+    /// The state of each connection, shared with every other flag set that uses it.
+    states: ConnStates,
 }
 
 /// What was read of the metadata of the segment writer, per segment.
@@ -261,26 +265,7 @@ struct MetaTable {
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
     bad: HashSet<String>,
-    /// Connections whose store denies the read (the state is one per connection, as semaphore keeps it per provider):
-    /// when the next try is due and the wait after a failed one.
-    off: HashMap<String, (Duration, Duration)>,
 }
-
-/// What one read of the metadata of one connection found.
-#[derive(Default)]
-struct MetaPass {
-    seen: HashMap<String, SdkMeta>,
-    failed: HashSet<String>,
-    bad: HashSet<String>,
-    denied: bool,
-    /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
-    answered: bool,
-}
-
-/// First wait before the read of the metadata is tried again after a denial, and the longest wait (as semaphore
-/// `recheck`).
-const META_RECHECK_FIRST: Duration = Duration::from_mins(1);
-const META_RECHECK_MAX: Duration = Duration::from_mins(15);
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,6 +389,7 @@ impl Segments {
             clock,
             stats: Stats::default(),
             meta: Mutex::new(MetaTable::default()),
+            states: ConnStates::default(),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
             } else {
@@ -416,6 +402,11 @@ impl Segments {
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
         self.statics
             .insert(name.to_owned(), members.into_iter().collect());
+    }
+
+    /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
+    pub fn set_states(&mut self, states: ConnStates) {
+        self.states = states;
     }
 
     /// Give a connection its store.
@@ -502,10 +493,10 @@ impl Segments {
         self.snapshots.values().all(|snap| *lock(&snap.loaded))
     }
 
-    /// One poll of the snapshot segments: read the version, reload the set when it changed. A failure keeps the last
-    /// good set. Returns how many segments failed.
+    /// One poll of the snapshot segments: take the version (the metadata the watcher read, or the declared key), reload
+    /// the set when it changed. A failure keeps the last good set. Returns how many segments failed.
     pub async fn refresh(&self) -> usize {
-        let mut failed = self.refresh_meta().await;
+        let mut failed = 0_usize;
         for (name, snap) in &self.snapshots {
             if self.refresh_one(name, snap).await.is_err() {
                 failed = failed.saturating_add(1);
@@ -533,209 +524,6 @@ impl Segments {
             return Err(StoreError::Unavailable);
         }
         Ok(table.seen.get(name).and_then(SdkMeta::token))
-    }
-
-    /// One read of the metadata of every segment that follows it: ONE call for each connection, whatever the number
-    /// of segments. Applies the versions to the lookup segments (a changed version drops the cached answers and the
-    /// held set, as semaphore `Resolver.SetVersion`; a followed version that is gone drops them once,
-    /// `forgetOn`). Returns how many lookup segments could not be read.
-    async fn refresh_meta(&self) -> usize {
-        let now = self.clock.elapsed();
-        let mut by_connection: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-        for (name, snap) in &self.snapshots {
-            if let (SnapshotVersion::Always, Some(key)) = (&snap.spec.version, &snap.spec.meta_key)
-            {
-                by_connection
-                    .entry(snap.spec.connection.as_str())
-                    .or_default()
-                    .push((name.as_str(), key.as_str()));
-            }
-        }
-        for (name, seg) in &self.lookups {
-            if let Some(key) = &seg.spec.meta_key {
-                by_connection
-                    .entry(seg.spec.connection.as_str())
-                    .or_default()
-                    .push((name.as_str(), key.as_str()));
-            }
-        }
-        for (connection, mut segs) in by_connection {
-            // a connection whose read is denied is not read until its try is due
-            if lock(&self.meta)
-                .off
-                .get(connection)
-                .is_some_and(|(due, _)| now < *due)
-            {
-                continue;
-            }
-            segs.sort_unstable();
-            let pass = self.read_meta(connection, &segs).await;
-            self.apply_meta(connection, &segs, pass, now);
-        }
-        let mut unread = 0_usize;
-        for (name, seg) in &self.lookups {
-            if seg.spec.meta_key.is_none() {
-                continue;
-            }
-            // a denied connection keeps what its segments follow: the cached answers live until their ttl
-            if lock(&self.meta).off.contains_key(&seg.spec.connection) {
-                continue;
-            }
-            match self.meta_version(name) {
-                Err(_) => unread = unread.saturating_add(1),
-                Ok(token) => Self::follow(seg, token),
-            }
-        }
-        unread
-    }
-
-    /// Carry the denial state of the previous segments of a flag set over to these, per connection name: the state
-    /// belongs to the connection (semaphore keeps it on the provider, which outlives a reload), so a rebuild does not
-    /// warn again or restart the wait. A connection that no segment of these follows is dropped.
-    pub(crate) fn inherit_meta(&self, previous: &Self) {
-        let followed: HashSet<&str> = self
-            .snapshots
-            .values()
-            .filter(|s| s.spec.meta_key.is_some())
-            .map(|s| s.spec.connection.as_str())
-            .chain(
-                self.lookups
-                    .values()
-                    .filter(|s| s.spec.meta_key.is_some())
-                    .map(|s| s.spec.connection.as_str()),
-            )
-            .collect();
-        let carried: Vec<(String, (Duration, Duration))> = lock(&previous.meta)
-            .off
-            .iter()
-            .filter(|(connection, _)| followed.contains(connection.as_str()))
-            .map(|(connection, state)| (connection.clone(), *state))
-            .collect();
-        lock(&self.meta).off.extend(carried);
-    }
-
-    /// ONE call for the metadata keys of the segments of a connection.
-    async fn read_meta(&self, connection: &str, segs: &[(&str, &str)]) -> MetaPass {
-        let mut pass = MetaPass::default();
-        let all_failed = |pass: &mut MetaPass| {
-            pass.failed
-                .extend(segs.iter().map(|(name, _)| (*name).to_owned()));
-        };
-        let Some(store) = self.stores.get(connection) else {
-            all_failed(&mut pass);
-            return pass;
-        };
-        let keys: Vec<String> = segs.iter().map(|(_, key)| (*key).to_owned()).collect();
-        bump(&self.stats.meta_reads, 1);
-        let reads = match store.metadata(&keys).await {
-            Ok(reads) if reads.len() == keys.len() => reads,
-            _ => {
-                all_failed(&mut pass);
-                return pass;
-            }
-        };
-        for ((name, _), read) in segs.iter().zip(reads) {
-            let name = (*name).to_owned();
-            match read {
-                MetaRead::Absent => pass.answered = true,
-                MetaRead::Found(meta) => {
-                    pass.answered = true;
-                    pass.seen.insert(name, meta);
-                }
-                MetaRead::Bad => {
-                    pass.answered = true;
-                    pass.bad.insert(name);
-                }
-                MetaRead::Denied => pass.denied = true,
-                MetaRead::Failed => {
-                    pass.failed.insert(name);
-                }
-            }
-        }
-        pass
-    }
-
-    /// Put what one connection's read found into the table. A failed read of a segment keeps what was read before for
-    /// it (the last good fields and the malformed mark, semaphore `keepMeta`). The table is read and written under one
-    /// lock, with no wait inside, so a reader never sees it empty.
-    fn apply_meta(&self, connection: &str, segs: &[(&str, &str)], pass: MetaPass, now: Duration) {
-        let MetaPass {
-            mut seen,
-            failed,
-            bad,
-            denied,
-            answered,
-        } = pass;
-        let mut table = lock(&self.meta);
-        let off = table.off.get(connection).copied();
-        if denied {
-            Self::deny_meta(&mut table, connection, segs, off, now);
-            return;
-        }
-        if let Some((_, wait)) = off {
-            if !answered {
-                // only an answer ends the denial: a read that failed leaves it off and the wait doubles
-                let wait = wait.saturating_mul(2).min(META_RECHECK_MAX);
-                table
-                    .off
-                    .insert(connection.to_owned(), (now.saturating_add(wait), wait));
-                return;
-            }
-            table.off.remove(connection);
-            tracing::info!(connection = %connection, "the user may read the metadata of the segment writer again: it is followed again");
-        }
-        let mut bad = bad;
-        for (name, _) in segs {
-            if failed.contains(*name) {
-                if let Some(meta) = table.seen.get(*name) {
-                    seen.insert((*name).to_owned(), meta.clone());
-                }
-                if table.bad.contains(*name) {
-                    bad.insert((*name).to_owned());
-                }
-            }
-        }
-        for name in &bad {
-            if !table.bad.contains(name) {
-                tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
-            }
-        }
-        for (name, _) in segs {
-            table.seen.remove(*name);
-            table.failed.remove(*name);
-            table.bad.remove(*name);
-        }
-        table.seen.extend(seen);
-        table.failed.extend(failed);
-        table.bad.extend(bad);
-    }
-
-    /// The store denies the read of the metadata of a connection: its following is off, with one warning for the
-    /// change of state, and tried again at one minute, then at twice the wait up to 15 minutes.
-    fn deny_meta(
-        table: &mut MetaTable,
-        connection: &str,
-        segs: &[(&str, &str)],
-        off: Option<(Duration, Duration)>,
-        now: Duration,
-    ) {
-        let wait = if let Some((_, wait)) = off {
-            wait.saturating_mul(2).min(META_RECHECK_MAX)
-        } else {
-            tracing::warn!(
-                connection = %connection,
-                "the user may not read the metadata of the segment writer (HMGET): it is not followed; a snapshot segment with no version is read in full at every refresh and a lookup segment keeps its cached answers until their time-to-live; the relay tries again after one minute, then at twice the wait up to 15 minutes"
-            );
-            META_RECHECK_FIRST
-        };
-        for (name, _) in segs {
-            table.seen.remove(*name);
-            table.failed.remove(*name);
-            table.bad.remove(*name);
-        }
-        table
-            .off
-            .insert(connection.to_owned(), (now.saturating_add(wait), wait));
     }
 
     /// Apply the version of the metadata to a lookup segment.

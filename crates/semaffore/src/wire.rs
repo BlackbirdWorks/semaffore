@@ -13,7 +13,7 @@ use semaffore_core::flush::{
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Monotonic};
-use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
+use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::FileSource;
@@ -399,6 +399,7 @@ fn segment_setup(
     prefixes: BTreeMap<String, String>,
 ) -> SegmentSetup {
     SegmentSetup {
+        states: ConnStates::default(),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),

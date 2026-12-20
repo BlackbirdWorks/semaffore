@@ -20,6 +20,7 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let shared: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: clock.clone(),
@@ -64,16 +65,16 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
     store.put_set(SET, &["alice"]);
     store.put_meta(META, announced(1));
     let (segments, _) = rig(SNAPSHOT, &store);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 1);
     // the same version: no pull, even though the set changed
     store.put_set(SET, &["alice", "dora"]);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 1);
     assert_eq!(ask(&segments, "s", "dora").await, NotMember);
     // a new version: pulled
     store.put_meta(META, announced(2));
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 2);
     assert_eq!(ask(&segments, "s", "dora").await, Member);
     // the same counter with another time of change (a record written again) is a change too
@@ -86,7 +87,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
             pending: false,
         }),
     );
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 3);
 }
 
@@ -96,8 +97,8 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
     store.put_set(SET, &["alice"]);
     let (segments, _) = rig(SNAPSHOT, &store);
     // absent: read in full at every refresh (a snapshot with no version)
-    assert_eq!(segments.refresh().await, 0);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 2);
     assert_eq!(segments.meta_of("s"), None);
     // only the pending mark (written for the first time): nothing announced, pulled every time
@@ -110,12 +111,12 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
             pending: true,
         }),
     );
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 3);
     assert!(segments.meta_of("s").unwrap().meta.pending);
     // a hash that cannot be decoded is read as absent
     store.put_meta(META, MetaRead::Bad);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, 4);
     assert_eq!(segments.meta_of("s"), None);
 }
@@ -149,7 +150,7 @@ async fn a_declared_version_wins_over_the_convention() {
         store.put_set(SET, &["alice"]);
         store.put_meta(META, announced(1));
         let (segments, _) = rig(row.yaml, &store);
-        segments.refresh().await;
+        pass(&segments).await;
         assert_eq!(store.meta_calls(), 0, "{}", row.name);
         assert_eq!(segments.meta_of("s"), None, "{}", row.name);
     }
@@ -163,10 +164,10 @@ async fn all_segments_of_a_connection_are_read_in_one_call() {
     store.put_meta(META, announced(1));
     let yaml = "segments:\n  - {name: s, connection: v, mode: snapshot}\n  - {name: a, connection: v, mode: snapshot}\n  - {name: l, connection: v, mode: lookup}\n  - {name: b, connection: v, mode: lookup}\n";
     let (segments, _) = rig(yaml, &store);
-    for pass in 1..=3_u64 {
-        assert_eq!(segments.refresh().await, 0);
-        assert_eq!(store.meta_calls(), pass);
-        assert_eq!(segments.stats().meta_reads, pass);
+    for round in 1..=3_u64 {
+        assert_eq!(pass(&segments).await, 0);
+        assert_eq!(store.meta_calls(), round);
+        assert_eq!(segments.stats().meta_reads, round);
     }
 }
 
@@ -176,26 +177,26 @@ async fn a_lookup_forgets_its_answers_when_the_version_changes() {
     store.put_set(SET, &["alice"]);
     store.put_meta(META, announced(1));
     let (segments, _) = rig(LOOKUP, &store);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     let trips = segments.stats().round_trips;
     // cached: no call, also after a refresh that reads the same version
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     assert_eq!(segments.stats().round_trips, trips);
     // the writer removes alice and announces: the next answer is read again
     store.put_set(SET, &["bob"]);
     store.put_meta(META, announced(2));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, NotMember);
     assert_eq!(segments.stats().round_trips, trips + 1);
     // a followed version that is gone drops the answers once
     store.put_set(SET, &["alice"]);
     store.remove_meta(META);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     let trips = segments.stats().round_trips;
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     assert_eq!(
         segments.stats().round_trips,
@@ -210,23 +211,23 @@ async fn a_failed_read_marks_the_metadata_stale_and_keeps_the_set() {
     store.put_set(SET, &["alice"]);
     store.put_meta(META, announced(1));
     let (segments, _) = rig(SNAPSHOT, &store);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert!(!segments.meta_of("s").unwrap().stale);
     store.set_down(true);
     store.put_meta(META, announced(2));
-    assert_eq!(segments.refresh().await, 1);
+    assert_eq!(pass(&segments).await, 1);
     let status = segments.meta_of("s").unwrap();
     assert!(status.stale);
     assert_eq!(status.meta.version, Some(1), "the last good read");
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     store.set_down(false);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     let status = segments.meta_of("s").unwrap();
     assert!(!status.stale);
     assert_eq!(status.meta.version, Some(2));
     // one key that failed while the call worked
     store.put_meta(META, MetaRead::Failed);
-    assert_eq!(segments.refresh().await, 1);
+    assert_eq!(pass(&segments).await, 1);
     assert!(segments.meta_of("s").unwrap().stale);
 }
 
@@ -236,24 +237,32 @@ async fn a_denied_read_turns_the_following_off_and_tries_again_later() {
     store.put_set(SET, &["alice"]);
     store.put_meta(META, MetaRead::Denied);
     let (segments, clock) = rig(SNAPSHOT, &store);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(store.meta_calls(), 1);
     assert_eq!(segments.stats().snapshot_loads, 1);
     // off: no read, the snapshot is read in full every refresh
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(store.meta_calls(), 1);
     assert_eq!(segments.stats().snapshot_loads, 2);
     // after a minute it is tried; still denied: the wait doubles
     clock.advance(Duration::from_secs(60));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(store.meta_calls(), 2);
     clock.advance(Duration::from_secs(60));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(store.meta_calls(), 2);
     clock.advance(Duration::from_secs(60));
     // allowed again: followed
     store.put_meta(META, announced(1));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(store.meta_calls(), 3);
     assert_eq!(segments.meta_of("s").unwrap().meta.version, Some(1));
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+    segments
+        .follow_meta()
+        .await
+        .saturating_add(segments.refresh().await)
 }

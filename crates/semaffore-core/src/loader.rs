@@ -1122,9 +1122,9 @@ impl Loader {
             return Some(handle.clone());
         }
         let built = setup.build(&definitions);
-        if let Some((_, previous)) = self.built_segments.get(&def.name) {
-            built.inherit_meta(&previous.0);
-        }
+        // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
+        // from then on, off the pass
+        Box::pin(built.follow_meta()).await;
         let handle = SegmentsHandle(Arc::new(built));
         self.built_segments
             .insert(def.name.clone(), (key, handle.clone()));

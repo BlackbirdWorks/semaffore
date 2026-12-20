@@ -44,6 +44,7 @@ fn announced(version: i64) -> MetaRead {
 fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
         stores: stores
             .iter()
             .map(|(name, store)| ((*name).to_owned(), Arc::clone(store)))
@@ -75,8 +76,8 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
         store_with("sb", announced(1)),
     );
     let (segments, _) = rig(TWO, &[("a", shared(&a)), ("b", shared(&b))]);
-    assert_eq!(segments.refresh().await, 0);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments).await, 0);
     // `a` is off after its first read (one warning, naming the connection); `b` is read at every refresh
     assert_eq!((a.meta_calls(), b.meta_calls()), (1, 2));
     assert_eq!(log.lines_with("may not read the metadata"), 1);
@@ -86,7 +87,7 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
     // `b` pulls on a new version (one load of its own), `a` is read in full at every refresh
     let loads = segments.stats().snapshot_loads;
     b.put_meta(&key_of("sb"), announced(2));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(segments.stats().snapshot_loads, loads + 2);
     assert_eq!(segments.meta_of("sb").unwrap().meta.version, Some(2));
 }
@@ -96,27 +97,27 @@ async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
     let log = capture_logs();
     let a = store_with("sa", MetaRead::Denied);
     let (segments, clock) = rig(ONE, &[("a", shared(&a))]);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 1);
     // the first try, after one minute, fails (a timeout, not an answer): still off, the wait is now two minutes
     clock.advance(Duration::from_secs(60));
     a.put_meta(&key_of("sa"), MetaRead::Failed);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 2);
     clock.advance(Duration::from_secs(60));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 2, "the wait doubled");
     // the next try is refused again: four minutes now, and no second warning
     clock.advance(Duration::from_secs(60));
     a.put_meta(&key_of("sa"), MetaRead::Denied);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 3);
     clock.advance(Duration::from_secs(180));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 3, "the wait doubled again");
     clock.advance(Duration::from_secs(60));
     a.put_meta(&key_of("sa"), announced(1));
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(a.meta_calls(), 4);
     assert_eq!(segments.meta_of("sa").unwrap().meta.version, Some(1));
     assert_eq!(
@@ -136,12 +137,12 @@ async fn a_malformed_hash_is_told_once_across_a_failed_read() {
     let log = capture_logs();
     let a = store_with("sa", MetaRead::Bad);
     let (segments, _) = rig(ONE, &[("a", shared(&a))]);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(log.lines_with("malformed"), 1);
     a.put_meta(&key_of("sa"), MetaRead::Failed);
-    segments.refresh().await;
+    pass(&segments).await;
     a.put_meta(&key_of("sa"), MetaRead::Bad);
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(
         log.lines_with("malformed"),
         1,
@@ -205,15 +206,23 @@ async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
     });
     let (segments, _) = rig(ONE, &[("a", shared(&slow))]);
     let segments = Arc::new(segments);
-    segments.refresh().await;
+    pass(&segments).await;
     slow.armed.store(true, Ordering::SeqCst);
     let reading = {
         let segments = Arc::clone(&segments);
-        tokio::spawn(async move { segments.refresh().await })
+        tokio::spawn(async move { pass(&segments).await })
     };
     slow.entered.notified().await;
     assert_eq!(segments.meta_of("sa").unwrap().meta.version, Some(1));
     slow.release.notify_one();
     reading.await.unwrap();
     assert_eq!(segments.meta_of("sa").unwrap().meta.version, Some(1));
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+    segments
+        .follow_meta()
+        .await
+        .saturating_add(segments.refresh().await)
 }

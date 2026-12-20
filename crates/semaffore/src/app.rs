@@ -11,7 +11,7 @@ use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
     Awaited, Spread, StartFailed, StartGate, TimerWaiter, Waiter, run_after_connections, run_check,
-    run_holder,
+    run_holder, run_meta_watch,
 };
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
@@ -106,6 +106,10 @@ fn logging(bootstrap: &Bootstrap) {
     };
 }
 
+/// How often the metadata of the segment writer is read: semaphore `DefaultVersionInterval` (a segment that declares no
+/// version gets the default).
+const META_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
 ///
 /// # Errors
@@ -119,6 +123,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
+    let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let loader = Loader::new(
         parts.loader,
         parts.sources,
@@ -130,6 +135,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     tracing::info!(address = %parts.address, "listening");
     let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
     let (stop, stopped) = watch::channel(false);
+    let watchers = spawn_meta_watchers(connections, &registry, &stopped);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
     let holder = tokio::spawn(async move {
@@ -198,6 +204,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // a fresh timeout for the end of the poller, not the cancelled signal context
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
+    for watcher in watchers {
+        let _ = tokio::time::timeout(parts.shutdown_timeout, watcher).await;
+    }
     for checker in checkers {
         let _ = tokio::time::timeout(parts.shutdown_timeout, checker).await;
     }
@@ -206,6 +215,24 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
     }
     outcome
+}
+
+/// The metadata of the segment writer: one task for each connection, every `version.interval` default, off the flag pass.
+fn spawn_meta_watchers(
+    connections: Vec<String>,
+    registry: &Arc<Registry>,
+    stopped: &watch::Receiver<bool>,
+) -> Vec<JoinHandle<()>> {
+    connections
+        .into_iter()
+        .map(|connection| {
+            let registry = Arc::clone(registry);
+            let stop = stopped.clone();
+            tokio::spawn(async move {
+                run_meta_watch(&connection, registry, META_INTERVAL, &TimerWaiter, stop).await;
+            })
+        })
+        .collect()
 }
 
 /// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
