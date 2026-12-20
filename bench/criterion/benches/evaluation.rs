@@ -25,6 +25,13 @@ targeted:
       query: 'plan eq \"pro\" and country in [\"se\", \"no\", \"fi\"]'
       variation: on
   defaultRule: {variation: off}
+jsonlogic:
+  variations: {on: true, off: false}
+  targeting:
+    - name: pro
+      query: '{\"and\": [{\"==\": [{\"var\": \"plan\"}, \"pro\"]}, {\"in\": [{\"var\": \"country\"}, [\"se\", \"no\", \"fi\"]]}]}'
+      variation: on
+  defaultRule: {variation: off}
 in-segment:
   variations: {on: true, off: false}
   targeting:
@@ -118,6 +125,7 @@ fn benches(c: &mut Criterion) {
     for (label, name) in [
         ("single_plain", "plain"),
         ("single_targeting", "targeted"),
+        ("single_jsonlogic", "jsonlogic"),
         ("single_segment", "in-segment"),
     ] {
         c.bench_function(label, |b| {

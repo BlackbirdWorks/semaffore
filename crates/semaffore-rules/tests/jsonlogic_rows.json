@@ -1,0 +1,598 @@
+[
+ {
+  "name": "equals: numbers",
+  "query": "{\"==\":[1,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "equals: a string is a number",
+  "query": "{\"==\":[1,\"1\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "equals: strings are case sensitive",
+  "query": "{\"==\":[\"a\",\"A\"]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "equals: null with null",
+  "query": "{\"==\":[null,null]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "equals: null with zero",
+  "query": "{\"==\":[null,0]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "equals: one operand",
+  "query": "{\"==\":[1]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "isEqual: not equal",
+  "query": "{\"!=\":[1,2]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isEqual: not equal with one operand",
+  "query": "{\"!=\":[1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "hardEquals: types differ",
+  "query": "{\"===\":[1,\"1\"]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "hardEquals: same type",
+  "query": "{\"===\":[1,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "hardEquals: not",
+  "query": "{\"!==\":[1,\"1\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isLessThan: numbers",
+  "query": "{\"<\":[1,2]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isLessThan: between",
+  "query": "{\"<\":[1,2,3]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isLessThan: not between",
+  "query": "{\"<\":[1,3,2]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "isLessThan: one operand",
+  "query": "{\"<\":[1]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "less: two strings compare as strings",
+  "query": "{\"<\":[\"10\",\"9\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "less: a string and a number compare as numbers",
+  "query": "{\"<\":[\"10\",9]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "isLessOrEqualThan: equal",
+  "query": "{\"<=\":[1,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isGreaterThan: numbers",
+  "query": "{\">\":[2,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isGreaterThan: between",
+  "query": "{\">\":[3,2,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isGreaterOrEqualThan: equal",
+  "query": "{\">=\":[1,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "_and: the last value",
+  "query": "{\"and\":[true,{\"var\":\"a\"}]}",
+  "context": {
+   "a": 0
+  },
+  "want": false
+ },
+ {
+  "name": "_and: the last value, truthy",
+  "query": "{\"and\":[true,{\"var\":\"a\"}]}",
+  "context": {
+   "a": "x"
+  },
+  "want": true
+ },
+ {
+  "name": "_or: the last value",
+  "query": "{\"or\":[false,{\"var\":\"a\"}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "_and: no operand",
+  "query": "{\"and\":[]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "_or: no operand",
+  "query": "{\"or\":[]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "_and: stops at the first falsy operand",
+  "query": "{\"and\":[false,{\"<\":5}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "negative: one operand",
+  "query": "{\"!\":[true]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "negative: a value",
+  "query": "{\"!\":true}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "negative: an empty list inside",
+  "query": "{\"!\":[[]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "!!: a string",
+  "query": "{\"!!\":[\"a\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "!!: zero",
+  "query": "{\"!!\":[0]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "conditional: then",
+  "query": "{\"if\":[{\"var\":\"a\"},true,false]}",
+  "context": {
+   "a": 1
+  },
+  "want": true
+ },
+ {
+  "name": "conditional: else",
+  "query": "{\"if\":[{\"var\":\"a\"},true,false]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "conditional: even length without else",
+  "query": "{\"if\":[false,true]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "conditional: ?:",
+  "query": "{\"?:\":[true,\"x\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "conditional: last clause",
+  "query": "{\"if\":[false,0,false,0,\"x\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "_in: element",
+  "query": "{\"in\":[\"a\",[\"a\",\"b\"]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "_in: substring",
+  "query": "{\"in\":[\"Spring\",\"Springfield\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: in with a number in a list of strings",
+  "query": "{\"in\":[0,[\"a\"]]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "_inRange: a nested pair",
+  "query": "{\"in\":[5,[[1,10]]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "_in: a variable",
+  "query": "{\"in\":[{\"var\":\"plan\"},[\"pro\",\"team\"]]}",
+  "context": {
+   "plan": "pro"
+  },
+  "want": true
+ },
+ {
+  "name": "_in: a missing variable",
+  "query": "{\"in\":[{\"var\":\"plan\"},[\"pro\",\"team\"]]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "lookupVar: nested",
+  "query": "{\"var\":\"a.b\"}",
+  "context": {
+   "a": {
+    "b": 1
+   }
+  },
+  "want": true
+ },
+ {
+  "name": "lookupVar: default",
+  "query": "{\"var\":[\"x\",true]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "lookupVar: array index",
+  "query": "{\"var\":\"arr.1\"}",
+  "context": {
+   "arr": [
+    0,
+    5
+   ]
+  },
+  "want": true
+ },
+ {
+  "name": "lookupVar: array index of zero",
+  "query": "{\"var\":\"arr.0\"}",
+  "context": {
+   "arr": [
+    0,
+    5
+   ]
+  },
+  "want": false
+ },
+ {
+  "name": "lookupVar: past the end",
+  "query": "{\"var\":[\"arr.9\",true]}",
+  "context": {
+   "arr": [
+    0,
+    5
+   ]
+  },
+  "want": true
+ },
+ {
+  "name": "lookupVar: a null value takes the default",
+  "query": "{\"var\":[\"a\",true]}",
+  "context": {
+   "a": null
+  },
+  "want": true
+ },
+ {
+  "name": "AttributeMap: the targeting key",
+  "query": "{\"==\":[{\"var\":\"targetingKey\"},\"user\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "AttributeMap: key",
+  "query": "{\"==\":[{\"var\":\"key\"},\"user\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "AttributeMap: anonymous",
+  "query": "{\"==\":[{\"var\":\"anonymous\"},false]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "AttributeMap: a custom targetingKey is replaced",
+  "query": "{\"==\":[{\"var\":\"targetingKey\"},\"user\"]}",
+  "context": {
+   "targetingKey": "other"
+  },
+  "want": true
+ },
+ {
+  "name": "missing: one of two",
+  "query": "{\"missing\":[\"a\",\"b\"]}",
+  "context": {
+   "a": 1
+  },
+  "want": true
+ },
+ {
+  "name": "missing: none",
+  "query": "{\"missing\":[\"a\",\"b\"]}",
+  "context": {
+   "a": 1,
+   "b": 2
+  },
+  "want": false
+ },
+ {
+  "name": "missing: an empty string is missing",
+  "query": "{\"missing\":[\"a\"]}",
+  "context": {
+   "a": ""
+  },
+  "want": true
+ },
+ {
+  "name": "missingSome: enough found",
+  "query": "{\"missing_some\":[1,[\"a\",\"b\"]]}",
+  "context": {
+   "a": 1
+  },
+  "want": false
+ },
+ {
+  "name": "missingSome: not enough",
+  "query": "{\"missing_some\":[1,[\"a\",\"b\"]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "concat",
+  "query": "{\"==\":[{\"cat\":[\"a\",\"b\"]},\"ab\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "concat: numbers",
+  "query": "{\"==\":[{\"cat\":[1,2]},\"12\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "concat: a boolean fails",
+  "query": "{\"cat\":[true]}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: division of a missing attribute",
+  "query": "{\">\":[{\"/\":[{\"var\":\"opt\"},0.5]},-1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: multiplication of a non-numeric string",
+  "query": "{\"<\":[{\"*\":[{\"var\":\"tier\"},0.5]},100]}",
+  "context": {
+   "tier": "vip"
+  },
+  "want": false
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: addition with a missing attribute",
+  "query": "{\"<\":[{\"+\":[{\"var\":\"missing\"},0.5]},1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: addition with a non-numeric string",
+  "query": "{\">\":[{\"+\":[{\"var\":\"s\"},2]},1]}",
+  "context": {
+   "s": "vip"
+  },
+  "want": false
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: max with null",
+  "query": "{\"max\":[null,1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestJSONLogicArithmeticOnMissingOperands: arithmetic on numbers",
+  "query": "{\"<\":[{\"*\":[{\"var\":\"n\"},0.5]},100]}",
+  "context": {
+   "n": 10
+  },
+  "want": true
+ },
+ {
+  "name": "sum",
+  "query": "{\"==\":[{\"+\":[1,2]},3]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "minus: a single value is not a list",
+  "query": "{\"-\":5}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "minus: negation",
+  "query": "{\"==\":[{\"-\":[5]},-5]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "mod",
+  "query": "{\"==\":[{\"%\":[5,2]},1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "mod: needs two operands",
+  "query": "{\"%\":[5]}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "min",
+  "query": "{\"==\":[{\"min\":[3,1]},1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "abs: a single value",
+  "query": "{\"==\":[{\"abs\":-1},1]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "containsAll",
+  "query": "{\"contains_all\":[[1,2,3],[1,2]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "containsAny",
+  "query": "{\"contains_any\":[[1],[2]]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "containsNone",
+  "query": "{\"contains_none\":[[1],[2]]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "isJSONLogicTruthy: empty string",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": ""
+  },
+  "want": false
+ },
+ {
+  "name": "isJSONLogicTruthy: a string",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": "x"
+  },
+  "want": true
+ },
+ {
+  "name": "isJSONLogicTruthy: zero",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": 0
+  },
+  "want": false
+ },
+ {
+  "name": "isJSONLogicTruthy: empty list",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": []
+  },
+  "want": false
+ },
+ {
+  "name": "isJSONLogicTruthy: a list",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": [
+    1
+   ]
+  },
+  "want": true
+ },
+ {
+  "name": "isJSONLogicTruthy: an empty object is truthy (encodes as {})",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": {}
+  },
+  "want": true
+ },
+ {
+  "name": "isJSONLogicTruthy: null",
+  "query": "{\"var\":\"a\"}",
+  "context": {
+   "a": null
+  },
+  "want": false
+ },
+ {
+  "name": "isJSONLogicTruthy: NaN does not encode",
+  "query": "{\"*\":[\"x\",1]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "apply: an object of several keys is data",
+  "query": "{\"a\":1,\"b\":2}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "panic recovered: comparison of a scalar",
+  "query": "{\"<\":5}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "panic recovered: and of a scalar",
+  "query": "{\"and\":true}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "panic recovered: equality of a scalar",
+  "query": "{\"==\":5}",
+  "context": {},
+  "want": "error"
+ }
+]

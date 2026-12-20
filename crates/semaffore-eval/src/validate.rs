@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use semaffore_config::{Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule};
-use semaffore_rules::{EvalContext, Query};
+use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query};
 use serde_json::Map;
 use serde_norway::Value;
 use thiserror::Error;
@@ -48,9 +48,9 @@ pub enum FindingKind {
     /// A query that does not parse, is over a limit, or fails on an empty context.
     #[error("invalid query: {0}")]
     InvalidQuery(String),
-    /// A query in JSON Logic, which semaffore does not evaluate.
-    #[error("a JSON Logic query is not supported by semaffore")]
-    JsonLogicNotSupported,
+    /// A query in JSON Logic that is not valid.
+    #[error("invalid jsonlogic query")]
+    InvalidJsonLogic,
     /// `percentage` is present and empty.
     #[error("invalid percentages: should not be empty")]
     PercentagesEmpty,
@@ -335,7 +335,7 @@ fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> 
         if let Some(text) = rule.query.as_deref().map(str::trim) {
             let has_segment = match Query::parse(text) {
                 Ok(query) => !query.terms.is_empty(),
-                Err(_) => text.contains("segment"),
+                Err(_) => text.contains("segment") || text.contains("inSegment"),
             };
             if has_segment {
                 found.push((path.to_owned(), FindingKind::SegmentInDefaultRule));
@@ -348,11 +348,11 @@ fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> 
         return false;
     };
     let trimmed = text.trim();
-    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        found.push((path.to_owned(), FindingKind::JsonLogicNotSupported));
-        return false;
-    }
     match Query::parse(trimmed) {
+        Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => {
+            found.push((path.to_owned(), FindingKind::InvalidJsonLogic));
+            false
+        }
         Err(error) => {
             found.push((
                 path.to_owned(),
