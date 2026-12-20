@@ -50,7 +50,7 @@ pub enum RunError {
     StartTimeout,
     /// A connection that the start waits for did not connect (`connectcheck.Gate.Record`): the text names the
     /// connection, its kind and endpoint, the class and what to check.
-    #[error("{0}")]
+    #[error("the start failed: {0}")]
     ConnectionFailed(String),
 }
 

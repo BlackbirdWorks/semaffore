@@ -125,6 +125,12 @@ async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_startup_ti
                 text.starts_with("connection \"v\" (valkey at 127.0.0.1:"),
                 "{text}"
             );
+            assert!(
+                RunError::ConnectionFailed(text.clone())
+                    .to_string()
+                    .starts_with("the start failed: connection \"v\" (valkey at"),
+                "{text}"
+            );
             assert!(text.contains("did not connect, error=other: the start-up check did not pass: the check failed"), "{text}");
         }
         other => panic!("expected the refusal of the start, got {other:?}"),
