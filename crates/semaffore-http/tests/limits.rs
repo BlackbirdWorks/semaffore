@@ -14,6 +14,7 @@ mod rows {
 
     use axum::Router;
     use axum::routing::get;
+    use futures_util::StreamExt;
     use semaffore_http::listen::{
         DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, READ_HEADER_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT,
         serve_any, speaks_http,
@@ -22,11 +23,27 @@ mod rows {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
 
+    /// An answer far larger than the socket buffers of both sides.
+    const BIG: usize = 64 << 20;
+
     const HEADERS: &str = "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n";
 
     fn routes() -> Router {
         Router::new()
             .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/trickle",
+                get(|| async {
+                    let head = futures_util::stream::once(std::future::ready(Ok::<
+                        _,
+                        std::convert::Infallible,
+                    >(
+                        axum::body::Bytes::from("a"),
+                    )));
+                    axum::body::Body::from_stream(head.chain(futures_util::stream::pending()))
+                }),
+            )
+            .route("/big", get(|| async { vec![b'a'; BIG] }))
             .route("/stuck", get(|| async { pending::<&'static str>().await }))
     }
 
@@ -149,6 +166,129 @@ mod rows {
         );
         drop(ops.stop);
         ops.task.await.expect("ends");
+    }
+
+    /// Reads to the end of the connection, whatever way it ends; the bytes read.
+    async fn drain(stream: &mut TcpStream) -> usize {
+        let mut total = 0_usize;
+        let mut chunk = vec![0_u8; 1 << 16];
+        while let Ok(count) = stream.read(&mut chunk).await {
+            if count == 0 {
+                break;
+            }
+            total = total.saturating_add(count);
+        }
+        total
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_body_that_the_client_does_not_read_is_cut_at_the_write_time() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        tokio::time::sleep(WRITE_TIMEOUT + Duration::from_secs(1)).await;
+        let got = tokio::time::timeout(Duration::from_secs(5), drain(&mut client))
+            .await
+            .expect("the connection is closed");
+        assert!(got < BIG, "the body was cut, got {got} of {BIG} bytes");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_is_slow_but_finishes_inside_the_write_time_gets_the_whole_body() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client
+            .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("write");
+        tokio::time::sleep(WRITE_TIMEOUT.saturating_sub(Duration::from_secs(10))).await;
+        let got = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut total = 0_usize;
+            let mut chunk = vec![0_u8; 1 << 16];
+            while total < BIG {
+                match client.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => total = total.saturating_add(count),
+                }
+            }
+            total
+        })
+        .await
+        .expect("read");
+        assert!(got > BIG, "head and body: {got}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_response_body_that_stalls_is_reset_at_the_write_time() {
+        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let client = http_client(true);
+        let mut response = client
+            .get(format!("http://{}/trickle", server.address))
+            .send()
+            .await
+            .expect("head");
+        assert_eq!(response.version(), reqwest::Version::HTTP_2);
+        assert_eq!(
+            response.chunk().await.expect("first").as_deref(),
+            Some(b"a".as_slice())
+        );
+        let next = tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(5), response.chunk())
+            .await
+            .expect("the stream ends at the write limit, it does not hang");
+        assert!(next.is_err(), "the stream was reset: {next:?}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    /// Whether the connection is still open after `wait`: a read that ends with no bytes or an error is a close.
+    async fn open_after(stream: &mut TcpStream, wait: Duration) -> bool {
+        let mut chunk = [0_u8; 256];
+        let deadline = tokio::time::Instant::now()
+            .checked_add(wait)
+            .expect("deadline");
+        loop {
+            match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+                Err(_) => return true,
+                Ok(Ok(0) | Err(_)) => return false,
+                Ok(Ok(_)) => {}
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_h2c_connection_whose_preface_came_in_pieces_is_not_cut_at_the_header_time() {
+        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        client.write_all(b"PR").await.expect("write");
+        assert!(open_after(&mut client, Duration::from_secs(1)).await);
+        client
+            .write_all(b"I * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .expect("write");
+        // an empty SETTINGS frame, then silence
+        client
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .expect("write");
+        assert!(
+            open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await,
+            "open past the header time"
+        );
+        // a PING keeps the connection in use and is answered
+        client
+            .write_all(&[0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+            .await
+            .expect("write");
+        assert!(open_after(&mut client, READ_HEADER_TIMEOUT + Duration::from_secs(5)).await);
+        drop(server.stop);
+        server.task.await.expect("ends");
     }
 
     #[tokio::test(start_paused = true)]

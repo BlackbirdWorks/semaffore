@@ -29,8 +29,9 @@ use tower_service::Service;
 
 use crate::tls::{DEFAULT_INTERVAL, Identity, TlsError};
 
-/// How long a client has to finish the TLS handshake: `ReadHeaderTimeout` of the Go server, 10 seconds.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client has to finish the TLS handshake: the Go server sets the read deadline (`ReadTimeout`, 30 seconds)
+/// before the handshake.
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,11 +62,15 @@ const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Time to send the request line and the headers; a connection that is slower is closed, with no status.
+    /// Time to send the request line and the headers; a connection that is slower is closed, with no status. HTTP/1.1
+    /// only: the `http2` server of Go has no header limit either, an h2 connection has the idle limit.
     pub read_header: Duration,
     /// Time to read a whole request, its body included; slower: the connection is closed, with no status.
     pub read: Duration,
-    /// Time from the end of the headers to the end of the response; none on the ops listener.
+    /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
+    /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of
+    /// `net/http`. HTTP/2: per stream, as the `http2` server of Go, which resets the stream; here it is checked each
+    /// time the body is polled, so a stream stalled on flow control is not reset by it.
     pub write: Option<Duration>,
     /// Time a connection may stay silent between two requests.
     pub idle: Duration,
@@ -143,7 +148,9 @@ impl TlsListener {
     }
 }
 
-/// Handshakes in progress at once on a TLS listener; the next connection waits in the accept queue of the kernel.
+/// Handshakes in progress at once on a TLS listener; the next connection waits in the accept queue of the kernel. Go has
+/// no cap and pays in memory instead; here a flood of idle connects can hold every slot for the handshake time, and a
+/// real client waits in the queue meanwhile. The cap is the bound on memory and tasks.
 const MAX_PENDING_HANDSHAKES: usize = 1024;
 
 /// How one accepted connection starts.
@@ -391,6 +398,7 @@ where
             Some(entry) => tokio::select! {
                 () = &mut shutdown => break,
                 permit = Arc::clone(&entry.pending).acquire_owned() => permit.ok(),
+                Some(_) = connections.join_next() => continue,
             },
             None => None,
         };
@@ -476,7 +484,12 @@ async fn connection<S>(
             } else {
                 builder(Builder::new(TokioExecutor::new())).http1_only()
             };
-            run(builder, stream, peer, service, flight, limits, drained).await;
+            let conn = Conn {
+                stream,
+                peer,
+                h2: None,
+            };
+            run(builder, conn, service, flight, limits, drained).await;
         }
         Some((entry, slot)) => {
             let handshake = entry.accept(stream).await;
@@ -491,7 +504,12 @@ async fn connection<S>(
             } else {
                 builder.http1_only()
             };
-            run(builder, *tls, peer, service, flight, limits, drained).await;
+            let conn = Conn {
+                stream: *tls,
+                peer,
+                h2: Some(h2),
+            };
+            run(builder, conn, service, flight, limits, drained).await;
         }
     }
 }
@@ -553,13 +571,44 @@ impl Body for Watched {
 }
 
 /// The requests of one connection: how many are in flight, how many ended.
-#[derive(Default)]
 struct Requests {
     active: AtomicUsize,
     ended: AtomicUsize,
+    /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none.
+    write_until: AtomicU64,
+    base: tokio::time::Instant,
     /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
     /// has nothing to read.
     reader: AtomicWaker,
+}
+
+impl Requests {
+    fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            write_until: AtomicU64::new(0),
+            base: tokio::time::Instant::now(),
+            reader: AtomicWaker::new(),
+        }
+    }
+
+    fn arm_write(&self, until: tokio::time::Instant) {
+        let nanos = u64::try_from(until.saturating_duration_since(self.base).as_nanos())
+            .unwrap_or(u64::MAX);
+        self.write_until
+            .store(nanos.saturating_add(1), Ordering::Release);
+    }
+
+    /// The write limit of the latest request: its marker (changes with each request) and its end.
+    fn write_limit(&self) -> Option<(u64, tokio::time::Instant)> {
+        let raw = self.write_until.load(Ordering::Acquire);
+        if raw == 0 {
+            return None;
+        }
+        let after = Duration::from_nanos(raw.saturating_sub(1));
+        Some((raw, self.base.checked_add(after).unwrap_or(self.base)))
+    }
 }
 
 /// Counts a request in flight for as long as it lives.
@@ -576,6 +625,69 @@ impl Enter {
             connection: Arc::clone(connection),
             listener: Arc::clone(listener),
         }
+    }
+}
+
+/// The response body of a request: it holds the request in flight until the last frame has been handed to the
+/// connection, and it fails at the write limit, as `WriteTimeout` of `net/http` covers the whole response.
+struct Sent {
+    inner: axum::body::Body,
+    enter: Option<Enter>,
+    until: Option<Pin<Box<Sleep>>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SentError {
+    #[error("the response exceeded the write limit")]
+    Cut,
+    #[error("the response body failed")]
+    Body(#[source] axum::Error),
+}
+
+impl Sent {
+    fn new(inner: axum::body::Body, enter: Enter, until: Option<tokio::time::Instant>) -> Self {
+        let held = if inner.is_end_stream() {
+            None
+        } else {
+            Some(enter)
+        };
+        Self {
+            inner,
+            enter: held,
+            until: until.map(|end| Box::pin(tokio::time::sleep_until(end))),
+        }
+    }
+}
+
+impl Body for Sent {
+    type Data = Bytes;
+    type Error = SentError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        if let Some(until) = this.until.as_mut()
+            && until.as_mut().poll(cx).is_ready()
+        {
+            this.enter = None;
+            return Poll::Ready(Some(Err(SentError::Cut)));
+        }
+        let polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None)) || this.inner.is_end_stream() {
+            this.enter = None;
+            this.until = None;
+        }
+        polled.map(|frame| frame.map(|frame| frame.map_err(SentError::Body)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -600,8 +712,9 @@ enum Phase {
     Waiting,
 }
 
-/// The stream of a connection with the read deadlines of `net/http`; a read that passes a deadline fails and the
-/// connection ends, with no status.
+/// The stream of a connection with the deadlines of `net/http`: the read deadlines, and the write deadline of
+/// HTTP/1.1, which is absolute from the end of the request headers and holds until the response has left the socket.
+/// A read or write that passes a deadline fails and the connection ends, with no status.
 struct Guarded<S> {
     inner: S,
     requests: Arc<Requests>,
@@ -609,23 +722,41 @@ struct Guarded<S> {
     limits: Limits,
     phase: Phase,
     timer: Pin<Box<Sleep>>,
-    /// Whether the connection was seen to speak HTTP/2: there the idle limit holds while no stream is open, and any
-    /// frame renews it.
-    h2: bool,
-    started: bool,
+    /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS, from the first four bytes otherwise. There
+    /// the idle limit holds while no stream is open, and any frame renews it.
+    h2: Option<bool>,
+    sniffed: Vec<u8>,
+    /// The write limit being watched: the marker of its request, and its timer, until the response is flushed.
+    write_seen: u64,
+    write: Option<Pin<Box<Sleep>>>,
 }
 
+/// The first bytes of the HTTP/2 connection preface.
+const H2_PREFACE_START: &[u8] = b"PRI ";
+
 impl<S> Guarded<S> {
-    fn new(inner: S, requests: Arc<Requests>, limits: Limits) -> Self {
+    fn new(inner: S, requests: Arc<Requests>, limits: Limits, h2: Option<bool>) -> Self {
+        let phase = if h2 == Some(true) {
+            Phase::Waiting
+        } else {
+            Phase::Reading
+        };
+        let first = if h2 == Some(true) {
+            limits.idle
+        } else {
+            limits.read_header
+        };
         Self {
             inner,
             requests,
             ended: 0,
             limits,
-            phase: Phase::Reading,
-            timer: Box::pin(tokio::time::sleep(limits.read_header)),
-            h2: false,
-            started: false,
+            phase,
+            timer: Box::pin(tokio::time::sleep(first)),
+            h2,
+            sniffed: Vec::new(),
+            write_seen: 0,
+            write: None,
         }
     }
 
@@ -634,6 +765,41 @@ impl<S> Guarded<S> {
         self.timer
             .as_mut()
             .reset(now.checked_add(limit).unwrap_or(now));
+    }
+
+    /// Decides HTTP/2 from the bytes seen, once four of them are in or one differs from the preface.
+    fn sniff(&mut self, got: &[u8]) {
+        self.sniffed.extend_from_slice(got);
+        let seen = self.sniffed.len().min(H2_PREFACE_START.len());
+        let head = self.sniffed.get(..seen).unwrap_or_default();
+        if !H2_PREFACE_START.starts_with(head) {
+            self.h2 = Some(false);
+        } else if seen == H2_PREFACE_START.len() {
+            self.h2 = Some(true);
+            self.phase = Phase::Waiting;
+        }
+    }
+
+    /// Fails when the write limit of the request being answered has passed; HTTP/2 holds its limit per stream, in the
+    /// response body.
+    fn check_write(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
+        if self.h2 == Some(true) {
+            return Ok(());
+        }
+        if let Some((marker, end)) = self.requests.write_limit()
+            && marker != self.write_seen
+        {
+            self.write_seen = marker;
+            self.write = Some(Box::pin(tokio::time::sleep_until(end)));
+        }
+        let passed = self
+            .write
+            .as_mut()
+            .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
+        if passed {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
     }
 }
 
@@ -659,18 +825,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
         match Pin::new(&mut self.inner).poll_read(cx, buf) {
             Poll::Ready(read) => {
                 if buf.filled().len() > before {
-                    if !self.started {
-                        self.started = true;
-                        self.h2 = buf
-                            .filled()
-                            .get(before..)
-                            .is_some_and(|got| got.starts_with(b"PRI "));
-                        if self.h2 {
-                            self.phase = Phase::Waiting;
-                        }
+                    if self.h2.is_none() {
+                        let got = buf.filled().get(before..).unwrap_or_default().to_vec();
+                        self.sniff(&got);
                     }
                     if self.phase == Phase::Waiting {
-                        if self.h2 {
+                        if self.h2 == Some(true) {
                             let idle = self.limits.idle;
                             self.arm(idle);
                         } else {
@@ -696,11 +856,24 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        if let Err(error) = self.check_write(cx) {
+            return Poll::Ready(Err(error));
+        }
         Pin::new(&mut self.inner).poll_write(cx, data)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        if let Err(error) = self.check_write(cx) {
+            return Poll::Ready(Err(error));
+        }
+        let flushed = Pin::new(&mut self.inner).poll_flush(cx);
+        if matches!(flushed, Poll::Ready(Ok(())))
+            && self.requests.active.load(Ordering::Acquire) == 0
+        {
+            // the answer has left the socket: the limit is met until the next request sets a new one
+            self.write = None;
+        }
+        flushed
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -732,10 +905,16 @@ where
     }
 }
 
-async fn run<I, S>(
-    builder: Builder<TokioExecutor>,
+/// An accepted connection ready to be served: its stream, its peer, and whether TLS already settled HTTP/2.
+struct Conn<I> {
     stream: I,
     peer: SocketAddr,
+    h2: Option<bool>,
+}
+
+async fn run<I, S>(
+    builder: Builder<TokioExecutor>,
+    conn: Conn<I>,
     service: S,
     flight: Arc<Flight>,
     limits: Limits,
@@ -745,13 +924,20 @@ async fn run<I, S>(
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let active = Arc::new(Requests::default());
-    let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits));
+    let Conn { stream, peer, h2 } = conn;
+    let active = Arc::new(Requests::new());
+    let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
         let mut service = service.clone();
         let entered = Enter::new(&active, &flight);
+        let started = tokio::time::Instant::now();
+        let until = limits
+            .write
+            .map(|limit| started.checked_add(limit).unwrap_or(started));
+        if let Some(end) = until {
+            active.arm_write(end);
+        }
         async move {
-            let _entered = entered;
             let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
             let mut request = request.map(|body| {
                 axum::body::Body::new(Watched {
@@ -775,7 +961,7 @@ async fn run<I, S>(
                 limits,
             )
             .await?;
-            Ok::<_, Cut>(response)
+            Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until)))
         }
     });
     let connection = builder.serve_connection(io, hyper_service);
