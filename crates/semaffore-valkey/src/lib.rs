@@ -26,7 +26,7 @@ use glide::{
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::Check;
-use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
+use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 use semaffore_core::source::BoxFuture;
 use thiserror::Error;
 
@@ -1380,6 +1380,56 @@ impl Store for ValkeyStore {
         })
     }
 
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let total = versions.len().saturating_add(meta.len());
+            if total == 0 {
+                return Ok(WatchRead {
+                    versions: Vec::new(),
+                    meta: Vec::new(),
+                });
+            }
+            // one pipelined call (no transaction): a `GET` for each version key, then one `HMGET` for each metadata key, the
+            // error replies kept one by one
+            let mut pipeline = pipe();
+            for key in versions {
+                pipeline.cmd("GET").arg(key);
+            }
+            for key in meta {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+                Ok(Ok(values)) if values.len() == total => {
+                    self.note(true);
+                    let (gets, hashes) = values.split_at(versions.len());
+                    Ok(WatchRead {
+                        versions: gets.iter().map(decode_version).collect(),
+                        meta: hashes.iter().map(decode_meta).collect(),
+                    })
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move {
             let mut pipeline = pipe();
@@ -1409,6 +1459,19 @@ impl Store for ValkeyStore {
                 }
             }
         })
+    }
+}
+
+/// One `GET` reply of a version key: the value with the `v:` prefix, `None` for a key that does not exist.
+fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError> {
+    match value {
+        ValkeyValue::BulkString(bytes) => Ok(Some(format!(
+            "{VERSION_PREFIX}{}",
+            String::from_utf8_lossy(bytes)
+        ))),
+        ValkeyValue::Nil => Ok(None),
+        ValkeyValue::ServerError(_) => Err(StoreError::Unavailable),
+        _ => Err(StoreError::Protocol),
     }
 }
 

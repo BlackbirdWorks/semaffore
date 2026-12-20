@@ -106,10 +106,6 @@ fn logging(bootstrap: &Bootstrap) {
     };
 }
 
-/// How often the metadata of the segment writer is read: semaphore `DefaultVersionInterval` (a segment that declares no
-/// version gets the default).
-const META_INTERVAL: Duration = Duration::from_secs(5);
-
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
 ///
 /// # Errors
@@ -217,7 +213,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     outcome
 }
 
-/// The metadata of the segment writer: one task for each connection, every `version.interval` default, off the flag pass.
+/// The versions and the metadata of the segment writer: one task for each connection, at the shortest `version.interval`
+/// of its segments (5 s by default), off the flag pass.
 fn spawn_meta_watchers(
     connections: Vec<String>,
     registry: &Arc<Registry>,
@@ -229,7 +226,7 @@ fn spawn_meta_watchers(
             let registry = Arc::clone(registry);
             let stop = stopped.clone();
             tokio::spawn(async move {
-                run_meta_watch(&connection, registry, META_INTERVAL, &TimerWaiter, stop).await;
+                run_meta_watch(&connection, registry, &TimerWaiter, stop).await;
             })
         })
         .collect()

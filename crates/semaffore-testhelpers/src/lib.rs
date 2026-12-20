@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker};
+use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker, WatchRead};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
@@ -29,6 +29,7 @@ pub struct MemoryStore {
     versions: Mutex<HashMap<String, String>>,
     metas: Mutex<HashMap<String, MetaRead>>,
     meta_calls: AtomicU64,
+    watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
@@ -73,6 +74,17 @@ impl MemoryStore {
     #[must_use]
     pub fn meta_calls(&self) -> u64 {
         self.meta_calls.load(Ordering::SeqCst)
+    }
+
+    /// Removes a version key.
+    pub fn remove_version(&self, key: &str) {
+        lock(&self.versions).remove(key);
+    }
+
+    /// Every watcher call received, in order: the version keys and the metadata keys it carried (one call each).
+    #[must_use]
+    pub fn watched(&self) -> Vec<(Vec<String>, Vec<String>)> {
+        lock(&self.watched).clone()
     }
 
     /// Makes every following call fail (or work again).
@@ -157,6 +169,34 @@ impl Store for MemoryStore {
                 .iter()
                 .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
                 .collect())
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            lock(&self.watched).push((versions.to_vec(), meta.to_vec()));
+            if !meta.is_empty() {
+                self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            if self.down.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
+            let tokens = lock(&self.versions);
+            let metas = lock(&self.metas);
+            Ok(WatchRead {
+                versions: versions
+                    .iter()
+                    .map(|key| Ok(tokens.get(key).cloned()))
+                    .collect(),
+                meta: meta
+                    .iter()
+                    .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
+                    .collect(),
+            })
         })
     }
 
@@ -328,6 +368,7 @@ impl UsageSink for MemoryUsageSink {
 pub struct ManualWaiter {
     permits: tokio::sync::Semaphore,
     waits: AtomicU64,
+    delays: Mutex<Vec<Duration>>,
 }
 
 impl Default for ManualWaiter {
@@ -343,12 +384,19 @@ impl ManualWaiter {
         Self {
             permits: tokio::sync::Semaphore::const_new(0),
             waits: AtomicU64::new(0),
+            delays: Mutex::new(Vec::new()),
         }
     }
 
     /// Let one wait resolve.
     pub fn tick(&self) {
         self.permits.add_permits(1);
+    }
+
+    /// The delay of every wait that was asked for, in order.
+    #[must_use]
+    pub fn delays(&self) -> Vec<Duration> {
+        lock(&self.delays).clone()
     }
 
     /// How many waits were asked for.
@@ -359,7 +407,8 @@ impl ManualWaiter {
 }
 
 impl Waiter for ManualWaiter {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        lock(&self.delays).push(delay);
         self.waits.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if let Ok(permit) = self.permits.acquire().await {

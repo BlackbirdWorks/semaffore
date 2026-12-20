@@ -195,6 +195,8 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
     server.cli(&["SADD", &key, "alice"]);
     server.cli(&["SET", "snap-version", "1"]);
     let segments = segments(server.store().await, DEFS);
+    // the watcher reads the declared key (as the loader does at build), the flag pass loads the set
+    assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(
         state(&segments, "snap", "alice").await.0,
@@ -206,18 +208,80 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
     );
     server.cli(&["SADD", &key, "bob"]);
     // same version: not reloaded
-    segments.refresh().await;
+    assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::NotMember
     );
     server.cli(&["SET", "snap-version", "2"]);
-    segments.refresh().await;
+    assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
     );
     assert_eq!(segments.stats().snapshot_loads, 2);
+}
+
+/// A declared `version.key` is read by the watcher in one pipelined call with the metadata, for a snapshot (the set is
+/// pulled again) and for a lookup (the cached answers are dropped); a key that is gone is a change once.
+#[tokio::test]
+async fn declared_version_keys_are_followed_through_the_watcher_call() {
+    const YAML: &str = "segments:
+  - {name: snap, connection: v, mode: snapshot, version: {key: snap-version, interval: 1s}}
+  - {name: look, connection: v, mode: lookup, lru: {hold: false}, version: {key: look-version, interval: 1s}}
+  - {name: plain, connection: v, mode: lookup}
+";
+    let server = Server::start("declared").await;
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    let look = default_key("", "look", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &snap, "alice"]);
+    server.cli(&["SADD", &look, "alice"]);
+    server.cli(&["SET", "snap-version", "1"]);
+    server.cli(&["SET", "look-version", "1"]);
+    let segments = segments(server.store().await, YAML);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
+    // the writer swaps the members and bumps both versions; the watcher call sees it, no flag pass runs
+    server.cli(&["SREM", &snap, "alice"]);
+    server.cli(&["SADD", &snap, "bob"]);
+    server.cli(&["SREM", &look, "alice"]);
+    server.cli(&["SET", "snap-version", "2"]);
+    // the lookup answer is cached until its version moves
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
+    server.cli(&["SET", "look-version", "2"]);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    // the version key is deleted: a change, once
+    server.cli(&["SADD", &look, "alice"]);
+    server.cli(&["DEL", "look-version"]);
+    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(
+        state(&segments, "look", "alice").await.0,
+        SegmentState::Member
+    );
 }
 
 #[tokio::test]
@@ -642,7 +706,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
     replicated(&primary);
-    segments.refresh().await;
+    segments.follow_meta().await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member

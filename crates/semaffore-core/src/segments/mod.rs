@@ -22,13 +22,15 @@ use serde_json::Value;
 
 pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
-pub use meta::{ConnState, ConnStates};
-pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
+pub use meta::{ConnState, ConnStates, Due, Plan};
+pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
 /// The key prefix of a segment that names no key.
 pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
 /// Most ids in one `SMISMEMBER`; more ids of a segment are several commands in the same round trip.
 pub const MAX_IDS_PER_COMMAND: usize = 1000;
+/// How often a version is read when the definition names no interval (semaphore `DefaultVersionInterval`).
+pub const DEFAULT_VERSION_INTERVAL: Duration = Duration::from_secs(5);
 /// Default longest id that is looked up.
 pub const DEFAULT_MAX_ID_BYTES: usize = 512;
 
@@ -124,6 +126,11 @@ pub struct LookupSpec {
     /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
     /// version or has no cache.
     pub meta_key: Option<String>,
+    /// The version key the definition declares (`version.key`); `None` for a segment that has none or has no cache. The
+    /// relay reads it off the flag pass, every `interval`, and a changed value drops the cached answers.
+    pub version_key: Option<String>,
+    /// How often the declared version key is read (`version.interval`).
+    pub interval: Duration,
 }
 
 /// Counters that tests and later metrics read.
@@ -235,6 +242,8 @@ pub struct SnapshotSpec {
     /// The metadata key that tells a change when the definition declares no version (rule [`SnapshotVersion::Always`]);
     /// `None` when the definition declares one.
     pub meta_key: Option<String>,
+    /// How often the declared version key ([`SnapshotVersion::Key`]) is read (`version.interval`).
+    pub interval: Duration,
 }
 
 struct SnapshotSegment {
@@ -265,6 +274,8 @@ struct MetaTable {
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
     bad: HashSet<String>,
+    /// The last version a declared key gave, for each snapshot segment (`None`: the key does not exist).
+    declared: HashMap<String, Option<String>>,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -544,11 +555,10 @@ impl Segments {
     }
 
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
-        let Some(store) = self.stores.get(&snap.spec.connection) else {
-            return Err(StoreError::Unavailable);
-        };
         let version = match (&snap.spec.version, &snap.spec.meta_key) {
-            (SnapshotVersion::Key(key), _) => store.version(key).await?,
+            // a declared key is read by the watcher, off this pass (it also pulls the set again when the value changes):
+            // this pass only loads the set the first time, with the version the watcher saw
+            (SnapshotVersion::Key(_), _) => lock(&self.meta).declared.get(name).cloned().flatten(),
             // no declared version: the metadata of the writer tells a change; with none the set is read every time
             (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
             _ => None,
@@ -558,12 +568,23 @@ impl Segments {
             SnapshotVersion::Always => {
                 version.is_none() || !loaded || *lock(&snap.seen_version) != version
             }
-            SnapshotVersion::Fixed => !loaded,
-            SnapshotVersion::Key(_) => !loaded || *lock(&snap.seen_version) != version,
+            SnapshotVersion::Fixed | SnapshotVersion::Key(_) => !loaded,
         };
         if !changed {
             return Ok(());
         }
+        self.load_snapshot(snap, version).await
+    }
+
+    /// Read the set of a snapshot segment and keep it with the version it was read under. A failure keeps the last good set.
+    async fn load_snapshot(
+        &self,
+        snap: &SnapshotSegment,
+        version: Option<String>,
+    ) -> Result<(), StoreError> {
+        let Some(store) = self.stores.get(&snap.spec.connection) else {
+            return Err(StoreError::Unavailable);
+        };
         let set = store.members(&snap.spec.key).await?;
         bump(&self.stats.snapshot_loads, 1);
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise

@@ -9,8 +9,8 @@ use semaffore_config::{
 };
 
 use super::{
-    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Store, Ticker, default_key,
-    meta_key,
+    DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
+    Store, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -91,6 +91,13 @@ impl SegmentSetup {
             .unwrap_or_else(|| default_key(prefix, &def.name, layout));
         let missing = def.missing_key.unwrap_or(MissingKey::NotMember);
         let on_error = def.on_error.unwrap_or(OnError::NotMember);
+        // a segment that declares no interval gets the default; the document reader checked the bounds
+        let interval = def
+            .version
+            .as_ref()
+            .and_then(|v| v.interval.as_deref())
+            .and_then(|text| text.parse::<semaffore_config::Duration>().ok())
+            .map_or(DEFAULT_VERSION_INTERVAL, semaffore_config::Duration::get);
         match def.mode.unwrap_or(Mode::Snapshot) {
             Mode::Snapshot => {
                 let version = match &def.version {
@@ -112,6 +119,7 @@ impl SegmentSetup {
                         normalize: Normalize::None,
                         version,
                         meta_key,
+                        interval,
                     },
                 );
             }
@@ -154,6 +162,12 @@ impl SegmentSetup {
                         max_entries: if enabled { entries } else { 0 },
                         hold,
                         meta_key,
+                        version_key: def
+                            .version
+                            .as_ref()
+                            .and_then(|v| v.key.clone())
+                            .filter(|_| enabled && entries > 0),
+                        interval,
                     },
                 );
             }

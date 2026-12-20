@@ -74,6 +74,15 @@ pub enum MetaRead {
     Failed,
 }
 
+/// What one watcher call read: the declared version keys and the metadata of the segment writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchRead {
+    /// One answer for each version key, in the order of the keys: the token, `None` for a key that does not exist.
+    pub versions: Vec<Result<Option<String>, StoreError>>,
+    /// One answer for each metadata key, in the order of the keys.
+    pub meta: Vec<MetaRead>,
+}
+
 /// A store failure. It carries no key, id or credential.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StoreError {
@@ -116,6 +125,26 @@ pub trait Store: Send + Sync {
         keys: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
         Box::pin(async move { Ok(vec![MetaRead::Absent; keys.len()]) })
+    }
+
+    /// Read the declared version keys (one `GET` each) and the metadata of the segments `meta` (one `HMGET` each) in ONE
+    /// call, the answers in the order of the keys (semaphore: the version poll of a connection). The default reads them one
+    /// after the other; a store that can pipeline makes it one round trip.
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let mut read = Vec::with_capacity(versions.len());
+            for key in versions {
+                read.push(self.version(key).await);
+            }
+            Ok(WatchRead {
+                versions: read,
+                meta: self.metadata(meta).await?,
+            })
+        })
     }
 
     /// Read a version key (`GET`); `None` when it does not exist.

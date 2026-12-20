@@ -22,7 +22,6 @@ use tokio::sync::watch;
 
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
 const ONE_B: &str = "segments:\n  - {name: sb, connection: b, mode: snapshot}\n";
-const INTERVAL: Duration = Duration::from_secs(5);
 
 fn announced(version: i64) -> MetaRead {
     MetaRead::Found(SdkMeta {
@@ -126,7 +125,7 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     let task = {
         let (registry, waiter) = (Arc::clone(&registry), Arc::clone(&waiter));
         tokio::spawn(async move {
-            run_meta_watch("a", registry, INTERVAL, waiter.as_ref(), stopped).await;
+            run_meta_watch("a", registry, waiter.as_ref(), stopped).await;
         })
     };
     settled(&waiter, 1).await;
@@ -164,7 +163,7 @@ async fn two_flag_sets_on_one_connection_share_one_call_one_warning_and_one_sche
     let task = {
         let (registry, waiter) = (Arc::clone(&registry), Arc::clone(&waiter));
         tokio::spawn(async move {
-            run_meta_watch("a", registry, INTERVAL, waiter.as_ref(), stopped).await;
+            run_meta_watch("a", registry, waiter.as_ref(), stopped).await;
         })
     };
     settled(&waiter, 1).await;
@@ -199,7 +198,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
         let (registry, waiter, stopped) =
             (Arc::clone(&registry), Arc::clone(waiter), stopped.clone());
         tasks.push(tokio::spawn(async move {
-            run_meta_watch(name, registry, INTERVAL, waiter.as_ref(), stopped).await;
+            run_meta_watch(name, registry, waiter.as_ref(), stopped).await;
         }));
     }
     settled(&wait_a, 1).await;
