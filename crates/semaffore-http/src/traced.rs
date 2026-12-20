@@ -82,15 +82,12 @@ fn unescape(segment: &str) -> String {
                 .and_then(|pair| std::str::from_utf8(pair).ok())
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
         };
-        match (byte, hex(at.saturating_add(1))) {
-            (b'%', Some(decoded)) => {
-                out.push(decoded);
-                at = at.saturating_add(3);
-            }
-            _ => {
-                out.push(byte);
-                at = at.saturating_add(1);
-            }
+        if let (b'%', Some(decoded)) = (byte, hex(at.saturating_add(1))) {
+            out.push(decoded);
+            at = at.saturating_add(3);
+        } else {
+            out.push(byte);
+            at = at.saturating_add(1);
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| segment.to_owned())

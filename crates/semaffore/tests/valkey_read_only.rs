@@ -173,22 +173,8 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let _ = task.await;
 }
 
-/// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
-/// of `segmentLookups`, named after what was sent (`MULTI` ... `EXEC`).
-#[tokio::test]
-async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
-    use axum::body::Body;
-    use axum::http::Request;
-    use opentelemetry::trace::SpanKind;
-    use opentelemetry_sdk::trace::InMemorySpanExporter;
-    use semaffore_core::trace::SharedTracer;
-    use semaffore_http::traced::Traced;
-    use semaffore_otel::{OtelTracer, Settings};
-    use tower::ServiceExt;
-
-    let server = Server::start("traced", None).await;
-    let key = default_key("", "beta", semaffore_config::Layout::Set);
-    server.cli(&["SADD", &key, "alice"]);
+/// The state of a relay whose flag set holds a lookup segment on the Valkey at `port`.
+async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     for (path, text) in [
         (
@@ -208,7 +194,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
     let yaml = format!(
         "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
         dir.path().display(),
-        server.port
+        port
     );
     let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
         .await
@@ -229,6 +215,26 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
         clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
         settings: Arc::new(parts.settings),
     };
+    (state, dir)
+}
+
+/// The tree of one single and one bulk evaluation over the real Valkey adapter: the client span of the call is a child
+/// of `segmentLookups`, named after what was sent (`MULTI` ... `EXEC`).
+#[tokio::test]
+async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use opentelemetry::trace::SpanKind;
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use semaffore_core::trace::SharedTracer;
+    use semaffore_http::traced::Traced;
+    use semaffore_otel::{OtelTracer, Settings};
+    use tower::ServiceExt;
+
+    let server = Server::start("traced", None).await;
+    let key = default_key("", "beta", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    let (state, _dir) = lookup_state(server.port).await;
     let exporter = InMemorySpanExporter::default();
     let tracer = Arc::new(OtelTracer::with_simple_exporter(
         &Settings {
