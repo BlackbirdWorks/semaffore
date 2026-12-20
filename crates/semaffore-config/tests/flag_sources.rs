@@ -79,3 +79,85 @@ fn rows() {
         }
     }
 }
+
+/// Port of semaphore's `redisPlace` rows (`validate_refs.go`) and the text of the `minInterval` bound
+/// (`server_settings.go`: `configSync`), and its collecting of every failure (`v.failf`, `errors.Join`).
+#[test]
+fn messages() {
+    let valkey = |sources: &str, server: &str| {
+        format!(
+            "version: 2\nconnections:\n  cache:\n    type: valkey\n    addresses:\n      - 'localhost:6379'\nflagSets:\n  pollInterval: 1m\n  sources:\n{sources}\nserver:\n{server}\n"
+        )
+    };
+    let long = "k".repeat(1025);
+    let limit = "k".repeat(1024);
+    let rows: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "key at the bound",
+            valkey(
+                &format!(
+                    "    - connection: cache\n      key: {}.yaml\n",
+                    &limit[..1019]
+                ),
+                "  hideBanner: true",
+            ),
+            vec![],
+        ),
+        (
+            "key over the bound",
+            valkey(
+                &format!("    - connection: cache\n      key: {long}.yaml\n"),
+                "  hideBanner: true",
+            ),
+            vec![
+                "flagSets.sources[0].key: expected a redis key of at most 1024 bytes and without a control character",
+            ],
+        ),
+        (
+            "prefix over the bound",
+            valkey(
+                &format!("    - connection: cache\n      prefix: {long}\n"),
+                "  hideBanner: true",
+            ),
+            vec![
+                "flagSets.sources[0].prefix: expected a redis key of at most 1024 bytes and without a control character",
+            ],
+        ),
+        (
+            "prefix with a control character",
+            valkey(
+                "    - connection: cache\n      prefix: \"a\\tb\"\n",
+                "  hideBanner: true",
+            ),
+            vec![
+                "flagSets.sources[0].prefix: expected a redis key of at most 1024 bytes and without a control character",
+            ],
+        ),
+        (
+            "min over the poll names it",
+            valkey(
+                "    - connection: cache\n      prefix: a/\n",
+                "  configSync:\n    minInterval: 2s",
+            )
+            .replace("pollInterval: 1m", "pollInterval: 1s"),
+            vec!["server.configSync.minInterval: expected at most flagSets.pollInterval (1s)"],
+        ),
+        (
+            "every failure, in order",
+            valkey(
+                "    - connection: cache\n      prefix: \"a\\tb\"\n    - connection: cache\n      prefix: \"a\\tb\"\n",
+                "  configSync:\n    minInterval: 3s",
+            ),
+            vec![
+                "flagSets.sources[0].prefix: expected a redis key of at most 1024 bytes and without a control character",
+                "flagSets.sources[1].prefix: expected a redis key of at most 1024 bytes and without a control character",
+                "flagSets.sources[1]: same connection and prefix as flagSets.sources[0]",
+                "server.configSync.minInterval: expected at most 2s, the longest a request waits for a check",
+            ],
+        ),
+    ];
+    for (name, text, want) in rows {
+        let got = Bootstrap::from_yaml(&text).err().map(|e| e.to_string());
+        assert_eq!(got.unwrap_or_default(), want.join("\n"), "{name}");
+    }
+}

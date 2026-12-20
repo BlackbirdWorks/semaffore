@@ -23,6 +23,9 @@ pub const CONFIG_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// The default `server.configSync.minInterval` (`configsync.MinInterval`).
 pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The longest Valkey key or prefix that the store reads (`maxRedisKeyBytes`).
+const MAX_VALKEY_KEY_BYTES: usize = 1024;
+
 /// The exclusive upper bound of `flagSets.jitter` (`MaxJitterFraction`).
 const MAX_JITTER: f64 = 1.0;
 
@@ -860,14 +863,16 @@ impl Bootstrap {
         Ok(parsed)
     }
 
+    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
     fn validate(&self) -> Result<(), ConfigError> {
+        let mut errs: Vec<ConfigError> = Vec::new();
         if self.version != VERSION {
-            return Err(ConfigError::invalid("version", "version 2 required"));
+            errs.push(ConfigError::invalid("version", "version 2 required"));
         }
         let known = |name: &str| self.connections.contains_key(name);
         for (name, connection) in &self.connections {
             if !valid_name(name) {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     format!("connections.{name}"),
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
@@ -876,28 +881,28 @@ impl Bootstrap {
                 && let Some(mode) = s3.client.get("retryMode")
                 && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
             {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     format!("connections.{name}.client.retryMode"),
                     "invalid client setting: expected standard or adaptive",
                 ));
             }
             if let Connection::Valkey(valkey) = connection {
                 if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
-                    return Err(ConfigError::invalid(
+                    errs.push(ConfigError::invalid(
                         format!("connections.{name}"),
                         "a valkey connection needs addresses or sentinel",
                     ));
                 }
-                for address in &valkey.addresses {
-                    if !valid_address(address) {
-                        return Err(ConfigError::invalid(
-                            format!("connections.{name}.addresses"),
-                            "an address is host:port",
-                        ));
-                    }
+                if valkey.addresses.iter().any(|a| !valid_address(a)) {
+                    errs.push(ConfigError::invalid(
+                        format!("connections.{name}.addresses"),
+                        "an address is host:port",
+                    ));
                 }
-                if let Some(password) = &valkey.password {
-                    password.check(&format!("connections.{name}.password"))?;
+                if let Some(password) = &valkey.password
+                    && let Err(err) = password.check(&format!("connections.{name}.password"))
+                {
+                    errs.push(err);
                 }
             }
         }
@@ -919,47 +924,53 @@ impl Bootstrap {
             );
         for connection in entries {
             if !known(connection) {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     "connection",
                     format!("{connection:?} is not a connection of the file"),
                 ));
             }
         }
-        self.validate_flag_sets()?;
-        self.validate_config_sync()?;
+        self.validate_flag_sets(&mut errs);
+        self.validate_config_sync(&mut errs);
         for (index, listener) in self.server.listeners.iter().enumerate() {
             if !valid_name(&listener.name) {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     format!("server.listeners[{index}].name"),
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
             }
         }
-        self.refuse_unserved_server_keys()?;
+        if let Err(err) = self.refuse_unserved_server_keys() {
+            errs.push(err);
+        }
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(text) if text.is_empty() => {
-                    return Err(ConfigError::invalid(
+                    errs.push(ConfigError::invalid(
                         format!("auth.adminKeys[{index}]"),
                         "an admin key is not empty",
                     ));
                 }
-                AdminKey::Secret(secret) => secret.check(&format!("auth.adminKeys[{index}]"))?,
+                AdminKey::Secret(secret) => {
+                    if let Err(err) = secret.check(&format!("auth.adminKeys[{index}]")) {
+                        errs.push(err);
+                    }
+                }
                 AdminKey::Plain(_) => {}
             }
         }
-        Ok(())
+        ConfigError::collect(errs)
     }
 
     /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
-    fn validate_flag_sets(&self) -> Result<(), ConfigError> {
+    fn validate_flag_sets(&self, errs: &mut Vec<ConfigError>) {
         let Some(sets) = &self.flag_sets else {
-            return Ok(());
+            return;
         };
         if let Some(jitter) = sets.jitter
             && !(0.0..MAX_JITTER).contains(&jitter)
         {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 "flagSets.jitter",
                 "expected a number from 0 up to, not including, 1",
             ));
@@ -967,19 +978,19 @@ impl Bootstrap {
         if let Some(interval) = sets.poll_interval
             && interval.get() < MIN_POLL_INTERVAL
         {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 "flagSets.pollInterval",
                 "expected at least 1s",
             ));
         }
         if sets.max_objects == Some(0) {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 "flagSets.maxObjects",
                 "expected a positive integer",
             ));
         }
         if sets.sources.is_empty() && self.flags.is_none() {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 "flagSets.sources",
                 "name at least one source: a connection and a prefix",
             ));
@@ -988,13 +999,13 @@ impl Bootstrap {
             let base = format!("flagSets.sources[{index}]");
             match self.connections.get(&source.connection) {
                 Some(Connection::S3(s3)) if s3.bucket.as_deref().is_none_or(str::is_empty) => {
-                    return Err(ConfigError::invalid(
+                    errs.push(ConfigError::invalid(
                         format!("{base}.connection"),
                         format!("connection {:?} sets no bucket", source.connection),
                     ));
                 }
                 Some(Connection::S3(_) | Connection::File(_)) if source.key.is_some() => {
-                    return Err(ConfigError::invalid(
+                    errs.push(ConfigError::invalid(
                         format!("{base}.key"),
                         format!(
                             "connection {:?} is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix",
@@ -1004,23 +1015,20 @@ impl Bootstrap {
                 }
                 Some(Connection::Valkey(_)) => {
                     if source.key.is_some() && source.prefix.is_some() {
-                        return Err(ConfigError::invalid(base, "set key or prefix, not both"));
+                        errs.push(ConfigError::invalid(&base, "set key or prefix, not both"));
+                    } else if let Some(key) = &source.key {
+                        valkey_key(&base, key, errs);
                     }
-                    if let Some(key) = &source.key {
-                        let lower = key.to_ascii_lowercase();
-                        if ![".yaml", ".yml", ".json"]
-                            .iter()
-                            .any(|e| lower.ends_with(e))
+                    for (field, text) in [("key", &source.key), ("prefix", &source.prefix)] {
+                        if let Some(text) = text
+                            && (text.len() > MAX_VALKEY_KEY_BYTES
+                                || text.chars().any(char::is_control))
                         {
-                            return Err(ConfigError::invalid(
-                                format!("{base}.key"),
-                                "expected a flag set file: .yaml, .yml or .json",
-                            ));
-                        }
-                        if key.starts_with('/') || key.contains('\0') || key.contains("..") {
-                            return Err(ConfigError::invalid(
-                                format!("{base}.key"),
-                                "expected a key without a leading slash and without ..",
+                            errs.push(ConfigError::invalid(
+                                format!("{base}.{field}"),
+                                format!(
+                                    "expected a redis key of at most {MAX_VALKEY_KEY_BYTES} bytes and without a control character"
+                                ),
                             ));
                         }
                     }
@@ -1030,34 +1038,33 @@ impl Bootstrap {
             if let Some(prefix) = &source.prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
             {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     format!("{base}.prefix"),
                     "expected a key prefix without a leading slash and without ..",
                 ));
             }
             if let Some(first) = sets.sources.iter().take(index).position(|s| s == source) {
-                return Err(ConfigError::invalid(
+                errs.push(ConfigError::invalid(
                     base,
                     format!("same connection and prefix as flagSets.sources[{first}]"),
                 ));
             }
         }
-        Ok(())
     }
 
     /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
     /// at most `flagSets.pollInterval`.
-    fn validate_config_sync(&self) -> Result<(), ConfigError> {
+    fn validate_config_sync(&self, errs: &mut Vec<ConfigError>) {
         const PATH: &str = "server.configSync.minInterval";
         let Some(min) = self.server.config_sync.and_then(|c| c.min_interval) else {
-            return Ok(());
+            return;
         };
         let min = min.get();
         if min < MIN_POLL_INTERVAL {
-            return Err(ConfigError::invalid(PATH, "expected at least 1s"));
+            errs.push(ConfigError::invalid(PATH, "expected at least 1s"));
         }
         if min > CONFIG_SYNC_WAIT {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 PATH,
                 "expected at most 2s, the longest a request waits for a check",
             ));
@@ -1065,12 +1072,78 @@ impl Bootstrap {
         if let Some(interval) = self.flag_sets.as_ref().and_then(|s| s.poll_interval)
             && min > interval.get()
         {
-            return Err(ConfigError::invalid(
+            errs.push(ConfigError::invalid(
                 PATH,
-                "expected at most flagSets.pollInterval",
+                format!(
+                    "expected at most flagSets.pollInterval ({})",
+                    humantime(interval.get())
+                ),
             ));
         }
-        Ok(())
+    }
+}
+
+/// A duration as semaphore words it (`bootstrap.Duration.String`): whole seconds as `60s`, any other in the standard
+/// form of Go (`1.5s`, `500ms`, `1m30.5s`).
+fn humantime(d: std::time::Duration) -> String {
+    if d.subsec_nanos() == 0 {
+        return format!("{}s", d.as_secs());
+    }
+    let nanos = d.as_nanos();
+    if nanos < 1_000_000 {
+        return if nanos < 1_000 {
+            format!("{nanos}ns")
+        } else {
+            format!("{}µs", trim_fraction(nanos, 1_000))
+        };
+    }
+    if nanos < 1_000_000_000 {
+        return format!("{}ms", trim_fraction(nanos, 1_000_000));
+    }
+    let secs = d.as_secs();
+    let (hours, minutes, whole) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let seconds = trim_fraction(
+        u128::from(whole)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(u128::from(d.subsec_nanos())),
+        1_000_000_000,
+    );
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds}s"),
+        (0, m) => format!("{m}m{seconds}s"),
+        (h, m) => format!("{h}h{m}m{seconds}s"),
+    }
+}
+
+/// `value / unit` with its fraction, no trailing zeros.
+fn trim_fraction(value: u128, unit: u128) -> String {
+    let whole = value.checked_div(unit).unwrap_or(0);
+    let rest = value.checked_rem(unit).unwrap_or(0);
+    if rest == 0 {
+        return whole.to_string();
+    }
+    let width = unit.to_string().len().saturating_sub(1);
+    let fraction = format!("{rest:0width$}");
+    format!("{whole}.{}", fraction.trim_end_matches('0'))
+}
+
+/// The key of a Valkey flag source: a flag set file, a clean relative path.
+fn valkey_key(base: &str, key: &str, errs: &mut Vec<ConfigError>) {
+    let lower = key.to_ascii_lowercase();
+    if ![".yaml", ".yml", ".json"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        errs.push(ConfigError::invalid(
+            format!("{base}.key"),
+            "expected a flag set file: .yaml, .yml or .json",
+        ));
+    }
+    if key.starts_with('/') || key.contains('\0') || key.contains("..") {
+        errs.push(ConfigError::invalid(
+            format!("{base}.key"),
+            "expected a key without a leading slash and without ..",
+        ));
     }
 }
 

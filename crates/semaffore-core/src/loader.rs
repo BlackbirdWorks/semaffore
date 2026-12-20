@@ -175,6 +175,8 @@ fn redact(err: &ConfigError) -> String {
         }
         // the key of `NotSupported` can be the key of an object: it is not repeated
         ConfigError::NotSupported { .. } => "the object is not valid".to_owned(),
+        // only the bootstrap validation collects, and a flag file is not a bootstrap file
+        ConfigError::Many(all) => format!("the object is not valid: {} problems", all.len()),
     }
 }
 
