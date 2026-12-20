@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 

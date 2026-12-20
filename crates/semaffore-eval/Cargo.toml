@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-rules = { path = "../semaffore-rules" }
 serde_json.workspace = true

@@ -2,7 +2,6 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// Why a scalar text is refused.
@@ -246,42 +245,7 @@ impl<'de> Deserialize<'de> for ByteSize {
     }
 }
 
-/// A date or date-time. A text without a zone is UTC; the machine zone is never read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UtcTime(DateTime<Utc>);
-
-impl UtcTime {
-    /// The instant, in UTC.
-    #[must_use]
-    pub const fn get(self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
-impl FromStr for UtcTime {
-    type Err = ScalarError;
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let instant = if let Ok(with_zone) = DateTime::parse_from_rfc3339(text) {
-            with_zone.with_timezone(&Utc)
-        } else if let Ok(naive) = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-            .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
-        {
-            naive.and_utc()
-        } else if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            day.and_time(chrono::NaiveTime::MIN).and_utc()
-        } else {
-            return Err(ScalarError::Date);
-        };
-        let year = chrono::Datelike::year(&instant);
-        if (0..=9999).contains(&year) {
-            Ok(Self(instant))
-        } else {
-            Err(ScalarError::Date)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for UtcTime {
+impl<'de> Deserialize<'de> for crate::date::UtcTime {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)?
             .parse()

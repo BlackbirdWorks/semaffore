@@ -26,10 +26,30 @@ Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the r
 ```shell
 task build
 task test
-task lint   # cargo fmt --check + clippy with -D warnings
+task lint   # clippy with -D warnings
+task fmt-check
 ```
 
 `SEMAPHORE_SRC=/path/to/semaphore task test` also walks every in-scope YAML example of a semaphore checkout.
+
+## Development
+
+Every change is a pull request; the CI check `ci-ok` must be green. Each CI job has a task of the same name:
+
+| task | CI job |
+|---|---|
+| `task fmt-check` | fmt |
+| `task lint` | clippy |
+| `task test` | test (golden, corpus, replay) |
+| `task test-emulator` | emulator (needs Docker) |
+| `task deny` | deny (needs cargo-deny) |
+| `task secrets-check` | secrets (needs gitleaks) |
+| `task build-release` | build |
+| `task workflows-check` | actionlint, zizmor |
+| `task bench` | bench (a report, never a gate) |
+| `task ci` | all the required ones |
+
+The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
 
 ## Rules
 

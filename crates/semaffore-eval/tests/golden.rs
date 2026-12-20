@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_eval::{Clock, Context, Queries, evaluate};
 use serde_json::{Map, Value};
 
 struct Fixed;
 impl Clock for Fixed {
-    fn now(&self) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 }
 
@@ -51,6 +51,16 @@ fn text(line: &Value, field: &str) -> String {
 
 const NO: semaffore_rules::NoSegments = semaffore_rules::NoSegments;
 
+/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them. Zero is
+/// no bound.
+fn sample() -> Option<usize> {
+    std::env::var("SEMAFFORE_SAMPLE")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|rows| *rows > 0)
+}
+
 #[test]
 fn golden_agrees_with_semaphore() {
     let flags = Flags::from_yaml(FLAGS).unwrap().0;
@@ -75,7 +85,7 @@ fn golden_agrees_with_semaphore() {
     let mut bad: BTreeMap<&str, usize> = BTreeMap::new();
     let mut samples: Vec<String> = Vec::new();
     let mut total = 0_usize;
-    for line in EVALS.lines() {
+    for line in EVALS.lines().take(sample().unwrap_or(usize::MAX)) {
         total += 1;
         let want: Value = serde_json::from_str(line).unwrap();
         let name = text(&want, "flag");
@@ -143,7 +153,10 @@ fn golden_agrees_with_semaphore() {
             }
         }
     }
-    assert!(total > 20_000, "golden file too small: {total}");
+    assert!(
+        total > 0 && (sample().is_some() || total > 20_000),
+        "golden file too small or no row compared: {total}"
+    );
     assert_eq!(fields.len(), 9);
     assert!(
         bad.is_empty(),

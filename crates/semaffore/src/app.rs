@@ -39,15 +39,8 @@ pub enum RunError {
 struct WallClock;
 
 impl Clock for WallClock {
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        // std's system time, not chrono's clock feature: that one pulls a second `syn` in for Windows
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        i64::try_from(since.as_secs())
-            .ok()
-            .and_then(|secs| chrono::DateTime::from_timestamp(secs, since.subsec_nanos()))
-            .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::now()
     }
 }
 

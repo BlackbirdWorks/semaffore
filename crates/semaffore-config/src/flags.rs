@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_norway::Value;
 
+use crate::date::UtcTime;
 use crate::error::ConfigError;
-use crate::scalar::UtcTime;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

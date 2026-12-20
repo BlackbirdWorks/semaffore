@@ -1,13 +1,12 @@
 //! Scheduled rollout steps (port of `applyScheduledRolloutSteps`, `MergeSetOfRules` and `Rule.MergeRules`).
 
-use chrono::{DateTime, Utc};
 use semaffore_config::{
     Experimentation, Flag, ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep,
 };
 
 /// A step is due when its date is not after the evaluation date.
-fn is_due(step: &ScheduledStep, now: DateTime<Utc>) -> bool {
-    step.date.is_some_and(|d| d.get() <= now)
+fn is_due(step: &ScheduledStep, now: i128) -> bool {
+    step.date.is_some_and(|d| d.unix_nanos() <= now)
 }
 
 fn merge_step(target: &mut Option<ProgressiveRolloutStep>, update: &ProgressiveRolloutStep) {
@@ -149,13 +148,13 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
 /// The flag with the steps that are due at `now` applied, oldest first (stable for equal dates); `None` when no step is
 /// due and the flag serves as it is.
 #[must_use]
-pub fn with_due_steps(flag: &Flag, now: DateTime<Utc>) -> Option<Flag> {
+pub fn with_due_steps(flag: &Flag, now: i128) -> Option<Flag> {
     let steps = flag.scheduled_rollout.as_deref()?;
     let mut due: Vec<&ScheduledStep> = steps.iter().filter(|s| is_due(s, now)).collect();
     if due.is_empty() {
         return None;
     }
-    due.sort_by_key(|s| s.date.map(semaffore_config::UtcTime::get));
+    due.sort_by_key(|s| s.date.map(semaffore_config::UtcTime::unix_nanos));
     let mut copy = flag.clone();
     for step in due {
         apply_step(&mut copy, step);

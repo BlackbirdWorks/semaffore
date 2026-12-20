@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
-use chrono::{TimeZone, Utc};
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
@@ -25,7 +24,8 @@ use semaffore_testhelpers::FixedClock;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
-const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack:1.10.3";
+// gopherstack 1.10.3
+const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:9cd6b3321aa64dad172f08b6b18263f234ee23ed92da0e064e4be8d57331447a";
 const TENANT_KEY: &str = "tenant-key-word";
 const SECRET_WORD: &str = "dGVzdA==";
 
@@ -372,9 +372,7 @@ impl Served {
         let state = AppState {
             registry,
             status,
-            clock: Arc::new(FixedClock(
-                Utc.with_ymd_and_hms(2025, 6, 15, 12, 0, 0).unwrap(),
-            )),
+            clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
             settings: Arc::new(parts.settings),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

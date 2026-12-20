@@ -3,6 +3,7 @@
 
 mod apikey;
 mod bootstrap;
+mod date;
 mod error;
 mod flags;
 mod scalar;
@@ -11,12 +12,13 @@ mod setfile;
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::*;
+pub use date::{UtcTime, parse_current_date_time};
 pub use error::ConfigError;
 pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
     ScheduledStep,
 };
-pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError, UtcTime};
+pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{
     Layout, MissingKey, Mode, OnError as SegmentOnError, SegmentDefinition, SegmentLru,
     SegmentVersion, SegmentsDocument,

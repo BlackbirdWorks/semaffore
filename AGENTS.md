@@ -9,7 +9,7 @@ Working rules of this repository.
 - UTC everywhere: a zone-less time is UTC, internal times and output are UTC.
 - No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
   decodes it; logs never carry keys, ids or user data.
-- Conventional Commits, signed commits. No remote, no push.
+- Conventional Commits, signed commits. Every change is a pull request; `ci-ok` must be green; no direct push to `main`.
 - Gates before a commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D
   warnings`, `cargo test --workspace -j 3`.
 

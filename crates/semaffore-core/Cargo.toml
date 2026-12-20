@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 arc-swap = "1"
 base64.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }

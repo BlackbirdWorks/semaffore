@@ -1,13 +1,13 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_eval::{Clock, Context, Queries, evaluate};
 
 struct Fixed;
 impl Clock for Fixed {
-    fn now(&self) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 }
 
@@ -171,4 +171,88 @@ fn rule_name_and_metadata() {
         Some("admins")
     );
     assert!(got.track_events);
+}
+
+/// A ramp of one microsecond, read at 10 % of it: the elapsed time and the total are cut after the subtraction, not
+/// each instant on its own (that read the same ramp as 100 % done and served the end variation to every key).
+#[test]
+fn progressive_rollout_keeps_the_nanoseconds() {
+    let flags = Flags::from_yaml(
+        r"
+sub-micro:
+  variations: {old: 1, new: 2}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: old, percentage: 0, date: 2030-01-01T00:00:00.000000900Z}
+      end: {variation: new, percentage: 100, date: 2030-01-01T00:00:00.000001900Z}
+",
+    )
+    .unwrap()
+    .0;
+    let flag = flags.get("sub-micro").unwrap();
+    let served = |key: &str, at: &str| {
+        let ctx = Context {
+            key: key.into(),
+            attributes: serde_json::from_str(&format!(
+                r#"{{"semaphore":{{"currentDateTime":"{at}"}}}}"#
+            ))
+            .unwrap(),
+            ..Context::default()
+        };
+        evaluate(
+            flag,
+            "sub-micro",
+            &ctx,
+            &Fixed,
+            &Queries::for_flags([flag]),
+            &semaffore_rules::NoSegments,
+        )
+        .variation
+    };
+    let keys: Vec<String> = (0..1000).map(|i| format!("user-{i}")).collect();
+    let new_at = |at: &str| keys.iter().filter(|k| served(k, at) == "new").count();
+    let tenth = new_at("2030-01-01T00:00:00.000001000Z");
+    assert!((50..=200).contains(&tenth), "about 10 % of 1000: {tenth}");
+    assert_eq!(new_at("2030-01-01T00:00:00.000000800Z"), 0);
+    assert_eq!(new_at("2030-01-01T00:00:00.000001900Z"), keys.len());
+}
+
+/// An instant that `jiff::Timestamp` can not hold, but semaphore reads (the last day of the year 9999), moves the
+/// clock; the same text of a ramp date is read too.
+#[test]
+fn dates_at_the_end_of_year_9999_are_kept() {
+    let flags = Flags::from_yaml(
+        r"
+late:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 9999-12-31T12:00:00Z
+      defaultRule: {variation: b}
+",
+    )
+    .unwrap()
+    .0;
+    let flag = flags.get("late").unwrap();
+    let at = |text: &str| {
+        let ctx = Context {
+            key: "u1".into(),
+            attributes: serde_json::from_str(&format!(
+                r#"{{"semaphore":{{"currentDateTime":"{text}"}}}}"#
+            ))
+            .unwrap(),
+            ..Context::default()
+        };
+        evaluate(
+            flag,
+            "late",
+            &ctx,
+            &Fixed,
+            &Queries::for_flags([flag]),
+            &semaffore_rules::NoSegments,
+        )
+        .variation
+    };
+    assert_eq!(at("9999-12-31T11:59:59Z"), "a");
+    assert_eq!(at("9999-12-31T12:00:00Z"), "b");
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState};
 use std::cell::Cell;
@@ -19,7 +19,7 @@ pub const SDK_DEFAULT: &str = "SdkDefault";
 /// The source of time: the engine never reads the wall clock.
 pub trait Clock {
     /// The current instant, UTC.
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 /// The evaluation context.
@@ -202,16 +202,16 @@ fn requires_bucketing(flag: &Flag) -> bool {
         })
 }
 
-fn current_date(ctx: &Context, clock: &dyn Clock) -> DateTime<Utc> {
-    let read = |name: &str| -> Option<DateTime<Utc>> {
+/// The evaluation date in nanoseconds since the epoch: the `currentDateTime` of the context (RFC 3339 only, as
+/// semaphore reads it) or the clock.
+fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
+    let read = |name: &str| -> Option<i128> {
         let text = ctx.attributes.get(name)?.get("currentDateTime")?.as_str()?;
-        DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|d| d.with_timezone(&Utc))
+        semaffore_config::parse_current_date_time(text)
     };
     read("semaphore")
         .or_else(|| read("gofeatureflag"))
-        .unwrap_or_else(|| clock.now())
+        .unwrap_or_else(|| clock.now().as_nanosecond())
 }
 
 fn bucketing_key<'a>(flag: &Flag, ctx: &'a Context) -> Option<&'a str> {
@@ -245,10 +245,10 @@ fn is_dynamic(rule: &Rule) -> bool {
         .is_some_and(|p| !p.is_empty() && !p.values().any(|v| v.to_bits() == 100.0_f64.to_bits()))
 }
 
-fn progressive(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Option<String> {
+fn progressive(rule: &Rule, flag_key: &str, key: &str, now: i128) -> Option<String> {
     let rollout = rule.progressive_rollout.as_ref()?;
     let (initial, end) = (rollout.initial.as_ref()?, rollout.end.as_ref()?);
-    let (initial_date, end_date) = (initial.date?.get(), end.date?.get());
+    let (initial_date, end_date) = (initial.date?.unix_nanos(), end.date?.unix_nanos());
     let (initial_variation, end_variation) = (initial.variation.as_ref()?, end.variation.as_ref()?);
     if end_date <= initial_date {
         return None;
@@ -262,12 +262,15 @@ fn progressive(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Op
         end_pct = 100.0;
     }
     end_pct *= MULTIPLIER;
-    let seconds = |from: DateTime<Utc>, to: DateTime<Utc>| -> f64 {
-        let micros = to
-            .signed_duration_since(from)
-            .num_microseconds()
-            .unwrap_or(i64::MAX);
-        f64_of(micros) / 1_000_000.0
+    // Go: `Time.Sub` saturates a `Duration` (int64 nanoseconds), then `Seconds()` adds the whole seconds and the rest
+    let seconds = |from: i128, to: i128| -> f64 {
+        let nanos = i64::try_from(to.saturating_sub(from)).unwrap_or(if to < from {
+            i64::MIN
+        } else {
+            i64::MAX
+        });
+        f64_of(nanos.saturating_div(1_000_000_000))
+            + f64_of(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
     };
     let current = if now >= end_date {
         end_pct
@@ -369,7 +372,7 @@ fn rule_matches(
     }
 }
 
-fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Option<String> {
+fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: i128) -> Option<String> {
     if rule.progressive_rollout.is_some() {
         return progressive(rule, flag_key, key, now);
     }
@@ -397,7 +400,8 @@ pub fn evaluate(
         return failed(flag, ErrorCode::TargetingKeyMissing);
     };
     let experiment_over = flag.experimentation.is_some_and(|e| {
-        e.start.is_some_and(|s| now < s.get()) || e.end.is_some_and(|end| now > end.get())
+        e.start.is_some_and(|s| now < s.unix_nanos())
+            || e.end.is_some_and(|end| now > end.unix_nanos())
     });
     let static_flag = original.experimentation.is_none()
         && original
