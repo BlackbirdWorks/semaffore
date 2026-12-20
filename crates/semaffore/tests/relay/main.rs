@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
+mod http_surface;
+#[cfg(test)]
 mod loader;
 #[cfg(test)]
 mod reload;

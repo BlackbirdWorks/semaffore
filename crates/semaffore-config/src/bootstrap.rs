@@ -1019,6 +1019,7 @@ fn refuse_out_of_scope(root: &Value) -> Result<(), ConfigError> {
         &["server", "validateFlags"],
         &["server", "collector"],
         &["server", "inProcessEvaluation"],
+        &["server", "ops", "pprof", "enabled"],
     ] {
         refuse_if_present(root, path)?;
     }

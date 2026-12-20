@@ -34,7 +34,7 @@ async fn main() -> ExitCode {
     let Some(config) = matches.get_one::<PathBuf>("config") else {
         return ExitCode::from(2);
     };
-    match app::run(config).await {
+    match Box::pin(app::run(config)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %err, "the relay stopped");

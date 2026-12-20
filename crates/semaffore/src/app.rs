@@ -13,7 +13,7 @@ use semaffore_core::poll::{
 };
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, ops_router, router, serve};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -97,6 +97,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         .await
         .map_err(RunError::Listen)?;
     tracing::info!(address = %parts.address, "listening");
+    let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
     let (stop, stopped) = watch::channel(false);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
@@ -135,7 +136,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         settings: Arc::new(parts.settings),
     };
     let (signalled, signal_rx) = watch::channel(false);
-    let (drained, drain_rx) = tokio::sync::oneshot::channel::<()>();
+    let (drained, drain_rx) = watch::channel(false);
     let status_for_signal = Arc::clone(&status);
     let drain_delay = parts.drain_delay;
     let signal_task = tokio::spawn(async move {
@@ -144,7 +145,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         let _ = signalled.send(true);
         // keep serving while the load balancer notices `/readyz`
         tokio::time::sleep(drain_delay).await;
-        let _ = drained.send(());
+        let _ = drained.send(true);
     });
     let start_deadline = parts.start_timeout;
     // the start fails at `startTimeout` when the flag sources were not all read; after that this never resolves
@@ -165,11 +166,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         }
     };
     let gate = start_failure(failed_rx, signal_rx);
-    let server = serve(listener, router(state), async move {
-        let _ = drain_rx.await;
-    });
+    let both = serve_listeners(listener, ops_listener, state, drain_rx);
     let outcome = tokio::select! {
-        result = server => result.map_err(RunError::Listen),
+        result = both => result.map_err(RunError::Listen),
         ended = first_start_end(gate, watchdog) => ended,
     };
     let _ = stop.send(true);
@@ -182,6 +181,42 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
     }
     outcome
+}
+
+/// Bind the ops listener when the bootstrap file defines one.
+async fn bind_ops(address: Option<&str>) -> Result<Option<TcpListener>, RunError> {
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    let bound = TcpListener::bind(address).await.map_err(RunError::Listen)?;
+    tracing::info!(address = %address, "ops listening");
+    Ok(Some(bound))
+}
+
+/// Serve the main listener and, when there is one, the ops listener; both drain on the one signal.
+async fn serve_listeners(
+    listener: TcpListener,
+    ops_listener: Option<TcpListener>,
+    state: AppState,
+    drain: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let ops_server = ops_listener.map(|ops| {
+        let mut drain = drain.clone();
+        serve(ops, ops_router(state.clone()), async move {
+            let _ = drain.wait_for(|done| *done).await;
+        })
+    });
+    let mut drain = drain;
+    let server = serve(listener, router(state), async move {
+        let _ = drain.wait_for(|done| *done).await;
+    });
+    match ops_server {
+        Some(ops) => {
+            let (main, ops) = tokio::join!(server, ops);
+            main.and(ops)
+        }
+        None => server.await,
+    }
 }
 
 /// Run the usage flusher as a watched task.
