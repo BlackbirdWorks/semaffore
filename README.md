@@ -62,19 +62,11 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
 - Archives (`tar.gz`, both architectures) with `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, SBOMs
   and a keyless cosign signature of the checksums are attached to the GitHub Release. The image and the archives carry
   build provenance attestations.
-- One version: `[workspace.package] version` in `Cargo.toml`. The tag is `v` plus that version, `semaffore --version`
-  and the version header of the server report it. `main` is protected and the workflow never pushes to a branch, so a
-  release is cut in two steps:
-  1. A pull request sets the new version in `Cargo.toml` (`[workspace.package]`) and `Cargo.lock` (the `semaffore*`
-     entries; `cargo update --workspace` does it) and merges like any other change, `ci-ok` green. A pre-release is
-     `0.2.0-rc.1` (`-alpha.N`, `-beta.N`, `-rc.N`), so the pre-release version lands in `Cargo.toml` on `main` and the
-     pull request of the stable release changes it again.
-  2. Run the `Release` workflow by hand on `main` (the only entry point: a pushed tag starts nothing). `dry_run` is on
-     by default: it prints the tag, builds everything and publishes nothing (any branch may do that). With `dry_run`
-     off: `build` compiles with a read-only token; then the run creates the tag `vX.Y.Z` on that commit; the `release`
-     job (no compiler) archives, pushes the image under a staging tag only and creates a DRAFT GitHub Release; the
-     image digest is signed and attested; `verify` checks the published files and the digest; `publish` gives the
-     digest its version tags, makes the release public and moves `vX.Y`, `vX` and `latest` when they may move.
+- One version, the tag. A release is cut by running the `Release` workflow by hand on `main` and choosing a `bump`
+  (`major`, `minor` or `patch`) from the highest stable tag (the first release is `v0.1.0`). The binary gets the version
+  at build time (`SEMAFFORE_VERSION`), so `semaffore --version` and the version header report the tag, and no commit is
+  made. `dry_run` is on by default: it prints the tag, builds everything and publishes nothing. See
+  [docs/releasing.md](docs/releasing.md) for the steps, what is published and how to verify it.
 - Repository settings the workflow relies on (they are not in the repository): an environment named `release` whose
   deployment branches are limited to `main` (the jobs that create the tag, push, sign, verify and publish declare it, so
   a run started on any other ref cannot reach them even with an edited copy of the workflow file), and `main`

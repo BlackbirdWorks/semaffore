@@ -1,11 +1,12 @@
 name: Release
 
-# One version: `[workspace.package] version` in Cargo.toml (Cargo.lock follows). The tag of a release is `v` plus that
-# version, the binary reports it (`semaffore --version`, the version header of the server), and the plan job refuses a
-# run that is not on main. `main` is protected, so this workflow never pushes to a branch: a release is
-#   1. a pull request that sets the version in Cargo.toml and Cargo.lock (merged like any other),
-#   2. a run of this workflow by hand (workflow_dispatch) on main with dry_run=false. This is the ONLY entry point: a
-#      pushed tag starts nothing. The run builds, then creates the tag `vX.Y.Z` on the commit it built, then publishes.
+# A release is cut by running this workflow by hand (workflow_dispatch) on main and choosing a bump (major, minor or
+# patch). The plan job reads the highest stable vMAJOR.MINOR.PATCH tag, computes the next version
+# (.github/ci-scripts/release-plan.sh, tested by test-release-scripts.sh; no stable tag yet: v0.1.0), `build` compiles,
+# then the run creates the tag `vX.Y.Z` on the commit it built and publishes. The version reaches the binary at build
+# time (SEMAFFORE_VERSION is the tag without the `v`; `semaffore --version` and the version header of the server
+# report it); `Cargo.toml` keeps a placeholder version and the workflow never commits. `main` is protected, so this
+# workflow never pushes to a branch. A pushed tag starts nothing.
 # Why no tag trigger: a pushed tag runs the copy of this file that the tagged commit holds, so an edited copy on a side
 # branch could remove any guard written in the file. A workflow_dispatch run on a branch also runs that branch's copy,
 # so the jobs that can publish or sign declare `environment: release`, whose deployment branch rule (main only,
@@ -40,6 +41,14 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Version part to increment from the highest stable tag (no stable tag yet: the first release is v0.1.0 whatever is chosen)"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
       dry_run:
         description: "Print the tag and build everything, but create no tag and publish nothing"
         type: boolean
@@ -67,7 +76,7 @@ defaults:
     shell: bash
 
 jobs:
-  # Decides what the run does and computes the version (the one of Cargo.toml). Refuses a release that is not on main,
+  # Decides what the run does and computes the version (from the latest stable tag and the bump). Refuses a release that is not on main,
   # a tag that exists on another commit, a version whose release is already public, and a commit whose CI was not
   # green. Every later job needs this one.
   plan:
@@ -80,6 +89,7 @@ jobs:
     outputs:
       dry-run: ${{ steps.plan.outputs.dry-run }}
       tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
       create-tag: ${{ steps.plan.outputs.create-tag }}
     steps:
@@ -93,6 +103,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          INPUT_BUMP: ${{ inputs.bump }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: .github/ci-scripts/release-plan.sh
       - name: Refuse a version whose release is already public
@@ -174,6 +185,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run GoReleaser (snapshot, nothing is published)
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
@@ -215,9 +228,12 @@ jobs:
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
       - name: Build the binaries (nothing is archived, signed or published here)
+        env:
+          # The version the binaries report: the planned tag without the `v`.
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           # No tag exists yet (it is created after this job succeeded), so this is a snapshot build: only the binaries
-          # are taken from it and Cargo.toml decides what they report.
+          # are taken from it.
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
@@ -463,6 +479,18 @@ jobs:
               || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
           exit "$failed"
+      - name: Run the image by digest and compare its version with the tag
+        env:
+          IMAGES: ${{ needs.release.outputs.images }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The image is pulled by digest (never by a tag a later run could move) and run on the runner's architecture.
+          ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
+          docker pull --quiet "$ref" < /dev/null > /dev/null
+          got=$(docker run --rm "$ref" --version < /dev/null)
+          [[ "$got" == "semaffore $VERSION" ]] || { echo "::error::the image reports '$got', want 'semaffore $VERSION'"; exit 1; }
+          echo "$got"
 
   # Gives the verified digest its version tags, makes the GitHub Release public, then moves the moving tags. Until here
   # the image only had its staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is

@@ -261,6 +261,9 @@ jobs:
       - name: Check the configuration
         run: goreleaser check
       - name: Build the snapshot release (nothing is published)
+        env:
+          # The release workflow passes the planned tag the same way; the smoke test below proves it reaches the binary.
+          SEMAFFORE_VERSION: "0.0.0-ci"
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
@@ -277,8 +280,7 @@ jobs:
           docker image inspect "$image" > /dev/null || { echo "::error::$image is not in the local daemon"; exit 1; }
           out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
-          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          [[ "$out" == *"$want"* ]] || { echo "::error::--version does not print $want"; exit 1; }
+          [[ "$out" == "semaffore 0.0.0-ci" ]] || { echo "::error::--version prints '$out', want 'semaffore 0.0.0-ci'"; exit 1; }
 
   # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
   bench:
