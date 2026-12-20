@@ -1133,6 +1133,27 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
+/// A segments file that never loaded refuses the whole flag set, and the log says so: the flag set is not served, not
+/// "the other files are served" (`Consumer.variantOf` returns the first problem as the problem of the flag set file).
+#[tokio::test]
+async fn a_never_loaded_segments_file_is_told_as_the_whole_flag_set_not_served() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    assert_eq!(sink.told(), 1, "{all}");
+    assert!(
+        all.contains("the flag set is not served until the file is fixed"),
+        "{all}"
+    );
+    assert!(!all.contains("the other files of the flag set"), "{all}");
+    assert!(rig.registry.load().resolve(KEY).is_none(), "not served");
+}
+
 /// A segments listing that fails does not drop the documents it showed: when the listing is back and the document
 /// is unchanged but a read would fail, the cached document is used and the flag files keep updating (the flag set is
 /// not held for a document the relay already knows).
@@ -1198,6 +1219,20 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
             gate.abort();
         }
     }
+}
+
+/// The watchdog and a store that did not answer end the start in one poll: the log names the store.
+#[tokio::test]
+async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
+    let sink = capture();
+    let (failed_tx, failed_rx) = oneshot::channel::<String>();
+    let (_signal_tx, signal_rx) = watch::channel(false);
+    failed_tx.send("store-one".to_owned()).unwrap();
+    let gate = semaffore::app::start_failure(failed_rx, signal_rx);
+    let watchdog = std::future::ready(Err(semaffore::app::RunError::StartTimeout));
+    let ended = semaffore::app::first_start_end(gate, watchdog).await;
+    assert!(matches!(ended, Err(semaffore::app::RunError::StartTimeout)));
+    assert_eq!(sink.count("store-one"), 1);
 }
 
 const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";

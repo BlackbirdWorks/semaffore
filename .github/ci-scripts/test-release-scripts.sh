@@ -52,17 +52,18 @@ else
 fi
 
 # --- snapshot-image.sh: the amd64 image is picked by its tag, whatever the order of the listing ---------------------
-snap_case() { # name, architecture, listing (newline separated), expected
-  local got
-  got=$(printf '%s\n' "$3" | "$here/snapshot-image.sh" "$2" 2>/dev/null || true)
-  if [[ "$got" == "$4" ]]; then ok "snapshot-image: $1"; else bad "snapshot-image: $1 (got '$got', want '$4')"; fi
+snap_case() { # name, architecture, listing (newline separated), expected output, expected exit status
+  local got status=0
+  got=$(printf '%s\n' "$3" | "$here/snapshot-image.sh" "$2" 2>/dev/null) || status=$?
+  if [[ "$status" == "$5" ]]; then ok "snapshot-image: $1 (status $5)"; else bad "snapshot-image: $1 (status $status, want $5)"; fi
+  if [[ "$got" == "$4" ]]; then ok "snapshot-image: $1 (output)"; else bad "snapshot-image: $1 (got '$got', want '$4')"; fi
 }
 r=ghcr.io/blackbirdworks/semaffore:staging-0.0.1-next-1
-snap_case "arm64 listed first" amd64 "$r-arm64"$'\n'"$r-amd64" "$r-amd64"
-snap_case "amd64 listed first" amd64 "$r-amd64"$'\n'"$r-arm64" "$r-amd64"
-snap_case "arm64 asked" arm64 "$r-arm64"$'\n'"$r-amd64" "$r-arm64"
-snap_case "amd64 missing prints nothing" amd64 "$r-arm64"$'\nmoby/buildkit:buildx-stable-1' ""
-snap_case "two amd64 images print nothing" amd64 "$r-amd64"$'\n'"${r}2-amd64" ""
+snap_case "arm64 listed first" amd64 "$r-arm64"$'\n'"$r-amd64" "$r-amd64" 0
+snap_case "amd64 listed first" amd64 "$r-amd64"$'\n'"$r-arm64" "$r-amd64" 0
+snap_case "arm64 asked" arm64 "$r-arm64"$'\n'"$r-amd64" "$r-arm64" 0
+snap_case "amd64 missing prints nothing" amd64 "$r-arm64"$'\nmoby/buildkit:buildx-stable-1' "" 1
+snap_case "two amd64 images print nothing" amd64 "$r-amd64"$'\n'"${r}2-amd64" "" 1
 
 # --- staging-versions.sh: only versions whose tags are all staging tags are selected -----------------------------
 staging_case() { # name, versions JSON, expected ids (space separated)

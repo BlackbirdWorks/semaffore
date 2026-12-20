@@ -1227,6 +1227,37 @@ impl Loader {
         self.telling.failing_files = now;
     }
 
+    /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
+    /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
+    /// first problem and drops the rest, `firstReason` words it).
+    fn fail_set_whole(&mut self, def: &SetDef) {
+        let prefix = format!("{} / ", def.label);
+        let first = self
+            .pass_problems
+            .iter()
+            .find(|(file, _)| file.starts_with(&prefix))
+            .map(|(file, problem)| {
+                let name = file.strip_prefix(&prefix).unwrap_or(file);
+                format!("{name}: {}", problem.reason)
+            });
+        self.pass_problems
+            .retain(|file, _| !file.starts_with(&prefix));
+        if let Some(reason) = first {
+            let kept = self.served.contains_key(&def.name);
+            self.note(
+                def.label.clone(),
+                Problem {
+                    kind: ProblemKind::Invalid,
+                    reason,
+                    child: false,
+                    kept,
+                    flag_set: None,
+                    owner: None,
+                },
+            );
+        }
+    }
+
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
     pub async fn pass(&mut self) -> PassReport {
         let mut failures = 0_usize;
@@ -1256,6 +1287,9 @@ impl Loader {
             self.no_segments = false;
             let mut state = Box::pin(self.build(def, &mut failures, &mut rejected)).await;
             let had_problem = self.problem_events != events;
+            if self.no_segments {
+                self.fail_set_whole(def);
+            }
             if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
                 // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
                 // valid now (or a segments file never loaded): it serves its last good version, else nothing

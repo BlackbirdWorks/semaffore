@@ -163,8 +163,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     });
     let outcome = tokio::select! {
         result = server => result.map_err(RunError::Listen),
-        checked = watchdog => checked,
-        gated = gate => gated,
+        ended = first_start_end(gate, watchdog) => ended,
     };
     let _ = stop.send(true);
     signal_task.abort();
@@ -172,6 +171,22 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
     outcome
+}
+
+/// The first end of the start: when the watchdog and the failure of a store are both ready in one poll, the failure
+/// wins, so the log names the store (the same error is returned either way).
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when either end comes.
+pub async fn first_start_end(
+    gate: impl std::future::Future<Output = Result<(), RunError>>,
+    watchdog: impl std::future::Future<Output = Result<(), RunError>>,
+) -> Result<(), RunError> {
+    tokio::select! {
+        biased;
+        gated = gate => gated,
+        checked = watchdog => checked,
+    }
 }
 
 /// The start failure of a store that did not answer within `startTimeout`.
