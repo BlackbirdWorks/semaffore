@@ -28,7 +28,6 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
 use crate::ratelimit::REFUSED;
-use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version};
 use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
@@ -1005,21 +1004,15 @@ impl Loader {
             .collect();
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
-        let failures = Arc::new(RuleFailureLog::new(
-            &flags,
-            self.registry.rule_failure_counter(),
-        ));
-        FlagSetState {
-            name: def.name.clone(),
-            api_keys: def.api_keys.clone(),
+        FlagSetState::new(
+            def.name.clone(),
+            def.api_keys.clone(),
             flags,
             queries,
             version,
-            terms,
-            segments,
-            flag_segments: BTreeMap::new(),
-            failures,
-        }
+            self.registry.rule_failure_counter(),
+        )
+        .with_segments(terms, segments)
     }
 
     /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each.

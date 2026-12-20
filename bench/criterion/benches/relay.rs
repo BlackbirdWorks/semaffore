@@ -34,20 +34,19 @@ fn must<T, E: Debug>(result: Result<T, E>) -> T {
 fn state(keyed: bool) -> AppState {
     let flags = must(Flags::from_yaml(FLAGS)).0;
     let queries = Queries::for_flags(flags.values());
-    let set = FlagSetState {
-        name: "bench".to_owned(),
-        api_keys: if keyed {
-            vec![ApiKey::from("k".repeat(24))]
-        } else {
-            Vec::new()
-        },
+    let api_keys = if keyed {
+        vec![ApiKey::from("k".repeat(24))]
+    } else {
+        Vec::new()
+    };
+    let set = FlagSetState::new(
+        "bench".to_owned(),
+        api_keys,
         flags,
         queries,
-        version: "bench".to_owned(),
-        terms: std::collections::BTreeMap::new(),
-        segments: None,
-        flag_segments: std::collections::BTreeMap::new(),
-    };
+        "bench".to_owned(),
+        Arc::default(),
+    );
     let registry = Arc::new(Registry::new());
     registry.store(Snapshot::new(vec![set]));
     AppState {

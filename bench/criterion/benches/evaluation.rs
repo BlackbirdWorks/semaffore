@@ -8,7 +8,6 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::{Flags, Layout, SegmentsDocument};
 use semaffore_core::evaluation::{evaluate_many, evaluate_one};
-use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
 use semaffore_eval::{Context, Queries};
@@ -76,18 +75,16 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
             (!found.is_empty()).then(|| (key.clone(), found))
         })
         .collect();
-    let failures = Arc::new(RuleFailureLog::new(&flags, Arc::default()));
-    FlagSetState {
-        name: "bench".to_owned(),
-        api_keys: Vec::new(),
+    let segments = Some(SegmentsHandle(Arc::new(setup.build(&document.segments))));
+    FlagSetState::new(
+        "bench".to_owned(),
+        Vec::new(),
         flags,
         queries,
-        version: "bench".to_owned(),
-        terms,
-        segments: Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
-        flag_segments: BTreeMap::new(),
-        failures,
-    }
+        "bench".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, segments)
 }
 
 fn context() -> Context {

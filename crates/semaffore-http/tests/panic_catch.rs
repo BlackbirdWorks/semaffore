@@ -6,13 +6,15 @@ use std::future::{Ready, ready};
 use std::panic::resume_unwind;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use http_body_util::BodyExt;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, MainService, Settings};
+use semaffore_http::server::{AppState, MainService, Settings, ops_service};
 use semaffore_testhelpers::FixedClock;
 use tower::{Service, ServiceExt, service_fn};
 
@@ -113,4 +115,52 @@ async fn an_answer_that_does_not_panic_passes_unchanged() {
     let (response, body) = answer(&mut service, "third").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body, "fine");
+}
+
+#[tokio::test]
+async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
+    let routes = Router::new()
+        .route(
+            "/boom",
+            get(|| async {
+                if true {
+                    resume_unwind(Box::new("panic text with a marker"));
+                }
+                "never"
+            }),
+        )
+        .route("/fine", get(|| async { "fine" }));
+    let service = ops_service(routes, state());
+    for marker in ["boom", "boom", "fine"] {
+        let request = Request::get(format!("/{marker}"))
+            .body(Body::empty())
+            .unwrap_or_else(|_| Request::new(Body::empty()));
+        let response = match service.clone().oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let headers = response.headers().clone();
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map_or_else(|_| Vec::new(), |all| all.to_bytes().to_vec());
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if marker == "boom" {
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body, "{\"message\":\"Internal Server Error\"}\n");
+            assert!(!body.contains("marker"));
+            assert_eq!(
+                headers
+                    .get(header::CONTENT_TYPE)
+                    .map(axum::http::HeaderValue::as_bytes),
+                Some(&b"application/json"[..])
+            );
+            assert!(headers.contains_key(header::X_CONTENT_TYPE_OPTIONS));
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, "fine");
+        }
+    }
 }

@@ -59,6 +59,43 @@ impl PartialEq for SegmentsHandle {
 }
 
 impl FlagSetState {
+    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log with
+    /// nothing told, counting into `counter`.
+    #[must_use]
+    pub fn new(
+        name: String,
+        api_keys: Vec<ApiKey>,
+        flags: BTreeMap<String, Flag>,
+        queries: Queries,
+        version: String,
+        counter: Arc<AtomicU64>,
+    ) -> Self {
+        let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        Self {
+            name,
+            api_keys,
+            flags,
+            queries,
+            version,
+            terms: BTreeMap::new(),
+            segments: None,
+            flag_segments: BTreeMap::new(),
+            failures,
+        }
+    }
+
+    /// The same flag set with the `segment()` terms of its flags and the segments that serve them.
+    #[must_use]
+    pub fn with_segments(
+        mut self,
+        terms: BTreeMap<String, Vec<SegmentTerm>>,
+        segments: Option<SegmentsHandle>,
+    ) -> Self {
+        self.terms = terms;
+        self.segments = segments;
+        self
+    }
+
     /// The segments that serve a flag, none for a flag without segment terms.
     #[must_use]
     pub fn segments_of(&self, flag: &str) -> Option<&Arc<Segments>> {
