@@ -1,0 +1,79 @@
+//! Where flag set files and flag files come from.
+//!
+//! A small trait (list objects under a prefix, read one object with a version stamp) so that a store (`S3` with its
+//! `ETag`, in a later phase) drops in next to the file source.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use thiserror::Error;
+
+/// A boxed future, so that a source can be used as `dyn Source`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The largest object a source hands over: flag files are small documents.
+pub const MAX_OBJECT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// An opaque stamp of the content of an object: equal stamps mean equal content (an `S3` `ETag`, or mtime and size).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Version(String);
+
+impl Version {
+    /// A stamp from its text.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text of the stamp.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One object of a listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectInfo {
+    /// Key below the root of the source, `/` separated.
+    pub key: String,
+    /// Stamp of the content.
+    pub version: Version,
+}
+
+/// One object that was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Object {
+    /// Key below the root of the source.
+    pub key: String,
+    /// Stamp of the content that was read.
+    pub version: Version,
+    /// The bytes.
+    pub body: Vec<u8>,
+}
+
+/// Why a source could not answer. The text never holds the content of an object.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SourceError {
+    /// The object does not exist.
+    #[error("object not found")]
+    NotFound,
+    /// The key leaves the root of the source or is not a plain relative path.
+    #[error("object key is not allowed")]
+    BadKey,
+    /// The object is larger than [`MAX_OBJECT_BYTES`].
+    #[error("object is too large")]
+    TooLarge,
+    /// The store failed; the text is the kind of the failure.
+    #[error("source failed: {0}")]
+    Failed(String),
+}
+
+/// A place that holds flag set files and flag files.
+pub trait Source: Send + Sync {
+    /// The objects whose key starts with `prefix`, sorted by key.
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
+
+    /// One object with the stamp of the bytes that were read.
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>>;
+}

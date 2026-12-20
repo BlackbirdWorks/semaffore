@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "858-794fc8ce57131151968c6239b37ba5799e409dbc"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"bool-flag","value":false,"reason":"TARGETING_MATCH","variant":"disabled","metadata":{"defaultValue":false,"description":"a boolean","semaphore_defaultRule":true,"team":"core"}},{"key":"bucket-flag","value":"b","reason":"SPLIT","variant":"b"},{"key":"disabled-flag","reason":"DISABLED","variant":"SdkDefault"},{"key":"json-flag","value":{"items":[1,2],"name":"on","nested":{"deep":true}},"reason":"STATIC","variant":"on"},{"key":"number-flag","value":42,"reason":"TARGETING_MATCH","variant":"high","metadata":{"evaluatedRuleName":"big"}},{"key":"scheduled-future-flag","value":"old","reason":"STATIC","variant":"old"},{"key":"scheduled-over-flag","value":"new","reason":"STATIC","variant":"new"},{"key":"string-flag","value":"alpha","reason":"STATIC","variant":"a"},{"key":"untracked-flag","value":"alpha","reason":"STATIC","variant":"a"}]}

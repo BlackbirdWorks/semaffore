@@ -1,0 +1,515 @@
+//! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
+//! `metadata.go`, `decode.go`).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use http_body_util::LengthLimitError;
+use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value};
+use sha1::{Digest, Sha1};
+
+use crate::auth::{Refusal, authenticate};
+use crate::server::AppState;
+use semaffore_core::evaluation;
+use semaffore_core::state::FlagSetState;
+
+const JSON: &str = "application/json";
+const CACHEABLE: &str = "semaphore_cacheable";
+const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
+const DEFAULT_RULE: &str = "semaphore_defaultRule";
+const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
+const MAX_CONVERT_DEPTH: u8 = 16;
+
+#[derive(Deserialize)]
+struct Request {
+    context: Option<Map<String, Value>>,
+}
+
+#[derive(Serialize)]
+struct Single<'a> {
+    key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a Value>,
+    reason: &'static str,
+    variant: &'a str,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    metadata: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct Item<'a> {
+    key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a Value>,
+    reason: &'static str,
+    variant: &'a str,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    metadata: Map<String, Value>,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    error_code: Option<&'static str>,
+    #[serde(rename = "errorDetails", skip_serializing_if = "Option::is_none")]
+    error_details: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Bulk<'a> {
+    flags: Vec<Item<'a>>,
+}
+
+#[derive(Serialize)]
+struct EvaluateError<'a> {
+    #[serde(rename = "errorCode")]
+    error_code: &'a str,
+    #[serde(rename = "errorDetails")]
+    error_details: String,
+    reason: &'static str,
+    key: &'a str,
+}
+
+#[derive(Serialize)]
+struct NotFound<'a> {
+    #[serde(rename = "errorCode")]
+    error_code: &'static str,
+    #[serde(rename = "errorDetails")]
+    error_details: String,
+    key: &'a str,
+}
+
+#[derive(Serialize)]
+struct CommonError {
+    #[serde(rename = "errorCode")]
+    error_code: &'static str,
+    #[serde(rename = "errorDetails")]
+    error_details: String,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct Message {
+    message: &'static str,
+}
+
+fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
+    let mut bytes = serde_json::to_vec(value).unwrap_or_default();
+    bytes.push(b'\n');
+    let mut response = (status, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    response
+}
+
+/// The 401 answer.
+#[must_use]
+pub fn refused(refusal: Refusal) -> Response {
+    json_body(
+        StatusCode::UNAUTHORIZED,
+        &Message {
+            message: refusal.message(),
+        },
+    )
+}
+
+/// The 404 answer of a path that is no route.
+#[must_use]
+pub fn not_found() -> Response {
+    json_body(
+        StatusCode::NOT_FOUND,
+        &Message {
+            message: "Not Found",
+        },
+    )
+}
+
+const fn invalid_context(details: String) -> CommonError {
+    CommonError {
+        error_code: "INVALID_CONTEXT",
+        error_details: details,
+        reason: "ERROR",
+    }
+}
+
+/// Why a request could not be read.
+enum ReadError {
+    Unsupported,
+    TooLarge(u64),
+    Bad,
+}
+
+impl ReadError {
+    fn details(&self) -> String {
+        match self {
+            Self::Unsupported => "code=415, message=Unsupported Media Type".to_owned(),
+            Self::TooLarge(limit) => format!("the request body is too large: the limit is {limit}"),
+            Self::Bad => "code=400, message=Bad Request".to_owned(),
+        }
+    }
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            let media = v
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            media == JSON || media.ends_with("+json")
+        })
+}
+
+async fn read_context(
+    headers: &HeaderMap,
+    body: Body,
+    limit: u64,
+) -> Result<Option<Map<String, Value>>, ReadError> {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared == Some(0) {
+        return Ok(None);
+    }
+    if declared.is_some_and(|d| d > limit) {
+        return Err(ReadError::TooLarge(limit));
+    }
+    if !is_json(headers) {
+        return Err(ReadError::Unsupported);
+    }
+    let max = usize::try_from(limit).unwrap_or(usize::MAX);
+    let bytes = to_bytes(body, max).await.map_err(|err| {
+        let mut source: Option<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(&err);
+        while let Some(inner) = source {
+            if inner.is::<LengthLimitError>() {
+                return ReadError::TooLarge(limit);
+            }
+            source = inner.source();
+        }
+        ReadError::Bad
+    })?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_slice::<Request>(&bytes)
+        .map(|r| r.context)
+        .map_err(|_| ReadError::Bad)
+}
+
+fn whole_numbers(value: &mut Value, depth: u8) {
+    match value {
+        Value::Number(n) if n.is_f64() => {
+            let whole = n
+                .as_f64()
+                .filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15)
+                .and_then(|f| format!("{f:.0}").parse::<i64>().ok());
+            if let Some(i) = whole {
+                *value = Value::Number(Number::from(i));
+            }
+        }
+        Value::Object(map) if depth < MAX_CONVERT_DEPTH => {
+            for inner in map.values_mut() {
+                whole_numbers(inner, depth.saturating_add(1));
+            }
+        }
+        Value::Array(list) if depth < MAX_CONVERT_DEPTH => {
+            for inner in list {
+                whole_numbers(inner, depth.saturating_add(1));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_date(allow: bool, context: &mut Map<String, Value>) {
+    if allow {
+        return;
+    }
+    for name in ["semaphore", "gofeatureflag"] {
+        if let Some(Value::Object(reserved)) = context.get_mut(name) {
+            reserved.remove("currentDateTime");
+        }
+    }
+}
+
+fn eval_context(mut context: Map<String, Value>) -> Context {
+    let key = match context.remove("targetingKey") {
+        Some(Value::String(key)) => key,
+        _ => String::new(),
+    };
+    for value in context.values_mut() {
+        whole_numbers(value, 0);
+    }
+    let anonymous = context.get("anonymous") == Some(&Value::Bool(true));
+    Context {
+        key,
+        anonymous,
+        attributes: context,
+    }
+}
+
+fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
+    let list = |name: &str| {
+        context
+            .get(name)
+            .and_then(|v| v.get("flagList"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            })
+    };
+    list("semaphore")
+        .or_else(|| list("gofeatureflag"))
+        .unwrap_or_default()
+}
+
+fn document_metadata(metadata: &Map<String, Value>) -> Map<String, Value> {
+    metadata
+        .iter()
+        .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+const fn ofrep_reason(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Static => "STATIC",
+        Reason::TargetingMatch | Reason::Default => "TARGETING_MATCH",
+        Reason::Split | Reason::TargetingMatchSplit => "SPLIT",
+        Reason::Disabled => "DISABLED",
+        Reason::Error => "UNKNOWN",
+    }
+}
+
+fn error_code(outcome: &Outcome) -> &'static str {
+    outcome.error_code.map_or("GENERAL", ErrorCode::as_str)
+}
+
+fn details(code: Option<ErrorCode>, key: &str) -> String {
+    if code == Some(ErrorCode::TargetingKeyMissing) {
+        "Error: Empty targeting key".to_owned()
+    } else {
+        format!("Error while evaluating the flag: {key}")
+    }
+}
+
+fn add_segment_status(metadata: &mut Map<String, Value>, outcome: &Outcome, legacy_only: bool) {
+    if let Some(text) = outcome.segment_status.reported().filter(|_| !legacy_only) {
+        metadata.insert(SEGMENT_STATUS.to_owned(), Value::String(text.to_owned()));
+    }
+}
+
+fn flag_set_of(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<Arc<FlagSetState>>, Response> {
+    authenticate(&state.registry.load(), headers).map_err(refused)
+}
+
+/// `POST /ofrep/v1/evaluate/flags/{key}`.
+pub async fn evaluate_one(
+    State(state): State<AppState>,
+    Path(flag_key): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let set = match flag_set_of(&state, &headers) {
+        Ok(set) => set,
+        Err(response) => return response,
+    };
+    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+        Ok(context) => context,
+        Err(err) => {
+            return json_body(
+                StatusCode::BAD_REQUEST,
+                &EvaluateError {
+                    error_code: "INVALID_CONTEXT",
+                    error_details: err.details(),
+                    reason: "ERROR",
+                    key: &flag_key,
+                },
+            );
+        }
+    };
+    let Some(mut context) = context else {
+        return json_body(
+            StatusCode::BAD_REQUEST,
+            &EvaluateError {
+                error_code: "INVALID_CONTEXT",
+                error_details: "Semaphore requires an evaluation context in the request."
+                    .to_owned(),
+                reason: "ERROR",
+                key: &flag_key,
+            },
+        );
+    };
+    strip_date(state.settings.allow_context_date_time, &mut context);
+    let ctx = eval_context(context);
+    let details_text = format!("Error while evaluating the flag: {flag_key}");
+    let outcome = match set.as_ref() {
+        Some(set) => evaluation::evaluate_one(set, &flag_key, &ctx, &*state.clock).await,
+        None => None,
+    };
+    let Some(outcome) = outcome else {
+        return json_body(
+            StatusCode::NOT_FOUND,
+            &NotFound {
+                error_code: "FLAG_NOT_FOUND",
+                error_details: details_text,
+                key: &flag_key,
+            },
+        );
+    };
+    if outcome.reason == Reason::Error {
+        return json_body(
+            StatusCode::BAD_REQUEST,
+            &EvaluateError {
+                error_code: error_code(&outcome),
+                error_details: details_text,
+                reason: "ERROR",
+                key: &flag_key,
+            },
+        );
+    }
+    let mut metadata = document_metadata(&outcome.metadata);
+    if outcome.reason == Reason::Default && !state.settings.disable_semaphore_metadata {
+        metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
+    }
+    add_segment_status(
+        &mut metadata,
+        &outcome,
+        state.settings.disable_semaphore_metadata,
+    );
+    if outcome.cacheable {
+        if !state.settings.disable_semaphore_metadata {
+            metadata.insert(CACHEABLE.to_owned(), Value::Bool(true));
+        }
+        metadata.insert(LEGACY_CACHEABLE.to_owned(), Value::Bool(true));
+    }
+    let value = if outcome.reason == Reason::Disabled {
+        None
+    } else {
+        outcome.value.as_ref()
+    };
+    json_body(
+        StatusCode::OK,
+        &Single {
+            key: &flag_key,
+            value,
+            reason: ofrep_reason(outcome.reason),
+            variant: &outcome.variation,
+            metadata,
+        },
+    )
+}
+
+fn tag_of(body: &[u8]) -> String {
+    let digest = Sha1::digest(body);
+    let hex = semaffore_core::text::hex(&digest);
+    format!("\"{}-{hex}\"", body.len())
+}
+
+fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == tag
+        })
+}
+
+/// `POST /ofrep/v1/evaluate/flags`.
+pub async fn evaluate_bulk(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let set = match flag_set_of(&state, &headers) {
+        Ok(set) => set,
+        Err(response) => return response,
+    };
+    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
+        Ok(context) => context,
+        Err(err) => return json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details())),
+    };
+    let Some(mut context) = context else {
+        return json_body(
+            StatusCode::BAD_REQUEST,
+            &invalid_context("Semaphore requires an evaluation context in the request.".to_owned()),
+        );
+    };
+    strip_date(state.settings.allow_context_date_time, &mut context);
+    let wanted = flag_list(&context);
+    let ctx = eval_context(context);
+    let legacy_only = state.settings.disable_semaphore_metadata;
+    let outcomes = match &set {
+        Some(set) => evaluation::evaluate_many(set, &wanted, &ctx, &*state.clock).await,
+        None => Vec::new(),
+    };
+    let flags = outcomes
+        .iter()
+        .map(|(key, outcome)| {
+            let failed = outcome.reason == Reason::Error;
+            let mut metadata = if failed {
+                Map::new()
+            } else {
+                document_metadata(&outcome.metadata)
+            };
+            if outcome.reason == Reason::Default && !legacy_only {
+                metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
+            }
+            if !failed {
+                add_segment_status(&mut metadata, outcome, legacy_only);
+            }
+            Item {
+                key,
+                value: if matches!(outcome.reason, Reason::Disabled | Reason::Error) {
+                    None
+                } else {
+                    outcome.value.as_ref()
+                },
+                reason: if failed {
+                    "ERROR"
+                } else {
+                    ofrep_reason(outcome.reason)
+                },
+                variant: if failed { "" } else { &outcome.variation },
+                metadata,
+                error_code: failed.then(|| error_code(outcome)),
+                error_details: failed.then(|| details(outcome.error_code, key)),
+            }
+        })
+        .collect();
+    let mut bytes = serde_json::to_vec(&Bulk { flags }).unwrap_or_default();
+    bytes.push(b'\n');
+    let tag = tag_of(&bytes);
+    let tag_value =
+        HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+    if matches_tag(&headers, &tag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(header::ETAG, tag_value);
+        return response;
+    }
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    response.headers_mut().insert(header::ETAG, tag_value);
+    response
+}

@@ -1,0 +1,6 @@
+status: 200
+Content-Type: application/json
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"key":"scheduled-over-flag","value":"new","reason":"STATIC","variant":"new"}

@@ -1,0 +1,6 @@
+status: 400
+Content-Type: application/json
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error while evaluating the flag: bucket-flag","reason":"ERROR","key":"bucket-flag"}

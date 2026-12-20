@@ -1,0 +1,83 @@
+//! Parity of flag validation: semaphore's `flagcheck` (`tools/golden/validate`) judged each document of
+//! `golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
+
+use semaffore_config::Flags;
+use semaffore_eval::{FindingKind, validate_flags};
+use serde_json::Value;
+
+/// The text of semaphore's reason that the kind corresponds to.
+const fn go_fragment(kind: &FindingKind) -> &'static str {
+    match kind {
+        FindingKind::NoVariations => "no variation available",
+        FindingKind::NilVariationValue(_) => "nil value for variation",
+        FindingKind::VariationTypeMismatch => "all variations should have the same type",
+        FindingKind::NonFiniteNumber => "a number that JSON cannot carry",
+        FindingKind::NonStringKey => "a map key that JSON cannot carry",
+        FindingKind::MissingDefaultRule => "missing default rule",
+        FindingKind::ImpossibleToReturnValue => "impossible to return value",
+        FindingKind::SegmentInDefaultRule => "segment terms are not allowed in the defaultRule",
+        FindingKind::MissingQuery => "each targeting should have a query",
+        FindingKind::InvalidQuery(_) => "invalid query",
+        FindingKind::JsonLogicNotSupported => "invalid jsonlogic query",
+        FindingKind::PercentagesEmpty => "invalid percentages: should not be empty",
+        FindingKind::InvalidPercentage(_) => "invalid percentage:",
+        FindingKind::PercentageVariationUnknown(_) => "invalid percentage: variation",
+        FindingKind::PercentageSumZero => "should not be equal to 0",
+        FindingKind::PercentageSumTooLarge(_) => "invalid percentages: the sum",
+        FindingKind::ProgressiveStepsRequired => "initial and end steps are required",
+        FindingKind::RolloutInitialNotLowerThanEnd => {
+            "initial percentage should be lower than end percentage"
+        }
+        FindingKind::ProgressiveEndVariationUnknown(_) => {
+            "invalid progressive rollout, end variation"
+        }
+        FindingKind::ProgressiveInitialVariationUnknown(_) => {
+            "invalid progressive rollout, initial variation"
+        }
+        FindingKind::InvalidVariation(_) => "invalid variation:",
+        FindingKind::DuplicatedRuleName(_) => "duplicated rule name",
+        FindingKind::IncompleteMergedRollout => "incomplete once the steps are applied",
+    }
+}
+
+#[test]
+fn validation_agrees_with_flagcheck() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("golden/validation_rows.json")).unwrap();
+    let mut failures = Vec::new();
+    let mut refused = 0_usize;
+    for row in &rows {
+        let name = row["name"].as_str().unwrap();
+        let want = row["want"].as_str().unwrap();
+        let loaded = Flags::from_yaml(row["body"].as_str().unwrap());
+        let got = loaded.map_or_else(
+            |_| "decode".to_owned(),
+            |flags| {
+                let findings = validate_flags(&flags);
+                findings.first().map_or_else(
+                    || "valid".to_owned(),
+                    |first| {
+                        let flag = row["flag"].as_str().unwrap_or_default();
+                        if first.flag == flag && want.contains(go_fragment(&first.kind)) {
+                            refused += 1;
+                            want.to_owned()
+                        } else {
+                            format!("{first}")
+                        }
+                    },
+                )
+            },
+        );
+        if got != want {
+            failures.push(format!("{name}: want {want:?}, got {got:?}"));
+        }
+    }
+    assert!(refused > 25, "too few refusals compared: {refused}");
+    assert!(
+        failures.is_empty(),
+        "{} of {} rows differ:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+}

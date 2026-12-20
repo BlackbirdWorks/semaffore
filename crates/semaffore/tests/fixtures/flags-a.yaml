@@ -1,0 +1,45 @@
+bool-flag:
+  variations: {enabled: true, disabled: false}
+  targeting:
+    - {name: vip, query: 'tier eq "vip"', variation: enabled}
+  defaultRule: {name: default, variation: disabled}
+  metadata: {team: core, defaultValue: false, description: a boolean}
+  trackEvents: true
+string-flag:
+  variations: {a: alpha, b: beta}
+  defaultRule: {name: default, variation: a}
+untracked-flag:
+  variations: {a: alpha, b: beta}
+  defaultRule: {name: default, variation: a}
+  trackEvents: false
+number-flag:
+  variations: {low: 1, high: 42}
+  targeting:
+    - {name: big, query: 'size gt 10', variation: high}
+  defaultRule: {name: default, variation: low}
+json-flag:
+  variations:
+    on: {name: on, items: [1, 2], nested: {deep: true}}
+    off: {name: off}
+  defaultRule: {name: default, variation: on}
+disabled-flag:
+  disable: true
+  variations: {a: 1, b: 2}
+  defaultRule: {name: default, variation: a}
+bucket-flag:
+  variations: {a: a, b: b}
+  defaultRule:
+    name: default
+    percentage: {a: 50, b: 50}
+scheduled-over-flag:
+  variations: {old: old, new: new}
+  defaultRule: {name: default, variation: old}
+  scheduledRollout:
+    - date: 2022-01-01T00:00:00Z
+      defaultRule: {name: default, variation: new}
+scheduled-future-flag:
+  variations: {old: old, new: new}
+  defaultRule: {name: default, variation: old}
+  scheduledRollout:
+    - date: 2030-01-01T00:00:00Z
+      defaultRule: {name: default, variation: new}

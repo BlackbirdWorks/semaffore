@@ -1,0 +1,31 @@
+[package]
+name = "semaffore-valkey"
+description = "The Valkey adapter of semaffore: the segment store on the official GLIDE client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# the official Valkey client, pinned: a 0.x crate
+valkey-glide = "=0.10.0"
+futures = "0.3"
+semaffore-config = { path = "../semaffore-config" }
+semaffore-core = { path = "../semaffore-core" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["fs", "time"] }
+tracing = "0.1"
+
+[features]
+# Tests that start real Valkey servers in Docker (`task test-emulator`).
+emulator = []
+
+[dev-dependencies]
+rcgen = "0.14"
+semaffore-rules = { path = "../semaffore-rules" }
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

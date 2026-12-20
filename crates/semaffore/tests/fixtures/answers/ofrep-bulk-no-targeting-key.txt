@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "921-ea2c8c0a6de0c5f2f60b99895ae6646dce67ecec"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"bool-flag","value":true,"reason":"TARGETING_MATCH","variant":"enabled","metadata":{"defaultValue":false,"description":"a boolean","evaluatedRuleName":"vip","team":"core"}},{"key":"bucket-flag","reason":"ERROR","variant":"","errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"},{"key":"disabled-flag","reason":"DISABLED","variant":"SdkDefault"},{"key":"json-flag","value":{"items":[1,2],"name":"on","nested":{"deep":true}},"reason":"STATIC","variant":"on"},{"key":"number-flag","value":1,"reason":"TARGETING_MATCH","variant":"low","metadata":{"semaphore_defaultRule":true}},{"key":"scheduled-future-flag","value":"old","reason":"STATIC","variant":"old"},{"key":"scheduled-over-flag","value":"new","reason":"STATIC","variant":"new"},{"key":"string-flag","value":"alpha","reason":"STATIC","variant":"a"},{"key":"untracked-flag","value":"alpha","reason":"STATIC","variant":"a"}]}

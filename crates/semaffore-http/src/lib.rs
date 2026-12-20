@@ -1,0 +1,9 @@
+//! The HTTP adapter of semaffore: the OFREP routes, the health and probes, key authentication and the axum server.
+//! It takes the core's state ([`semaffore_core::state`]); it knows no source and no segment store.
+//!
+//! Go to Rust map: `internal/relay/handler/ofrep` -> [`ofrep`]; `internal/relay/api` (routes, key authentication,
+//! protected responses, probes) -> [`server`], [`auth`].
+
+pub mod auth;
+pub mod ofrep;
+pub mod server;

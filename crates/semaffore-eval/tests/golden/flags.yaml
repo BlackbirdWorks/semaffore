@@ -1,0 +1,348 @@
+split-50-50:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 50, b: 50}
+split-10-20-70:
+  variations: {v1: one, v2: two, v3: three}
+  defaultRule:
+    percentage: {v1: 10, v2: 20, v3: 70}
+split-fractional:
+  variations: {a: "a", b: "b", c: "c"}
+  defaultRule:
+    percentage: {a: 33.3, b: 33.3, c: 33.4}
+split-sum-below-100:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 30, b: 20}
+split-sum-above-100:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 60, b: 60}
+split-single-100:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 100, b: 0}
+rule-query-percentage:
+  variations: {a: "a", b: "b", c: "c"}
+  targeting:
+    - name: french
+      query: country eq "FR"
+      percentage: {a: 25, b: 75}
+  defaultRule:
+    variation: c
+two-rules-first-misses:
+  variations: {a: "a", b: "b", c: "c"}
+  targeting:
+    - name: nobody
+      query: country eq "ZZ"
+      variation: a
+    - name: pros
+      query: plan eq "pro"
+      variation: b
+  defaultRule:
+    variation: c
+disabled-flag:
+  disable: true
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    variation: a
+disabled-rule:
+  variations: {a: "a", b: "b"}
+  targeting:
+    - name: off
+      disable: true
+      query: age ge 0
+      variation: a
+  defaultRule:
+    variation: b
+static-flag:
+  trackEvents: false
+  version: "7"
+  metadata:
+    owner: team-x
+    n: 3
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    name: only
+    variation: b
+progressive-rule:
+  variations: {old: old, new: new}
+  targeting:
+    - name: ramp
+      query: country ne "ZZ"
+      progressiveRollout:
+        initial: {variation: old, percentage: 0, date: 2025-03-01T00:00:00Z}
+        end: {variation: new, percentage: 100, date: 2025-03-11T00:00:00Z}
+  defaultRule:
+    variation: old
+progressive-partial:
+  variations: {old: old, new: new}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: old, percentage: 10, date: 2025-03-01T00:00:00Z}
+      end: {variation: new, percentage: 60, date: 2025-03-11T00:00:00Z}
+experiment-window:
+  variations: {a: "a", b: "b"}
+  experimentation:
+    start: 2025-03-01T00:00:00Z
+    end: 2025-04-01T00:00:00Z
+  defaultRule:
+    percentage: {a: 50, b: 50}
+experiment-start-only:
+  variations: {a: "a", b: "b"}
+  experimentation:
+    start: 2025-03-15T00:00:00Z
+  defaultRule:
+    variation: a
+bucketing-key:
+  bucketingKey: tenant
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 50, b: 50}
+bucketing-key-nested:
+  bucketingKey: user.team
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    percentage: {a: 50, b: 50}
+bucketing-key-static:
+  bucketingKey: tenant
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    variation: a
+scheduled-default:
+  variations: {a: "a", b: "b", c: "c"}
+  defaultRule:
+    variation: a
+  scheduledRollout:
+    - date: 2025-03-10T00:00:00Z
+      version: "2"
+      trackEvents: false
+      defaultRule:
+        variation: b
+    - date: 2025-03-20T00:00:00Z
+      version: "3"
+      defaultRule:
+        variation: c
+scheduled-rules:
+  variations: {a: "a", b: "b", c: "c"}
+  targeting:
+    - name: fr
+      query: country eq "FR"
+      variation: a
+  defaultRule:
+    variation: b
+  scheduledRollout:
+    - date: 2025-03-10T00:00:00Z
+      targeting:
+        - name: fr
+          variation: c
+        - name: de
+          query: country eq "DE"
+          variation: a
+    - date: 2025-03-25T00:00:00Z
+      targeting:
+        - name: fr
+          disable: true
+scheduled-split:
+  variations: {a: "a", b: "b", c: "c"}
+  defaultRule:
+    percentage: {a: 80, b: 20}
+  scheduledRollout:
+    - date: 2025-03-10T00:00:00Z
+      defaultRule:
+        percentage: {a: 20, b: 80}
+    - date: 2025-03-20T00:00:00Z
+      variations: {c: "cc"}
+      defaultRule:
+        percentage: {a: -1, b: 30, c: 40}
+scheduled-disable:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    variation: a
+  scheduledRollout:
+    - date: 2025-03-10T00:00:00Z
+      disable: true
+    - date: 2025-03-20T00:00:00Z
+      disable: false
+scheduled-experiment:
+  variations: {a: "a", b: "b"}
+  defaultRule:
+    variation: a
+  experimentation:
+    start: 2025-03-01T00:00:00Z
+    end: 2025-03-30T00:00:00Z
+  scheduledRollout:
+    - date: 2025-03-15T00:00:00Z
+      experimentation:
+        end: 2025-03-18T00:00:00Z
+scheduled-unordered:
+  variations: {a: "a", b: "b", c: "c", d: "d"}
+  defaultRule:
+    variation: a
+  scheduledRollout:
+    - date: 2025-03-20T00:00:00Z
+      defaultRule:
+        variation: c
+    - date: 2025-03-10T00:00:00Z
+      defaultRule:
+        variation: b
+    - date: 2025-03-10T00:00:00Z
+      defaultRule:
+        variation: d
+scheduled-progressive:
+  variations: {old: old, new: new}
+  defaultRule:
+    variation: old
+  scheduledRollout:
+    - date: 2025-03-10T00:00:00Z
+      targeting:
+        - name: ramp
+          progressiveRollout:
+            initial: {variation: old, percentage: 0, date: 2025-03-10T00:00:00Z}
+            end: {variation: new, percentage: 100, date: 2025-03-20T00:00:00Z}
+type-bool:
+  variations: {on: true, off: false}
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: on
+  defaultRule:
+    percentage: {on: 50, off: 50}
+type-string:
+  variations: {hello: hello, world: "wörld ✓"}
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: hello
+  defaultRule:
+    percentage: {hello: 50, world: 50}
+type-int:
+  variations: {one: 1, big: 9007199254740993, neg: -5}
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: big
+  defaultRule:
+    percentage: {one: 50, neg: 50}
+type-float:
+  variations: {pi: 3.14159, half: 0.5, whole: 2.0}
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: whole
+  defaultRule:
+    percentage: {pi: 50, half: 50}
+type-object:
+  variations:
+    cfg1: {name: first, limits: {max: 10, min: 1}, flags: [a, b]}
+    cfg2: {name: second, limits: {max: 20.5, min: 2}, flags: []}
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: cfg1
+  defaultRule:
+    percentage: {cfg1: 50, cfg2: 50}
+type-array:
+  variations:
+    l1: [1, 2, 3]
+    l2: ["x", true, null, {k: v}]
+  targeting:
+    - name: pro
+      query: plan eq "pro"
+      variation: l1
+  defaultRule:
+    percentage: {l1: 50, l2: 50}
+query-nested:
+  variations: {yes: "yes", no: "no"}
+  targeting:
+    - name: paris
+      query: user.address.city eq "Paris"
+      variation: "yes"
+    - name: admin
+      query: user.role eq "admin" and user.address.zip lt 500
+      variation: "yes"
+  defaultRule:
+    variation: "no"
+query-lists:
+  variations: {yes: "yes", no: "no"}
+  targeting:
+    - name: tagged
+      query: tags co "beta"
+      variation: "yes"
+    - name: plans
+      query: plan in ["pro", "enterprise"] and country in ["FR","DE"]
+      variation: "yes"
+  defaultRule:
+    variation: "no"
+query-numbers:
+  variations: {young: young, mid: mid, old: old, scored: scored}
+  targeting:
+    - name: scored
+      query: score ge 8.5
+      variation: scored
+    - name: young
+      query: age lt 30
+      variation: young
+    - name: mid
+      query: age ge 30 and age lt 60
+      variation: mid
+  defaultRule:
+    variation: old
+query-semver:
+  variations: {new: new, old: old}
+  targeting:
+    - name: new
+      query: appVersion ge "1.5.0"
+      variation: new
+  defaultRule:
+    variation: old
+query-dates:
+  variations: {early: early, late: late, mid: mid}
+  targeting:
+    - name: early
+      query: signupDate lt "2024-06-01T00:00:00Z"
+      variation: early
+    - name: after-mid-march
+      query: semaphore.currentDateTime gt "2025-03-15T00:00:00Z"
+      variation: late
+  defaultRule:
+    variation: mid
+query-logic:
+  variations: {yes: "yes", no: "no"}
+  targeting:
+    - name: logic
+      query: (beta eq true or plan eq "free") and not (country eq "JP")
+      variation: "yes"
+    - name: present
+      query: tenant pr and age gt 70
+      variation: "yes"
+  defaultRule:
+    variation: "no"
+query-anonymous:
+  variations: {anon: anon, known: known}
+  targeting:
+    - name: anon
+      query: anonymous eq true
+      variation: anon
+  defaultRule:
+    variation: known
+query-on-error:
+  variations: {matched: matched, skipped: skipped, other: other}
+  targeting:
+    - name: errmatch
+      query: age gt "abc"
+      onError: match
+      variation: matched
+    - name: errskip
+      query: tags gt 3
+      variation: skipped
+  defaultRule:
+    variation: other
+query-key:
+  variations: {yes: "yes", no: "no"}
+  targeting:
+    - name: ends
+      query: targetingKey ew "7"
+      variation: "yes"
+  defaultRule:
+    variation: "no"

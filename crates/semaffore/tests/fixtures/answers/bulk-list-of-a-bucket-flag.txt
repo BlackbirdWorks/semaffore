@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "77-15d2a41dc5e3cf8ffa82e32db0de136740d20041"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"bucket-flag","value":"b","reason":"SPLIT","variant":"b"}]}

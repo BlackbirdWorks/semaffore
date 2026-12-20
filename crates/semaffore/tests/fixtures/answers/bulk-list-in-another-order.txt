@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "262-619593255074a4cacda50d45c11c23dd6d2e354b"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"bool-flag","value":true,"reason":"TARGETING_MATCH","variant":"enabled","metadata":{"defaultValue":false,"description":"a boolean","evaluatedRuleName":"vip","team":"core"}},{"key":"string-flag","value":"alpha","reason":"STATIC","variant":"a"}]}

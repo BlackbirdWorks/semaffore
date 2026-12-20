@@ -1,0 +1,185 @@
+//! The poll loop: a pass of the loader, then a wait of the interval with jitter, or a backoff after a failed pass.
+//! The wait is a [`Waiter`], so a test drives the loop tick by tick without a timer.
+
+use std::time::Duration;
+
+use semaffore_config::FlagSets;
+use tokio::sync::watch;
+
+use crate::loader::Loader;
+use crate::source::BoxFuture;
+use crate::state::Registry;
+use std::sync::Arc;
+
+/// Default time between two looks (semaphore `polling.DefaultPollInterval`).
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
+/// Default spread of the interval (semaphore `polling.DefaultJitter`).
+pub const DEFAULT_JITTER: f64 = 0.1;
+/// Cap of the wait after failed passes (semaphore `polling.DefaultBackoffMax`).
+pub const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// The share of the backoff that the jitter never takes.
+const BACKOFF_FLOOR: f64 = 0.5;
+
+/// The schedule of the passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PollSettings {
+    /// Time between two passes.
+    pub interval: Duration,
+    /// Spread of the interval, `0` up to (not including) `1`.
+    pub jitter: f64,
+    /// Cap of the wait after failed passes.
+    pub backoff_max: Duration,
+}
+
+impl Default for PollSettings {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_INTERVAL,
+            jitter: DEFAULT_JITTER,
+            backoff_max: DEFAULT_BACKOFF_MAX,
+        }
+    }
+}
+
+impl PollSettings {
+    /// The settings of the `flagSets` block of the bootstrap file, defaults for what it leaves out.
+    #[must_use]
+    pub fn from_bootstrap(flag_sets: Option<&FlagSets>) -> Self {
+        let defaults = Self::default();
+        let Some(block) = flag_sets else {
+            return defaults;
+        };
+        Self {
+            interval: block
+                .poll_interval
+                .map_or(defaults.interval, semaffore_config::Duration::get),
+            jitter: block
+                .jitter
+                .filter(|j| (0.0..1.0).contains(j))
+                .unwrap_or(defaults.jitter),
+            backoff_max: defaults.backoff_max,
+        }
+    }
+
+    /// The wait before the next pass. `failures` is the number of failed passes in a row; `unit` is a number in
+    /// `[0, 1]` that spreads the wait (the jitter source of the caller).
+    ///
+    /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
+    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    #[must_use]
+    pub fn delay(&self, failures: u32, unit: f64) -> Duration {
+        let unit = unit.clamp(0.0, 1.0);
+        if failures == 0 {
+            let spread = self.jitter.mul_add(unit.mul_add(2.0, -1.0), 1.0);
+            return self.interval.mul_f64(spread.max(0.0));
+        }
+        let mut wait = self.interval.saturating_mul(2).min(self.backoff_max);
+        for _ in 1..failures.min(32) {
+            wait = wait.saturating_mul(2).min(self.backoff_max);
+        }
+        wait.mul_f64((1.0 - BACKOFF_FLOOR).mul_add(unit, BACKOFF_FLOOR))
+    }
+}
+
+/// Waits for the next pass.
+pub trait Waiter: Send + Sync {
+    /// Resolves when the pass that follows should start.
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()>;
+}
+
+/// The waiter of a running relay: a timer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TimerWaiter;
+
+impl Waiter for TimerWaiter {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(delay))
+    }
+}
+
+/// A small generator of the jitter: xorshift, seeded by the caller. The jitter spreads the polls of many replicas, it
+/// is not a secret.
+#[derive(Debug, Clone, Copy)]
+pub struct Spread(u64);
+
+impl Spread {
+    /// A generator from a seed (zero is replaced).
+    #[must_use]
+    pub const fn new(seed: u64) -> Self {
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
+    }
+
+    /// The next number in `[0, 1]`.
+    pub fn next_unit(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        f64::from(u32::try_from(self.0 >> 32).unwrap_or(u32::MAX)) / f64::from(u32::MAX)
+    }
+}
+
+/// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
+pub async fn run(
+    mut loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    mut spread: Spread,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut failures: u32 = 0;
+    loop {
+        let report = loader.pass().await;
+        failures = if report.failures > 0 {
+            failures.saturating_add(1)
+        } else {
+            0
+        };
+        let delay = settings.delay(failures, spread.next_unit());
+        tokio::select! {
+            () = waiter.wait(delay) => {}
+            _ = stop.changed() => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+    }
+}
+
+/// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
+pub const HOLD_STEP: Duration = Duration::from_millis(100);
+
+/// Read again the held sets of lookup segments until `stop` turns true.
+///
+/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
+pub async fn run_holder(
+    registry: Arc<Registry>,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        let snapshot = registry.load();
+        let mut failed = 0_usize;
+        for state in snapshot.sets() {
+            if let Some(handle) = &state.segments {
+                failed = failed.saturating_add(handle.0.refresh_held().await);
+            }
+        }
+        if failed > 0 {
+            tracing::warn!(
+                failed,
+                "held segment sets could not be read, the last set keeps answering until its ttl"
+            );
+        }
+        tokio::select! {
+            () = waiter.wait(HOLD_STEP) => {}
+            _ = stop.changed() => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+    }
+}

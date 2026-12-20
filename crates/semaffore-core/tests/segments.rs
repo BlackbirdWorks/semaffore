@@ -1,0 +1,298 @@
+//! Segment membership against an in-memory store double: both layouts, the round trip count, the cache, onError,
+//! missing keys and snapshots.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
+use semaffore_core::segments::{
+    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key,
+};
+use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+
+fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: OnError) -> LookupSpec {
+    LookupSpec {
+        connection: "v".to_owned(),
+        layout,
+        key: default_key("", name, layout),
+        missing,
+        on_error,
+        normalize: Normalize::None,
+        ttl: Duration::from_secs(30),
+        negative_ttl: Duration::from_secs(5),
+        max_entries: 10,
+        hold: false,
+    }
+}
+
+fn rig(store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
+    let clock = Arc::new(ManualTicker::default());
+    let mut segments = Segments::new(clock.clone(), 0);
+    segments.add_store("v", store.clone());
+    (segments, clock)
+}
+
+async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
+    let got = segments.prefetch(&[(name, id)]).await;
+    semaffore_rules::SegmentLookup::state(
+        &got,
+        name,
+        Some(&serde_json::Value::String(id.to_owned())),
+    )
+}
+
+fn populated() -> Arc<MemoryStore> {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{s}", &["alice"]);
+    store.put_key("semaphore:segment:k:alice");
+    store
+}
+
+#[tokio::test]
+async fn hit_miss_and_missing_key_for_both_layouts() {
+    struct Row {
+        layout: Layout,
+        name: &'static str,
+        missing: MissingKey,
+        id: &'static str,
+        want: SegmentState,
+    }
+    let rows = [
+        Row {
+            layout: Layout::Set,
+            name: "s",
+            missing: MissingKey::NotMember,
+            id: "alice",
+            want: Member,
+        },
+        Row {
+            layout: Layout::Set,
+            name: "s",
+            missing: MissingKey::NotMember,
+            id: "bob",
+            want: NotMember,
+        },
+        Row {
+            layout: Layout::Keys,
+            name: "k",
+            missing: MissingKey::NotMember,
+            id: "alice",
+            want: Member,
+        },
+        Row {
+            layout: Layout::Keys,
+            name: "k",
+            missing: MissingKey::NotMember,
+            id: "bob",
+            want: NotMember,
+        },
+        // the set key is absent: notMember answers NotMember, unknown answers Unknown then onError (here unknown)
+        Row {
+            layout: Layout::Set,
+            name: "gone",
+            missing: MissingKey::NotMember,
+            id: "alice",
+            want: NotMember,
+        },
+        Row {
+            layout: Layout::Set,
+            name: "gone",
+            missing: MissingKey::Unknown,
+            id: "alice",
+            want: Unknown,
+        },
+        // an existing set with missingKey unknown still answers NotMember for a non-member
+        Row {
+            layout: Layout::Set,
+            name: "s",
+            missing: MissingKey::Unknown,
+            id: "bob",
+            want: NotMember,
+        },
+    ];
+    for row in rows {
+        let store = populated();
+        let (mut segments, _) = rig(&store);
+        segments.add_lookup(
+            row.name,
+            spec(row.layout, row.name, row.missing, OnError::Unknown),
+        );
+        assert_eq!(
+            ask(&segments, row.name, row.id).await,
+            row.want,
+            "{:?} {} {}",
+            row.layout,
+            row.name,
+            row.id
+        );
+        assert_eq!(store.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn store_error_follows_on_error() {
+    let rows = [
+        (OnError::Unknown, Unknown),
+        (OnError::NotMember, NotMember),
+        (OnError::Member, Member),
+    ];
+    for layout in [Layout::Set, Layout::Keys] {
+        for (on_error, want) in rows {
+            let store = populated();
+            store.set_down(true);
+            let (mut segments, _) = rig(&store);
+            segments.add_lookup("s", spec(layout, "s", MissingKey::NotMember, on_error));
+            assert_eq!(ask(&segments, "s", "alice").await, want);
+            // a failure is not cached: the next evaluation asks again
+            store.set_down(false);
+            let again = ask(&segments, "s", "alice").await;
+            assert_eq!(store.calls(), 2);
+            assert_eq!(
+                again,
+                if layout == Layout::Set {
+                    Member
+                } else {
+                    NotMember
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn cache_ttl_capacity_and_zero_calls() {
+    for layout in [Layout::Set, Layout::Keys] {
+        let store = populated();
+        let (mut segments, clock) = rig(&store);
+        let mut one = spec(
+            layout,
+            if layout == Layout::Set { "s" } else { "k" },
+            MissingKey::NotMember,
+            OnError::Unknown,
+        );
+        one.max_entries = 2;
+        let name = if layout == Layout::Set { "s" } else { "k" };
+        segments.add_lookup(name, one);
+        assert_eq!(ask(&segments, name, "alice").await, Member);
+        assert_eq!(ask(&segments, name, "alice").await, Member); // hit: no call
+        assert_eq!(store.calls(), 1);
+        let view = segments.stats();
+        assert_eq!(
+            (view.lru_hits, view.lru_misses, view.round_trips),
+            (1, 1, 1)
+        );
+        // a non-member lives for the negative ttl (5 s), a member for the ttl (30 s)
+        assert_eq!(ask(&segments, name, "bob").await, NotMember);
+        clock.advance(Duration::from_secs(6));
+        assert_eq!(ask(&segments, name, "alice").await, Member);
+        assert_eq!(store.calls(), 2); // bob expired and was asked again below, alice still cached
+        assert_eq!(ask(&segments, name, "bob").await, NotMember);
+        assert_eq!(store.calls(), 3);
+        clock.advance(Duration::from_secs(31));
+        assert_eq!(ask(&segments, name, "alice").await, Member);
+        assert_eq!(store.calls(), 4);
+        // capacity 2: a third id pushes the oldest out
+        assert_eq!(ask(&segments, name, "bob").await, NotMember);
+        assert_eq!(ask(&segments, name, "carol").await, NotMember);
+        let before = store.calls();
+        assert_eq!(ask(&segments, name, "alice").await, Member);
+        assert_eq!(store.calls(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
+    for count in [1_usize, 3, 10] {
+        let store = Arc::new(MemoryStore::new());
+        let (mut segments, _) = rig(&store);
+        let mut wanted = Vec::new();
+        for n in 0..count {
+            let name = format!("seg-{n}");
+            let layout = if n % 2 == 0 {
+                Layout::Set
+            } else {
+                Layout::Keys
+            };
+            store.put_set(&default_key("", &name, Layout::Set), &["alice"]);
+            store.put_key(&format!("{}alice", default_key("", &name, Layout::Keys)));
+            segments.add_lookup(
+                &name,
+                spec(layout, &name, MissingKey::Unknown, OnError::Unknown),
+            );
+            wanted.push(name);
+        }
+        let pairs: Vec<(&str, &str)> = wanted.iter().map(|name| (name.as_str(), "alice")).collect();
+        let got = segments.prefetch(&pairs).await;
+        for name in &wanted {
+            let state = semaffore_rules::SegmentLookup::state(
+                &got,
+                name,
+                Some(&serde_json::json!("alice")),
+            );
+            assert_eq!(state, Member);
+        }
+        assert_eq!(store.calls(), 1, "{count} segments");
+        assert_eq!(segments.stats().round_trips, 1);
+        // all hits now: no call
+        let _ = segments.prefetch(&pairs).await;
+        assert_eq!(store.calls(), 1, "{count} segments, all hits");
+    }
+}
+
+#[tokio::test]
+async fn static_snapshot_normalisation_and_undefined() {
+    let store = populated();
+    let (mut segments, _) = rig(&store);
+    segments.add_static("vip", ["alice".to_owned()]);
+    assert_eq!(ask(&segments, "vip", "alice").await, Member);
+    assert_eq!(ask(&segments, "vip", "bob").await, NotMember);
+    assert_eq!(
+        ask(&segments, "nobody-defined-this", "alice").await,
+        NotMember
+    );
+    assert_eq!(store.calls(), 0);
+
+    let mut norm = spec(Layout::Set, "s", MissingKey::NotMember, OnError::Unknown);
+    norm.normalize = Normalize::TrimLower;
+    norm.key = "semaphore:segment:{s}".to_owned();
+    segments.add_lookup("s", norm);
+    assert_eq!(ask(&segments, "s", "  ALICE ").await, Member);
+    // longer than the id limit: not a member, never sent
+    let long = "x".repeat(600);
+    let calls = store.calls();
+    assert_eq!(ask(&segments, "s", &long).await, NotMember);
+    assert_eq!(store.calls(), calls);
+
+    segments.add_snapshot(
+        "snap",
+        SnapshotSpec {
+            connection: "v".to_owned(),
+            key: "semaphore:segment:{s}".to_owned(),
+            missing: MissingKey::NotMember,
+            on_error: OnError::Unknown,
+            normalize: Normalize::None,
+            version: SnapshotVersion::Key("ver".to_owned()),
+        },
+    );
+    assert!(!segments.snapshots_ready());
+    assert_eq!(ask(&segments, "snap", "alice").await, Unknown); // not loaded yet: onError
+    assert_eq!(segments.refresh().await, 0);
+    assert!(segments.snapshots_ready());
+    assert_eq!(ask(&segments, "snap", "alice").await, Member);
+    // same version: no reload; new members without a version bump are not seen
+    store.put_set("semaphore:segment:{s}", &["alice", "dora"]);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().snapshot_loads, 1);
+    assert_eq!(ask(&segments, "snap", "dora").await, NotMember);
+    // a version bump reloads
+    store.put_version("ver", "2");
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(ask(&segments, "snap", "dora").await, Member);
+    // the store goes down: last good set keeps answering
+    store.set_down(true);
+    store.put_version("ver", "3");
+    assert_eq!(segments.refresh().await, 1); // the reload fails: one failed segment
+    assert_eq!(ask(&segments, "snap", "dora").await, Member);
+}

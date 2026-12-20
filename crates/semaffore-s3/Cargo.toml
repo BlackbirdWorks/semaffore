@@ -1,0 +1,19 @@
+[package]
+name = "semaffore-s3"
+description = "The S3 adapter of semaffore: a flag source on the official AWS SDK"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
+semaffore-config = { path = "../semaffore-config" }
+semaffore-core = { path = "../semaffore-core" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["time"] }
+tracing = "0.1"
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "124-1409c19302b5e5c1269e90d1aff9159c4f3ea07d"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"json-flag","value":{"items":[1,2],"name":"on","nested":{"deep":true}},"reason":"STATIC","variant":"on"}]}

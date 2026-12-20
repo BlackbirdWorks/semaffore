@@ -1,0 +1,29 @@
+[package]
+name = "semaffore-core"
+description = "Ports and application logic of semaffore: sources, segment store, loader, poller, readiness (no adapter inside)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+arc-swap = "1"
+base64.workspace = true
+chrono.workspace = true
+semaffore-config = { path = "../semaffore-config" }
+semaffore-eval = { path = "../semaffore-eval" }
+semaffore-rules = { path = "../semaffore-rules" }
+serde_json.workspace = true
+sha1 = "0.11"
+thiserror.workspace = true
+# only the channel and timer primitives (`sync`, `time`, `macros` for `select!`); no runtime is chosen here
+tokio = { version = "1", features = ["fs", "macros", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+tempfile = "3"
+
+[lints]
+workspace = true

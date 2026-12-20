@@ -1,0 +1,38 @@
+[package]
+name = "semaffore"
+description = "Rust feature flag relay, one use case of semaphore"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap = { version = "4", default-features = false, features = ["error-context", "help", "std", "usage"] }
+semaffore-config = { path = "../semaffore-config" }
+semaffore-core = { path = "../semaffore-core" }
+semaffore-eval = { path = "../semaffore-eval" }
+semaffore-file = { path = "../semaffore-file" }
+semaffore-http = { path = "../semaffore-http" }
+semaffore-s3 = { path = "../semaffore-s3" }
+semaffore-valkey = { path = "../semaffore-valkey" }
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
+
+[features]
+# Tests that start the gopherstack emulator in Docker (`task test-emulator`).
+emulator = []
+
+[dev-dependencies]
+aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
+base64.workspace = true
+reqwest = { version = "0.13", default-features = false }
+semaffore-rules = { path = "../semaffore-rules" }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+serde_json.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

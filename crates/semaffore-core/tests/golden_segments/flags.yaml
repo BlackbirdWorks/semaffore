@@ -1,0 +1,304 @@
+seg-member:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-attr:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'uid in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-and:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("beta-users") and not (targetingKey in segment("churned"))'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-or:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("beta-users") or uid in segment("churned")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-not:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'not (uid in segment("beta-users"))'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-static:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("vip")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-static-and-dynamic:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'uid in segment("vip") and targetingKey in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-two-and:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("beta-users") and uid in segment("vip")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-two-or:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("vip") or uid in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-missing-notmember:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("gone")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-missing-unknown:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("gone-unk")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-missing-unknown-match:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("gone-unk")'
+      onError: match
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-missing-unknown-not:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'not (targetingKey in segment("gone-unk"))'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-missing-member:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("gone-mem")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-undefined:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("nope")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-undefined-not:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'not (targetingKey in segment("nope"))'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-plain-first:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'plan eq "pro"'
+      variation: enabled
+    - name: r1
+      query: 'targetingKey in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-plain-and-segment:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'plan eq "pro" and targetingKey in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+seg-plain-only:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'plan eq "pro"'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-notmember:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-member:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("err-member")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-unknown:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("err-unknown")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-unknown-match:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("err-unknown")'
+      onError: match
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-unknown-not:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'not (targetingKey in segment("err-unknown"))'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-unknown-or-plain:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("err-unknown") or plan eq "pro"'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-plain-first:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'plan eq "pro"'
+      variation: enabled
+    - name: r1
+      query: 'targetingKey in segment("err-member")'
+      variation: enabled
+  defaultRule:
+    variation: disabled
+
+down-two-segments:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: r0
+      query: 'targetingKey in segment("err-member") and uid in segment("beta-users")'
+      variation: enabled
+  defaultRule:
+    variation: disabled

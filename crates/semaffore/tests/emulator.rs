@@ -1,0 +1,562 @@
+//! Rows against the gopherstack AWS emulator (the one semaphore's own S3 tests use), run in Docker.
+//! Feature `emulator`; `task test-emulator`. Each test starts its own container and removes it on drop.
+#![cfg(feature = "emulator")]
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use aws_sdk_s3::Client;
+use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
+use aws_sdk_s3::primitives::ByteStream;
+use chrono::{TimeZone, Utc};
+use semaffore::wire::from_bootstrap;
+use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::loader::Loader;
+use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::source::Source;
+use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_http::server::{AppState, router, serve};
+use semaffore_s3::{S3Source, S3Stats};
+use semaffore_testhelpers::FixedClock;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
+
+const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack:1.10.3";
+const TENANT_KEY: &str = "tenant-key-word";
+const SECRET_WORD: &str = "dGVzdA==";
+
+fn word() -> String {
+    String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, SECRET_WORD).unwrap(),
+    )
+    .unwrap()
+}
+
+/// A container of the emulator, removed on drop.
+struct Emulator {
+    id: String,
+    endpoint: String,
+    client: Client,
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn admin_client(endpoint: &str) -> Client {
+    let config = aws_sdk_s3::Config::builder()
+        .behavior_version(BehaviorVersion::latest())
+        .region(Region::new("us-east-1"))
+        .endpoint_url(endpoint)
+        .force_path_style(true)
+        .credentials_provider(Credentials::new(word(), word(), None, None, "test"))
+        .build();
+    Client::from_conf(config)
+}
+
+impl Emulator {
+    async fn start(tag: &str) -> Self {
+        let name = format!("semaffore-gs-{}-{tag}", std::process::id());
+        let id = docker(&[
+            "run",
+            "--rm",
+            "-d",
+            "-p",
+            "127.0.0.1::8000",
+            "--name",
+            &name,
+            IMAGE,
+        ]);
+        assert!(!id.is_empty(), "docker run gave no container id");
+        let mapped = docker(&["port", &id, "8000/tcp"]);
+        let endpoint = format!("http://{}", mapped.lines().next().unwrap());
+        let emulator = Self {
+            client: admin_client(&endpoint),
+            endpoint,
+            id,
+        };
+        let health = reqwest::Client::new();
+        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+        loop {
+            let up = health
+                .get(format!("{}/_gopherstack/health", emulator.endpoint))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if up {
+                break;
+            }
+            assert!(Instant::now() < deadline, "emulator not healthy in 60 s");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        emulator
+    }
+
+    async fn create_bucket(&self, name: &str) {
+        self.client
+            .create_bucket()
+            .bucket(name)
+            .send()
+            .await
+            .unwrap();
+    }
+
+    async fn put(&self, bucket: &str, key: &str, body: Vec<u8>) {
+        self.client
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .body(ByteStream::from(body))
+            .send()
+            .await
+            .unwrap();
+    }
+
+    async fn delete(&self, bucket: &str, key: &str) {
+        self.client
+            .delete_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .unwrap();
+    }
+}
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        if !self.id.is_empty() {
+            docker(&["rm", "-f", &self.id]);
+        }
+    }
+}
+
+struct Rig {
+    loader: Loader,
+    registry: Arc<Registry>,
+    status: Arc<Status>,
+    stats: Arc<S3Stats>,
+}
+
+fn set_file(name: &str, key: &str, flag_file: &str) -> String {
+    format!("name: {name}\napiKeys: [{key}]\nflags:\n  - key: {flag_file}\n")
+}
+
+fn flags(value: i64) -> Vec<u8> {
+    format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
+        .into_bytes()
+}
+
+/// The bootstrap file of a relay over the bucket; `connection_extra` adds settings to the S3 connection.
+fn bootstrap_for(
+    endpoint: &str,
+    bucket: &str,
+    credentials: &str,
+    connection_extra: &str,
+) -> Bootstrap {
+    let yaml = format!(
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: s3, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n"
+    );
+    Bootstrap::from_yaml(&yaml).unwrap()
+}
+
+/// A file with the emulator's word, for the static credentials (the secret is read from a file).
+fn credentials_file() -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), word()).unwrap();
+    file
+}
+
+async fn source_for(endpoint: &str, bucket: &str, connection_extra: &str) -> S3Source {
+    let file = credentials_file();
+    let bootstrap = bootstrap_for(
+        endpoint,
+        bucket,
+        &file.path().display().to_string(),
+        connection_extra,
+    );
+    let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
+        unreachable!()
+    };
+    S3Source::connect("s3", conn).await.unwrap()
+}
+
+async fn rig(endpoint: &str, bucket: &str, page: usize) -> Rig {
+    let file = credentials_file();
+    let bootstrap = bootstrap_for(endpoint, bucket, &file.path().display().to_string(), "");
+    let parts = from_bootstrap(&bootstrap).await.unwrap();
+    let source = source_for(endpoint, bucket, "").await.with_page_size(page);
+    let counters = source.stats();
+    let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+    sources.insert("s3".to_owned(), Arc::new(source));
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(
+        parts.loader,
+        sources,
+        Arc::clone(&registry),
+        Arc::clone(&status),
+    );
+    Rig {
+        loader,
+        registry,
+        status,
+        stats: counters,
+    }
+}
+
+async fn seeded(tag: &str, sets: usize) -> (Emulator, String, Rig) {
+    let emulator = Emulator::start(tag).await;
+    let bucket = format!("bucket-{tag}");
+    emulator.create_bucket(&bucket).await;
+    for i in 0..sets {
+        let flag_file = format!("flags/f{i}.yaml");
+        emulator
+            .put(
+                &bucket,
+                &format!("sets/s{i}.yaml"),
+                set_file(&format!("s{i}"), &format!("{TENANT_KEY}-{i}"), &flag_file).into_bytes(),
+            )
+            .await;
+        emulator
+            .put(&bucket, &flag_file, flags(i64::try_from(i).unwrap()))
+            .await;
+    }
+    let rig = rig(&emulator.endpoint, &bucket, 2).await;
+    (emulator, bucket, rig)
+}
+
+fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config::Flag>> {
+    rig.registry
+        .load()
+        .resolve(&format!("{TENANT_KEY}-{i}"))
+        .map(|s| s.flags.clone())
+}
+
+fn served(rig: &Rig, i: usize) -> Option<String> {
+    rig.registry
+        .load()
+        .resolve(&format!("{TENANT_KEY}-{i}"))
+        .map(|s| s.version.clone())
+}
+
+#[tokio::test]
+async fn first_load_unchanged_poll_and_one_changed_file() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("poll", 5)).await;
+    let report = rig.loader.pass().await;
+    assert_eq!((report.sets, report.flags, report.failures), (5, 5, 0));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    // 5 set files + 5 flag files read once; paginated listings (page of 2)
+    assert_eq!(rig.stats.gets(), 10);
+    assert!(rig.stats.lists() >= 3, "pagination: {}", rig.stats.lists());
+    let before: Vec<_> = (0..5).map(|i| served(&rig, i).unwrap()).collect();
+    let gets = rig.stats.gets();
+    rig.loader.pass().await;
+    assert_eq!(
+        rig.stats.gets(),
+        gets,
+        "an unchanged poll downloads nothing"
+    );
+    emulator.put(&bucket, "flags/f3.yaml", flags(99)).await;
+    rig.loader.pass().await;
+    assert_eq!(
+        rig.stats.gets(),
+        gets + 1,
+        "only the changed object is read"
+    );
+    let after: Vec<_> = (0..5).map(|i| served(&rig, i).unwrap()).collect();
+    for i in 0..5 {
+        assert_eq!(before[i] != after[i], i == 3, "set {i}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_set_file_withdraws_the_set_and_a_new_one_appears() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("gone", 2)).await;
+    rig.loader.pass().await;
+    assert!(served(&rig, 1).is_some());
+    emulator.delete(&bucket, "sets/s1.yaml").await;
+    rig.loader.pass().await;
+    assert!(served(&rig, 1).is_none(), "withdrawn: its key is unknown");
+    assert!(served(&rig, 0).is_some());
+    emulator.put(&bucket, "flags/f9.yaml", flags(9)).await;
+    emulator
+        .put(
+            &bucket,
+            "sets/s9.yaml",
+            set_file("s9", &format!("{TENANT_KEY}-9"), "flags/f9.yaml").into_bytes(),
+        )
+        .await;
+    rig.loader.pass().await;
+    assert!(served(&rig, 9).is_some());
+}
+
+#[tokio::test]
+async fn broken_yaml_keeps_the_last_good_state() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("broken", 1)).await;
+    rig.loader.pass().await;
+    let good = served_flags(&rig, 0).unwrap();
+    emulator
+        .put(&bucket, "flags/f0.yaml", b"f: [not a flag".to_vec())
+        .await;
+    rig.loader.pass().await;
+    assert_eq!(
+        served_flags(&rig, 0),
+        Some(good),
+        "last good flags are served"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("big", 1)).await;
+    rig.loader.pass().await;
+    let good = served_flags(&rig, 0).unwrap();
+    let mut big = flags(1);
+    big.extend(std::iter::repeat_n(b'#', 9 * 1024 * 1024));
+    emulator.put(&bucket, "flags/f0.yaml", big).await;
+    let report = rig.loader.pass().await;
+    assert_eq!(report.failures, 1);
+    assert_eq!(served_flags(&rig, 0), Some(good));
+}
+
+#[tokio::test]
+async fn an_unreachable_endpoint_is_not_ready_until_it_answers() {
+    let emulator = Emulator::start("late").await;
+    let bucket = "bucket-late";
+    // the first pass goes to a port nobody listens on
+    let mut dead = rig("http://127.0.0.1:9", bucket, 2).await;
+    dead.loader.pass().await;
+    assert_eq!(
+        dead.status.readiness(),
+        Readiness::NotReady("flag-source-unread")
+    );
+    emulator.create_bucket(bucket).await;
+    let mut live = rig(&emulator.endpoint, bucket, 2).await;
+    live.loader.pass().await;
+    assert_eq!(live.status.readiness(), Readiness::Ready("empty"));
+}
+
+/// An in-process server over the emulator: the bootstrap of an S3 flag source, one loader, port 0.
+struct Served {
+    base: String,
+    loader: Loader,
+    http: reqwest::Client,
+    _task: tokio::task::JoinHandle<std::io::Result<()>>,
+    _stop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Served {
+    async fn start(emulator: &Emulator, bucket: &str) -> Self {
+        let file = credentials_file();
+        let bootstrap = bootstrap_for(
+            &emulator.endpoint,
+            bucket,
+            &file.path().display().to_string(),
+            "",
+        );
+        let parts = from_bootstrap(&bootstrap).await.unwrap();
+        let registry = Arc::new(Registry::new());
+        let status = Arc::new(Status::new());
+        let loader = Loader::new(
+            parts.loader,
+            parts.sources,
+            Arc::clone(&registry),
+            Arc::clone(&status),
+        );
+        let state = AppState {
+            registry,
+            status,
+            clock: Arc::new(FixedClock(
+                Utc.with_ymd_and_hms(2025, 6, 15, 12, 0, 0).unwrap(),
+            )),
+            settings: Arc::new(parts.settings),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve(listener, router(state), async move {
+            let _ = stopped.await;
+        }));
+        Self {
+            base,
+            loader,
+            http: reqwest::Client::new(),
+            _task: task,
+            _stop: stop,
+        }
+    }
+
+    async fn post(&self, path: &str, key: &str) -> reqwest::Response {
+        self.http
+            .post(format!("{}{path}", self.base))
+            .header("X-API-Key", key)
+            .header("Content-Type", "application/json")
+            .body(r#"{"context":{"targetingKey":"user-1"}}"#)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn end_to_end_ofrep_answers_from_the_bucket_and_follows_a_change() {
+    let emulator = Emulator::start("e2e").await;
+    let bucket = "bucket-e2e";
+    emulator.create_bucket(bucket).await;
+    emulator
+        .put(
+            bucket,
+            "sets/s0.yaml",
+            set_file("s0", &format!("{TENANT_KEY}-0"), "flags/f0.yaml").into_bytes(),
+        )
+        .await;
+    emulator.put(bucket, "flags/f0.yaml", flags(5)).await;
+    // a second keyed set stays, so authentication stays on when the first one goes
+    emulator
+        .put(
+            bucket,
+            "sets/s1.yaml",
+            set_file("s1", &format!("{TENANT_KEY}-1"), "flags/f0.yaml").into_bytes(),
+        )
+        .await;
+    let mut served = Served::start(&emulator, bucket).await;
+    served.loader.pass().await;
+    let key = format!("{TENANT_KEY}-0");
+    let single = served.post("/ofrep/v1/evaluate/flags/f", &key).await;
+    assert_eq!(single.status(), 200);
+    let body: serde_json::Value = single.json_value().await;
+    assert_eq!(body["value"], 5);
+    let bulk = served.post("/ofrep/v1/evaluate/flags", &key).await;
+    assert_eq!(bulk.status(), 200);
+    let first_tag = bulk.headers().get("etag").unwrap().clone();
+
+    emulator.put(bucket, "flags/f0.yaml", flags(6)).await;
+    served.loader.pass().await;
+    let body: serde_json::Value = served
+        .post("/ofrep/v1/evaluate/flags/f", &key)
+        .await
+        .json_value()
+        .await;
+    assert_eq!(body["value"], 6, "the answer follows the object");
+    let bulk = served.post("/ofrep/v1/evaluate/flags", &key).await;
+    assert_ne!(bulk.headers().get("etag").unwrap(), &first_tag);
+
+    emulator.delete(bucket, "sets/s0.yaml").await;
+    served.loader.pass().await;
+    let gone = served.post("/ofrep/v1/evaluate/flags/f", &key).await;
+    assert_eq!(
+        gone.status(),
+        401,
+        "the key of a deleted set file is refused"
+    );
+    let body: serde_json::Value = gone.json_value().await;
+    assert_eq!(body["message"], "Unauthorized");
+}
+
+trait JsonValue {
+    async fn json_value(self) -> serde_json::Value;
+}
+
+impl JsonValue for reqwest::Response {
+    async fn json_value(self) -> serde_json::Value {
+        serde_json::from_slice(&self.bytes().await.unwrap()).unwrap()
+    }
+}
+
+/// A clock that only moves when the test says so.
+struct Stepped(Arc<std::sync::Mutex<Duration>>);
+
+impl Elapsed for Stepped {
+    fn elapsed(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
+    let (emulator, _bucket, _) = Box::pin(seeded("limit", 1)).await;
+    let source = source_for(&emulator.endpoint, "bucket-limit", "").await;
+    let stats = source.stats();
+    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let limited = Limited::new(source, 3, Stepped(Arc::clone(&now)));
+    // 8 polls at one instant: the burst of one second's worth (3) goes out, the rest is refused
+    for _ in 0..8 {
+        let _ = limited.list("sets/").await;
+    }
+    assert_eq!(stats.requests(), 3);
+    assert_eq!(limited.refused(), 5);
+    // half a second later: 1.5 tokens, one more request
+    *now.lock().unwrap() = Duration::from_millis(500);
+    for _ in 0..4 {
+        let _ = limited.list("sets/").await;
+    }
+    assert_eq!(stats.requests(), 4);
+    // two seconds later the bucket is full again, never above the burst
+    *now.lock().unwrap() = Duration::from_secs(3);
+    for _ in 0..8 {
+        let _ = limited.list("sets/").await;
+    }
+    assert_eq!(stats.requests(), 7);
+}
+
+/// A proxy that answers 500 to the first request it sees and forwards everything else to the emulator.
+async fn flaky_proxy(target: String) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let failed = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&failed);
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let target = target.clone();
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(n) = client.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                if !seen.swap(true, Ordering::AcqRel) {
+                    let _ = tokio::io::AsyncWriteExt::write_all(
+                        &mut client,
+                        b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+                    return;
+                }
+                let Ok(mut upstream) = TcpStream::connect(&target).await else {
+                    return;
+                };
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut upstream, &head).await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    (address, failed)
+}
+
+#[tokio::test]
+async fn a_transient_failure_is_retried_once_and_the_pass_succeeds() {
+    let (emulator, _bucket, _) = Box::pin(seeded("retry", 2)).await;
+    let target = emulator.endpoint.trim_start_matches("http://").to_owned();
+    let (proxy, failed) = flaky_proxy(target).await;
+    let mut flaky = rig(&proxy, "bucket-retry", 2).await;
+    let report = flaky.loader.pass().await;
+    assert!(
+        failed.load(Ordering::Acquire),
+        "the proxy failed one request"
+    );
+    assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
+    assert_eq!(flaky.stats.retries(), 1, "one retry counted");
+}

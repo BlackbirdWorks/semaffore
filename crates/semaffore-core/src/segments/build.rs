@@ -1,0 +1,147 @@
+//! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use semaffore_config::{
+    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
+};
+
+use super::{
+    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Store, Ticker, default_key,
+};
+
+/// Default time a member answer is cached.
+const DEFAULT_TTL: Duration = Duration::from_secs(30);
+/// Default time a non-member answer is cached.
+const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
+/// Default entries of a lookup cache.
+const DEFAULT_ENTRIES: usize = 10_000;
+
+/// A monotonic clock that starts when it is made.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemTicker(Instant);
+
+impl SystemTicker {
+    /// A clock that starts now.
+    #[must_use]
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Ticker for SystemTicker {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// What the segments of every flag set share: the stores of the connections, the cache defaults, the clock.
+#[derive(Clone)]
+pub struct SegmentSetup {
+    /// The store of each connection, by connection name.
+    pub stores: BTreeMap<String, Arc<dyn Store>>,
+    /// The key prefix of each connection (`keyPrefix`), empty for the default.
+    pub prefixes: BTreeMap<String, String>,
+    /// The clock of the caches.
+    pub clock: Arc<dyn Ticker>,
+    /// The cache defaults of the bootstrap file (`segments.lru`).
+    pub lru: Option<LruSettings>,
+    /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
+    pub max_id: usize,
+}
+
+impl std::fmt::Debug for SegmentSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentSetup")
+            .field("connections", &self.stores.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SegmentSetup {
+    /// The segments of a set of definitions; a later definition of a name replaces an earlier one.
+    #[must_use]
+    pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
+        let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
+        for (name, store) in &self.stores {
+            segments.add_store(name, Arc::clone(store));
+        }
+        for def in definitions {
+            self.add(&mut segments, def);
+        }
+        segments
+    }
+
+    fn add(&self, segments: &mut Segments, def: &SegmentDefinition) {
+        let (Some(connection), None) = (&def.connection, &def.members) else {
+            segments.add_static(&def.name, def.members.iter().flatten().cloned());
+            return;
+        };
+        let layout = def.layout.unwrap_or(Layout::Set);
+        let prefix = self.prefixes.get(connection).map_or("", String::as_str);
+        let key = def
+            .key
+            .clone()
+            .unwrap_or_else(|| default_key(prefix, &def.name, layout));
+        let missing = def.missing_key.unwrap_or(MissingKey::NotMember);
+        let on_error = def.on_error.unwrap_or(OnError::NotMember);
+        match def.mode.unwrap_or(Mode::Snapshot) {
+            Mode::Snapshot => {
+                let version = match &def.version {
+                    Some(v) if v.key.is_some() => {
+                        SnapshotVersion::Key(v.key.clone().unwrap_or_default())
+                    }
+                    Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
+                    _ => SnapshotVersion::Always,
+                };
+                segments.add_snapshot(
+                    &def.name,
+                    SnapshotSpec {
+                        connection: connection.clone(),
+                        key,
+                        missing,
+                        on_error,
+                        normalize: Normalize::None,
+                        version,
+                    },
+                );
+            }
+            Mode::Lookup => {
+                let own = def.lru;
+                let base = self.lru;
+                let ttl = own
+                    .and_then(|l| l.ttl)
+                    .or_else(|| base.and_then(|l| l.ttl))
+                    .map_or(DEFAULT_TTL, semaffore_config::Duration::get);
+                let negative_ttl = own
+                    .and_then(|l| l.negative_ttl)
+                    .or_else(|| base.and_then(|l| l.negative_ttl))
+                    .map_or(DEFAULT_NEGATIVE_TTL, semaffore_config::Duration::get);
+                let entries = own
+                    .and_then(|l| l.max_entries)
+                    .or_else(|| base.and_then(|l| l.max_entries))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(DEFAULT_ENTRIES);
+                let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
+                let hold = own.and_then(|l| l.hold).unwrap_or(true);
+                segments.add_lookup(
+                    &def.name,
+                    LookupSpec {
+                        connection: connection.clone(),
+                        layout,
+                        key,
+                        missing,
+                        on_error,
+                        normalize: Normalize::None,
+                        ttl,
+                        negative_ttl,
+                        max_entries: if enabled { entries } else { 0 },
+                        hold,
+                    },
+                );
+            }
+        }
+    }
+}

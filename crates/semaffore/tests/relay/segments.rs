@@ -1,0 +1,229 @@
+//! OFREP rows with segment rules: files for flags and segments, an in-memory store, one prefetch per request.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use semaffore_core::loader::UndefinedSegment;
+use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use serde_json::{Value, json};
+
+use crate::Rig;
+
+const SET: &str = "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENTS: &str = "segments:\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: staff, members: [carol]}\n";
+const FLAGS: &str = "
+gated:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}
+  defaultRule: {name: default, variation: b}
+second:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: 'org in segment(\"beta\")', variation: a}
+  defaultRule: {name: default, variation: b}
+staff-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: staff, query: 'userId in segment(\"staff\")', variation: a}
+  defaultRule: {name: default, variation: b}
+";
+
+async fn rig(store: &Arc<MemoryStore>) -> Rig {
+    let files = [
+        ("flagsets/s.yaml", SET.to_owned()),
+        ("flags.yaml", FLAGS.to_owned()),
+        ("segs.yaml", SEGMENTS.to_owned()),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+    stores.insert("mem".to_owned(), store.clone());
+    prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::default(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    prepared.loader.pass().await;
+    prepared.serve().await
+}
+
+async fn single(rig: &Rig, flag: &str, context: Value) -> Value {
+    rig.client
+        .post(rig.url(&format!("/ofrep/v1/evaluate/flags/{flag}")))
+        .header("Content-Type", "application/json")
+        .body(json!({ "context": context }).to_string())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn single_rows_member_non_member_static_and_store_error() {
+    struct Row {
+        name: &'static str,
+        flag: &'static str,
+        user: &'static str,
+        down: bool,
+        want_variant: &'static str,
+        want_status: Option<&'static str>,
+        want_cacheable: bool,
+    }
+    let rows = [
+        Row {
+            name: "member",
+            flag: "gated",
+            user: "alice",
+            down: false,
+            want_variant: "a",
+            want_status: None,
+            want_cacheable: false,
+        },
+        Row {
+            name: "non member",
+            flag: "gated",
+            user: "bob",
+            down: false,
+            want_variant: "b",
+            want_status: None,
+            want_cacheable: false,
+        },
+        Row {
+            name: "static member",
+            flag: "staff-only",
+            user: "carol",
+            down: false,
+            want_variant: "a",
+            want_status: None,
+            want_cacheable: false,
+        },
+        Row {
+            name: "static non member",
+            flag: "staff-only",
+            user: "dave",
+            down: false,
+            want_variant: "b",
+            want_status: None,
+            want_cacheable: false,
+        },
+        Row {
+            name: "store down is not a member",
+            flag: "gated",
+            user: "alice",
+            down: true,
+            want_variant: "b",
+            want_status: Some("STORE_ERROR"),
+            want_cacheable: false,
+        },
+    ];
+    for row in rows {
+        let store = Arc::new(MemoryStore::new());
+        store.put_set(
+            &default_key("", "beta", semaffore_config::Layout::Set),
+            &["alice"],
+        );
+        store.set_down(row.down);
+        let rig = rig(&store).await;
+        let got = single(
+            &rig,
+            row.flag,
+            json!({"targetingKey": "t", "userId": row.user}),
+        )
+        .await;
+        assert_eq!(got["variant"], row.want_variant, "{}", row.name);
+        assert_eq!(
+            got["metadata"]
+                .get("semaphore_segmentStatus")
+                .and_then(Value::as_str),
+            row.want_status,
+            "{}",
+            row.name
+        );
+        assert_eq!(
+            got["metadata"].get("semaphore_cacheable").is_some(),
+            row.want_cacheable,
+            "{}",
+            row.name
+        );
+        rig.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn bulk_prefetches_once_for_every_flag() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "beta", semaffore_config::Layout::Set),
+        &["alice", "acme"],
+    );
+    let rig = rig(&store).await;
+    let got: Value = rig
+        .client
+        .post(rig.url("/ofrep/v1/evaluate/flags"))
+        .header("Content-Type", "application/json")
+        .body(
+            json!({"context": {"targetingKey": "t", "userId": "alice", "org": "acme"}}).to_string(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap();
+    let variants: HashMap<&str, &str> = got["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["key"].as_str().unwrap(), f["variant"].as_str().unwrap()))
+        .collect();
+    assert_eq!(variants["gated"], "a");
+    assert_eq!(variants["second"], "a");
+    assert_eq!(variants["staff-only"], "b");
+    // two flags, two attributes of the same segment: one call to the store
+    assert_eq!(store.calls(), 1);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
+    let files = [
+        ("flagsets/s.yaml", SET.to_owned()),
+        (
+            "flags.yaml",
+            FLAGS.replace("segment(\"staff\")", "segment(\"ghost\")"),
+        ),
+        ("segs.yaml", SEGMENTS.to_owned()),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        stores: BTreeMap::from([("mem".to_owned(), store)]),
+        prefixes: BTreeMap::default(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    prepared.loader.pass().await;
+    prepared.loader.pass().await;
+    let want = vec![UndefinedSegment {
+        flag_set: "s".to_owned(),
+        flag: "staff-only".to_owned(),
+        segment: "ghost".to_owned(),
+    }];
+    assert_eq!(prepared.loader.undefined_segments(), want);
+    let rig = prepared.serve().await;
+    let got = single(
+        &rig,
+        "staff-only",
+        json!({"targetingKey": "k", "userId": "carol"}),
+    )
+    .await;
+    assert_eq!(got["variant"], "b");
+}

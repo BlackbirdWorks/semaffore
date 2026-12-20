@@ -1,0 +1,7 @@
+{
+  "beta-users": ["alice", "carol", "42", "7", "mallory"],
+  "churned": ["carol", "bob"],
+  "vip": ["alice", "dave"],
+  "err-member": ["alice"],
+  "err-unknown": ["alice"]
+}

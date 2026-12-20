@@ -1,0 +1,1038 @@
+//! The bootstrap file, `version: 2` (port of semaphore's `internal/relay/bootstrap`), restricted to the S3 and Valkey
+//! use case. Keys that semaphore knows and semaffore does not implement are refused by [`crate::refuse`].
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_norway::Value;
+
+use crate::apikey::ApiKey;
+use crate::error::ConfigError;
+use crate::scalar::{ByteSize, DelayOrZero, Duration};
+
+/// The only schema version of the bootstrap file.
+pub const VERSION: u32 = 2;
+
+/// A secret reference: exactly one of an environment variable, a base64 variable or a file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Secret {
+    /// Name of an environment variable.
+    pub from_env: Option<String>,
+    /// Name of an environment variable holding base64.
+    pub from_env_b64: Option<String>,
+    /// Path of a file.
+    pub from_file: Option<String>,
+}
+
+impl Secret {
+    fn check(&self, path: &str) -> Result<(), ConfigError> {
+        let set = [&self.from_env, &self.from_env_b64, &self.from_file]
+            .iter()
+            .filter(|v| v.as_deref().is_some_and(|s| !s.is_empty()))
+            .count();
+        if set == 1 {
+            Ok(())
+        } else {
+            Err(ConfigError::invalid(
+                path,
+                "a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
+            ))
+        }
+    }
+}
+
+/// An admin key: a plain string or a secret reference.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum AdminKey {
+    /// A plain key.
+    Plain(String),
+    /// A reference.
+    Secret(Secret),
+}
+
+/// The `auth` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Auth {
+    /// Admin keys.
+    #[serde(default)]
+    pub admin_keys: Vec<AdminKey>,
+}
+
+/// The `evaluation` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Evaluation {
+    /// Merged into the context of every evaluation (user data by nature).
+    #[serde(default)]
+    pub context_enrichment: BTreeMap<String, Value>,
+    /// Added to the enrichment under the key `env`.
+    pub environment: Option<String>,
+    /// Keeps `semaphore_cacheable` out of the OFREP metadata.
+    #[serde(default)]
+    pub disable_semaphore_metadata: bool,
+}
+
+/// What the start does with a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Startup {
+    /// Fail the start at `startTimeout` when the connection is not up.
+    Wait,
+    /// Only check; never block the start.
+    Skip,
+}
+
+/// AWS credentials of a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Credentials {
+    /// Provider: `chain` (default), `static`, `assumeRole`, `webIdentity`.
+    #[serde(rename = "type")]
+    pub kind: Option<CredentialsKind>,
+    /// Role to assume.
+    pub role_arn: Option<String>,
+    /// Session name of the assumed role.
+    pub session_name: Option<String>,
+    /// External id of the assumed role.
+    pub external_id: Option<Secret>,
+    /// Token file of a web identity.
+    pub token_file: Option<String>,
+    /// Static access key id.
+    pub access_key_id: Option<Secret>,
+    /// Static secret access key.
+    pub secret_access_key: Option<Secret>,
+    /// Static session token.
+    pub session_token: Option<Secret>,
+}
+
+/// The credential provider kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialsKind {
+    /// Default provider chain (also written as the empty string).
+    #[serde(alias = "")]
+    Chain,
+    /// Static keys.
+    Static,
+    /// Assume a role.
+    AssumeRole,
+    /// Web identity token.
+    WebIdentity,
+}
+
+/// Connect and request timeouts of an S3 connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Timeouts {
+    /// Connect timeout.
+    pub connect: Option<Duration>,
+    /// Request timeout.
+    pub request: Option<Duration>,
+}
+
+/// Retry of an AWS client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Retry {
+    /// Attempts, 1 to 20 (default 3).
+    pub max_attempts: Option<u8>,
+    /// Longest backoff.
+    pub max_backoff: Option<Duration>,
+}
+
+/// Checksum mode of the AWS SDK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChecksumMode {
+    /// Default.
+    #[serde(alias = "")]
+    WhenSupported,
+    /// Only when the operation requires it.
+    WhenRequired,
+}
+
+/// An `s3` connection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct S3Connection {
+    /// Credentials.
+    pub credentials: Option<Credentials>,
+    /// Timeouts.
+    pub timeouts: Option<Timeouts>,
+    /// Retry.
+    pub retry: Option<Retry>,
+    /// More options of the AWS client, as semaphore documents them.
+    #[serde(default)]
+    pub client: BTreeMap<String, Value>,
+    /// Endpoint override.
+    pub endpoint: Option<String>,
+    /// AWS region (required).
+    pub region: String,
+    /// CA bundle file.
+    pub ca_bundle_file: Option<String>,
+    /// Requests per second limit.
+    pub max_requests_per_second: Option<u32>,
+    /// Bucket.
+    pub bucket: Option<String>,
+    /// Request checksum calculation.
+    pub request_checksum_calculation: Option<ChecksumMode>,
+    /// Response checksum validation.
+    pub response_checksum_validation: Option<ChecksumMode>,
+    /// Path-style addressing.
+    #[serde(default)]
+    pub path_style: bool,
+    /// Startup mode.
+    pub startup: Option<Startup>,
+}
+
+/// TLS settings of a store connection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StoreTls {
+    /// Server name.
+    pub server_name: Option<String>,
+    /// CA bundle file.
+    pub ca_bundle_file: Option<String>,
+    /// Turn TLS on.
+    #[serde(default)]
+    pub enable: bool,
+}
+
+/// Valkey timeouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ValkeyTimeouts {
+    /// Connect timeout.
+    pub connect: Option<Duration>,
+    /// Read and write timeout.
+    pub io: Option<Duration>,
+}
+
+/// Retry of a store read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StoreRetry {
+    /// Attempts, 0 to 10 (default 3).
+    pub attempts: Option<u8>,
+    /// Backoff between attempts.
+    pub backoff: Option<Duration>,
+}
+
+/// Sentinel settings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StoreSentinel {
+    /// Sentinel addresses `host:port`.
+    pub addresses: Vec<String>,
+    /// Name of the master.
+    pub master_name: String,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<Secret>,
+}
+
+/// Pipelining mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pipelining {
+    /// Always pipeline.
+    Always,
+    /// Decide by load (default).
+    Auto,
+}
+
+/// One flag file held in a Valkey key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RedisFlagFile {
+    /// Key.
+    pub key: String,
+    /// Prefix.
+    pub prefix: Option<String>,
+}
+
+/// A `valkey` connection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ValkeyConnection {
+    /// Requests per second limit.
+    pub max_requests_per_second: Option<u32>,
+    /// TLS.
+    pub tls: Option<StoreTls>,
+    /// Timeouts.
+    pub timeouts: Option<ValkeyTimeouts>,
+    /// Startup mode.
+    pub startup: Option<Startup>,
+    /// More client options, as semaphore documents them.
+    #[serde(default)]
+    pub client: BTreeMap<String, Value>,
+    /// Puts the commands of one lookup call in one `MULTI`/`EXEC`; unset means on, as in semaphore.
+    pub atomic: Option<bool>,
+    /// Timeout of one lookup.
+    pub lookup_timeout: Option<Duration>,
+    /// Retry.
+    pub retry: Option<StoreRetry>,
+    /// User name.
+    pub username: Option<String>,
+    /// Pipelining.
+    pub pipelining: Option<Pipelining>,
+    /// Key prefix.
+    pub key_prefix: Option<String>,
+    /// Password reference.
+    pub password: Option<Secret>,
+    /// Flag files held in keys.
+    #[serde(default)]
+    pub flag_files: Vec<RedisFlagFile>,
+    /// Sentinel.
+    pub sentinel: Option<StoreSentinel>,
+    /// Addresses `host:port`.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Database number.
+    pub db: Option<u32>,
+    /// Blocking pipeline size.
+    pub blocking_pipeline: Option<u32>,
+    /// One client only.
+    #[serde(default)]
+    pub force_single_client: bool,
+}
+
+/// A `file` connection: a directory that holds the flag set objects (semaphore `FileConnection`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FileConnection {
+    /// Root directory; object keys are resolved below it and cannot leave it.
+    pub path: Option<String>,
+}
+
+/// A connection of the bootstrap file, by its `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Connection {
+    /// A local directory.
+    File(FileConnection),
+    /// An S3 bucket.
+    S3(S3Connection),
+    /// A Valkey server.
+    Valkey(ValkeyConnection),
+}
+
+/// A flag or segments entry of the default flag set.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FlagEntry {
+    /// Connection name.
+    pub connection: String,
+    /// One object.
+    pub key: Option<String>,
+    /// Every object below a prefix.
+    pub prefix: Option<String>,
+}
+
+/// The `flags` block: the flag set named `default`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DefaultFlagSet {
+    /// Flag files.
+    pub sources: Vec<FlagEntry>,
+    /// Segments files.
+    #[serde(default)]
+    pub segments: Vec<FlagEntry>,
+    /// Plain string API keys; none means public.
+    #[serde(default)]
+    pub api_keys: Vec<ApiKey>,
+}
+
+/// A place that holds flag set files.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FlagSetSource {
+    /// Connection name.
+    pub connection: String,
+    /// Key prefix.
+    pub prefix: Option<String>,
+    /// One object.
+    pub key: Option<String>,
+}
+
+/// The `flagSets` block.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FlagSets {
+    /// Time between two looks at the sources.
+    pub poll_interval: Option<Duration>,
+    /// Poll spread, 0 up to (not including) 1; default 0.1.
+    pub jitter: Option<f64>,
+    /// Object budget of one source per look.
+    pub max_objects: Option<u32>,
+    /// Sources.
+    pub sources: Vec<FlagSetSource>,
+}
+
+/// LRU settings of lookup segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LruSettings {
+    /// Cached answers, 1 or more.
+    pub max_entries: Option<u64>,
+    /// Locks, 1 or more.
+    pub shards: Option<u64>,
+    /// Time a member is cached.
+    pub ttl: Option<Duration>,
+    /// Time a non-member is cached.
+    pub negative_ttl: Option<Duration>,
+}
+
+/// Segment normalisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Normalize {
+    /// Ids as they are.
+    #[serde(alias = "")]
+    None,
+    /// Trim and lower-case.
+    TrimLower,
+}
+
+/// Circuit breaker tuning of the segment resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SegmentTuning {
+    /// Cooldown.
+    pub breaker_cooldown: Option<Duration>,
+    /// Failures that open it, 1 or more.
+    pub breaker_failures: Option<u32>,
+    /// No breaker.
+    #[serde(default)]
+    pub no_breaker: bool,
+    /// Normalisation.
+    pub normalize: Option<Normalize>,
+}
+
+/// The segment resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SegmentResolver {
+    /// Timeout of one call.
+    pub call_timeout: Option<Duration>,
+    /// Grace at shutdown.
+    pub shutdown_grace: Option<Duration>,
+    /// Overdue limit.
+    pub max_overdue: Option<u32>,
+    /// Longest id.
+    pub max_id_bytes: Option<u32>,
+    /// Default tuning.
+    pub default: Option<SegmentTuning>,
+}
+
+/// The `segments` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Segments {
+    /// Wait for the stores at start.
+    #[serde(default)]
+    pub wait_for_stores: bool,
+    /// Cache defaults.
+    pub lru: Option<LruSettings>,
+    /// Resolver.
+    pub resolver: Option<SegmentResolver>,
+}
+
+/// Listener role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    /// Client API (default).
+    #[serde(alias = "")]
+    Api,
+    /// Probes, metrics.
+    Ops,
+}
+
+/// Listener protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    /// HTTP/1.1.
+    Http1,
+    /// HTTP/2 cleartext.
+    H2c,
+    /// HTTP/2 over TLS.
+    H2,
+}
+
+/// Self-signed certificate hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SelfSigned {
+    /// Hosts.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+/// TLS of a listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Tls {
+    /// Self-signed.
+    pub self_signed: Option<SelfSigned>,
+    /// Certificate file.
+    pub cert_file: Option<String>,
+    /// Key file.
+    pub key_file: Option<String>,
+    /// `1.2` or `1.3`.
+    pub min_version: Option<String>,
+    /// Certificate reference.
+    pub cert: Option<Secret>,
+    /// Key reference.
+    pub key: Option<Secret>,
+}
+
+/// One listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Listener {
+    /// TLS.
+    pub tls: Option<Tls>,
+    /// Name, `^[a-z][a-z0-9-]{0,62}$`.
+    pub name: String,
+    /// Address `host:port`.
+    pub address: Option<String>,
+    /// Role.
+    pub role: Option<Role>,
+    /// Protocols.
+    #[serde(default)]
+    pub protocols: Vec<Protocol>,
+}
+
+/// Shutdown tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Shutdown {
+    /// Delay before the hard stop (may be `0`).
+    pub drain_delay: Option<DelayOrZero>,
+    /// Timeout.
+    pub timeout: Option<Duration>,
+}
+
+/// pprof settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pprof {
+    /// On the ops listener.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Ops listener tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ops {
+    /// pprof.
+    pub pprof: Option<Pprof>,
+}
+
+/// Body limit of the evaluation endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EvaluationEndpoints {
+    /// Largest body.
+    pub max_body_size: Option<ByteSize>,
+}
+
+/// Config sync limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ConfigSync {
+    /// Shortest time between two syncs asked by clients.
+    pub min_interval: Option<Duration>,
+}
+
+/// The `server` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Server {
+    /// Unix socket of the api.
+    pub unix_socket_path: Option<String>,
+    /// Octal mode of the socket (default `0660`).
+    pub unix_socket_mode: Option<String>,
+    /// Listeners.
+    #[serde(default)]
+    pub listeners: Vec<Listener>,
+    /// Shutdown.
+    pub shutdown: Option<Shutdown>,
+    /// Ops.
+    pub ops: Option<Ops>,
+    /// Evaluation endpoint limits.
+    pub evaluation: Option<EvaluationEndpoints>,
+    /// Config sync.
+    pub config_sync: Option<ConfigSync>,
+    /// Let clients move the clock of their evaluation (default true).
+    pub allow_context_date_time: Option<bool>,
+    /// Send the version headers (default true).
+    pub version_header: Option<bool>,
+    /// Hide the banner.
+    #[serde(default)]
+    pub hide_banner: bool,
+}
+
+/// Log level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogLevel {
+    /// Debug.
+    Debug,
+    /// Info (default).
+    #[serde(alias = "")]
+    Info,
+    /// Warn.
+    Warn,
+    /// Error.
+    Error,
+}
+
+/// Log format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogFormat {
+    /// JSON (default).
+    #[serde(alias = "")]
+    Json,
+    /// Text.
+    Text,
+}
+
+/// The `logging` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Logging {
+    /// Level.
+    pub level: Option<LogLevel>,
+    /// Format.
+    pub format: Option<LogFormat>,
+}
+
+/// The `metrics` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Metrics {
+    /// On (default true).
+    pub enabled: Option<bool>,
+    /// Also the legacy `gofeatureflag_` names.
+    #[serde(default)]
+    pub legacy_names: bool,
+    /// Per-flag labels.
+    #[serde(default)]
+    pub per_flag_labels: bool,
+    /// Per-segment labels.
+    #[serde(default)]
+    pub per_segment_labels: bool,
+    /// Bound of segment labels.
+    pub max_segment_labels: Option<u32>,
+}
+
+/// Span attribute lists.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpanAttributes {
+    /// Request headers to record.
+    #[serde(default)]
+    pub request_headers: Vec<String>,
+    /// Flag metadata keys to record.
+    #[serde(default)]
+    pub flag_metadata: Vec<String>,
+    /// Headers never recorded.
+    #[serde(default)]
+    pub refused_headers: Vec<String>,
+}
+
+/// OpenTelemetry sampler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sampler {
+    /// Always on.
+    #[serde(alias = "")]
+    AlwaysOn,
+    /// Always off.
+    AlwaysOff,
+    /// By trace id ratio.
+    Traceidratio,
+    /// Parent based, on.
+    ParentbasedAlwaysOn,
+    /// Parent based, off.
+    ParentbasedAlwaysOff,
+    /// Parent based, ratio.
+    ParentbasedTraceidratio,
+}
+
+/// The `tracing` block.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Tracing {
+    /// OTLP endpoint.
+    pub otlp_endpoint: Option<String>,
+    /// Service name.
+    pub service_name: Option<String>,
+    /// Sampler.
+    pub sampler: Option<Sampler>,
+    /// Paths that start no span.
+    #[serde(default)]
+    pub skip_paths: Vec<String>,
+    /// Span attributes.
+    pub span_attributes: Option<SpanAttributes>,
+    /// Trust the trace context of the caller.
+    #[serde(default)]
+    pub trusted_caller: bool,
+}
+
+/// The `observability` block.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Observability {
+    /// Logging.
+    pub logging: Option<Logging>,
+    /// Metrics.
+    pub metrics: Option<Metrics>,
+    /// Tracing.
+    pub tracing: Option<Tracing>,
+}
+
+/// Exporter kinds semaffore implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExporterKind {
+    /// Usage counters in Valkey, in semaphore's key layout.
+    Valkey,
+}
+
+/// Overflow policy of an exporter queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OverflowPolicy {
+    /// Drop the new event (default).
+    #[serde(alias = "")]
+    DropNewest,
+    /// Drop the oldest event.
+    DropOldest,
+    /// Block the producer.
+    Block,
+}
+
+/// What to do with a batch when retries are over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnExhausted {
+    /// Keep (default).
+    #[serde(alias = "")]
+    Keep,
+    /// Drop.
+    Drop,
+}
+
+/// Retry of an exporter flush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExporterRetry {
+    /// Attempts, 1 to 20 (default 5).
+    pub max_attempts: Option<u8>,
+    /// First backoff.
+    pub initial_backoff: Option<Duration>,
+    /// Largest backoff.
+    pub max_backoff: Option<Duration>,
+    /// Longest total time.
+    pub max_elapsed: Option<Duration>,
+    /// After the last attempt.
+    pub on_exhausted: Option<OnExhausted>,
+}
+
+/// An exporter of the `valkey` kind.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Exporter {
+    /// Kind.
+    pub kind: ExporterKind,
+    /// Connection name of a Valkey connection.
+    pub connection: Option<String>,
+    /// Read connection name.
+    pub read_connection: Option<String>,
+    /// Key prefix.
+    pub key_prefix: Option<String>,
+    /// Event type the exporter takes.
+    pub event_type: Option<String>,
+    /// Flush interval.
+    pub flush_interval: Option<Duration>,
+    /// Events held in memory (default 100000).
+    pub max_event_in_memory: Option<u64>,
+    /// Retry.
+    pub retry: Option<ExporterRetry>,
+    /// Queue bytes.
+    pub max_bytes: Option<ByteSize>,
+    /// Block timeout.
+    pub block_timeout: Option<Duration>,
+    /// Drain timeout.
+    pub drain_timeout: Option<Duration>,
+    /// Overflow policy.
+    pub overflow_policy: Option<OverflowPolicy>,
+    /// Hourly counters retention.
+    pub hourly_retention: Option<Duration>,
+    /// Daily counters retention.
+    pub daily_retention: Option<Duration>,
+    /// Last-used retention (`0` or a duration).
+    pub last_used_retention: Option<DelayOrZero>,
+    /// Hourly buckets.
+    #[serde(default)]
+    pub hourly_buckets: bool,
+    /// Daily buckets.
+    #[serde(default)]
+    pub daily_buckets: bool,
+    /// Roll up.
+    #[serde(default)]
+    pub roll_up: bool,
+}
+
+/// The bootstrap file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Bootstrap {
+    /// Connections by name.
+    #[serde(default)]
+    pub connections: BTreeMap<String, Connection>,
+    /// Exporters by name.
+    #[serde(default)]
+    pub exporters: BTreeMap<String, Exporter>,
+    /// Directory for the optional disk cache.
+    pub cache_dir: Option<String>,
+    /// Bound of the start of everything that must come up.
+    pub start_timeout: Option<Duration>,
+    /// The default flag set.
+    pub flags: Option<DefaultFlagSet>,
+    /// Flag set sources.
+    pub flag_sets: Option<FlagSets>,
+    /// Segments settings.
+    pub segments: Option<Segments>,
+    /// Server.
+    #[serde(default)]
+    pub server: Server,
+    /// Observability.
+    #[serde(default)]
+    pub observability: Observability,
+    /// Evaluation.
+    #[serde(default)]
+    pub evaluation: Evaluation,
+    /// Auth.
+    #[serde(default)]
+    pub auth: Auth,
+    /// Schema version, must be 2.
+    pub version: u32,
+}
+
+impl Bootstrap {
+    /// Read and validate a bootstrap file.
+    ///
+    /// # Errors
+    /// [`ConfigError::NotSupported`] for a key semaphore knows and semaffore does not implement, a YAML error for a
+    /// syntax, unknown key or type problem, [`ConfigError::Invalid`] for a broken rule.
+    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        let tree: Value = serde_norway::from_str(text)?;
+        refuse_out_of_scope(&tree)?;
+        let parsed: Self = serde_norway::from_str(text)?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.version != VERSION {
+            return Err(ConfigError::invalid("version", "version 2 required"));
+        }
+        let known = |name: &str| self.connections.contains_key(name);
+        for (name, connection) in &self.connections {
+            if !valid_name(name) {
+                return Err(ConfigError::invalid(
+                    format!("connections.{name}"),
+                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
+                ));
+            }
+            if let Connection::Valkey(valkey) = connection {
+                if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
+                    return Err(ConfigError::invalid(
+                        format!("connections.{name}"),
+                        "a valkey connection needs addresses or sentinel",
+                    ));
+                }
+                for address in &valkey.addresses {
+                    if !valid_address(address) {
+                        return Err(ConfigError::invalid(
+                            format!("connections.{name}.addresses"),
+                            "an address is host:port",
+                        ));
+                    }
+                }
+                if let Some(password) = &valkey.password {
+                    password.check(&format!("connections.{name}.password"))?;
+                }
+            }
+        }
+        let entries = self
+            .flags
+            .iter()
+            .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
+            .map(|e| e.connection.as_str())
+            .chain(
+                self.flag_sets
+                    .iter()
+                    .flat_map(|f| f.sources.iter().map(|s| s.connection.as_str())),
+            )
+            .chain(
+                self.exporters
+                    .values()
+                    .flat_map(|e| e.connection.iter().chain(e.read_connection.iter()))
+                    .map(String::as_str),
+            );
+        for connection in entries {
+            if !known(connection) {
+                return Err(ConfigError::invalid(
+                    "connection",
+                    format!("{connection:?} is not a connection of the file"),
+                ));
+            }
+        }
+        for (index, listener) in self.server.listeners.iter().enumerate() {
+            if !valid_name(&listener.name) {
+                return Err(ConfigError::invalid(
+                    format!("server.listeners[{index}].name"),
+                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
+                ));
+            }
+        }
+        for (index, key) in self.auth.admin_keys.iter().enumerate() {
+            match key {
+                AdminKey::Plain(text) if text.is_empty() => {
+                    return Err(ConfigError::invalid(
+                        format!("auth.adminKeys[{index}]"),
+                        "an admin key is not empty",
+                    ));
+                }
+                AdminKey::Secret(secret) => secret.check(&format!("auth.adminKeys[{index}]"))?,
+                AdminKey::Plain(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn valid_address(address: &str) -> bool {
+    address.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !host.contains(char::is_whitespace)
+            && !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+// Keys that semaphore knows and semaffore does not implement: refused by name, never ignored.
+
+const NOT_YET_TYPES: &[&str] = &[
+    "kinesis",
+    "sqs",
+    "redshift",
+    "http",
+    "github",
+    "gitlab",
+    "bitbucket",
+    "googleStorage",
+    "azureBlobStorage",
+    "kubernetesConfigMap",
+    "redis",
+    "mongodb",
+    "postgresql",
+    "dynamodb",
+];
+
+const OUT_OF_SCOPE_EXPORTERS: &[&str] = &[
+    "file",
+    "webhook",
+    "log",
+    "s3",
+    "kinesis",
+    "googleStorage",
+    "sqs",
+    "kafka",
+    "pubsub",
+    "bigquery",
+    "redshift",
+    "azureBlobStorage",
+    "opentelemetry",
+    "redis",
+    "postgresql",
+    "mongodb",
+    "dynamodb",
+];
+
+fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.as_mapping()?.get(key).filter(|v| !v.is_null())
+}
+
+fn refuse_if_present(root: &Value, path: &[&str]) -> Result<(), ConfigError> {
+    let mut current = root;
+    for key in path {
+        match get(current, key) {
+            Some(next) => current = next,
+            None => return Ok(()),
+        }
+    }
+    if *current == Value::Bool(false) {
+        return Ok(());
+    }
+    Err(ConfigError::not_supported(path.join(".")))
+}
+
+// Refuse every known key of the bootstrap file that is out of scope.
+fn refuse_out_of_scope(root: &Value) -> Result<(), ConfigError> {
+    for path in [
+        &["notifiers"][..],
+        &["flagSets", "eventAccelerator"],
+        &["server", "streams"],
+        &["server", "ofrepEventStream"],
+        &["server", "validateFlags"],
+        &["server", "collector"],
+        &["server", "inProcessEvaluation"],
+    ] {
+        refuse_if_present(root, path)?;
+    }
+    if let Some(connections) = get(root, "connections").and_then(Value::as_mapping) {
+        for (name, connection) in connections {
+            let name = name.as_str().unwrap_or("?");
+            if let Some(kind) = get(connection, "type").and_then(Value::as_str)
+                && NOT_YET_TYPES.contains(&kind)
+            {
+                return Err(ConfigError::not_supported(format!(
+                    "connections.{name}.type: {kind}"
+                )));
+            }
+        }
+    }
+    if let Some(exporters) = get(root, "exporters").and_then(Value::as_mapping) {
+        for (name, exporter) in exporters {
+            let name = name.as_str().unwrap_or("?");
+            if let Some(kind) = get(exporter, "kind").and_then(Value::as_str)
+                && OUT_OF_SCOPE_EXPORTERS.contains(&kind)
+            {
+                return Err(ConfigError::not_supported(format!(
+                    "exporters.{name}.kind: {kind}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}

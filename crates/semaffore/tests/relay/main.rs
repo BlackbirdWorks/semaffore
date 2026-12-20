@@ -1,0 +1,179 @@
+//! Integration tests of the relay: an in-process rig (bootstrap file, flag files, server on port 0).
+//!
+//! The rig lives in the root module, private, so that the test modules below see it without any `pub`.
+
+#[cfg(test)]
+mod golden;
+#[cfg(test)]
+mod loader;
+#[cfg(test)]
+mod replay;
+#[cfg(test)]
+mod segments;
+#[cfg(test)]
+mod status;
+
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{TimeZone, Utc};
+use semaffore::wire::from_bootstrap;
+use semaffore_config::Bootstrap;
+use semaffore_core::loader::Loader;
+use semaffore_core::state::{Registry, Status};
+use semaffore_http::server::{AppState, router, serve};
+use semaffore_testhelpers::FixedClock;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+#[cfg(test)]
+const FLAGS_A: &str = include_str!("../fixtures/flags-a.yaml");
+#[cfg(test)]
+const TENANT: &str = "dGVuYW50LWtleQ==";
+#[cfg(test)]
+const UNKNOWN: &str = "dW5rbm93bi1rZXk=";
+#[cfg(test)]
+const ADMIN: &str = "YWRtaW4ta2V5";
+
+#[cfg(test)]
+/// A secret-looking value is kept base64 encoded and decoded where it is used.
+fn decode(text: &str) -> String {
+    String::from_utf8(STANDARD.decode(text).unwrap()).unwrap()
+}
+
+#[cfg(test)]
+/// The clock of the fixtures of semaphore: 2025-06-15T12:00:00Z.
+fn fixture_clock() -> FixedClock {
+    FixedClock(Utc.with_ymd_and_hms(2025, 6, 15, 12, 0, 0).unwrap())
+}
+
+#[cfg(test)]
+struct Rig {
+    base: String,
+    client: reqwest::Client,
+    registry: Arc<Registry>,
+    dir: TempDir,
+    loader: Loader,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+#[cfg(test)]
+impl Rig {
+    /// Start a relay over `files` (path below the root, text); `extra` is added to the bootstrap file.
+    async fn start(files: &[(&str, String)], extra: &str) -> Self {
+        let mut prepared = Self::prepare(files, extra).await;
+        prepared.loader.pass().await;
+        prepared.serve().await
+    }
+
+    /// The rig without the server: files written, loader built, nothing run.
+    async fn prepare(files: &[(&str, String)], extra: &str) -> Prepared {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let target = dir.path().join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
+        let yaml = format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n{extra}",
+            dir.path().display()
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let parts = from_bootstrap(&bootstrap).await.unwrap();
+        let registry = Arc::new(Registry::new());
+        let status = Arc::new(Status::new());
+        let loader = Loader::new(
+            parts.loader,
+            parts.sources,
+            Arc::clone(&registry),
+            Arc::clone(&status),
+        );
+        let state = AppState {
+            registry: Arc::clone(&registry),
+            status: Arc::clone(&status),
+            clock: Arc::new(fixture_clock()),
+            settings: Arc::new(parts.settings),
+        };
+        Prepared {
+            dir,
+            loader,
+            registry,
+            status,
+            state,
+        }
+    }
+
+    async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+#[cfg(test)]
+struct Prepared {
+    dir: TempDir,
+    loader: Loader,
+    registry: Arc<Registry>,
+    status: Arc<Status>,
+    state: AppState,
+}
+
+#[cfg(test)]
+impl Prepared {
+    /// Bind port 0 and serve; the loader pass has not run yet unless the caller ran it.
+    async fn serve(self) -> Rig {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(serve(listener, router(self.state), async move {
+            let _ = stopped.await;
+        }));
+        Rig {
+            base,
+            client: reqwest::Client::new(),
+            registry: self.registry,
+            dir: self.dir,
+            loader: self.loader,
+            stop: Some(stop),
+            task: Some(task),
+        }
+    }
+}
+
+#[cfg(test)]
+/// The flag set file of the tenant: one flag file, one API key (decoded from base64 here).
+fn tenant_set() -> String {
+    format!(
+        "name: tenant\napiKeys: [{}]\nflags:\n  - key: flags-a.yaml\n",
+        decode(TENANT)
+    )
+}
+
+#[cfg(test)]
+/// The files of the standard rig.
+fn standard_files() -> Vec<(&'static str, String)> {
+    vec![
+        ("flagsets/tenant.yaml", tenant_set()),
+        ("flags-a.yaml", FLAGS_A.to_owned()),
+    ]
+}
+
+#[cfg(test)]
+/// The standard rig after one loader pass.
+async fn standard() -> Rig {
+    let mut prepared = Rig::prepare(&standard_files(), "").await;
+    prepared.loader.pass().await;
+    prepared.serve().await
+}

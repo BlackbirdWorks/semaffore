@@ -1,0 +1,6 @@
+status: 401
+Content-Type: application/json
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"message":"missing value in request header"}

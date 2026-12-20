@@ -1,0 +1,167 @@
+//! The held sets and the cache defaults of lookup segments, with the counts of store calls that semaphore's resolver
+//! gives (`modules/core/segment/resolver`: `options.go` defaults 30 s / 5 s / 10000, `held.go` hold period
+//! `min(ttl/2, negativeTtl)`, a held set answers for the ttl, the cache is emptied when a set is held).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use semaffore_config::SegmentsDocument;
+use semaffore_core::segments::{SegmentSetup, Segments, Store};
+use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+
+#[cfg(test)]
+fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
+    let clock = Arc::new(ManualTicker::default());
+    let shared: Arc<dyn Store> = store.clone();
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: clock.clone(),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    (setup.build(&doc.segments), clock)
+}
+
+async fn ask(segments: &Segments, id: &str) -> SegmentState {
+    let got = segments.prefetch(&[("s", id)]).await;
+    semaffore_rules::SegmentLookup::state(
+        &got,
+        "s",
+        Some(&serde_json::Value::String(id.to_owned())),
+    )
+}
+
+fn store_of(members: &[&str]) -> Arc<MemoryStore> {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("semaphore:segment:{s}", members);
+    store
+}
+
+const DEFAULT: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
+
+#[tokio::test]
+async fn defaults_ttl_negative_ttl_and_hold_period() {
+    // no hold: the defaults alone. A member is cached 30 s, a non-member 5 s.
+    let store = store_of(&["alice"]);
+    let (segments, clock) = rig(
+        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
+        &store,
+    );
+    assert_eq!(ask(&segments, "alice").await, Member);
+    assert_eq!(ask(&segments, "bob").await, NotMember);
+    assert_eq!(store.calls(), 2);
+    clock.advance(Duration::from_secs(4));
+    assert_eq!(ask(&segments, "alice").await, Member);
+    assert_eq!(ask(&segments, "bob").await, NotMember);
+    assert_eq!(store.calls(), 2, "inside both ttls");
+    clock.advance(Duration::from_secs(2));
+    assert_eq!(ask(&segments, "alice").await, Member);
+    assert_eq!(ask(&segments, "bob").await, NotMember);
+    assert_eq!(store.calls(), 3, "bob expired at 5 s, alice not");
+    clock.advance(Duration::from_secs(25));
+    assert_eq!(ask(&segments, "alice").await, Member);
+    assert_eq!(store.calls(), 4, "alice expired at 30 s");
+}
+
+#[tokio::test]
+async fn held_set_answers_members_and_non_members_with_no_store_call() {
+    let ids: Vec<String> = (0..1000).map(|n| format!("m-{n:04}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let store = store_of(&refs);
+    let (segments, clock) = rig(DEFAULT, &store);
+    assert_eq!(segments.held_wait(), Some(Duration::ZERO));
+    assert_eq!(segments.refresh_held().await, 0);
+    for round in 0..3_u64 {
+        for n in [0_u32, 7, 999] {
+            assert_eq!(ask(&segments, &format!("m-{n:04}")).await, Member);
+            assert_eq!(ask(&segments, &format!("x-{n:04}")).await, NotMember);
+        }
+        assert_eq!(store.calls(), 0, "round {round}");
+        clock.advance(Duration::from_secs(1));
+    }
+    // the next read is due after min(15 s, 5 s) = 5 s from the first
+    assert_eq!(segments.held_wait(), Some(Duration::from_secs(2)));
+}
+
+#[tokio::test]
+async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_down() {
+    let store = store_of(&["alice"]);
+    let (segments, clock) = rig(DEFAULT, &store);
+    assert_eq!(segments.refresh_held().await, 0);
+    store.put_set("semaphore:segment:{s}", &["alice", "bob"]);
+    clock.advance(Duration::from_secs(4));
+    assert_eq!(segments.refresh_held().await, 0);
+    assert_eq!(ask(&segments, "bob").await, NotMember, "not due yet");
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(segments.refresh_held().await, 0);
+    assert_eq!(ask(&segments, "bob").await, Member, "read again at 5 s");
+    assert_eq!(store.calls(), 0);
+    // the store goes down: the set keeps answering until it is 30 s old, then lookups go to the store
+    store.set_down(true);
+    for _ in 0..5 {
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(segments.refresh_held().await, 1);
+    }
+    assert_eq!(
+        ask(&segments, "bob").await,
+        Member,
+        "30 s after the read at 5 s is not reached"
+    );
+    assert_eq!(store.calls(), 0);
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(segments.refresh_held().await, 1);
+    assert_eq!(
+        ask(&segments, "bob").await,
+        NotMember,
+        "older than the ttl: the store is asked (onError notMember)"
+    );
+    assert_eq!(store.calls(), 1);
+}
+
+#[tokio::test]
+async fn sets_that_are_not_held() {
+    // (yaml, members) -> the lookups go to the store one round trip each
+    let rows: [(&str, usize); 4] = [
+        // hold turned off
+        (
+            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n",
+            1,
+        ),
+        // the set does not fit in maxEntries
+        (
+            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 2}}\n",
+            3,
+        ),
+        // the keys layout is never held
+        (
+            "segments:\n  - {name: s, connection: v, mode: lookup, layout: keys}\n",
+            1,
+        ),
+        // missing set that means unknown is not held
+        (
+            "segments:\n  - {name: s, connection: v, mode: lookup, missingKey: unknown}\n",
+            0,
+        ),
+    ];
+    for (yaml, size) in rows {
+        let ids = ["a", "b", "c"];
+        let store = store_of(&ids[..size]);
+        let (segments, _) = rig(yaml, &store);
+        assert_eq!(segments.refresh_held().await, 0, "{yaml}");
+        let _ = ask(&segments, "a").await;
+        assert_eq!(store.calls(), 1, "{yaml}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_set_that_means_not_member_is_held_empty() {
+    let store = Arc::new(MemoryStore::new());
+    let (segments, _) = rig(DEFAULT, &store);
+    assert_eq!(segments.refresh_held().await, 0);
+    assert_eq!(ask(&segments, "a").await, NotMember);
+    assert_eq!(store.calls(), 0);
+}

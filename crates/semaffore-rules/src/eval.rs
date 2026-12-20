@@ -1,0 +1,395 @@
+//! Evaluation of a parsed query (port of `rules/parser/compiled.go` and the operations).
+//!
+//! A comparison that cannot be made (a missing attribute, a value of another type, an operator the type does not
+//! support) is false, as in semaphore. A path that goes through a value that is not an object fails the whole
+//! evaluation with [`EvalError::NotAnObject`], where semaphore recovers a panic and the rule is false.
+
+use std::cmp::Ordering;
+
+use serde_json::Value;
+use thiserror::Error;
+
+use crate::ast::{CompareOp, Literal, Node, Query};
+use crate::context::EvalContext;
+use crate::num::{float_to_int, int_to_float, is_integral};
+
+/// What can go wrong while evaluating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum EvalError {
+    /// A path goes through a value that is not an object.
+    #[error("interface conversion: the value in the attribute path is not an object")]
+    NotAnObject,
+    /// The query has `segment()` terms and was evaluated without a lookup.
+    #[error("the rule has segment() terms: evaluate it with a segment lookup")]
+    SegmentsNotResolved,
+    /// An operator the type of the literal does not support (`x gt true`, `x co 1`): semaphore fails the query.
+    #[error("Invalid operation on the type")]
+    InvalidOperation,
+}
+
+/// Membership of the subject in a segment, as the store answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentState {
+    /// The store could not tell.
+    Unknown,
+    /// Not a member.
+    NotMember,
+    /// A member.
+    Member,
+}
+
+/// A three valued answer: segment lookups can be unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match {
+    /// Unknown.
+    Unknown,
+    /// No.
+    No,
+    /// Yes.
+    Yes,
+}
+
+impl Match {
+    const fn of(value: bool) -> Self {
+        if value { Self::Yes } else { Self::No }
+    }
+
+    /// Negation; unknown stays unknown.
+    #[must_use]
+    pub const fn not(self) -> Self {
+        match self {
+            Self::Yes => Self::No,
+            Self::No => Self::Yes,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Answers the membership terms. `subject` is the value of the attribute the term names, `None` when it is missing.
+pub trait SegmentLookup {
+    /// Is the subject a member of the segment?
+    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState;
+
+    /// Could the answer for this question not be had from a healthy store (a failed call, a snapshot not loaded)?
+    /// It makes the evaluation report a store error, as semaphore's `segmentStatus`.
+    fn failed(&self, _segment: &str, _subject: Option<&Value>) -> bool {
+        false
+    }
+
+    /// Was this question put to the store (or the static members)? A missing or non-identifier subject, and a segment
+    /// nobody defines, are answered without a lookup and leave the evaluation without a segment status, as in
+    /// semaphore.
+    fn asked(&self, _segment: &str, _subject: Option<&Value>) -> bool {
+        true
+    }
+}
+
+/// A lookup for queries without segment terms: every membership is unknown.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSegments;
+
+impl SegmentLookup for NoSegments {
+    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
+        SegmentState::Unknown
+    }
+}
+
+/// The left side of a comparison.
+#[derive(Debug, Clone, Copy)]
+enum Operand<'a> {
+    Missing,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(&'a str),
+    Other,
+}
+
+impl<'a> Operand<'a> {
+    fn of(value: Option<&'a Value>) -> Self {
+        match value {
+            None | Some(Value::Null) => Self::Missing,
+            Some(Value::Bool(b)) => Self::Bool(*b),
+            Some(Value::String(s)) => Self::Str(s),
+            Some(Value::Number(n)) => {
+                n.as_i64().map_or_else(
+                    || {
+                        // a whole number is an integer, as the request conversion of semaphore makes it
+                        match n.as_f64() {
+                            Some(f) if is_integral(f) => {
+                                float_to_int(f).map_or(Self::Float(f), Self::Int)
+                            }
+                            Some(f) => Self::Float(f),
+                            None => Self::Other,
+                        }
+                    },
+                    Self::Int,
+                )
+            }
+            Some(Value::Array(_) | Value::Object(_)) => Self::Other,
+        }
+    }
+
+    fn to_int(self) -> Option<i64> {
+        match self {
+            Self::Int(i) => Some(i),
+            Self::Float(f) => float_to_int(f),
+            _ => None,
+        }
+    }
+
+    const fn to_float(self) -> Option<f64> {
+        match self {
+            Self::Int(i) => Some(int_to_float(i)),
+            Self::Float(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+const fn from_ordering(op: CompareOp, ord: Ordering) -> Option<bool> {
+    Some(match op {
+        CompareOp::Eq => ord.is_eq(),
+        CompareOp::Ne => ord.is_ne(),
+        CompareOp::Gt => ord.is_gt(),
+        CompareOp::Lt => ord.is_lt(),
+        CompareOp::Ge => ord.is_ge(),
+        CompareOp::Le => ord.is_le(),
+        CompareOp::Co | CompareOp::Sw | CompareOp::Ew | CompareOp::In => return None,
+    })
+}
+
+fn float_eq(left: f64, right: f64) -> bool {
+    left.partial_cmp(&right) == Some(Ordering::Equal)
+}
+
+/// An operator that the type of the literal never supports (semaphore's `ErrInvalidOperation`).
+const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
+    match right {
+        Literal::Null | Literal::Bool(_) => !matches!(op, CompareOp::Eq | CompareOp::Ne),
+        Literal::Int(_) | Literal::Float(_) => {
+            matches!(op, CompareOp::Co | CompareOp::Sw | CompareOp::Ew)
+        }
+        Literal::Version(_) => matches!(
+            op,
+            CompareOp::Co | CompareOp::Sw | CompareOp::Ew | CompareOp::In
+        ),
+        _ => false,
+    }
+}
+
+/// One comparison; `None` is an error of semaphore's operations, which makes the comparison false.
+fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
+    match right {
+        Literal::Null => match op {
+            CompareOp::Eq => Some(matches!(left, Operand::Missing)),
+            CompareOp::Ne => Some(!matches!(left, Operand::Missing)),
+            _ => None,
+        },
+        Literal::Bool(want) => {
+            let Operand::Bool(have) = left else {
+                return None;
+            };
+            match op {
+                CompareOp::Eq => Some(have == *want),
+                CompareOp::Ne => Some(have != *want),
+                _ => None,
+            }
+        }
+        Literal::Str { folded, .. } => {
+            let Operand::Str(have) = left else {
+                return None;
+            };
+            let have = have.to_lowercase();
+            match op {
+                CompareOp::Co => Some(have.contains(folded.as_str())),
+                CompareOp::Sw => Some(have.starts_with(folded.as_str())),
+                CompareOp::Ew => Some(have.ends_with(folded.as_str())),
+                CompareOp::In => None,
+                _ => from_ordering(op, have.as_str().cmp(folded.as_str())),
+            }
+        }
+        Literal::Int(want) => from_ordering(op, left.to_int()?.cmp(want)),
+        Literal::Float(want) => {
+            let have = left.to_float()?;
+            match op {
+                CompareOp::Eq => Some(float_eq(have, *want)),
+                CompareOp::Ne => Some(!float_eq(have, *want)),
+                _ => from_ordering(op, have.partial_cmp(want)?),
+            }
+        }
+        Literal::Version(want) => {
+            let Operand::Str(have) = left else {
+                return None;
+            };
+            let have = crate::version::Version::parse(have)?;
+            from_ordering(op, have.compare(want))
+        }
+        Literal::Ints(list) => match (op, left) {
+            (CompareOp::In, Operand::Int(i)) => Some(list.contains(&i)),
+            _ => None,
+        },
+        Literal::Floats(list) => match op {
+            CompareOp::In => {
+                let have = left.to_float()?;
+                Some(list.iter().any(|f| float_eq(*f, have)))
+            }
+            _ => None,
+        },
+        Literal::Strs(list) => match (op, left) {
+            (CompareOp::In, Operand::Str(s)) => Some(list.iter().any(|item| item == s)),
+            _ => None,
+        },
+    }
+}
+
+/// The value at a path: `Ok(None)` when it is missing, an error when a step goes through a value that is not an
+/// object.
+fn resolve<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Result<Resolved<'a>, EvalError> {
+    let Some((first, rest)) = path.split_first() else {
+        return Ok(Resolved::Missing);
+    };
+    let mut current: Resolved<'a> = match first.as_str() {
+        "anonymous" => Resolved::Bool(ctx.anonymous),
+        "key" | "targetingKey" => Resolved::Str(ctx.key),
+        name => ctx
+            .attributes
+            .get(name)
+            .map_or(Resolved::Missing, Resolved::Json),
+    };
+    for name in rest {
+        current = match current {
+            Resolved::Missing | Resolved::Json(Value::Null) => return Ok(Resolved::Missing),
+            Resolved::Json(Value::Object(map)) => {
+                map.get(name).map_or(Resolved::Missing, Resolved::Json)
+            }
+            _ => return Err(EvalError::NotAnObject),
+        };
+    }
+    Ok(current)
+}
+
+/// A resolved attribute: the reserved names are not JSON values.
+#[derive(Debug, Clone, Copy)]
+enum Resolved<'a> {
+    Missing,
+    Bool(bool),
+    Str(&'a str),
+    Json(&'a Value),
+}
+
+impl<'a> Resolved<'a> {
+    fn operand(self) -> Operand<'a> {
+        match self {
+            Self::Missing => Operand::Missing,
+            Self::Bool(b) => Operand::Bool(b),
+            Self::Str(s) => Operand::Str(s),
+            Self::Json(v) => Operand::of(Some(v)),
+        }
+    }
+
+    fn json(self) -> Option<Value> {
+        match self {
+            Self::Missing => None,
+            Self::Bool(b) => Some(Value::Bool(b)),
+            Self::Str(s) => Some(Value::String(s.to_owned())),
+            Self::Json(v) => Some(v.clone()),
+        }
+    }
+}
+
+impl Query {
+    /// The value of the attribute that each `segment()` term looks up, in the order of [`Query::terms`]; `None` for an
+    /// attribute that is missing (or whose path fails).
+    #[must_use]
+    pub fn subjects(&self, ctx: &EvalContext<'_>) -> Vec<Option<Value>> {
+        self.terms
+            .iter()
+            .map(|term| resolve(ctx, &term.path).ok().and_then(Resolved::json))
+            .collect()
+    }
+
+    /// Evaluate with the answers of `segments` for the `segment()` terms.
+    ///
+    /// # Errors
+    /// [`EvalError::NotAnObject`] for a path through a value that is not an object.
+    pub fn evaluate(
+        &self,
+        ctx: &EvalContext<'_>,
+        segments: &dyn SegmentLookup,
+    ) -> Result<Match, EvalError> {
+        let mut invalid = false;
+        let result = self.node(&self.root, ctx, segments, &mut invalid)?;
+        if invalid {
+            return Err(EvalError::InvalidOperation);
+        }
+        Ok(result)
+    }
+
+    /// Evaluate a query without segment terms.
+    ///
+    /// # Errors
+    /// [`EvalError::SegmentsNotResolved`] when the query has segment terms, [`EvalError::NotAnObject`] as above.
+    pub fn matches(&self, ctx: &EvalContext<'_>) -> Result<bool, EvalError> {
+        if self.has_segments() {
+            return Err(EvalError::SegmentsNotResolved);
+        }
+        Ok(self.evaluate(ctx, &NoSegments)? == Match::Yes)
+    }
+
+    fn node(
+        &self,
+        node: &Node,
+        ctx: &EvalContext<'_>,
+        segments: &dyn SegmentLookup,
+        invalid: &mut bool,
+    ) -> Result<Match, EvalError> {
+        match node {
+            Node::Paren { not, inner } => {
+                let result = self.node(inner, ctx, segments, invalid)?;
+                Ok(if *not { result.not() } else { result })
+            }
+            Node::Logical { or, left, right } => {
+                let (decisive, neutral) = if *or {
+                    (Match::Yes, Match::No)
+                } else {
+                    (Match::No, Match::Yes)
+                };
+                let left = self.node(left, ctx, segments, invalid)?;
+                if left == decisive {
+                    return Ok(decisive);
+                }
+                let right = self.node(right, ctx, segments, invalid)?;
+                Ok(if right == decisive {
+                    decisive
+                } else if left == neutral && right == neutral {
+                    neutral
+                } else {
+                    Match::Unknown
+                })
+            }
+            Node::Present(path) => Ok(Match::of(!matches!(
+                resolve(ctx, path)?.operand(),
+                Operand::Missing
+            ))),
+            Node::Compare { path, op, value } => {
+                let left = resolve(ctx, path)?.operand();
+                if invalid_operation(*op, value) {
+                    *invalid = true;
+                }
+                Ok(Match::of(compare(left, *op, value).unwrap_or(false)))
+            }
+            Node::Segment(index) => {
+                let Some(term) = self.terms.get(*index) else {
+                    return Ok(Match::Unknown);
+                };
+                let subject = resolve(ctx, &term.path)?.json();
+                Ok(match segments.state(&term.name, subject.as_ref()) {
+                    SegmentState::Member => Match::Yes,
+                    SegmentState::NotMember => Match::No,
+                    SegmentState::Unknown => Match::Unknown,
+                })
+            }
+        }
+    }
+}

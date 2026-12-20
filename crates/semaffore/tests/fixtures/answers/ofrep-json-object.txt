@@ -1,0 +1,6 @@
+status: 200
+Content-Type: application/json
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"key":"json-flag","value":{"items":[1,2],"name":"on","nested":{"deep":true}},"reason":"STATIC","variant":"on","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}

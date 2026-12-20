@@ -1,0 +1,7 @@
+status: 200
+Content-Type: application/json
+Etag: "79-714035ef2bb4fef3512d30a5aa0dd28bd0b1e4f6"
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"flags":[{"key":"disabled-flag","reason":"DISABLED","variant":"SdkDefault"}]}

@@ -1,0 +1,541 @@
+//! The parser: a hand written recursive descent over the grammar of `rules/parser/JsonQuery.g4`.
+//!
+//! Whitespace between tokens is required where the grammar has `SP` (around operators and `and`/`or`), and a run of
+//! blanks and line breaks counts as one `SP`. Keywords are lower case or upper case, never mixed.
+
+use thiserror::Error;
+
+use crate::ast::{CompareOp, Literal, Node, Path, Query, SegmentTerm};
+use crate::limits::{
+    Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
+    MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
+};
+use crate::version::Version;
+
+/// A query that cannot be parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ParseError {
+    /// The query is empty.
+    #[error("invalid rule: the query is empty")]
+    Empty,
+    /// The text does not follow the grammar.
+    #[error("invalid rule at offset {offset}: {message}")]
+    Syntax {
+        /// Byte offset in the normalised text.
+        offset: usize,
+        /// What is wrong.
+        message: &'static str,
+    },
+    /// A number literal that does not fit.
+    #[error("invalid rule at offset {offset}: number literal out of range")]
+    Number {
+        /// Byte offset.
+        offset: usize,
+    },
+    /// A `segment()` term that is not valid.
+    #[error("invalid segment() term at offset {offset}: {message}")]
+    Segment {
+        /// Byte offset.
+        offset: usize,
+        /// What is wrong.
+        message: &'static str,
+    },
+    /// A limit.
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+}
+
+impl Query {
+    /// Parse a query.
+    ///
+    /// # Errors
+    /// [`ParseError`] for text that does not follow the grammar or exceeds a limit.
+    pub fn parse(text: &str) -> Result<Self, ParseError> {
+        if text.len() > MAX_QUERY_BYTES {
+            return Err(LimitError {
+                limit: Limit::Bytes,
+                value: text.len(),
+                max: MAX_QUERY_BYTES,
+            }
+            .into());
+        }
+        let normal = normalize(text);
+        if normal.is_empty() {
+            return Err(ParseError::Empty);
+        }
+        let mut parser = Parser {
+            src: &normal,
+            pos: 0,
+            depth: 0,
+            tokens: 0,
+            elements: 0,
+            terms: Vec::new(),
+        };
+        let root = parser.query()?;
+        if parser.pos != normal.len() {
+            return Err(parser.syntax("unexpected input"));
+        }
+        Ok(Self {
+            root,
+            terms: parser.terms,
+        })
+    }
+}
+
+/// Line breaks become `\n`, runs of blanks outside strings become one blank, the ends are trimmed.
+fn normalize(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(text.len());
+    let (mut in_string, mut escape, mut last_space) = (false, false, false);
+    for c in text.chars() {
+        if in_string {
+            out.push(c);
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            last_space = false;
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+            last_space = false;
+        } else if c == ' ' || c == '\t' || c == '\n' {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            last_space = false;
+            out.push(c);
+        }
+    }
+    out.trim().to_owned()
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    pos: usize,
+    depth: usize,
+    tokens: usize,
+    elements: usize,
+    terms: Vec<SegmentTerm>,
+}
+
+impl Parser<'_> {
+    const fn syntax(&self, message: &'static str) -> ParseError {
+        ParseError::Syntax {
+            offset: self.pos,
+            message,
+        }
+    }
+
+    fn rest(&self) -> &str {
+        self.src.get(self.pos..).unwrap_or("")
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn advance(&mut self, bytes: usize) {
+        self.pos = self.pos.saturating_add(bytes).min(self.src.len());
+    }
+
+    fn token(&mut self) -> Result<(), ParseError> {
+        self.tokens = self.tokens.saturating_add(1);
+        if self.tokens > MAX_TOKENS {
+            return Err(LimitError {
+                limit: Limit::Tokens,
+                value: self.tokens,
+                max: MAX_TOKENS,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    /// Skip blanks; true when there was at least one.
+    fn blanks(&mut self) -> bool {
+        let n = self
+            .rest()
+            .len()
+            .saturating_sub(self.rest().trim_start_matches([' ', '\n']).len());
+        self.advance(n);
+        n > 0
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            self.advance(c.len_utf8());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn word(&self) -> &str {
+        let rest = self.rest();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':'))
+            .unwrap_or(rest.len());
+        rest.get(..end).unwrap_or("")
+    }
+
+    fn query(&mut self) -> Result<Node, ParseError> {
+        let mut left = self.primary()?;
+        loop {
+            let save = self.pos;
+            if !self.blanks() {
+                break;
+            }
+            let or = match self.word() {
+                "and" => false,
+                "or" => true,
+                _ => {
+                    self.pos = save;
+                    break;
+                }
+            };
+            self.advance(if or { 2 } else { 3 });
+            if !self.blanks() {
+                return Err(self.syntax("a space is required after and/or"));
+            }
+            self.token()?;
+            let right = self.primary()?;
+            left = Node::Logical {
+                or,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn primary(&mut self) -> Result<Node, ParseError> {
+        let mut not = false;
+        if matches!(self.word(), "not" | "NOT") {
+            let save = self.pos;
+            self.advance(3);
+            self.blanks();
+            if self.peek() == Some('(') {
+                not = true;
+            } else {
+                self.pos = save;
+                return Err(self.syntax("not must be followed by a parenthesis"));
+            }
+        }
+        if self.peek() == Some('(') {
+            self.advance(1);
+            self.token()?;
+            self.depth = self.depth.saturating_add(1);
+            if self.depth > MAX_NESTING_DEPTH {
+                return Err(LimitError {
+                    limit: Limit::Nesting,
+                    value: self.depth,
+                    max: MAX_NESTING_DEPTH,
+                }
+                .into());
+            }
+            self.blanks();
+            let inner = self.query()?;
+            self.blanks();
+            if !self.eat(')') {
+                return Err(self.syntax("missing closing parenthesis"));
+            }
+            self.token()?;
+            self.depth = self.depth.saturating_sub(1);
+            return Ok(Node::Paren {
+                not,
+                inner: Box::new(inner),
+            });
+        }
+        self.comparison()
+    }
+
+    fn path(&mut self) -> Result<Path, ParseError> {
+        let mut path = Vec::new();
+        loop {
+            let name = self.word().to_owned();
+            if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                return Err(self.syntax("an attribute name is expected"));
+            }
+            self.advance(name.len());
+            self.token()?;
+            path.push(name);
+            if path.len() > MAX_PATH_DEPTH {
+                return Err(LimitError {
+                    limit: Limit::Path,
+                    value: path.len(),
+                    max: MAX_PATH_DEPTH,
+                }
+                .into());
+            }
+            if self.eat('.') {
+                self.token()?;
+            } else {
+                return Ok(path);
+            }
+        }
+    }
+
+    fn comparison(&mut self) -> Result<Node, ParseError> {
+        let path = self.path()?;
+        if !self.blanks() {
+            return Err(self.syntax("a space is required after the attribute"));
+        }
+        let op_text: String = self
+            .rest()
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic() || matches!(c, '=' | '!' | '<' | '>'))
+            .collect();
+        self.token()?;
+        if op_text == "pr" {
+            self.advance(2);
+            return Ok(Node::Present(path));
+        }
+        let op = match op_text.as_str() {
+            "eq" | "EQ" | "==" => CompareOp::Eq,
+            "ne" | "NE" | "!=" => CompareOp::Ne,
+            "gt" | "GT" | ">" => CompareOp::Gt,
+            "lt" | "LT" | "<" => CompareOp::Lt,
+            "ge" | "GE" | ">=" => CompareOp::Ge,
+            "le" | "LE" | "<=" => CompareOp::Le,
+            "co" | "CO" => CompareOp::Co,
+            "sw" | "SW" => CompareOp::Sw,
+            "ew" | "EW" => CompareOp::Ew,
+            "in" | "IN" => CompareOp::In,
+            _ => return Err(self.syntax("an operator is expected")),
+        };
+        self.advance(op_text.len());
+        if !self.blanks() {
+            return Err(self.syntax("a space is required after the operator"));
+        }
+        if op == CompareOp::In && self.word() == "segment" {
+            return self.segment(path);
+        }
+        let value = self.value()?;
+        Ok(Node::Compare { path, op, value })
+    }
+
+    fn segment(&mut self, path: Path) -> Result<Node, ParseError> {
+        let start = self.pos;
+        let seg_err = |message| ParseError::Segment {
+            offset: start,
+            message,
+        };
+        self.advance("segment".len());
+        self.blanks();
+        if !self.eat('(') {
+            return Err(seg_err("segment() needs a parenthesis"));
+        }
+        self.blanks();
+        let name = self.string()?;
+        self.blanks();
+        if !self.eat(')') {
+            return Err(seg_err("segment() needs a closing parenthesis"));
+        }
+        let valid = !name.is_empty()
+            && name.len() <= MAX_SEGMENT_NAME_LEN
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-');
+        if !valid {
+            return Err(seg_err(
+                "the segment name must be 1 to 64 characters of a-z, 0-9, _ and -",
+            ));
+        }
+        if self.terms.len() >= MAX_SEGMENT_TERMS {
+            return Err(seg_err("too many segment() terms in the rule"));
+        }
+        self.terms.push(SegmentTerm { path, name });
+        self.token()?;
+        Ok(Node::Segment(self.terms.len().saturating_sub(1)))
+    }
+
+    /// A string literal; returns the text between the quotes, escapes as written.
+    fn string(&mut self) -> Result<String, ParseError> {
+        if !self.eat('"') {
+            return Err(self.syntax("a string is expected"));
+        }
+        let begin = self.pos;
+        loop {
+            match self.peek() {
+                None => return Err(self.syntax("unterminated string")),
+                Some('"') => break,
+                Some('\\') => {
+                    self.advance(1);
+                    match self.peek() {
+                        Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => self.advance(1),
+                        Some('u') => {
+                            self.advance(1);
+                            let hex = self.rest().chars().take(4).all(|c| c.is_ascii_hexdigit())
+                                && self.rest().chars().count() >= 4;
+                            if !hex {
+                                return Err(self.syntax("invalid unicode escape"));
+                            }
+                            self.advance(4);
+                        }
+                        _ => return Err(self.syntax("invalid escape")),
+                    }
+                }
+                Some(c) => self.advance(c.len_utf8()),
+            }
+        }
+        let text = self.src.get(begin..self.pos).unwrap_or("").to_owned();
+        self.advance(1);
+        Ok(text)
+    }
+
+    fn value(&mut self) -> Result<Literal, ParseError> {
+        self.token()?;
+        match self.peek() {
+            Some('"') => {
+                let text = self.string()?;
+                Ok(Literal::Str {
+                    folded: text.to_lowercase(),
+                    text,
+                })
+            }
+            Some('[') => self.list(),
+            _ => {
+                let raw: String = self
+                    .rest()
+                    .chars()
+                    .take_while(|c| !matches!(c, ' ' | '\n' | ')' | ','))
+                    .collect();
+                let offset = self.pos;
+                let literal = classify(&raw, offset)?;
+                self.advance(raw.len());
+                Ok(literal)
+            }
+        }
+    }
+
+    fn list(&mut self) -> Result<Literal, ParseError> {
+        self.advance(1);
+        self.token()?;
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > MAX_NESTING_DEPTH {
+            return Err(LimitError {
+                limit: Limit::Nesting,
+                value: self.depth,
+                max: MAX_NESTING_DEPTH,
+            }
+            .into());
+        }
+        let mut ints = Vec::new();
+        let mut floats = Vec::new();
+        let mut strs = Vec::new();
+        loop {
+            self.elements = self.elements.saturating_add(1);
+            if self.elements > MAX_LIST_ELEMENTS {
+                return Err(LimitError {
+                    limit: Limit::Elements,
+                    value: self.elements,
+                    max: MAX_LIST_ELEMENTS,
+                }
+                .into());
+            }
+            if self.peek() == Some('"') {
+                strs.push(self.string()?);
+            } else {
+                let raw: String = self
+                    .rest()
+                    .chars()
+                    .take_while(|c| !matches!(c, ' ' | '\n' | ']' | ','))
+                    .collect();
+                let offset = self.pos;
+                match classify(&raw, offset)? {
+                    Literal::Int(n) if !raw.starts_with('-') && !raw.contains(['e', 'E']) => {
+                        ints.push(n);
+                    }
+                    Literal::Float(f) => floats.push(f),
+                    _ => return Err(self.syntax("a list holds integers, decimals or strings")),
+                }
+                self.advance(raw.len());
+            }
+            if self.eat(',') {
+                while self.eat(' ') {}
+                continue;
+            }
+            if self.eat(']') {
+                break;
+            }
+            return Err(self.syntax("a comma or a closing bracket is expected"));
+        }
+        self.depth = self.depth.saturating_sub(1);
+        match (ints.is_empty(), floats.is_empty(), strs.is_empty()) {
+            (false, true, true) => Ok(Literal::Ints(ints)),
+            (true, false, true) => Ok(Literal::Floats(floats)),
+            (true, true, false) => Ok(Literal::Strs(strs)),
+            _ => Err(self.syntax("a list holds one kind of element")),
+        }
+    }
+}
+
+/// Length of `0 | [1-9][0-9]*` at the start of `text`.
+fn int_len(text: &str) -> usize {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if text.starts_with('0') { 1 } else { digits }
+}
+
+/// Length of an exponent `[Ee][+-]?INT` at the start of `text`, 0 when there is none.
+fn exp_len(text: &str) -> usize {
+    let Some(rest) = text.strip_prefix(['e', 'E']) else {
+        return 0;
+    };
+    let sign = usize::from(rest.starts_with(['+', '-']));
+    let digits = int_len(rest.get(sign..).unwrap_or(""));
+    if digits == 0 {
+        0
+    } else {
+        digits.saturating_add(sign).saturating_add(1)
+    }
+}
+
+fn classify(raw: &str, offset: usize) -> Result<Literal, ParseError> {
+    let syntax = |message| ParseError::Syntax { offset, message };
+    match raw {
+        "true" => return Ok(Literal::Bool(true)),
+        "false" => return Ok(Literal::Bool(false)),
+        "null" => return Ok(Literal::Null),
+        _ => {}
+    }
+    if let Some(version) = Version::parse(raw) {
+        return Ok(Literal::Version(version));
+    }
+    let body = raw.strip_prefix('-').unwrap_or(raw);
+    let int = int_len(body);
+    if int == 0 {
+        return Err(syntax("a value is expected"));
+    }
+    let after_int = body.get(int..).unwrap_or("");
+    if let Some(frac) = after_int.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        let exp = exp_len(frac.get(digits..).unwrap_or(""));
+        if digits > 0 && digits.saturating_add(exp) == frac.len() {
+            // semaphore refuses a float that overflows (ParseFloat reports a range error)
+            return raw
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .map(Literal::Float)
+                .ok_or(ParseError::Number { offset });
+        }
+        return Err(syntax("a value is expected"));
+    }
+    let exp = exp_len(after_int);
+    if int.saturating_add(exp) != body.len() {
+        return Err(syntax("a value is expected"));
+    }
+    if exp > 0 {
+        // semaphore reads an integer literal with strconv.Atoi, which refuses an exponent
+        return Err(ParseError::Number { offset });
+    }
+    raw.parse::<i64>()
+        .map(Literal::Int)
+        .map_err(|_| ParseError::Number { offset })
+}

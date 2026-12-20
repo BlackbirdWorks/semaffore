@@ -1,0 +1,456 @@
+//! The S3 flag source: a [`Source`] over one bucket, on the official AWS SDK.
+//!
+//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` as the version stamp, a conditional `GET`
+//! (`If-None-Match`) for an object read before, objects over [`MAX_OBJECT_BYTES`] refused with a bounded read.
+//!
+//! Credentials come from the connection's `credentials.type`: `chain` (default: environment, web identity token file
+//! such as IRSA, profile, container and instance roles), `static` (secret references), `assumeRole`, `webIdentity`.
+//! Timeouts and retries come from the connection (`timeouts.connect` 10 s, `timeouts.request` 30 s, `retry.maxAttempts`
+//! 3, `retry.maxBackoff` 20 s) and the SDK's standard retry mode.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aws_config::BehaviorVersion;
+use aws_config::retry::RetryConfig;
+use aws_config::timeout::TimeoutConfig;
+use aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef;
+use aws_sdk_s3::config::{
+    ConfigBag, Credentials, Intercept, Region, RequestChecksumCalculation,
+    ResponseChecksumValidation, RuntimeComponents,
+};
+use aws_sdk_s3::error::{BoxError, SdkError};
+use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
+use thiserror::Error;
+
+use semaffore_core::secret::optional_secret;
+use semaffore_core::source::{
+    BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+};
+
+/// Default connect timeout (semaphore `DefaultConnectTimeout`).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default request timeout (semaphore `DefaultRequestTimeout`).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default attempts of one request (semaphore: 3).
+pub const MAX_ATTEMPTS: u32 = 3;
+/// Default longest backoff (semaphore: 20 s).
+pub const MAX_BACKOFF: Duration = Duration::from_secs(20);
+/// The largest page of a listing (semaphore: `MaxPage`).
+pub const MAX_PAGE: usize = 1000;
+
+/// Why an S3 source could not be built.
+#[derive(Debug, Error)]
+pub enum S3BuildError {
+    /// The connection names no bucket.
+    #[error("S3 connection `{0}` has no bucket")]
+    NoBucket(String),
+    /// A secret of the connection cannot be read.
+    #[error("S3 connection `{0}`: a secret cannot be read")]
+    Secret(String),
+    /// The credentials block lacks what its type needs.
+    #[error("S3 connection `{0}`: the credentials block is incomplete")]
+    Credentials(String),
+    /// A setting that this relay does not apply yet.
+    #[error("S3 connection `{0}`: caBundleFile is not supported")]
+    CaBundle(String),
+    /// The credential provider cannot be built.
+    #[error("S3 connection `{0}`: the credential provider cannot be built")]
+    Provider(String),
+}
+
+/// Request counters, for tests and operators.
+#[derive(Debug, Default)]
+pub struct S3Stats {
+    lists: AtomicU64,
+    gets: AtomicU64,
+    not_modified: AtomicU64,
+    requests: AtomicU64,
+}
+
+impl S3Stats {
+    /// `ListObjectsV2` operations (one per page).
+    #[must_use]
+    pub fn lists(&self) -> u64 {
+        self.lists.load(Ordering::Acquire)
+    }
+
+    /// `GetObject` operations.
+    #[must_use]
+    pub fn gets(&self) -> u64 {
+        self.gets.load(Ordering::Acquire)
+    }
+
+    /// `GetObject` operations answered 304.
+    #[must_use]
+    pub fn not_modified(&self) -> u64 {
+        self.not_modified.load(Ordering::Acquire)
+    }
+
+    /// HTTP requests sent, retries included.
+    #[must_use]
+    pub fn requests(&self) -> u64 {
+        self.requests.load(Ordering::Acquire)
+    }
+
+    /// Requests sent again by the SDK after a transient failure.
+    #[must_use]
+    pub fn retries(&self) -> u64 {
+        self.requests()
+            .saturating_sub(self.lists().saturating_add(self.gets()))
+    }
+}
+
+/// Counts every HTTP attempt of the client.
+#[derive(Debug)]
+struct CountAttempts(Arc<S3Stats>);
+
+impl Intercept for CountAttempts {
+    fn name(&self) -> &'static str {
+        "CountAttempts"
+    }
+
+    fn read_before_attempt(
+        &self,
+        _context: &BeforeTransmitInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        _cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        self.0.requests.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+type BodyCache = Mutex<HashMap<String, (Version, Arc<Vec<u8>>)>>;
+
+/// A bucket as a source.
+pub struct S3Source {
+    client: aws_sdk_s3::Client,
+    bucket: String,
+    page_size: usize,
+    cache: BodyCache,
+    stats: Arc<S3Stats>,
+}
+
+impl std::fmt::Debug for S3Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Source")
+            .field("bucket", &self.bucket)
+            .finish_non_exhaustive()
+    }
+}
+
+fn timeouts(connection: &S3Connection, attempts: u32) -> TimeoutConfig {
+    let timeouts = connection.timeouts.as_ref();
+    let connect = timeouts
+        .and_then(|t| t.connect)
+        .map_or(CONNECT_TIMEOUT, semaffore_config::Duration::get);
+    let request = timeouts
+        .and_then(|t| t.request)
+        .map_or(REQUEST_TIMEOUT, semaffore_config::Duration::get);
+    let backoff = connection
+        .retry
+        .and_then(|r| r.max_backoff)
+        .map_or(MAX_BACKOFF, semaffore_config::Duration::get);
+    // the whole operation: every attempt and every wait between two attempts
+    let operation = request
+        .saturating_mul(attempts)
+        .saturating_add(backoff.saturating_mul(attempts.saturating_sub(1)));
+    TimeoutConfig::builder()
+        .connect_timeout(connect)
+        .read_timeout(request)
+        .operation_attempt_timeout(request)
+        .operation_timeout(operation)
+        .build()
+}
+
+impl S3Source {
+    /// A source from a bootstrap S3 connection (`name` is the connection name, for errors).
+    ///
+    /// # Errors
+    /// [`S3BuildError`] when the bucket, a secret or the credentials block is not usable.
+    pub async fn connect(name: &str, connection: &S3Connection) -> Result<Self, S3BuildError> {
+        let bucket = connection
+            .bucket
+            .clone()
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| S3BuildError::NoBucket(name.to_owned()))?;
+        if connection.ca_bundle_file.is_some() {
+            return Err(S3BuildError::CaBundle(name.to_owned()));
+        }
+        let attempts = connection
+            .retry
+            .and_then(|r| r.max_attempts)
+            .map_or(MAX_ATTEMPTS, u32::from);
+        let backoff = connection
+            .retry
+            .and_then(|r| r.max_backoff)
+            .map_or(MAX_BACKOFF, semaffore_config::Duration::get);
+        let region = Region::new(connection.region.clone());
+        let base = aws_config::defaults(BehaviorVersion::latest())
+            .region(region.clone())
+            .timeout_config(timeouts(connection, attempts))
+            .retry_config(
+                RetryConfig::standard()
+                    .with_max_attempts(attempts)
+                    .with_max_backoff(backoff),
+            )
+            .load()
+            .await;
+        let mut builder = aws_sdk_s3::config::Builder::from(&base)
+            .force_path_style(connection.path_style)
+            .request_checksum_calculation(match connection.request_checksum_calculation {
+                Some(ChecksumMode::WhenRequired) => RequestChecksumCalculation::WhenRequired,
+                _ => RequestChecksumCalculation::WhenSupported,
+            })
+            .response_checksum_validation(match connection.response_checksum_validation {
+                Some(ChecksumMode::WhenRequired) => ResponseChecksumValidation::WhenRequired,
+                _ => ResponseChecksumValidation::WhenSupported,
+            });
+        if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
+            builder = builder.endpoint_url(endpoint);
+        }
+        if let Some(provider) = Self::provider(name, connection, &base, &region).await? {
+            builder = builder.credentials_provider(provider);
+        }
+        let stats = Arc::new(S3Stats::default());
+        let config = builder
+            .interceptor(CountAttempts(Arc::clone(&stats)))
+            .build();
+        Ok(Self {
+            client: aws_sdk_s3::Client::from_conf(config),
+            bucket,
+            page_size: MAX_PAGE,
+            cache: Mutex::new(HashMap::new()),
+            stats,
+        })
+    }
+
+    /// The provider the credentials block names; `None` keeps the default chain.
+    async fn provider(
+        name: &str,
+        connection: &S3Connection,
+        base: &aws_config::SdkConfig,
+        region: &Region,
+    ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
+        use aws_sdk_s3::config::SharedCredentialsProvider as Shared;
+        let incomplete = || S3BuildError::Credentials(name.to_owned());
+        let Some(block) = connection.credentials.as_ref() else {
+            return Ok(None);
+        };
+        match block.kind.unwrap_or(CredentialsKind::Chain) {
+            CredentialsKind::Chain => Ok(None),
+            CredentialsKind::Static => {
+                let key = optional_secret(block.access_key_id.as_ref()).await;
+                let secret = optional_secret(block.secret_access_key.as_ref()).await;
+                let (Some(key), Some(secret)) = (key, secret) else {
+                    return Err(S3BuildError::Secret(name.to_owned()));
+                };
+                let token = optional_secret(block.session_token.as_ref()).await;
+                Ok(Some(Shared::new(Credentials::new(
+                    key,
+                    secret,
+                    token,
+                    None,
+                    "semaffore",
+                ))))
+            }
+            CredentialsKind::WebIdentity => {
+                let role = block.role_arn.clone().ok_or_else(incomplete)?;
+                let file = block.token_file.clone().ok_or_else(incomplete)?;
+                let session = block
+                    .session_name
+                    .clone()
+                    .unwrap_or_else(|| "semaffore".to_owned());
+                let config = aws_config::provider_config::ProviderConfig::default()
+                    .with_region(Some(region.clone()));
+                let provider =
+                    aws_config::web_identity_token::WebIdentityTokenCredentialsProvider::builder()
+                        .static_configuration(aws_config::web_identity_token::StaticConfiguration {
+                            web_identity_token_file: file.into(),
+                            role_arn: role,
+                            session_name: session,
+                        })
+                        .configure(&config)
+                        .build();
+                Ok(Some(Shared::new(provider)))
+            }
+            CredentialsKind::AssumeRole => {
+                let role = block.role_arn.clone().ok_or_else(incomplete)?;
+                let mut assume = aws_config::sts::AssumeRoleProvider::builder(role)
+                    .session_name(
+                        block
+                            .session_name
+                            .clone()
+                            .unwrap_or_else(|| "semaffore".to_owned()),
+                    )
+                    .configure(base);
+                if let Some(id) = optional_secret(block.external_id.as_ref()).await {
+                    assume = assume.external_id(id);
+                }
+                Ok(Some(Shared::new(assume.build().await)))
+            }
+        }
+    }
+
+    /// The same source with a smaller page (one to [`MAX_PAGE`] keys), to make a listing paginate.
+    #[must_use]
+    pub fn with_page_size(mut self, size: usize) -> Self {
+        self.page_size = size.clamp(1, MAX_PAGE);
+        self
+    }
+
+    /// The request counters.
+    #[must_use]
+    pub fn stats(&self) -> Arc<S3Stats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// The kind of a failure, never its text (it could carry a request id or a host).
+fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
+    let word = match err {
+        SdkError::TimeoutError(_) => "timeout",
+        SdkError::DispatchFailure(_) => "connect",
+        SdkError::ConstructionFailure(_) => "request",
+        SdkError::ResponseError(_) => "response",
+        _ => "service",
+    };
+    SourceError::Failed(word.to_owned())
+}
+
+fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Option<u16> {
+    err.raw_response().map(|r| r.status().as_u16())
+}
+
+fn etag_of(raw: &str) -> Version {
+    Version::new(raw.trim().trim_matches('"'))
+}
+
+impl Source for S3Source {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            let mut found = Vec::new();
+            let mut token: Option<String> = None;
+            loop {
+                self.stats.lists.fetch_add(1, Ordering::AcqRel);
+                let page = self
+                    .client
+                    .list_objects_v2()
+                    .bucket(&self.bucket)
+                    .prefix(prefix)
+                    .max_keys(i32::try_from(self.page_size).unwrap_or(1000))
+                    .set_continuation_token(token.clone())
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        if status_of(&e) == Some(404) {
+                            SourceError::Failed("bucket not found".to_owned())
+                        } else {
+                            kind(&e)
+                        }
+                    })?;
+                for content in page.contents() {
+                    let (Some(key), etag) = (content.key(), content.e_tag()) else {
+                        continue;
+                    };
+                    found.push(ObjectInfo {
+                        key: key.to_owned(),
+                        version: etag_of(etag.unwrap_or_default()),
+                    });
+                }
+                match page.next_continuation_token() {
+                    Some(next) if token.as_deref() != Some(next) => token = Some(next.to_owned()),
+                    _ => break,
+                }
+            }
+            found.sort_by(|a, b| a.key.cmp(&b.key));
+            Ok(found)
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            let cached = self
+                .cache
+                .lock()
+                .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                .get(key)
+                .cloned();
+            self.stats.gets.fetch_add(1, Ordering::AcqRel);
+            let sent = self
+                .client
+                .get_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .set_if_none_match(
+                    cached
+                        .as_ref()
+                        .map(|(version, _)| format!("\"{}\"", version.as_str())),
+                )
+                .send()
+                .await;
+            let mut output = match sent {
+                Ok(output) => output,
+                Err(err) => {
+                    return match status_of(&err) {
+                        Some(304) => {
+                            self.stats.not_modified.fetch_add(1, Ordering::AcqRel);
+                            cached
+                                .map(|(version, body)| Object {
+                                    key: key.to_owned(),
+                                    version,
+                                    body: body.as_ref().clone(),
+                                })
+                                .ok_or_else(|| SourceError::Failed("HTTP status 304".to_owned()))
+                        }
+                        Some(404) => {
+                            self.cache
+                                .lock()
+                                .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                                .remove(key);
+                            Err(SourceError::NotFound)
+                        }
+                        _ => Err(kind(&err)),
+                    };
+                }
+            };
+            if output
+                .content_length()
+                .and_then(|len| u64::try_from(len).ok())
+                .is_some_and(|len| len > MAX_OBJECT_BYTES)
+            {
+                return Err(SourceError::TooLarge);
+            }
+            let version = output
+                .e_tag()
+                .map(etag_of)
+                .ok_or_else(|| SourceError::Failed("no ETag".to_owned()))?;
+            let mut body: Vec<u8> = Vec::new();
+            while let Some(chunk) = output
+                .body
+                .try_next()
+                .await
+                .map_err(|_| SourceError::Failed("body".to_owned()))?
+            {
+                let total =
+                    u64::try_from(body.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
+                if total > MAX_OBJECT_BYTES {
+                    return Err(SourceError::TooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            self.cache
+                .lock()
+                .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                .insert(key.to_owned(), (version.clone(), Arc::new(body.clone())));
+            Ok(Object {
+                key: key.to_owned(),
+                version,
+                body,
+            })
+        })
+    }
+}

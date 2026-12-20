@@ -1,0 +1,6 @@
+status: 200
+Content-Type: application/json
+Cache-Control: private, no-store
+Vary: Authorization, X-API-Key, Origin
+
+{"key":"bucket-flag","value":"a","reason":"SPLIT","variant":"a","metadata":{"gofeatureflag_cacheable":true,"semaphore_cacheable":true}}

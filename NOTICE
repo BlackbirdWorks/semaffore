@@ -1,0 +1,25 @@
+Semaffore
+Copyright (c) 2026 BlackbirdWorks
+
+Semaffore re-implements the behaviour, tests and fixtures of Semaphore, an independent
+derivative of GO Feature Flag.
+
+Semaphore
+Copyright (c) 2026 BlackbirdWorks
+
+Semaphore is a derivative work of GO Feature Flag.
+
+  GO Feature Flag
+  Copyright (c) 2020 Thomas Poignant
+  Licensed under the MIT License
+
+Modifications made in this repository are Copyright (c) 2026 BlackbirdWorks and are
+released under the same MIT License.
+
+Licence texts
+-------------
+
+  LICENSE        MIT License, Copyright (c) 2026 BlackbirdWorks and
+                 Copyright (c) 2020 Thomas Poignant, the original work (the whole repository)
+
+Rust dependencies are fetched through Cargo and are covered by their own licences.

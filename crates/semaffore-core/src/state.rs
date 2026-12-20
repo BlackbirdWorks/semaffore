@@ -1,0 +1,297 @@
+//! The state a request reads: per flag set its validated flags, its API keys and a content version.
+//!
+//! The whole state is one immutable [`Snapshot`] behind an `arc_swap::ArcSwap`: a request takes the current snapshot
+//! with one atomic load (no lock, no contention with the loader), and the loader publishes a complete new snapshot
+//! with one atomic store, so a request never sees half of a load.
+
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasher;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use arc_swap::ArcSwap;
+use semaffore_config::{ApiKey, Flag, constant_time_eq};
+use semaffore_eval::Queries;
+use semaffore_rules::SegmentTerm;
+
+use crate::segments::Segments;
+use tokio::sync::watch;
+
+/// One flag set as the requests see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlagSetState {
+    /// Name of the flag set.
+    pub name: String,
+    /// Plain string API keys; none means the flag set is public.
+    pub api_keys: Vec<ApiKey>,
+    /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
+    pub flags: BTreeMap<String, Flag>,
+    /// The parsed queries of the flags, made at load: a request never parses.
+    pub queries: Queries,
+    /// Version of the content: changes when any object of the flag set changes.
+    pub version: String,
+    /// The `segment()` terms of each flag that has some.
+    pub terms: BTreeMap<String, Vec<SegmentTerm>>,
+    /// The segments of the flag set; none when the relay has no segment setup.
+    pub segments: Option<SegmentsHandle>,
+    /// In the merged public flag set: the segments of the flag set each flag comes from.
+    pub flag_segments: BTreeMap<String, SegmentsHandle>,
+}
+
+/// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
+#[derive(Clone)]
+pub struct SegmentsHandle(pub Arc<Segments>);
+
+impl std::fmt::Debug for SegmentsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SegmentsHandle")
+    }
+}
+
+impl PartialEq for SegmentsHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl FlagSetState {
+    /// The segments that serve a flag, none for a flag without segment terms.
+    #[must_use]
+    pub fn segments_of(&self, flag: &str) -> Option<&Arc<Segments>> {
+        if !self.terms.contains_key(flag) {
+            return None;
+        }
+        self.flag_segments
+            .get(flag)
+            .or(self.segments.as_ref())
+            .map(|h| &h.0)
+    }
+}
+
+/// Everything the requests read, as of one load.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    sets: BTreeMap<String, Arc<FlagSetState>>,
+    /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
+    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    hasher: RandomState,
+    public: Option<Arc<FlagSetState>>,
+}
+
+impl Snapshot {
+    /// A snapshot of flag sets. A key listed by two sets belongs to the first; the keyless sets are merged into the
+    /// public flag set, the first definition of a flag key wins.
+    #[must_use]
+    pub fn new(sets: Vec<FlagSetState>) -> Self {
+        let mut named = BTreeMap::new();
+        let hasher = RandomState::new();
+        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
+        let mut public_flags: BTreeMap<String, Flag> = BTreeMap::new();
+        let mut public_queries = Queries::default();
+        let mut public_version = String::new();
+        let mut public_terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
+        let mut public_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
+        let mut has_public = false;
+        for set in sets {
+            let set = Arc::new(set);
+            if set.api_keys.is_empty() {
+                has_public = true;
+                for (key, flag) in &set.flags {
+                    if public_flags.contains_key(key) {
+                        continue;
+                    }
+                    public_flags.insert(key.clone(), flag.clone());
+                    if let Some(terms) = set.terms.get(key) {
+                        public_terms.insert(key.clone(), terms.clone());
+                        if let Some(handle) = &set.segments {
+                            public_segments.insert(key.clone(), handle.clone());
+                        }
+                    }
+                }
+                public_queries.merge(&set.queries);
+                public_version.push_str(&set.version);
+            }
+            for key in &set.api_keys {
+                let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
+                if !bucket.iter().any(|(known, _)| known == key) {
+                    bucket.push((key.clone(), Arc::clone(&set)));
+                }
+            }
+            named.entry(set.name.clone()).or_insert(set);
+        }
+        let public = has_public.then(|| {
+            Arc::new(FlagSetState {
+                name: "public".to_owned(),
+                api_keys: Vec::new(),
+                flags: public_flags,
+                queries: public_queries,
+                version: public_version,
+                terms: public_terms,
+                segments: None,
+                flag_segments: public_segments,
+            })
+        });
+        Self {
+            sets: named,
+            by_key,
+            hasher,
+            public,
+        }
+    }
+
+    /// The flag set of an API key.
+    #[must_use]
+    pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
+        self.by_key
+            .get(&self.hasher.hash_one(key))?
+            .iter()
+            .find(|(known, _)| constant_time_eq(known.expose(), key))
+            .map(|(_, set)| Arc::clone(set))
+    }
+
+    /// The flags that need no key.
+    #[must_use]
+    pub fn public(&self) -> Option<Arc<FlagSetState>> {
+        self.public.clone()
+    }
+
+    /// Whether some flag set is protected by keys (otherwise requests need no key).
+    #[must_use]
+    pub fn auth_required(&self) -> bool {
+        !self.by_key.is_empty()
+    }
+
+    /// Number of flag sets.
+    #[must_use]
+    pub fn set_count(&self) -> usize {
+        self.sets.len()
+    }
+
+    /// The flag sets by name.
+    pub fn sets(&self) -> impl Iterator<Item = &Arc<FlagSetState>> {
+        self.sets.values()
+    }
+}
+
+/// The current snapshot, swapped atomically.
+#[derive(Debug, Default)]
+pub struct Registry {
+    current: ArcSwap<Snapshot>,
+}
+
+impl Registry {
+    /// An empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The snapshot as of now.
+    #[must_use]
+    pub fn load(&self) -> Arc<Snapshot> {
+        self.current.load_full()
+    }
+
+    /// Publish a complete new snapshot.
+    pub fn store(&self, snapshot: Snapshot) {
+        self.current.store(Arc::new(snapshot));
+    }
+}
+
+/// What `/readyz` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// Ready, with the state word of the body.
+    Ready(&'static str),
+    /// Not ready, with the reason word of the body.
+    NotReady(&'static str),
+}
+
+/// Readiness facts, written by the loader and the shutdown, read by the probes.
+#[derive(Debug)]
+pub struct Status {
+    first_pass: AtomicBool,
+    unread: AtomicBool,
+    degraded: AtomicBool,
+    shutting_down: AtomicBool,
+    empty: AtomicBool,
+    passes: AtomicU64,
+    passes_tx: watch::Sender<u64>,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            first_pass: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
+            degraded: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+            empty: AtomicBool::new(true),
+            passes: AtomicU64::new(0),
+            passes_tx: watch::channel(0).0,
+        }
+    }
+}
+
+impl Status {
+    /// New status: not ready, nothing read.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the end of a pass of the loader.
+    pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
+        self.unread.store(unread, Ordering::Release);
+        self.degraded.store(degraded, Ordering::Release);
+        self.empty.store(empty, Ordering::Release);
+        self.first_pass.store(true, Ordering::Release);
+        let count = self.passes.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        self.passes_tx.send_replace(count);
+    }
+
+    /// Mark the start of the shutdown: `/readyz` answers 503 from now on.
+    pub fn shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// A receiver of the number of passes that ended (tests wait on it instead of sleeping).
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.passes_tx.subscribe()
+    }
+
+    /// The number of passes that ended.
+    #[must_use]
+    pub fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Acquire)
+    }
+
+    /// `/readyz`: ready after the first pass that read every source once; a failure after that never unreadies.
+    #[must_use]
+    pub fn readiness(&self) -> Readiness {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Readiness::NotReady("shutting-down");
+        }
+        if !self.first_pass.load(Ordering::Acquire) {
+            return Readiness::NotReady("starting");
+        }
+        if self.unread.load(Ordering::Acquire) {
+            return Readiness::NotReady("flag-source-unread");
+        }
+        if self.empty.load(Ordering::Acquire) {
+            Readiness::Ready("empty")
+        } else if self.degraded.load(Ordering::Acquire) {
+            Readiness::Ready("degraded")
+        } else {
+            Readiness::Ready("serving")
+        }
+    }
+
+    /// `/startupz`: the first pass has ended.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.first_pass.load(Ordering::Acquire)
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "semaffore-http"
+description = "The HTTP adapter of semaffore: OFREP routes, probes and the axum server over the core's state"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+http-body-util = "0.1"
+semaffore-config = { path = "../semaffore-config" }
+semaffore-core = { path = "../semaffore-core" }
+semaffore-eval = { path = "../semaffore-eval" }
+semaffore-rules = { path = "../semaffore-rules" }
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+tokio = { version = "1", features = ["net", "sync", "time"] }
+tower-http = { version = "0.6", default-features = false, features = ["timeout"] }
+tracing = "0.1"
+chrono.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "semaffore-eval"
+description = "Flag evaluation of semaffore, ported from semaphore modules/core/flagdef"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+semaffore-config = { path = "../semaffore-config" }
+semaffore-rules = { path = "../semaffore-rules" }
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

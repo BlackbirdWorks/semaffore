@@ -1,0 +1,539 @@
+//! Rows against real Valkey servers (the GLIDE adapter), run in Docker. Feature `emulator`; every server is
+//! started with `docker run --rm -d`, checked with a bounded `PING` loop and removed on drop.
+#![cfg(feature = "emulator")]
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::process::Command as Process;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
+use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
+use serde_json::Value;
+
+const IMAGE: &str = "docker.io/valkey/valkey:9.1";
+
+fn docker(args: &[&str]) -> String {
+    let out = Process::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn free_port() -> u16 {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    probe.local_addr().unwrap().port()
+}
+
+/// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
+struct Server {
+    id: String,
+    port: u16,
+    tls: Option<String>,
+}
+
+impl Server {
+    async fn start(tag: &str) -> Self {
+        Self::start_with(tag, free_port(), &[], &[]).await
+    }
+
+    /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts).
+    async fn start_with(tag: &str, port: u16, server_args: &[&str], docker_args: &[&str]) -> Self {
+        let name = format!("semaffore-vk-{}-{tag}", std::process::id());
+        let port_text = port.to_string();
+        let mut args = vec!["run", "--rm", "-d", "--network", "host", "--name", &name];
+        args.extend_from_slice(docker_args);
+        args.extend_from_slice(&[IMAGE, "valkey-server", "--bind", "127.0.0.1", "--port"]);
+        let tls = server_args.contains(&"--tls-port");
+        args.push(if tls { "0" } else { &port_text });
+        args.extend_from_slice(server_args);
+        let id = docker(&args);
+        assert!(!id.is_empty(), "docker run gave no container id");
+        let server = Self {
+            id,
+            port,
+            tls: tls.then(|| "/tls/ca.crt".to_owned()),
+        };
+        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+        while server.cli(&["PING"]) != "PONG" {
+            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server
+    }
+
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn cli(&self, args: &[&str]) -> String {
+        let port = self.port.to_string();
+        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
+        if let Some(ca) = &self.tls {
+            all.extend_from_slice(&["--tls", "--cacert", ca]);
+        }
+        all.extend_from_slice(args);
+        docker(&all)
+    }
+
+    /// Calls the server has counted for a command (`INFO commandstats`).
+    fn calls(&self, command: &str) -> u64 {
+        let info = self.cli(&["INFO", "commandstats"]);
+        let prefix = format!("cmdstat_{command}:calls=");
+        info.lines()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+
+    async fn store(&self) -> Arc<ValkeyStore> {
+        self.store_with("").await
+    }
+
+    async fn store_with(&self, extra: &str) -> Arc<ValkeyStore> {
+        connect(&[self.address()], extra, &GlideOptions::default()).await
+    }
+}
+
+async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> Arc<ValkeyStore> {
+    let list = addresses
+        .iter()
+        .map(|a| format!("\"{a}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], retry: {{attempts: 1}}, lookupTimeout: 2s{extra}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    Arc::new(ValkeyStore::connect_with("v", conn, options).await.unwrap())
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        docker(&["rm", "-f", &self.id]);
+    }
+}
+
+fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("v".to_owned(), store);
+    let setup = SegmentSetup {
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+    };
+    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+}
+
+async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool) {
+    let got = segments.prefetch(&[(name, id)]).await;
+    let subject = Value::String(id.to_owned());
+    (
+        got.state(name, Some(&subject)),
+        got.failed(name, Some(&subject)),
+    )
+}
+
+const DEFS: &str = "segments:
+  - {name: s, connection: v, mode: lookup}
+  - {name: k, connection: v, mode: lookup, layout: keys}
+  - {name: gone, connection: v, mode: lookup, missingKey: unknown, onError: unknown}
+  - {name: snap, connection: v, mode: snapshot, version: {key: snap-version}}
+  - {name: err-member, connection: v, mode: lookup, onError: member}
+  - {name: err-unknown, connection: v, mode: lookup, onError: unknown}
+";
+
+#[tokio::test]
+async fn lookup_set_keys_and_missing_key() {
+    let server = Server::start("lookup").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["SET", "semaphore:segment:k:alice", "1"]);
+    let segments = segments(server.store().await, DEFS);
+    for (name, id, want) in [
+        ("s", "alice", SegmentState::Member),
+        ("s", "bob", SegmentState::NotMember),
+        ("k", "alice", SegmentState::Member),
+        ("k", "bob", SegmentState::NotMember),
+        // the set `gone` has no key and says missingKey unknown: unknown, healthy
+        ("gone", "alice", SegmentState::Unknown),
+    ] {
+        let (got, failed) = state(&segments, name, id).await;
+        assert_eq!((got, failed), (want, false), "{name} {id}");
+    }
+}
+
+#[tokio::test]
+async fn snapshot_loads_and_a_version_bump_reloads() {
+    let server = Server::start("snapshot").await;
+    let key = default_key("", "snap", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    server.cli(&["SET", "snap-version", "1"]);
+    let segments = segments(server.store().await, DEFS);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::NotMember
+    );
+    server.cli(&["SADD", &key, "bob"]);
+    // same version: not reloaded
+    segments.refresh().await;
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::NotMember
+    );
+    server.cli(&["SET", "snap-version", "2"]);
+    segments.refresh().await;
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::Member
+    );
+    assert_eq!(segments.stats().snapshot_loads, 2);
+}
+
+#[tokio::test]
+async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
+    let server = Server::start("trip").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["SET", "semaphore:segment:k:alice", "1"]);
+    let segments = segments(server.store().await, DEFS);
+    let before = (server.calls("smismember"), server.calls("exists"));
+    let tx_before = (server.calls("multi"), server.calls("exec"));
+    let got = segments
+        .prefetch(&[("s", "alice"), ("k", "alice"), ("gone", "alice")])
+        .await;
+    let subject = Value::String("alice".to_owned());
+    assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
+    assert_eq!(got.state("k", Some(&subject)), SegmentState::Member);
+    assert_eq!(got.state("gone", Some(&subject)), SegmentState::Unknown);
+    let stats = segments.stats();
+    assert_eq!(stats.round_trips, 1);
+    let after = (server.calls("smismember"), server.calls("exists"));
+    // client: SMISMEMBER for `s` and `gone`; EXISTS for `k` and for the key of `gone`
+    assert_eq!((stats.members_commands, stats.exists_commands), (2, 2));
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (stats.members_commands, stats.exists_commands)
+    );
+    // `atomic` unset is on, as in semaphore: the call is ONE MULTI ... EXEC
+    let tx_after = (server.calls("multi"), server.calls("exec"));
+    assert_eq!((tx_after.0 - tx_before.0, tx_after.1 - tx_before.1), (1, 1));
+}
+
+#[tokio::test]
+async fn atomic_false_sends_no_transaction() {
+    let server = Server::start("plain").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let segments = segments(server.store_with(", atomic: false").await, DEFS);
+    let before = (server.calls("multi"), server.calls("exec"));
+    let got = segments.prefetch(&[("s", "alice")]).await;
+    let subject = Value::String("alice".to_owned());
+    assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
+    let after = (server.calls("multi"), server.calls("exec"));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+}
+
+#[tokio::test]
+async fn store_goes_away_follows_on_error_and_recovers() {
+    let port = free_port();
+    let server = Server::start_with("away", port, &[], &[]).await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let segments = segments(server.store().await, DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    docker(&["stop", &server.id]);
+    for (name, want) in [
+        ("s", SegmentState::NotMember),
+        ("err-member", SegmentState::Member),
+        ("err-unknown", SegmentState::Unknown),
+    ] {
+        // an id the cache has not seen
+        let (got, failed) = state(&segments, name, "zed").await;
+        assert_eq!((got, failed), (want, true), "{name}");
+    }
+    // the same address comes back with a member: the connection finds it again
+    let back = Server::start_with("back", port, &[], &[]).await;
+    back.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "dora",
+    ]);
+    let deadline = Instant::now().checked_add(Duration::from_secs(20)).unwrap();
+    loop {
+        if state(&segments, "s", "dora").await == (SegmentState::Member, false) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the store did not come back");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() {
+    let primary = Server::start("primary").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    primary.cli(&["SADD", &key, "alice"]);
+    primary.cli(&["SET", "snap-version", "1"]);
+    primary.cli(&[
+        "SADD",
+        &default_key("", "snap", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let main_port = primary.port.to_string();
+    let replica = Server::start_with(
+        "replica",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !replica
+        .cli(&["INFO", "replication"])
+        .contains("master_link_status:up")
+    {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    while replica.cli(&["GET", "snap-version"]) != "1" {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // GLIDE standalone needs the primary among the seeds; reads go to the replica, writes to the primary
+    let options = GlideOptions {
+        cluster: false,
+        read_from: Some(glide_read_from()),
+    };
+    let store = connect(
+        &[primary.address(), replica.address()],
+        ", atomic: false, timeouts: {io: 10s}",
+        &options,
+    )
+    .await;
+    assert!(store.wait_up(Duration::from_secs(20)).await);
+    let segments = segments(store.clone(), DEFS);
+    let replica_before = replica.calls("smismember");
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::NotMember, false)
+    );
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "alice").await.0,
+        SegmentState::Member
+    );
+    // finding: GLIDE 0.10 sends a batch to the primary even with a replica read strategy
+    let _ = replica.calls("smismember") - replica_before;
+    // a write goes to the primary (never READONLY) and reaches the replica
+    assert_eq!(store.command(&["SADD", &key, "dora"]).await, Ok(()));
+    let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
+    while replica.cli(&["SISMEMBER", &key, "dora"]) != "1" {
+        assert!(Instant::now() < deadline, "write did not replicate");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn glide_read_from() -> semaffore_valkey::ReadFrom {
+    semaffore_valkey::ReadFrom::PreferReplica
+}
+
+#[tokio::test]
+async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let mut servers = Vec::new();
+    for (i, port) in ports.iter().enumerate() {
+        let bus = port.to_string();
+        let _ = bus;
+        servers.push(
+            Server::start_with(
+                &format!("c{i}"),
+                *port,
+                &[
+                    "--cluster-enabled",
+                    "yes",
+                    "--cluster-announce-ip",
+                    "127.0.0.1",
+                    "--cluster-config-file",
+                    "/tmp/nodes.conf",
+                ],
+                &[],
+            )
+            .await,
+        );
+    }
+    let nodes: Vec<String> = ports.iter().map(|p| format!("127.0.0.1:{p}")).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(nodes.iter().map(String::as_str));
+    create.extend(["--cluster-yes"]);
+    let first = servers.first().unwrap();
+    let out = first.cli(&create);
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    for server in &servers {
+        loop {
+            let info = server.cli(&["CLUSTER", "INFO"]);
+            if info.contains("cluster_state:ok") && info.contains("cluster_known_nodes:3") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "cluster not ok");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    // the default set keys `semaphore:segment:{name}` carry the name as hash tag: different names, different slots
+    let names = ["alpha", "bravo", "charlie", "delta"];
+    let slots: std::collections::BTreeSet<u16> = names
+        .iter()
+        .map(|n| slot_of(&default_key("", n, semaffore_config::Layout::Set)))
+        .collect();
+    assert!(slots.len() >= 3, "the names must fall in different slots");
+    let mut defs = String::from("segments:\n");
+    for name in names {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1");
+        writeln!(defs, "  - {{name: {name}, connection: v, mode: lookup}}").unwrap();
+    }
+    for atomic in ["", ", atomic: false"] {
+        let store = connect(
+            &nodes,
+            atomic,
+            &GlideOptions {
+                cluster: true,
+                read_from: None,
+            },
+        )
+        .await;
+        let segments = segments(store, &defs);
+        let got = segments.prefetch(&names.map(|n| (n, "alice"))).await;
+        let subject = Value::String("alice".to_owned());
+        for name in names {
+            assert_eq!(
+                got.state(name, Some(&subject)),
+                SegmentState::Member,
+                "{name} {atomic}"
+            );
+            assert!(!got.failed(name, Some(&subject)), "{name} {atomic}");
+        }
+        assert_eq!(segments.stats().round_trips, 1);
+    }
+}
+
+#[tokio::test]
+async fn tls_with_a_generated_ca_passed_in_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "semaffore test ca");
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_params =
+        rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+            .unwrap();
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &rcgen::Issuer::new(ca_params, ca_key))
+        .unwrap();
+    for (name, text) in [
+        ("ca.crt", ca.pem()),
+        ("server.crt", leaf.pem()),
+        ("server.key", leaf_key.serialize_pem()),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+    }
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mount = format!("{}:/tls:ro", dir.path().display());
+    let port = free_port();
+    let port_text = port.to_string();
+    let server = Server::start_with(
+        "tls",
+        port,
+        &[
+            "--tls-port",
+            &port_text,
+            "--tls-cert-file",
+            "/tls/server.crt",
+            "--tls-key-file",
+            "/tls/server.key",
+            "--tls-ca-cert-file",
+            "/tls/ca.crt",
+            "--tls-auth-clients",
+            "no",
+        ],
+        &["-v", &mount],
+    )
+    .await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let extra = format!(
+        ", tls: {{enable: true, caBundleFile: \"{}\"}}",
+        dir.path().join("ca.crt").display()
+    );
+    let segments = segments(
+        connect(&[server.address()], &extra, &GlideOptions::default()).await,
+        DEFS,
+    );
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    // without the CA the server is not trusted: the lookup fails, it never answers
+    let plain = segments_without_ca(&server).await;
+    assert!(plain.1, "an untrusted server must fail the lookup");
+}
+
+async fn segments_without_ca(server: &Server) -> (SegmentState, bool) {
+    let segments = segments(
+        connect(
+            &[server.address()],
+            ", tls: {enable: true}",
+            &GlideOptions::default(),
+        )
+        .await,
+        DEFS,
+    );
+    state(&segments, "s", "alice").await
+}

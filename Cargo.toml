@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/semaffore-config",
+    "crates/semaffore-rules",
+    "crates/semaffore-eval",
+    "crates/semaffore-core",
+    "crates/semaffore-file",
+    "crates/semaffore-s3",
+    "crates/semaffore-valkey",
+    "crates/semaffore-http",
+    "crates/semaffore-testhelpers",
+    "crates/semaffore",
+    "bench/compare/loadgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_norway = "0.9"
+thiserror = "2"
+base64 = "0.23"
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused_crate_dependencies = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+# The official AWS SDK and its TLS stack pull second versions of crates that we can not unify.
+multiple_crate_versions = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+as_conversions = "deny"
+arithmetic_side_effects = "deny"

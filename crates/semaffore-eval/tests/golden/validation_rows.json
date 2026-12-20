@@ -1,0 +1,277 @@
+[
+ {
+  "name": "valid flag",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n",
+  "want": "valid"
+ },
+ {
+  "name": "valid targeting query",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "query that does not compile",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq ('\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"beta eq (\": line 1:8 mismatched input '(' expecting {'-', '[', BOOLEAN, 'null', VERSION, STRING, DOUB...",
+  "flag": "flag-a"
+ },
+ {
+  "name": "percentages not summing to 100 accepted",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n      percentage: {on: 30, off: 30}\n",
+  "want": "valid"
+ },
+ {
+  "name": "percentages sum zero",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n      percentage: {on: 0, off: 0}\n",
+  "want": "validating the flag: invalid percentages: should not be equal to 0",
+  "flag": "flag-a"
+ },
+ {
+  "name": "percentage unknown variation",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n      percentage: {on: 50, nope: 50}\n",
+  "want": "validating the flag: invalid percentage: variation nope does not exist",
+  "flag": "flag-a"
+ },
+ {
+  "name": "rule without variation or percentage",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n",
+  "want": "validating the flag: impossible to return value",
+  "flag": "flag-a"
+ },
+ {
+  "name": "unknown variation in rule",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'beta eq true'\n      variation: maybe\n",
+  "want": "validating the flag: invalid variation: maybe does not exist",
+  "flag": "flag-a"
+ },
+ {
+  "name": "unknown variation in default rule",
+  "body": "flag-b:\n  variations: {on: true, off: false}\n  defaultRule: {variation: nope}\n",
+  "want": "validating the flag: invalid variation: nope does not exist",
+  "flag": "flag-b"
+ },
+ {
+  "name": "query over depth limit",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: '((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((('\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: query exceeds a limit: the nesting depth is 201, the limit is 200",
+  "flag": "flag-a"
+ },
+ {
+  "name": "two bad flags",
+  "body": "z:\n  variations: {a: 1}\n  defaultRule: {variation: q}\nb:\n  variations: {a: 1}\n  defaultRule: {variation: q}\n",
+  "want": "validating the flag: invalid variation: q does not exist",
+  "flag": "b"
+ },
+ {
+  "name": "not decodable",
+  "body": "f: [",
+  "want": "decode"
+ },
+ {
+  "name": "no variations",
+  "body": "f:\n  defaultRule: {variation: a}\n",
+  "want": "validating the flag: no variation available",
+  "flag": "f"
+ },
+ {
+  "name": "empty variations",
+  "body": "f:\n  variations: {}\n  defaultRule: {variation: a}\n",
+  "want": "validating the flag: no variation available",
+  "flag": "f"
+ },
+ {
+  "name": "null variation value",
+  "body": "f:\n  variations: {a: ~, b: 1}\n  defaultRule: {variation: b}\n",
+  "want": "validating the flag: nil value for variation: a",
+  "flag": "f"
+ },
+ {
+  "name": "variation types differ",
+  "body": "f:\n  variations: {a: 1, b: x}\n  defaultRule: {variation: a}\n",
+  "want": "validating the flag: all variations should have the same type",
+  "flag": "f"
+ },
+ {
+  "name": "int and float are both numbers",
+  "body": "f:\n  variations: {a: 1, b: 1.5}\n  defaultRule: {variation: a}\n",
+  "want": "valid"
+ },
+ {
+  "name": "nan variation",
+  "body": "f:\n  variations: {a: .nan, b: 1}\n  defaultRule: {variation: b}\n",
+  "want": "validating the flag: variation a: a number that JSON cannot carry (NaN or infinity)",
+  "flag": "f"
+ },
+ {
+  "name": "inf in object variation",
+  "body": "f:\n  variations: {a: {x: .inf}, b: {x: 1}}\n  defaultRule: {variation: b}\n",
+  "want": "validating the flag: variation a: a number that JSON cannot carry (NaN or infinity)",
+  "flag": "f"
+ },
+ {
+  "name": "nan in metadata",
+  "body": "f:\n  variations: {a: 1}\n  metadata: {m: .nan}\n  defaultRule: {variation: a}\n",
+  "want": "validating the flag: metadata: a number that JSON cannot carry (NaN or infinity)",
+  "flag": "f"
+ },
+ {
+  "name": "missing default rule",
+  "body": "f:\n  variations: {a: 1}\n",
+  "want": "validating the flag: missing default rule",
+  "flag": "f"
+ },
+ {
+  "name": "default rule empty",
+  "body": "f:\n  variations: {a: 1}\n  defaultRule: {}\n",
+  "want": "validating the flag: impossible to return value",
+  "flag": "f"
+ },
+ {
+  "name": "segment in default rule",
+  "body": "f:\n  variations: {a: 1}\n  defaultRule:\n    query: 'key in segment(\"x\")'\n    variation: a\n",
+  "want": "validating the flag: defaultRule: invalid segment() term: segment terms are not allowed in the defaultRule",
+  "flag": "f"
+ },
+ {
+  "name": "rule without query",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - variation: on\n",
+  "want": "validating the flag: each targeting should have a query",
+  "flag": "flag-a"
+ },
+ {
+  "name": "rule with empty query",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: ''\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"\": line 1:0 mismatched input '<EOF>' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "disabled rule with bad variation is skipped",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - disable: true\n      query: 'x eq 1'\n      variation: nope\n",
+  "want": "valid"
+ },
+ {
+  "name": "disabled rule with bad query is skipped",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - disable: true\n      query: 'x eq ('\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "negative percentage",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      percentage: {on: -5, off: 105}\n",
+  "want": "validating the flag: invalid percentage: variation on has a negative or non-finite percentage (-5)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "percentage sum too large",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      percentage: {on: 5000000, off: 1}\n",
+  "want": "validating the flag: invalid percentages: the sum (5.000001e+06) is too large",
+  "flag": "flag-a"
+ },
+ {
+  "name": "percentage nan",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      percentage: {on: .nan, off: 1}\n",
+  "want": "validating the flag: a percentage: a number that JSON cannot carry (NaN or infinity)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "empty percentage map",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      percentage: {}\n",
+  "want": "validating the flag: invalid percentages: should not be empty",
+  "flag": "flag-a"
+ },
+ {
+  "name": "invalid operation in query",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co 5'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "duplicate rule name",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: y\n      query: 'a eq 1'\n      variation: on\n    - name: y\n      query: 'a eq 2'\n      variation: off\n",
+  "want": "validating the flag: duplicated rule name: y",
+  "flag": "flag-a"
+ },
+ {
+  "name": "duplicate empty names are fine",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      variation: on\n    - query: 'a eq 2'\n      variation: off\n",
+  "want": "valid"
+ },
+ {
+  "name": "valid progressive rollout",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n",
+  "want": "valid"
+ },
+ {
+  "name": "progressive end below initial",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 60, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 40, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid progressive rollout, initial percentage should be lower than end percentage: 60/40",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive initial above 100",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 120, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 130, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid percentage: initial step percentage is above 100 (120)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive end variation unknown",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: zzz, percentage: 100, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid progressive rollout, end variation zzz does not exist",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive negative initial",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: -1, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid percentage: initial step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive without end",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid progressive rollout, initial and end steps are required",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive reversed dates accepted",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}\n",
+  "want": "valid"
+ },
+ {
+  "name": "experimentation end before start accepted",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  experimentation: {start: 2025-02-01T00:00:00Z, end: 2025-01-01T00:00:00Z}\n",
+  "want": "valid"
+ },
+ {
+  "name": "scheduled step completes a rollout",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            end: {variation: on, percentage: 100, date: 2025-04-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid progressive rollout, initial and end steps are required",
+  "flag": "flag-a"
+ },
+ {
+  "name": "scheduled step leaves a rollout incomplete",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          query: 'a eq 1'\n          progressiveRollout:\n            end: {variation: on, percentage: 100, date: 2025-04-01T00:00:00Z}\n",
+  "want": "validating the flag: scheduledRollout[0]: targeting rule \"r\" (index 0): the progressive rollout is incomplete once the steps are applied",
+  "flag": "flag-a"
+ },
+ {
+  "name": "scheduled step default rule incomplete rollout",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      defaultRule:\n        progressiveRollout:\n          initial: {variation: off, percentage: 0}\n",
+  "want": "validating the flag: scheduledRollout[0]: defaultRule: the progressive rollout is incomplete once the steps are applied",
+  "flag": "flag-a"
+ },
+ {
+  "name": "scheduled steps out of order are fine",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  scheduledRollout:\n    - date: 2025-05-01T00:00:00Z\n      disable: true\n    - date: 2025-03-01T00:00:00Z\n      disable: false\n",
+  "want": "valid"
+ },
+ {
+  "name": "step with unknown variation is not checked",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      defaultRule: {variation: nowhere}\n",
+  "want": "valid"
+ },
+ {
+  "name": "unparseable semver literal",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'v gt 1.2.3.4'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"v gt 1.2.3.4\": unexpected input \".\"",
+  "flag": "flag-a"
+ }
+]

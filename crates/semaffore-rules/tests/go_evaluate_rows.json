@@ -1,0 +1,1122 @@
+[
+{
+"name": "string equal",
+"query": "x eq \"abc\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "string not equal",
+"query": "x eq \"abc\"",
+"context": {
+"x": "abd"
+},
+"want": false
+},
+{
+"name": "unquoted string is a syntax error",
+"query": "x eq abc",
+"context": {
+"x": "abc"
+},
+"want": "error"
+},
+{
+"name": "zero",
+"query": "x eq 0",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "negative zero",
+"query": "x eq -0",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "small negative",
+"query": "x eq -42",
+"context": {
+"x": -42
+},
+"want": true
+},
+{
+"name": "uint64 max does not wrap to -1",
+"query": "x eq 18446744073709551615",
+"context": {
+"x": -1
+},
+"want": "error"
+},
+{
+"name": "2^32 does not wrap to 0",
+"query": "x eq 4294967296",
+"context": {
+"x": 0
+},
+"want": false
+},
+{
+"name": "list with 2^32 does not wrap to 0",
+"query": "x in [4294967296, 5]",
+"context": {
+"x": 0
+},
+"want": false
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {
+"x": "1.0.0"
+},
+"want": true
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {
+"x": 2
+},
+"want": false
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {
+"y": "1.0.0"
+},
+"want": false
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {},
+"want": false
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {
+"x": "1.1.1"
+},
+"want": false
+},
+{
+"name": "x NE 1.0.0",
+"query": "x NE 1.0.0",
+"context": {
+"x": "1.0.0."
+},
+"want": false
+},
+{
+"name": "x NE 1.0.0",
+"query": "x NE 1.0.0",
+"context": {
+"x": 2.3
+},
+"want": false
+},
+{
+"name": "x NE 1.0.0",
+"query": "x NE 1.0.0",
+"context": {
+"x": "1.1.0"
+},
+"want": true
+},
+{
+"name": "x LT 1.1.0",
+"query": "x LT 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": true
+},
+{
+"name": "x LT 1.1.0",
+"query": "x LT 1.1.0",
+"context": {
+"x": "2.0.0"
+},
+"want": false
+},
+{
+"name": "x LT 1.1.0",
+"query": "x LT 1.1.0",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x LE 1.1.0",
+"query": "x LE 1.1.0",
+"context": {
+"x": "1.1.0"
+},
+"want": true
+},
+{
+"name": "x LE 1.1.0",
+"query": "x LE 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": true
+},
+{
+"name": "x LE 1.1.0",
+"query": "x LE 1.1.0",
+"context": {
+"x": "2.0.0"
+},
+"want": false
+},
+{
+"name": "x LE 1.1.0",
+"query": "x LE 1.1.0",
+"context": {
+"x": 2
+},
+"want": false
+},
+{
+"name": "x GT 1.1.0",
+"query": "x GT 1.1.0",
+"context": {
+"x": "2.0.0"
+},
+"want": true
+},
+{
+"name": "x GT 1.1.0",
+"query": "x GT 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": false
+},
+{
+"name": "x GT 1.1.0",
+"query": "x GT 1.1.0",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x GE 1.1.0",
+"query": "x GE 1.1.0",
+"context": {
+"x": "2.0.0"
+},
+"want": true
+},
+{
+"name": "x GE 1.1.0",
+"query": "x GE 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": false
+},
+{
+"name": "x GE 1.1.0",
+"query": "x GE 1.1.0",
+"context": {
+"x": "1.1.0"
+},
+"want": true
+},
+{
+"name": "x GE 1.1.0",
+"query": "x GE 1.1.0",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x CO 1.1.0",
+"query": "x CO 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": "error"
+},
+{
+"name": "x SW 1.1.0",
+"query": "x SW 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": "error"
+},
+{
+"name": "x EW 1.1.0",
+"query": "x EW 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": "error"
+},
+{
+"name": "x SW 1.1.0",
+"query": "x SW 1.1.0",
+"context": {
+"x": "1.0.0"
+},
+"want": "error"
+},
+{
+"name": "x LT 1.1.0",
+"query": "x LT 1.1.0",
+"context": {
+"x": "1.1.0-alpha"
+},
+"want": true
+},
+{
+"name": "x GT 1.1.0-alpha",
+"query": "x GT 1.1.0-alpha",
+"context": {
+"x": "1.1.0-beta"
+},
+"want": true
+},
+{
+"name": "x EQ 1.1.0-alpha.1",
+"query": "x EQ 1.1.0-alpha.1",
+"context": {
+"x": "1.1.0-alpha.1"
+},
+"want": true
+},
+{
+"name": "x EQ 1.0.0-0",
+"query": "x EQ 1.0.0-0",
+"context": {
+"x": "1.0.0-0"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-alpha",
+"query": "x LT 1.0.0-alpha",
+"context": {
+"x": "1.0.0-0"
+},
+"want": true
+},
+{
+"name": "x GT 1.0.0-alpha.1",
+"query": "x GT 1.0.0-alpha.1",
+"context": {
+"x": "1.0.0-alpha.beta"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-beta.2",
+"query": "x LT 1.0.0-beta.2",
+"context": {
+"x": "1.0.0-alpha.beta"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-beta.11",
+"query": "x LT 1.0.0-beta.11",
+"context": {
+"x": "1.0.0-beta.2"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-rc.1",
+"query": "x LT 1.0.0-rc.1",
+"context": {
+"x": "1.0.0-beta.11"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0",
+"query": "x LT 1.0.0",
+"context": {
+"x": "1.0.0-rc.1"
+},
+"want": true
+},
+{
+"name": "x EQ 1.0.0",
+"query": "x EQ 1.0.0",
+"context": {
+"x": "1.0.0+20130313144700"
+},
+"want": true
+},
+{
+"name": "x EQ 1.0.0-beta",
+"query": "x EQ 1.0.0-beta",
+"context": {
+"x": "1.0.0-beta+exp.sha.5114f85"
+},
+"want": true
+},
+{
+"name": "x EQ 1.1.0+build.1",
+"query": "x EQ 1.1.0+build.1",
+"context": {
+"x": "1.1.0+build.2"
+},
+"want": true
+},
+{
+"name": "x EQ 1.1.0-alpha+build.1",
+"query": "x EQ 1.1.0-alpha+build.1",
+"context": {
+"x": "1.1.0-alpha+build.2"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-alpha.10",
+"query": "x LT 1.0.0-alpha.10",
+"context": {
+"x": "1.0.0-alpha.2"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-alpha",
+"query": "x LT 1.0.0-alpha",
+"context": {
+"x": "1.0.0-1"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-alpha.beta",
+"query": "x LT 1.0.0-alpha.beta",
+"context": {
+"x": "1.0.0-alpha.1"
+},
+"want": true
+},
+{
+"name": "x LT 1.0.0-alpha.1",
+"query": "x LT 1.0.0-alpha.1",
+"context": {
+"x": "1.0.0-alpha"
+},
+"want": true
+},
+{
+"name": "x pr",
+"query": "x pr",
+"context": {
+"x": true
+},
+"want": true
+},
+{
+"name": "x pr",
+"query": "x pr",
+"context": {},
+"want": false
+},
+{
+"name": "not (x pr)",
+"query": "not (x pr)",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "NOT (x pr)",
+"query": "NOT (x pr)",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "x eq null",
+"query": "x eq null",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "x EQ null",
+"query": "x EQ null",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "x ne null",
+"query": "x ne null",
+"context": {
+"x": true
+},
+"want": true
+},
+{
+"name": "x eq null",
+"query": "x eq null",
+"context": {
+"x": null
+},
+"want": true
+},
+{
+"name": "x eq null",
+"query": "x eq null",
+"context": {},
+"want": true
+},
+{
+"name": "x eq true",
+"query": "x eq true",
+"context": {
+"x": true
+},
+"want": true
+},
+{
+"name": "x ne true",
+"query": "x ne true",
+"context": {
+"x": false
+},
+"want": true
+},
+{
+"name": "x eq true",
+"query": "x eq true",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x ne true",
+"query": "x ne true",
+"context": {
+"x": 2
+},
+"want": false
+},
+{
+"name": "x eq false",
+"query": "x eq false",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "xy eq true",
+"query": "xy eq true",
+"context": {
+"x": true
+},
+"want": false
+},
+{
+"name": "x eq 1",
+"query": "x eq 1",
+"context": {
+"x": 1
+},
+"want": true
+},
+{
+"name": "x == 1",
+"query": "x == 1",
+"context": {
+"x": 1
+},
+"want": true
+},
+{
+"name": "x eq 1",
+"query": "x eq 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x eq 1",
+"query": "x eq 1",
+"context": {
+"y": 1
+},
+"want": false
+},
+{
+"name": "x ne 1",
+"query": "x ne 1",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x != 1",
+"query": "x != 1",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x ne 1",
+"query": "x ne 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x != 1",
+"query": "x != 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x NE 1",
+"query": "x NE 1",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x le 1",
+"query": "x le 1",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "x <= 1",
+"query": "x <= 1",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "x le 1",
+"query": "x le 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x LE 1",
+"query": "x LE 1",
+"context": {
+"x": 1
+},
+"want": true
+},
+{
+"name": "x le 1",
+"query": "x le 1",
+"context": {
+"x": 2
+},
+"want": false
+},
+{
+"name": "x LT 1",
+"query": "x LT 1",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "x < 1",
+"query": "x < 1",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "x lt 1",
+"query": "x lt 1",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x lt 1",
+"query": "x lt 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x < 1",
+"query": "x < 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x GT 1",
+"query": "x GT 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x > 1",
+"query": "x > 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x gt 1",
+"query": "x gt 1",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x gt 1",
+"query": "x gt 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x > 1",
+"query": "x > 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x GE 1",
+"query": "x GE 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x >= 1",
+"query": "x >= 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x ge 1",
+"query": "x ge 1",
+"context": {
+"x": 1
+},
+"want": true
+},
+{
+"name": "x ge 1",
+"query": "x ge 1",
+"context": {
+"x": "1"
+},
+"want": false
+},
+{
+"name": "x ge 1",
+"query": "x ge 1",
+"context": {
+"x": 0
+},
+"want": false
+},
+{
+"name": "x >= 1",
+"query": "x >= 1",
+"context": {
+"x": 0
+},
+"want": false
+},
+{
+"name": "x NE 1",
+"query": "x NE 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x != 1",
+"query": "x != 1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x eq 1",
+"query": "x eq 1",
+"context": {
+"y": 1.0
+},
+"want": false
+},
+{
+"name": "x == 1",
+"query": "x == 1",
+"context": {
+"y": 1.0
+},
+"want": false
+},
+{
+"name": "x eq 1.0",
+"query": "x eq 1.0",
+"context": {
+"x": 1.0
+},
+"want": true
+},
+{
+"name": "x eq 1.0",
+"query": "x eq 1.0",
+"context": {
+"y": 1.0
+},
+"want": false
+},
+{
+"name": "x ne 1.1",
+"query": "x ne 1.1",
+"context": {
+"x": 1.1
+},
+"want": false
+},
+{
+"name": "x le 1.1",
+"query": "x le 1.1",
+"context": {
+"x": 0
+},
+"want": true
+},
+{
+"name": "x le 1.1",
+"query": "x le 1.1",
+"context": {
+"x": 1.1
+},
+"want": true
+},
+{
+"name": "x le 1.1",
+"query": "x le 1.1",
+"context": {
+"x": 2.0
+},
+"want": false
+},
+{
+"name": "x lt 1.1",
+"query": "x lt 1.1",
+"context": {
+"x": 0.0
+},
+"want": true
+},
+{
+"name": "x lt 1.0",
+"query": "x lt 1.0",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x gt 1.1",
+"query": "x gt 1.1",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x gt 1.0",
+"query": "x gt 1.0",
+"context": {
+"x": 1
+},
+"want": false
+},
+{
+"name": "x ge 1.2",
+"query": "x ge 1.2",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x ge 1.0",
+"query": "x ge 1.0",
+"context": {
+"x": 1
+},
+"want": true
+},
+{
+"name": "x ge 1.0",
+"query": "x ge 1.0",
+"context": {
+"x": 0
+},
+"want": false
+},
+{
+"name": "x ne 1.0",
+"query": "x ne 1.0",
+"context": {
+"x": 2
+},
+"want": true
+},
+{
+"name": "x eq 1.0",
+"query": "x eq 1.0",
+"context": {
+"y": 1.0
+},
+"want": false
+},
+{
+"name": "x eq \"\"",
+"query": "x eq \"\"",
+"context": {},
+"want": false
+},
+{
+"name": "x eq \"\"",
+"query": "x eq \"\"",
+"context": {
+"x": ""
+},
+"want": true
+},
+{
+"name": "x eq \"abc\"",
+"query": "x eq \"abc\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x eq \"abc\"",
+"query": "x eq \"abc\"",
+"context": {
+"y": "abc"
+},
+"want": false
+},
+{
+"name": "x ne \"abc\"",
+"query": "x ne \"abc\"",
+"context": {
+"x": "abc"
+},
+"want": false
+},
+{
+"name": "x le \"abc\"",
+"query": "x le \"abc\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x le \"cde\"",
+"query": "x le \"cde\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x le \"cde\"",
+"query": "x le \"cde\"",
+"context": {
+"x": "efg"
+},
+"want": false
+},
+{
+"name": "x lt \"cde\"",
+"query": "x lt \"cde\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x lt \"cde\"",
+"query": "x lt \"cde\"",
+"context": {
+"x": "cde"
+},
+"want": false
+},
+{
+"name": "x gt \"cde\"",
+"query": "x gt \"cde\"",
+"context": {
+"x": "def"
+},
+"want": true
+},
+{
+"name": "x gt \"cde\"",
+"query": "x gt \"cde\"",
+"context": {
+"x": "abc"
+},
+"want": false
+},
+{
+"name": "x ge \"cde\"",
+"query": "x ge \"cde\"",
+"context": {
+"x": "cde"
+},
+"want": true
+},
+{
+"name": "x ge \"cde\"",
+"query": "x ge \"cde\"",
+"context": {
+"x": "def"
+},
+"want": true
+},
+{
+"name": "x ge \"cde\"",
+"query": "x ge \"cde\"",
+"context": {
+"x": "abc"
+},
+"want": false
+},
+{
+"name": "x ne \"abc\"",
+"query": "x ne \"abc\"",
+"context": {
+"x": "cde"
+},
+"want": true
+},
+{
+"name": "x co \"ab\"",
+"query": "x co \"ab\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x co \"ab\"",
+"query": "x co \"ab\"",
+"context": {
+"x": "bbc"
+},
+"want": false
+},
+{
+"name": "x CO \"ab\"",
+"query": "x CO \"ab\"",
+"context": {
+"x": "bbc"
+},
+"want": false
+},
+{
+"name": "x sw \"ab\"",
+"query": "x sw \"ab\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x SW \"ab\"",
+"query": "x SW \"ab\"",
+"context": {
+"x": "abc"
+},
+"want": true
+},
+{
+"name": "x sw \"ab\"",
+"query": "x sw \"ab\"",
+"context": {
+"x": "bbc"
+},
+"want": false
+},
+{
+"name": "x ew \"ab\"",
+"query": "x ew \"ab\"",
+"context": {
+"x": "bab"
+},
+"want": true
+},
+{
+"name": "x EW \"ab\"",
+"query": "x EW \"ab\"",
+"context": {
+"x": "bbc"
+},
+"want": false
+}
+]
