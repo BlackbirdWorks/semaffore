@@ -233,15 +233,14 @@ jobs:
   # architectures, the archives, the checksums, the SBOMs and the multi-arch image (buildx, QEMU), all as a snapshot.
   # Signing is skipped (it needs the OIDC identity of the release workflow). The tool pins live in
   # .github/ci-scripts/install-release-tools.sh. No cargo cache: zizmor refuses one in a job that builds release
-  # artifacts (cache poisoning), so both targets build cold. The GoReleaser pin must equal GORELEASER_VERSION in release.yaml.
+  # artifacts (cache poisoning), so both targets build cold. GoReleaser is pinned in .github/goreleaser-version, read by the
+  # install script, for this job and for the release workflow.
   release-config:
     name: release-config
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-    env:
-      GORELEASER_VERSION: "v2.20.6"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,7 +248,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh
+        run: .github/ci-scripts/install-release-tools.sh build
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -257,17 +256,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check the configuration
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          args: check
+        run: goreleaser check
       - name: Build the snapshot release (nothing is published)
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          args: release --snapshot --clean --skip=publish,sign
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          goreleaser release --snapshot --clean --skip=publish,sign
       - name: List the artifacts
         run: |
           ls -lh dist/

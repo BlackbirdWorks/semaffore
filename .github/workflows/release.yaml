@@ -1,29 +1,38 @@
 name: Release
 
-# A release is cut by running this workflow by hand (workflow_dispatch) on main and choosing a bump type (minor or
-# major). The workflow reads the latest stable vMAJOR.MINOR.PATCH tag, computes the next version, creates the annotated
-# tag and publishes it, all in this one run (a tag pushed with GITHUB_TOKEN does not start another workflow run, so the
-# release job is chained to the tag job here instead):
+# One version: `[workspace.package] version` in Cargo.toml (Cargo.lock follows). The tag of a release is `v` plus that
+# version, the binary reports it (`semaffore --version`, the version header of the server), and the plan job refuses a
+# tag that differs or that is not on main. `main` is protected, so this workflow never pushes to a branch: a release is
+#   1. a pull request that sets the version in Cargo.toml and Cargo.lock (merged like any other),
+#   2. a run of this workflow by hand (workflow_dispatch) on main with dry_run=false: it creates the tag `vX.Y.Z` on
+#      that commit and publishes it, all in this one run (a tag pushed with GITHUB_TOKEN does not start another run).
+# What a run publishes:
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
 #     keyless cosign signature of the checksums (checksums.txt.sigstore.json); it is created as a DRAFT and made public by
 #     the last job (`publish`) only after `verify` succeeded,
-#   - the multi-arch container image ghcr.io/blackbirdworks/semaffore (linux/amd64 and linux/arm64) with a buildx SBOM
-#     attestation,
+#   - the multi-arch container image ghcr.io/blackbirdworks/semaffore (linux/amd64 and linux/arm64) tagged vX.Y.Z only,
+#     with a buildx SBOM attestation; `latest`, `vX` and `vX.Y` move in `publish`, after `verify`, for a stable
+#     version only (never for a pre-release),
 #   - a keyless cosign signature and a build provenance attestation (keyless, GitHub OIDC) of every distinct image digest,
 #   - build provenance attestations for every file listed in checksums.txt,
-#   - a final check (job `verify`) that downloads the published signature of the checksums and verifies it, and verifies
-#     the signature and the provenance of every image digest: the run fails when any of them is missing.
-# The image is pushed by GoReleaser some minutes BEFORE the signatures and attestations exist. The GitHub Release stays a
-# draft until `verify` succeeded: a failed verification leaves a draft and a red run.
+#   - a final check (job `verify`): the archives match checksums.txt, the signature of the checksums, the attestation of
+#     every archive and of every image digest, and both architectures in the image index: the run fails when any is
+#     missing.
+# Trust split: `build` compiles the third-party code with `contents: read` only and uploads the binaries; `release`
+# signs and publishes, runs no cargo and no build script, and downloads what `build` uploaded.
 # Only the GITHUB_TOKEN is used: no other secret, no other registry, nothing is pushed to a branch.
 #
-# dry_run=true (the default) computes and prints the next version, builds the same artifacts (snapshot archives, the
-# image for both architectures, not pushed) and creates no tag and publishes NOTHING.
+# dry_run=true (the default) prints the tag it would create, builds the same artifacts (snapshot archives, the image for
+# both architectures, not pushed) and creates no tag and publishes NOTHING.
 #
-# Other entry points, both of which publish an existing tag and never create or move one:
+# Other entry points, both of which publish an existing tag and never create or move one (the tag must equal the version
+# of the commit it points at, and that commit must be on main):
 #   - a pushed tag (v*), for example a pre-release such as v0.2.0-rc.1 pushed by an owner;
 #   - release_tag=<tag> on a manual run with dry_run=false started ON that tag
 #     (`gh workflow run release.yaml --ref <tag> ...`), to re-publish a tag whose release run failed.
+# Recommended repository setting (not part of this file): a tag ruleset on `v*` that allows creation by owners only.
+#
+# GitHub keeps one pending run per concurrency group: a third release queued behind a running one replaces the second.
 
 on:
   push:
@@ -31,19 +40,12 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      bump:
-        description: "Version part to increment from the latest stable tag (no tag yet: the first release is v0.1.0 whatever is chosen)"
-        type: choice
-        options:
-          - minor
-          - major
-        default: minor
       dry_run:
-        description: "Compute the next version and build everything, but create no tag and publish nothing"
+        description: "Print the tag and build everything, but create no tag and publish nothing"
         type: boolean
         default: true
       release_tag:
-        description: "Re-publish this EXISTING tag instead of creating one (needs dry_run=false and the run started on that tag with gh workflow run --ref <tag>; the bump input is ignored; never moves the tag)"
+        description: "Re-publish this EXISTING tag instead of creating one (needs dry_run=false and the run started on that tag with gh workflow run --ref <tag>; never moves the tag)"
         type: string
         required: false
         default: ""
@@ -57,12 +59,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Exact tool versions of the release. GoReleaser: the version `goreleaser check` was run with. cosign: the version
-  # that signs and verifies (v3 writes the bundle format). zig, cargo-zigbuild and cargo-about are pinned in
-  # .github/ci-scripts/install-release-tools.sh.
-  GORELEASER_VERSION: "v2.20.6"
+  # cosign: the version that signs and verifies (v3 writes the bundle format). GoReleaser is pinned in
+  # .github/goreleaser-version; zig, cargo-zigbuild and cargo-about in .github/ci-scripts/install-release-tools.sh.
   COSIGN_VERSION: "v3.1.5"
-  # Certificate identity of the signatures made by this workflow: this file on main (bump runs) or on a release tag.
+  # Certificate identity of the signatures made by this workflow: this file on main (dispatch runs) or on a release tag.
   IDENTITY: '^https://github\.com/BlackbirdWorks/semaffore/\.github/workflows/release\.yaml@refs/(heads/main|tags/v.+)$'
 
 defaults:
@@ -70,23 +70,26 @@ defaults:
     shell: bash
 
 jobs:
-  # Decides what the run does and computes the version: the next one for a bump, or the tag
-  # that was pushed or named in release_tag (validated: it must be a release version).
+  # Decides what the run does and computes the version: the one of Cargo.toml for a dispatch run, or the tag that was
+  # pushed or named in release_tag. Refuses a tag that differs from the workspace version or is not on main, and a
+  # commit whose CI was not green. Every later job needs this one.
   plan:
     name: plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
+      checks: read # the conclusion of `ci-ok` on the commit
     outputs:
       dry-run: ${{ steps.plan.outputs.dry-run }}
       tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
       create-tag: ${{ steps.plan.outputs.create-tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # every tag is needed to find the latest one
+          fetch-depth: 0 # the full history and every tag: the tag must be an ancestor of origin/main
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
@@ -94,42 +97,44 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_BUMP: ${{ inputs.bump }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: .github/ci-scripts/release-plan.sh
+      - name: Require a green CI on the commit
+        if: steps.plan.outputs.dry-run == 'false'
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # `ci-ok` is the one check that main requires; a release is never cut from a commit where it did not pass.
+          out=$(gh api --paginate "repos/$REPO/commits/$COMMIT/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.name == "ci-ok") | .conclusion')
+          conclusion="${out%%$'\n'*}"
+          [[ "$conclusion" == success ]] || { echo "::error::ci-ok is '${conclusion:-missing}' on $COMMIT: release a commit whose CI passed"; exit 1; }
 
-  # Creates the annotated tag on the commit this run was started on (main) and pushes it.
-  # The tag is made by github-actions[bot] and is not signed (the project has no signing key).
+  # Creates the tag on the commit this run was started on (main) through the API, so the token never appears in a
+  # command line. The tag is lightweight and not signed (the project has no signing key).
   create-tag:
     name: create tag
     needs: [plan]
     if: needs.plan.outputs.create-tag == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write # push the tag
+      contents: write # create the tag
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false # the token is passed to the push explicitly below
-      - name: Create and push the tag
+      - name: Create the tag
         env:
           TAG: ${{ needs.plan.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Re-check right before pushing: the plan job ran earlier.
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
-            echo "::error::tag $TAG already exists"; exit 1
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "refs/tags/$TAG"
+          # The API refuses a tag that already exists (422), which is what the plan job checked earlier too.
+          gh api -X POST "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq '.ref'
 
   # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
@@ -137,7 +142,7 @@ jobs:
     name: dry run (snapshot build, no publish)
     needs: [plan]
     if: needs.plan.outputs.dry-run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -148,7 +153,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh
+        run: .github/ci-scripts/install-release-tools.sh build
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -156,11 +161,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run GoReleaser (snapshot, nothing is published)
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          args: release --snapshot --clean --skip=publish,sign
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          goreleaser release --snapshot --clean --skip=publish,sign
       - name: List the artifacts
         run: |
           ls -lh dist/
@@ -177,13 +181,55 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  release:
-    name: release
+  # Compiles the third-party code (build scripts and procedural macros run here) with a read-only token: no
+  # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
+  build:
+    name: build
     needs: [plan, create-tag]
     # create-tag is skipped for a pushed tag or release_tag; when it ran it must have succeeded.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' && (needs.create-tag.result == 'success' || needs.create-tag.result == 'skipped') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit the plan job checked (on main, tag equal to the crate version).
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the release tools
+        run: .github/ci-scripts/install-release-tools.sh build
+      - name: Build the binaries (nothing is archived, signed or published here)
+        env:
+          # Several tags can point at HEAD (a stable tag on the commit of its -rc): pin the planned tag.
+          GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          goreleaser build --clean
+          .github/ci-scripts/export-binaries.sh prebuilt
+      - name: Upload the binaries and the licence notice
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt
+          path: |
+            prebuilt
+            release/THIRD_PARTY_LICENSES.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
+  # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's
+  # `build` step is replaced by import-binary.sh; the `before` hook, cargo-about, ran in `build`).
+  release:
+    name: release
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     outputs:
       # JSON list of {name, digest} of the pushed images, one entry per distinct digest
       images: ${{ steps.images.outputs.images }}
@@ -197,13 +243,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Always the tag itself (just created, pushed or named in release_tag): GoReleaser
-          # derives the version from the tag on HEAD. The changelog is computed between tags.
-          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prebuilt
+          path: ${{ runner.temp }}/prebuilt
+      - name: Put the licence notice in place
+        env:
+          PREBUILT: ${{ runner.temp }}/prebuilt
+        run: cp "$PREBUILT/release/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
+      - name: Install GoReleaser (no compiler, no cargo)
+        run: .github/ci-scripts/install-release-tools.sh publish
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -221,16 +274,15 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Several tags can point at HEAD (a stable tag on the commit of its -rc): GoReleaser
-          # would take the highest by version order, the -rc. Pin the planned tag.
+          # Several tags can point at HEAD (a stable tag on the commit of its -rc): pin the planned tag.
           GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
+          SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt/prebuilt
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          goreleaser release --clean --skip=before
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -252,7 +304,7 @@ jobs:
     # Skipped with `release` (every dry run). GitHub evaluates a job's `if` before its matrix, and a job that
     # needs a skipped job is skipped; the `|| '[]'` keeps the matrix expression valid even if it were evaluated.
     if: ${{ needs.release.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -291,12 +343,12 @@ jobs:
   # The release is only complete when every signature exists: this job reads back what was
   # published (not what the build wrote locally) and fails the run when anything is missing.
   verify:
-    name: verify the published signatures
+    name: verify the published release
     needs: [plan, release, images]
     # Runs whenever `release` succeeded, even if a leg of `images` failed, so the run names every image that lacks a
     # signature; it still fails the run. Never on a dry run (`release` is skipped then).
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write # only a token with push access sees a DRAFT release: this job downloads the files of the draft
@@ -313,24 +365,41 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Verify the signature of the checksums
+      - name: Verify the archives, the checksums and their attestations
         env:
           TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # The files come from the GitHub Release (still a draft here): a bundle that was not uploaded fails here.
-          mkdir "$RUNNER_TEMP/release-files"
-          gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/release-files" \
-            --pattern checksums.txt --pattern checksums.txt.sigstore.json
-          cosign verify-blob "$RUNNER_TEMP/release-files/checksums.txt" \
-            --bundle "$RUNNER_TEMP/release-files/checksums.txt.sigstore.json" \
+          # The files come from the GitHub Release (still a draft here): a file that was not uploaded fails here.
+          dir="$RUNNER_TEMP/release-files"
+          mkdir "$dir"
+          gh release download "$TAG" --repo "$REPO" --dir "$dir"
+          cd "$dir"
+          # Every file listed in checksums.txt is there and has that hash.
+          sha256sum -c checksums.txt
+          # checksums.txt is signed by this workflow.
+          cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             --certificate-identity-regexp "$IDENTITY"
+          # Every listed file has a build provenance attestation of this workflow, for this commit.
+          count=0
+          while read -r _ file; do
+            gh attestation verify "$file" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yaml" \
+              --source-digest "$COMMIT" > /dev/null || { echo "::error::no valid provenance attestation for $file"; exit 1; }
+            count=$((count + 1))
+          done < checksums.txt
+          [[ "$count" -ge 2 ]] || { echo "::error::checksums.txt lists $count files"; exit 1; }
+          # Both archives are among them.
+          grep -q 'Linux_x86_64.tar.gz$' checksums.txt && grep -q 'Linux_arm64.tar.gz$' checksums.txt
       - name: Verify the signature and the provenance of every image digest
         env:
           IMAGES: ${{ needs.release.outputs.images }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
@@ -345,22 +414,50 @@ jobs:
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               --certificate-identity-regexp "$IDENTITY" > /dev/null || { echo "::error::no valid cosign signature for $ref"; failed=1; }
             gh attestation verify "oci://$ref" --repo "$REPO" \
-              --signer-workflow "$REPO/.github/workflows/release.yaml" > /dev/null || { echo "::error::no valid provenance attestation for $ref"; failed=1; }
+              --signer-workflow "$REPO/.github/workflows/release.yaml" \
+              --source-digest "$COMMIT" > /dev/null || { echo "::error::no valid provenance attestation for $ref"; failed=1; }
+            # The index lists both architectures.
+            docker buildx imagetools inspect "$ref" --raw \
+              | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | (index("amd64") != null) and (index("arm64") != null)' > /dev/null \
+              || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
           exit "$failed"
 
-  # Makes the GitHub Release public. It is a draft until every signature and attestation was verified; when `verify` (or
-  # anything before it) fails, this job is skipped, the release stays a draft and the run is red. The only job after
-  # `verify`, and the only one besides `release` that can write to the release.
+  # Makes the GitHub Release public and moves the moving image tags. It is a draft until every signature and attestation
+  # was verified; when `verify` (or anything before it) fails, this job is skipped, the release stays a draft, `latest`,
+  # `vX` and `vX.Y` stay where they were and the run is red. No cargo and no build script here.
   publish:
     name: publish the release
     needs: [plan, release, verify]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write # publish the draft release
+      packages: write # move the image tags latest, vX and vX.Y to the verified digest
     steps:
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move the image tags of a stable version to the verified digest
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          IMAGES: ${{ needs.release.outputs.images }}
+        run: |
+          set -euo pipefail
+          # A pre-release (a tag with a hyphen) never moves `latest`, `vX` or `vX.Y`.
+          if [[ "$TAG" == *-* ]]; then echo "pre-release $TAG: no moving tags"; exit 0; fi
+          version="${TAG#v}"
+          major="${version%%.*}"
+          minor="${version#*.}"; minor="${minor%%.*}"
+          while IFS= read -r ref; do
+            image="${ref%@*}"
+            docker buildx imagetools create "$ref" \
+              --tag "$image:latest" --tag "$image:v$major" --tag "$image:v$major.$minor"
+          done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
       - name: Publish the draft release
         env:
           TAG: ${{ needs.plan.outputs.tag }}
