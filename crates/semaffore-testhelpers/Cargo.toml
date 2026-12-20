@@ -10,6 +10,7 @@ license.workspace = true
 jiff.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
+tokio = { version = "1", features = ["sync"] }
 
 [lints]
 workspace = true

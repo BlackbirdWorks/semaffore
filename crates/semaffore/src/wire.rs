@@ -4,18 +4,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection, Entry, Role, Startup};
+use semaffore_config::{Bootstrap, Connection, Entry, OverflowPolicy, Role, Startup};
 use thiserror::Error;
 
+use semaffore_core::flush::{
+    FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
+};
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
+use semaffore_core::usage::UsageLedger;
 use semaffore_file::FileSource;
 use semaffore_http::server::Settings;
 use semaffore_s3::{S3BuildError, S3Source};
-use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = "0.0.0.0:1031";
@@ -37,6 +42,9 @@ pub enum WireError {
     /// An S3 connection that cannot be built.
     #[error(transparent)]
     S3(#[from] S3BuildError),
+    /// An exporter setting that is wrong or that this relay does not serve yet. The text never holds a value.
+    #[error("exporter {0:?}: {1}")]
+    Exporter(String, &'static str),
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
@@ -64,6 +72,10 @@ pub struct Parts {
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
     pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
+    pub read_only: Vec<String>,
+    /// The usage flusher of the exporter, when the bootstrap file has one.
+    pub flusher: Option<Arc<Flusher>>,
 }
 
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
@@ -79,10 +91,12 @@ fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Ent
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut waits: Vec<(String, Arc<dyn Awaited>)> = Vec::new();
+    let mut read_only: Vec<String> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -107,6 +121,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
                 let store = valkey_store(name, valkey, &mut waits).await?;
+                if store.read_only_endpoint() {
+                    read_only.push(name.clone());
+                }
                 if let Some(prefix) = valkey.key_prefix.clone() {
                     prefixes.insert(name.clone(), prefix);
                 }
@@ -134,12 +151,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         connection: String::new(),
     });
     let server = &bootstrap.server;
-    let address = server
-        .listeners
-        .iter()
-        .find(|l| l.role.unwrap_or(Role::Api) == Role::Api)
-        .and_then(|l| l.address.clone())
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned());
+    let address = api_address(bootstrap);
     let defaults = Settings::default();
     let settings = Settings {
         max_body_bytes: server
@@ -149,6 +161,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        usage: usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
         ..defaults
     };
     Ok(Parts {
@@ -173,7 +186,176 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
         segment_setup: segment_setup(bootstrap, stores, prefixes),
         waits,
+        read_only,
+        flusher: usage.map(|(_, flusher)| flusher),
     })
+}
+
+/// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the
+/// `Timeout` of the exporter that bounds a flush).
+const EXPORTER_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn unix_seconds() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// A random id of this process start, the kind of Go `newMarker` (`rand.Text`): 128 random bits as hex. When the
+/// system has no random source the id falls back to the time and the process id.
+fn instance_id() -> String {
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes).is_ok() {
+        return format!("{:032x}", u128::from_be_bytes(bytes));
+    }
+    let nanos = jiff::Timestamp::now().as_nanosecond();
+    format!("{:x}-{:x}", nanos, std::process::id())
+}
+
+/// The usage exporter of the bootstrap file: the ledger the request path counts into and the flusher that hands the
+/// counts to the store on the exporter's own connection. Only the `valkey` kind exists; one exporter at most, since
+/// every exporter would take its share of one ledger.
+async fn usage_exporter(
+    bootstrap: &Bootstrap,
+) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
+    let mut entries = bootstrap.exporters.iter();
+    let Some((name, exporter)) = entries.next() else {
+        return Ok(None);
+    };
+    let fail = |what: &'static str| WireError::Exporter(name.clone(), what);
+    if entries.next().is_some() {
+        return Err(fail(
+            "only one exporter is served: the counts of a flag are handed to one store",
+        ));
+    }
+    if exporter.event_type.as_deref() != Some("usage") {
+        return Err(fail("eventType must be usage"));
+    }
+    if exporter.read_connection.is_some() {
+        // the key types as in semaphore (it names the connection of the usage read route there): a bootstrap written
+        // for semaphore starts; semaffore has no such route, so the key has no effect
+        tracing::warn!(
+            exporter = %name,
+            "readConnection has no effect: semaffore has no usage read route"
+        );
+    }
+    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() || exporter.roll_up {
+        return Err(fail(
+            "maxBytes, blockTimeout and rollUp are not supported yet",
+        ));
+    }
+    if exporter
+        .overflow_policy
+        .is_some_and(|p| p != OverflowPolicy::DropNewest)
+    {
+        return Err(fail(
+            "overflowPolicy other than dropNewest is not supported yet",
+        ));
+    }
+    let defaults = Retention::default();
+    let retention = Retention {
+        hourly: bucket(
+            exporter.hourly_buckets,
+            exporter.hourly_retention,
+            defaults.hourly,
+        ),
+        daily: bucket(
+            exporter.daily_buckets,
+            exporter.daily_retention,
+            defaults.daily,
+        ),
+        last_used: exporter
+            .last_used_retention
+            .map_or(defaults.last_used, semaffore_config::DelayOrZero::get),
+    };
+    if retention.hourly.is_zero() && retention.daily.is_zero() {
+        return Err(fail("hourlyBuckets and dailyBuckets cannot both be false"));
+    }
+    let connection = exporter
+        .connection
+        .as_deref()
+        .ok_or_else(|| fail("connection is required"))?;
+    let Some(Connection::Valkey(valkey)) = bootstrap.connections.get(connection) else {
+        return Err(fail("connection must name a valkey connection"));
+    };
+    let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
+        .map_err(|_| fail("keyPrefix must not hold a brace"))?;
+    // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
+    let options = GlideOptions {
+        default_io_timeout: Some(EXPORTER_TIMEOUT),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with(connection, valkey, &options).await?;
+    let sink = ValkeyUsageSink::new(
+        store,
+        layout,
+        retention,
+        Box::new(unix_seconds),
+        &instance_id(),
+    );
+    let settings = flush_settings(exporter);
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(Flusher::new(
+        name,
+        Arc::clone(&ledger),
+        Arc::new(sink),
+        settings,
+    ));
+    Ok(Some((ledger, flusher)))
+}
+
+/// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
+fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
+    let mut settings = FlushSettings::default();
+    if let Some(interval) = exporter.flush_interval {
+        settings.interval = interval.get();
+    }
+    if let Some(max) = exporter.max_event_in_memory {
+        settings.max_in_memory = usize::try_from(max).unwrap_or(usize::MAX);
+    }
+    if let Some(drain) = exporter.drain_timeout {
+        settings.drain_timeout = drain.get();
+    }
+    if let Some(retry) = exporter.retry {
+        let base = RetrySettings::default();
+        settings.retry = RetrySettings {
+            max_attempts: retry.max_attempts.map_or(base.max_attempts, u32::from),
+            initial_backoff: retry
+                .initial_backoff
+                .map_or(base.initial_backoff, semaffore_config::Duration::get),
+            max_backoff: retry
+                .max_backoff
+                .map_or(base.max_backoff, semaffore_config::Duration::get),
+            max_elapsed: retry
+                .max_elapsed
+                .map_or(base.max_elapsed, semaffore_config::Duration::get),
+            on_exhausted: match retry.on_exhausted {
+                Some(semaffore_config::OnExhausted::Drop) => FlushOnExhausted::Drop,
+                _ => FlushOnExhausted::Keep,
+            },
+        };
+    }
+    settings
+}
+
+/// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).
+fn bucket(
+    on: Option<bool>,
+    set: Option<semaffore_config::Duration>,
+    default: Duration,
+) -> Duration {
+    if on == Some(false) {
+        return Duration::ZERO;
+    }
+    set.map_or(default, semaffore_config::Duration::get)
+}
+
+fn api_address(bootstrap: &Bootstrap) -> String {
+    bootstrap
+        .server
+        .listeners
+        .iter()
+        .find(|l| l.role.unwrap_or(Role::Api) == Role::Api)
+        .and_then(|l| l.address.clone())
+        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned())
 }
 
 fn segment_setup(
@@ -205,9 +387,8 @@ async fn valkey_store(
         let awaited: Arc<dyn Awaited> = store.clone();
         waits.push((name.to_owned(), awaited));
     } else {
-        // a store that is down never stops the relay: the line says so and the segments follow onError
-        let connected = store.ping().await;
-        tracing::info!(connection = %name, connected, "segment store");
+        // `startup: skip` (Go) does not wait for the store: the state is told when the first lookup sees it change
+        tracing::info!(connection = %name, "segment store configured, not waited for");
     }
     Ok(store)
 }

@@ -81,7 +81,7 @@ async fn rig() -> Rig {
 
 #[tokio::test]
 async fn single_evaluations_agree_with_the_golden_file() {
-    let rig = rig().await;
+    let rig = Box::pin(rig()).await;
     let contexts = contexts();
     let (mut compared, mut bad) = (0_usize, Vec::new());
     for line in EVALS.lines().step_by(23) {
@@ -138,7 +138,7 @@ async fn single_evaluations_agree_with_the_golden_file() {
 
 #[tokio::test]
 async fn bulk_evaluations_agree_with_the_golden_file() {
-    let rig = rig().await;
+    let rig = Box::pin(rig()).await;
     let contexts = contexts();
     let mut groups: BTreeMap<(u64, String), Vec<Value>> = BTreeMap::new();
     for line in EVALS.lines() {

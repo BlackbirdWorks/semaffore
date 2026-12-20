@@ -6,8 +6,11 @@ use std::time::Duration;
 
 use crate::wire::{WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
+use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
-use semaffore_core::poll::{Spread, StartGate, TimerWaiter, run_after_connections, run_holder};
+use semaffore_core::poll::{
+    Spread, StartGate, TimerWaiter, Waiter, run_after_connections, run_holder,
+};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, router, serve};
@@ -15,6 +18,7 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 /// Why the relay stopped with an error.
 #[derive(Debug, Error)]
@@ -121,6 +125,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             let _ = failed_tx.send(name);
         }
     });
+    let flusher = parts
+        .flusher
+        .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
     let state = AppState {
         registry,
         status: Arc::clone(&status),
@@ -170,7 +177,29 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // a fresh timeout for the end of the poller, not the cancelled signal context
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
+    if let Some(flusher) = flusher {
+        // the last flush: the listener is down, so every answer is counted
+        let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
+    }
     outcome
+}
+
+/// Run the usage flusher as a watched task.
+///
+/// A panic inside it is logged once, when it happens, and ends only usage writing; the relay keeps serving. The handle ends when the flusher has ended.
+pub fn spawn_flusher(
+    flusher: Arc<Flusher>,
+    waiter: Arc<dyn Waiter>,
+    stop: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let task = tokio::spawn(async move { flusher.run(&*waiter, stop).await });
+    tokio::spawn(async move {
+        if let Err(ended) = task.await
+            && ended.is_panic()
+        {
+            tracing::error!("the usage flusher panicked: usage counts are no longer written");
+        }
+    })
 }
 
 /// The first end of the start: when the watchdog and the failure of a store are both ready in one poll, the failure

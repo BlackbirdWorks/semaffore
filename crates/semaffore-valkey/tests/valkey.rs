@@ -10,9 +10,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
+use semaffore_core::poll::Waiter;
+use semaffore_core::segments::StoreError;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
+use semaffore_core::source::BoxFuture;
+use semaffore_core::usage::{
+    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
+use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
 
 // valkey 9.1
@@ -333,6 +341,8 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     let options = GlideOptions {
         cluster: false,
         read_from: Some(glide_read_from()),
+        read_only_endpoint: false,
+        ..GlideOptions::default()
     };
     let store = connect(
         &[primary.address(), replica.address()],
@@ -433,6 +443,8 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             &GlideOptions {
                 cluster: true,
                 read_from: None,
+                read_only_endpoint: false,
+                ..GlideOptions::default()
             },
         )
         .await;
@@ -537,4 +549,561 @@ async fn segments_without_ca(server: &Server) -> (SegmentState, bool) {
         DEFS,
     );
     state(&segments, "s", "alice").await
+}
+
+/// A primary and a replica of it. The replica is returned linked and caught up; only the primary is written to.
+async fn primary_and_replica(tag: &str) -> (Server, Server) {
+    let primary = Server::start(&format!("{tag}-primary")).await;
+    let port = primary.port.to_string();
+    let replica = Server::start_with(
+        &format!("{tag}-replica"),
+        free_port(),
+        &[
+            "--replicaof",
+            "127.0.0.1",
+            &port,
+            "--replica-read-only",
+            "yes",
+        ],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !replica
+        .cli(&["INFO", "replication"])
+        .contains("master_link_status:up")
+    {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (primary, replica)
+}
+
+/// Waits until the replica has acknowledged every write so far (`WAIT`, bounded by the server).
+fn replicated(primary: &Server) {
+    assert_eq!(
+        primary.cli(&["WAIT", "1", "10000"]),
+        "1",
+        "replica did not acknowledge"
+    );
+}
+
+async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
+    connect(
+        &[replica.address()],
+        ", timeouts: {io: 10s}",
+        &GlideOptions {
+            read_only_endpoint: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
+    let (primary, replica) = primary_and_replica("rows").await;
+    primary.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    primary.cli(&["SET", "semaphore:segment:k:alice", "1"]);
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    primary.cli(&["SADD", &snap, "alice"]);
+    primary.cli(&["SET", "snap-version", "1"]);
+    replicated(&primary);
+    let store = read_only(&replica).await;
+    let segments = segments(store.clone(), DEFS);
+    // lookup, both layouts
+    for (name, id, want) in [
+        ("s", "alice", SegmentState::Member),
+        ("s", "bob", SegmentState::NotMember),
+        ("k", "alice", SegmentState::Member),
+        ("k", "bob", SegmentState::NotMember),
+    ] {
+        assert_eq!(
+            state(&segments, name, id).await,
+            (want, false),
+            "{name} {id}"
+        );
+    }
+    // snapshot: loads, then follows a version change made on the primary
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::NotMember
+    );
+    primary.cli(&["SADD", &snap, "bob"]);
+    primary.cli(&["SET", "snap-version", "2"]);
+    replicated(&primary);
+    segments.refresh().await;
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::Member
+    );
+    // (an id the cache has not seen) one evaluation with three segments is one round trip, one MULTI/EXEC (atomic unset is on), all on the replica
+    let before = (
+        replica.calls("smismember"),
+        replica.calls("exists"),
+        replica.calls("multi"),
+        replica.calls("exec"),
+    );
+    let trips = segments.stats().round_trips;
+    let got = segments
+        .prefetch(&[("s", "carol"), ("k", "carol"), ("gone", "carol")])
+        .await;
+    let subject = Value::String("carol".to_owned());
+    assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
+    assert_eq!(got.state("k", Some(&subject)), SegmentState::NotMember);
+    assert_eq!(segments.stats().round_trips - trips, 1);
+    let after = (
+        replica.calls("smismember"),
+        replica.calls("exists"),
+        replica.calls("multi"),
+        replica.calls("exec"),
+    );
+    assert_eq!(
+        (
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            after.3 - before.3
+        ),
+        (2, 2, 1, 1)
+    );
+    // the primary served no lookup
+    assert_eq!(
+        (primary.calls("smismember"), primary.calls("exists")),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retried() {
+    let (primary, replica) = primary_and_replica("write").await;
+    let store = read_only(&replica).await;
+    assert!(store.wait_up(Duration::from_secs(20)).await);
+    let before = replica.calls("sadd");
+    for _ in 0..3 {
+        assert_eq!(
+            store
+                .command(&["SADD", "semaphore:segment:s", "dora"])
+                .await,
+            Err(StoreError::ReadOnly)
+        );
+    }
+    // the client counted each refusal; a refused write is no call in the server stats and changes nothing
+    assert_eq!(store.read_only_refusals(), 3);
+    assert_eq!(
+        replica.calls("sadd") - before,
+        0,
+        "a refused write is not counted as a call"
+    );
+    assert_eq!(
+        replica.cli(&["SISMEMBER", "semaphore:segment:s", "dora"]),
+        "0"
+    );
+    assert_eq!(
+        primary.cli(&["SISMEMBER", "semaphore:segment:s", "dora"]),
+        "0"
+    );
+}
+
+#[test]
+fn classification_of_replies() {
+    for (err, want) in [
+        (
+            GlideError::Request("READONLY You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (
+            GlideError::Request("An error was signalled by the server: - ReadOnly: You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (
+            GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::Protocol),
+        (GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol),
+        (GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol),
+        (GlideError::Timeout("t".to_owned()), StoreError::Unavailable),
+        (GlideError::Connection("c".to_owned()), StoreError::Unavailable),
+    ] {
+        assert_eq!(classify(&err), want, "{err}");
+    }
+}
+
+/// Two addresses and no primary among them (a failover window): the connection is made all the same, the relay
+/// starts, and the lookups answer by their `onError` until a primary is among the addresses.
+#[tokio::test]
+async fn several_addresses_with_no_primary_never_stop_the_start() {
+    let main = Server::start("norole-main").await;
+    let main_port = main.port.to_string();
+    let one = Server::start_with(
+        "norole-one",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let two = Server::start_with(
+        "norole-two",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let store = connect(
+        &[one.address(), two.address()],
+        ", timeouts: {io: 2s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(!store.read_only_endpoint());
+    let segments = segments(store, DEFS);
+    // `err-member` is `onError: member`, `err-unknown` is `onError: unknown`: the failure is told by the flag
+    let (_, failed) = state(&segments, "err-unknown", "alice").await;
+    assert!(
+        failed,
+        "the lookup is a counted failure, not a start failure"
+    );
+}
+
+/// The store is down when the relay starts and comes up later as a replica-only endpoint: the lazy client is made
+/// again in the static way on the first request that says `No primary node found`, and the lookups work with no restart.
+#[tokio::test]
+async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_no_restart() {
+    let main = Server::start("late-main").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    main.cli(&["SADD", &key, "alice"]);
+    let port = free_port();
+    // nothing listens at `port` yet
+    let store = connect(
+        &[format!("127.0.0.1:{port}")],
+        ", timeouts: {io: 2s, connect: 1s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = segments(store.clone(), DEFS);
+    let (_, failed) = state(&segments, "err-unknown", "alice").await;
+    assert!(failed, "down at the start");
+    let main_port = main.port.to_string();
+    let replica = Server::start_with(
+        "late-replica",
+        port,
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    loop {
+        let (state, failed) = state(&segments, "s", "alice").await;
+        if !failed {
+            assert_eq!(state, SegmentState::Member);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the lookups never recovered");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(store.read_only_endpoint());
+}
+
+/// The reply texts as GLIDE 0.10 words them, from a real server (NOPERM through an ACL user, WRONGTYPE through a key
+/// of another type, ERR through an unknown command) and literals for what a test cannot provoke.
+#[tokio::test]
+async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
+    let server = Server::start("write-codes").await;
+    server.cli(&["SET", "plain", "x"]);
+    server.cli(&["ACL", "SETUSER", "default", "-set"]);
+    let store = connect(
+        &[server.address()],
+        ", timeouts: {io: 5s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let command = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        store
+            .transaction(&[
+                command(&["HINCRBY", "h", "f", "1"]),
+                command(&["SET", "m", "v"])
+            ])
+            .await,
+        Err(WriteError::Refused {
+            code: "NOPERM".to_owned(),
+            command: Some("set".to_owned())
+        }),
+        "the marker command alone"
+    );
+    assert_eq!(server.cli(&["HGET", "h", "f"]), "", "nothing was applied");
+    assert_eq!(
+        store
+            .transaction(&[
+                command(&["HINCRBY", "h", "g", "1"]),
+                command(&["HINCRBY", "plain", "f", "1"]),
+                command(&["HINCRBY", "h", "g", "1"])
+            ])
+            .await,
+        Ok(vec![None, Some("WRONGTYPE".to_owned()), None]),
+        "a command refused inside an applied EXEC is its own reply; the others are applied"
+    );
+    assert_eq!(server.cli(&["HGET", "h", "g"]), "2");
+    assert_eq!(
+        store.transaction(&[command(&["NOSUCHCOMMAND", "x"])]).await,
+        Err(WriteError::Refused {
+            code: "ERR".to_owned(),
+            command: None
+        })
+    );
+    server.cli(&["ACL", "SETUSER", "default", "-get"]);
+    assert_eq!(
+        store.get("plain").await,
+        Err(WriteError::Refused {
+            code: "NOPERM".to_owned(),
+            command: Some("get".to_owned())
+        })
+    );
+}
+
+/// The text GLIDE gives for an endpoint with no primary is matched in one place; this pins it to the GLIDE version
+/// (a replica as the only seed) and checks the plain connect of a replica ends in the read-only state, with reads
+/// served.
+#[tokio::test]
+async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
+    let main = Server::start("ro-main").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    main.cli(&["SADD", &key, "alice"]);
+    let main_port = main.port.to_string();
+    let replica = Server::start_with(
+        "ro-replica",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // the raw client error of the seed: a Connection error with the pinned text
+    let eager = glide::GlideClient::connect(glide::GlideClientConfiguration::with_address(
+        "127.0.0.1".to_owned(),
+        replica.port,
+    ))
+    .await;
+    let Err(raw) = eager else {
+        panic!("GLIDE connected a replica-only seed in the standard way")
+    };
+    assert!(semaffore_valkey::is_no_primary(&raw), "{raw}");
+    // the plain options: found, read-only, serving
+    let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
+    assert!(store.read_only_endpoint());
+    let segments = segments(store.clone(), DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    // a primary is not read-only
+    let plain = main.store().await;
+    assert!(!plain.read_only_endpoint());
+}
+
+/// 2099-12-31T23:59:59Z: far in the future, so no expiry removes a key under a row.
+const NOW: i64 = 4_102_444_799;
+
+fn usage_sink(store: Arc<ValkeyStore>, retention: Retention) -> ValkeyUsageSink {
+    let store = Arc::try_unwrap(store).ok().unwrap();
+    ValkeyUsageSink::new(
+        store,
+        Layout::new("").unwrap(),
+        retention,
+        Box::new(|| NOW),
+        "row",
+    )
+}
+
+fn record(set: &str, flag: &str, count: i64, last_used: i64) -> UsageRecord {
+    UsageRecord {
+        flag_set: set.to_owned(),
+        flag: flag.to_owned(),
+        count,
+        last_used,
+    }
+}
+
+/// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
+#[tokio::test]
+async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {
+    let server = Server::start("usage-gt").await;
+    let sink = usage_sink(server.store().await, Retention::default());
+    sink.export(&[record("s", "a", 2, NOW - 100)], 0)
+        .await
+        .unwrap();
+    // 22:36:39, an hour earlier
+    sink.export(&[record("s", "a", 3, NOW - 5000)], 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.cli(&["ZSCORE", "semaphore:usage:v1:{s}:last", "a"]),
+        (NOW - 100).to_string()
+    );
+    for (key, want) in [
+        ("semaphore:usage:v1:{s}:h:2099-12-31T23", "2"),
+        ("semaphore:usage:v1:{s}:h:2099-12-31T22", "3"),
+        ("semaphore:usage:v1:{s}:d:2099-12-31", "5"),
+    ] {
+        assert_eq!(server.cli(&["HGET", key, "a"]), want, "{key}");
+    }
+}
+
+/// Go `buildOps`: `ZREMRANGEBYSCORE` prunes what is older than the retention, `EXPIREAT` of now plus the retention;
+/// a last-use retention of zero is `PERSIST` and nothing is pruned; a bucket kind that is off writes no key.
+#[tokio::test]
+async fn retention_prunes_persists_and_the_switches_turn_buckets_off() {
+    let server = Server::start("usage-retention").await;
+    let year: i64 = 31_536_000;
+    let old = NOW - year - 100;
+    let kept = Retention::default();
+    let store = server.store().await;
+    let sink = usage_sink(store, kept);
+    sink.export(
+        &[record("a", "old", 1, old), record("a", "new", 1, NOW - 1)],
+        0,
+    )
+    .await
+    .unwrap();
+    let last = "semaphore:usage:v1:{a}:last";
+    assert_eq!(server.cli(&["ZSCORE", last, "old"]), "", "pruned");
+    assert_eq!(server.cli(&["ZSCORE", last, "new"]), (NOW - 1).to_string());
+    assert_eq!(server.cli(&["EXPIRETIME", last]), (NOW + year).to_string());
+    // zero retention of the last uses: PERSIST, and the old use stays
+    let sink = usage_sink(
+        server.store().await,
+        Retention {
+            last_used: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    sink.export(&[record("a", "old", 1, old)], 0).await.unwrap();
+    assert_eq!(server.cli(&["ZSCORE", last, "old"]), old.to_string());
+    assert_eq!(server.cli(&["TTL", last]), "-1", "no expiry");
+    // hourly off: only the daily key; daily off: only the hourly key
+    let hourly_off = usage_sink(
+        server.store().await,
+        Retention {
+            hourly: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    hourly_off
+        .export(&[record("h", "a", 1, NOW)], 0)
+        .await
+        .unwrap();
+    assert_eq!(server.cli(&["KEYS", "semaphore:usage:v1:{h}:h:*"]), "");
+    assert_eq!(
+        server.cli(&["KEYS", "semaphore:usage:v1:{h}:d:*"]),
+        "semaphore:usage:v1:{h}:d:2099-12-31"
+    );
+    let daily_off = usage_sink(
+        server.store().await,
+        Retention {
+            daily: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    daily_off
+        .export(&[record("d", "a", 1, NOW)], 0)
+        .await
+        .unwrap();
+    assert_eq!(server.cli(&["KEYS", "semaphore:usage:v1:{d}:d:*"]), "");
+    assert_eq!(
+        server.cli(&["KEYS", "semaphore:usage:v1:{d}:h:*"]),
+        "semaphore:usage:v1:{d}:h:2099-12-31T23"
+    );
+}
+
+/// A sink that refuses until it is opened, as a store that is down.
+struct Gate {
+    inner: ValkeyUsageSink,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl UsageSink for Gate {
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            self.inner.export(records, index)
+        } else {
+            Box::pin(async { Err(UsageError::Unavailable) })
+        }
+    }
+
+    fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        self.inner.settle(attempt)
+    }
+}
+
+struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Go queues one event for each drain: three drains in three hours while the store refuses are three hour buckets
+/// with their own counts once it accepts, and one day bucket with the sum.
+#[tokio::test]
+async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
+    let server = Server::start("usage-owed").await;
+    let gate = Arc::new(Gate {
+        inner: usage_sink(server.store().await, Retention::default()),
+        open: std::sync::atomic::AtomicBool::new(false),
+    });
+    let ledger = Arc::new(UsageLedger::new());
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 1,
+            on_exhausted: OnExhausted::Keep,
+            ..RetrySettings::default()
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), gate.clone(), settings);
+    // 21:30:00, 22:30:00 and 23:30:00 of 2099-12-31
+    for (at, uses) in [
+        (4_102_435_800_i64, 2),
+        (4_102_439_400, 1),
+        (4_102_443_000, 4),
+    ] {
+        for _ in 0..uses {
+            ledger.count("s", "a", at);
+        }
+        flusher.flush(&NoWait).await;
+        assert_eq!(server.cli(&["KEYS", "semaphore:usage:*"]), "", "refused");
+    }
+    assert_eq!(flusher.owed_count(), 7);
+    gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    flusher.flush(&NoWait).await;
+    assert_eq!(flusher.owed_count(), 0);
+    assert_eq!(flusher.stats().dropped(), 0);
+    for (hour, want) in [("21", "2"), ("22", "1"), ("23", "4")] {
+        let key = format!("semaphore:usage:v1:{{s}}:h:2099-12-31T{hour}");
+        assert_eq!(server.cli(&["HGET", &key, "a"]), want, "{key}");
+    }
+    assert_eq!(
+        server.cli(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
+        "7"
+    );
 }

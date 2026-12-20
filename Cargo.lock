@@ -2798,6 +2798,7 @@ dependencies = [
  "aws-sdk-s3",
  "base64 0.23.1",
  "clap",
+ "getrandom 0.3.4",
  "jiff",
  "reqwest",
  "semaffore-config",
@@ -2858,6 +2859,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2928,13 +2930,16 @@ dependencies = [
  "jiff",
  "semaffore-core",
  "semaffore-eval",
+ "tokio",
 ]
 
 [[package]]
 name = "semaffore-valkey"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "futures",
+ "jiff",
  "rcgen",
  "semaffore-config",
  "semaffore-core",

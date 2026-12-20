@@ -757,8 +757,13 @@ pub struct Exporter {
     pub kind: ExporterKind,
     /// Connection name of a Valkey connection.
     pub connection: Option<String>,
-    /// Read connection name.
+    /// Read connection name (semaphore: the connection of the usage read route of its ops port; semaffore has no such
+    /// route, so the relay refuses to start with it).
     pub read_connection: Option<String>,
+    /// Free text pairs of the exporter. semaphore sends them only from its webhook exporter; a usage exporter on
+    /// Valkey does nothing with them, here as there.
+    #[serde(default)]
+    pub meta: BTreeMap<String, String>,
     /// Key prefix.
     pub key_prefix: Option<String>,
     /// Event type the exporter takes.
@@ -783,12 +788,10 @@ pub struct Exporter {
     pub daily_retention: Option<Duration>,
     /// Last-used retention (`0` or a duration).
     pub last_used_retention: Option<DelayOrZero>,
-    /// Hourly buckets.
-    #[serde(default)]
-    pub hourly_buckets: bool,
-    /// Daily buckets.
-    #[serde(default)]
-    pub daily_buckets: bool,
+    /// Hourly buckets (default on; `false` turns them off).
+    pub hourly_buckets: Option<bool>,
+    /// Daily buckets (default on; `false` turns them off).
+    pub daily_buckets: Option<bool>,
     /// Roll up.
     #[serde(default)]
     pub roll_up: bool,
