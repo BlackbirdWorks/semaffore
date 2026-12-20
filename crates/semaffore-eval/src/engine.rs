@@ -91,6 +91,15 @@ impl ErrorCode {
     }
 }
 
+/// A rule that could not be evaluated: it did not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleFailure {
+    /// Position of the rule in the targeting of the flag.
+    pub rule_index: usize,
+    /// The rule needed more work or memory than the limit allows (the relay's own limit), not a failure the Go library has.
+    pub limit: bool,
+}
+
 /// The health of the segment lookups of an evaluation (semaphore `segment.Status`, the reported ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum SegmentStatus {
@@ -119,6 +128,9 @@ impl SegmentStatus {
 pub struct Outcome {
     /// Health of the segment lookups.
     pub segment_status: SegmentStatus,
+    /// The rules that could not be evaluated (a JSON Logic rule that fails or exceeds its budget): they did not match.
+    /// Only the place of the rule is named, never the context or the document, so a caller can count or log it.
+    pub rule_failures: Vec<RuleFailure>,
     /// Variation name; [`SDK_DEFAULT`] when the flag serves no variation.
     pub variation: String,
     /// The value of the variation (`None` when no variation is served).
@@ -155,8 +167,10 @@ fn flag_metadata(flag: &Flag, rule_name: Option<&str>) -> Map<String, Value> {
     metadata
 }
 
-fn failed(flag: &Flag, code: ErrorCode) -> Outcome {
+/// An error answer; `rule_failures` are those told before the error (none for an exit before any rule ran).
+fn failed(flag: &Flag, code: ErrorCode, rule_failures: Vec<RuleFailure>) -> Outcome {
     Outcome {
+        rule_failures,
         segment_status: SegmentStatus::None,
         variation: SDK_DEFAULT.to_owned(),
         value: None,
@@ -172,6 +186,7 @@ fn failed(flag: &Flag, code: ErrorCode) -> Outcome {
 
 fn disabled(flag: &Flag, cacheable: bool) -> Outcome {
     Outcome {
+        rule_failures: Vec::new(),
         segment_status: SegmentStatus::None,
         variation: SDK_DEFAULT.to_owned(),
         value: None,
@@ -319,12 +334,20 @@ impl SegmentLookup for Reached<'_> {
     }
 }
 
+/// What the rules of a flag told while they were evaluated.
+#[derive(Default)]
+struct Tally {
+    status: SegmentStatus,
+    failures: Vec<RuleFailure>,
+}
+
 fn rule_matches(
     rule: &Rule,
     ctx: &Context,
     queries: &Queries,
     segments: &dyn SegmentLookup,
-    status: &mut SegmentStatus,
+    tally: &mut Tally,
+    rule_index: usize,
 ) -> bool {
     let Some(text) = rule
         .query
@@ -361,14 +384,21 @@ fn rule_matches(
         } else {
             SegmentStatus::Healthy
         };
-        *status = (*status).max(now);
+        tally.status = tally.status.max(now);
     }
     match result {
         Ok(semaffore_rules::Match::Yes) => true,
         Ok(semaffore_rules::Match::Unknown) => {
             rule.on_error == Some(semaffore_config::OnError::Match)
         }
-        _ => false,
+        Ok(semaffore_rules::Match::No) => false,
+        Err(error) => {
+            tally.failures.push(RuleFailure {
+                rule_index,
+                limit: error == semaffore_rules::EvalError::JsonLogicLimit,
+            });
+            false
+        }
     }
 }
 
@@ -397,7 +427,7 @@ pub fn evaluate(
     let stepped = schedule::with_due_steps(original, now);
     let flag = stepped.as_ref().unwrap_or(original);
     let Some(key) = bucketing_key(original, ctx) else {
-        return failed(flag, ErrorCode::TargetingKeyMissing);
+        return failed(flag, ErrorCode::TargetingKeyMissing, Vec::new());
     };
     let experiment_over = flag.experimentation.is_some_and(|e| {
         e.start.is_some_and(|s| now < s.unix_nanos())
@@ -412,18 +442,19 @@ pub fn evaluate(
         return disabled(flag, static_flag);
     }
     let rules = flag.targeting.as_deref().unwrap_or(&[]);
-    let mut status = SegmentStatus::None;
+    let mut tally = Tally::default();
     let mut chosen: Option<(String, Reason, Option<String>, bool)> = None;
-    for rule in rules {
+    for (rule_index, rule) in rules.iter().enumerate() {
         if key.is_empty() && rule_requires_bucketing(rule) {
-            return failed(flag, ErrorCode::FlagConfig);
+            return failed(flag, ErrorCode::FlagConfig, tally.failures);
         }
-        if rule.disable.unwrap_or(false) || !rule_matches(rule, ctx, queries, segments, &mut status)
+        if rule.disable.unwrap_or(false)
+            || !rule_matches(rule, ctx, queries, segments, &mut tally, rule_index)
         {
             continue;
         }
         let Some(variation) = rule_variation(rule, flag_key, key, now) else {
-            return failed(flag, ErrorCode::FlagConfig);
+            return failed(flag, ErrorCode::FlagConfig, tally.failures);
         };
         let reason = if is_dynamic(rule) {
             Reason::TargetingMatchSplit
@@ -443,13 +474,13 @@ pub fn evaluate(
     } else {
         {
             let Some(default) = flag.default_rule.as_ref() else {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             };
             if key.is_empty() && rule_requires_bucketing(default) {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             }
             let Some(variation) = rule_variation(default, flag_key, key, now) else {
-                return failed(flag, ErrorCode::FlagConfig);
+                return failed(flag, ErrorCode::FlagConfig, tally.failures);
             };
             let reason = if is_dynamic(default) {
                 Reason::Split
@@ -473,12 +504,13 @@ pub fn evaluate(
         .map(|(name, value)| (name, serde_json::to_value(value).ok()))
         .collect();
     Outcome {
-        segment_status: status,
+        rule_failures: tally.failures,
+        segment_status: tally.status,
         value: values.get(&variation).cloned().flatten(),
         variation,
         reason,
         error_code: None,
-        cacheable: cacheable && status == SegmentStatus::None,
+        cacheable: cacheable && tally.status == SegmentStatus::None,
         metadata: flag_metadata(flag, rule_name.as_deref()),
         rule_name,
         track_events: flag.track_events.unwrap_or(true),

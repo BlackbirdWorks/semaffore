@@ -43,6 +43,9 @@ pub enum ParseError {
     /// A limit.
     #[error(transparent)]
     Limit(#[from] LimitError),
+    /// A JSON Logic document that is not valid.
+    #[error(transparent)]
+    JsonLogic(#[from] crate::jsonlogic::JsonLogicError),
 }
 
 impl Query {
@@ -51,6 +54,13 @@ impl Query {
     /// # Errors
     /// [`ParseError`] for text that does not follow the grammar or exceeds a limit.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
+        if crate::jsonlogic::is_json_logic(text) {
+            let (compiled, terms) = crate::jsonlogic::JsonLogic::compile(text)?;
+            return Ok(Self {
+                root: Node::JsonLogic(Box::new(compiled)),
+                terms,
+            });
+        }
         if text.len() > MAX_QUERY_BYTES {
             return Err(LimitError {
                 limit: Limit::Bytes,

@@ -25,6 +25,13 @@ targeted:
       query: 'plan eq \"pro\" and country in [\"se\", \"no\", \"fi\"]'
       variation: on
   defaultRule: {variation: off}
+jsonlogic:
+  variations: {on: true, off: false}
+  targeting:
+    - name: pro
+      query: '{\"and\": [{\"==\": [{\"var\": \"plan\"}, \"pro\"]}, {\"in\": [{\"var\": \"country\"}, [\"se\", \"no\", \"fi\"]]}]}'
+      variation: on
+  defaultRule: {variation: off}
 in-segment:
   variations: {on: true, off: false}
   targeting:
@@ -68,16 +75,16 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
             (!found.is_empty()).then(|| (key.clone(), found))
         })
         .collect();
-    FlagSetState {
-        name: "bench".to_owned(),
-        api_keys: Vec::new(),
+    let segments = Some(SegmentsHandle(Arc::new(setup.build(&document.segments))));
+    FlagSetState::new(
+        "bench".to_owned(),
+        Vec::new(),
         flags,
         queries,
-        version: "bench".to_owned(),
-        terms,
-        segments: Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
-        flag_segments: BTreeMap::new(),
-    }
+        "bench".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, segments)
 }
 
 fn context() -> Context {
@@ -118,6 +125,7 @@ fn benches(c: &mut Criterion) {
     for (label, name) in [
         ("single_plain", "plain"),
         ("single_targeting", "targeted"),
+        ("single_jsonlogic", "jsonlogic"),
         ("single_segment", "in-segment"),
     ] {
         c.bench_function(label, |b| {

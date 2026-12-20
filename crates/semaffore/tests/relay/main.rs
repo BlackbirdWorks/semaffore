@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
+mod http_surface;
+#[cfg(test)]
 mod loader;
 #[cfg(test)]
 mod reload;
@@ -12,6 +14,8 @@ mod reload;
 mod replay;
 #[cfg(test)]
 mod segments;
+#[cfg(test)]
+mod segments_jsonlogic;
 #[cfg(test)]
 mod status;
 #[cfg(test)]
