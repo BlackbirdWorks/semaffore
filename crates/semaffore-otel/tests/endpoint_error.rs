@@ -1,0 +1,40 @@
+//! A refused endpoint is never quoted in the error: it can carry a user name, a password or a token.
+#![cfg(test)]
+
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings};
+
+fn settings(endpoint: &str) -> Settings {
+    Settings {
+        endpoint: Some(endpoint.to_owned()),
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+    }
+}
+
+#[test]
+fn an_unusable_endpoint_is_not_quoted() {
+    let rows = [
+        "http://probe-user:probe-pass@bad host/x?token=probe-token",
+        "http://[bad/x?token=probe-token",
+    ];
+    for endpoint in rows {
+        let traces = OtelTracer::otlp(&settings(endpoint)).err();
+        let handle = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let metrics = RuntimeMetrics::otlp(&settings(endpoint), handle.handle()).err();
+        for text in [traces, metrics]
+            .into_iter()
+            .flatten()
+            .map(|e| e.to_string())
+        {
+            for word in ["probe-user", "probe-pass", "probe-token", "bad host"] {
+                assert!(!text.contains(word), "{endpoint}: {text}");
+            }
+        }
+    }
+}

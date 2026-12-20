@@ -26,6 +26,11 @@ pub enum OtelError {
     Metrics(String),
 }
 
+/// What a failed exporter build says: the text of the SDK error can quote the endpoint, which can carry a user name,
+/// a password or a token in its query, so it is never shown (the file or the variable is where to look).
+pub(crate) const BUILD_FAILED: &str =
+    "the endpoint is not usable (check the endpoint and its variables; the value is not shown)";
+
 const DEFAULT_SERVICE: &str = "semaffore";
 
 pub(crate) fn env(name: &str) -> Option<String> {
@@ -53,9 +58,15 @@ pub(crate) fn resource(service_name: Option<&str>, version: &str) -> Resource {
         .build()
 }
 
-/// The URL of an OTLP signal for the base endpoint of the file (`/v1/traces`, `/v1/metrics`).
+/// The URL of an OTLP signal for the base endpoint of the file (`/v1/traces`, `/v1/metrics`): the signal path goes on
+/// the path of the base, before a query (OpenTelemetry specification: `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL, and
+/// the signal path is appended to its path). A fragment is not sent, so it is dropped.
 pub(crate) fn signal_url(base: &str, path: &str) -> String {
-    format!("{}/{path}", base.trim_end_matches('/'))
+    let without_fragment = base.split_once('#').map_or(base, |(head, _)| head);
+    match without_fragment.split_once('?') {
+        Some((head, query)) => format!("{}/{path}?{query}", head.trim_end_matches('/')),
+        None => format!("{}/{path}", without_fragment.trim_end_matches('/')),
+    }
 }
 
 /// The HTTP client of the OTLP exporters: rustls with the system roots (what Go uses: `SSL_CERT_FILE` and the system

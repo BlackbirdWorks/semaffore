@@ -12,7 +12,7 @@ use semaffore_config::Tracing;
 
 use crate::OtelError;
 use crate::tracer::Settings;
-use crate::{resource, signal_url};
+use crate::{BUILD_FAILED, resource, signal_url};
 
 const USER_HZ: f64 = 100.0;
 
@@ -50,9 +50,16 @@ fn cpu_seconds() -> Option<(f64, f64)> {
     // the command name is in parentheses and may hold spaces: the fields count from the last `)`
     let after = text.rsplit_once(')')?.1;
     let mut fields = after.split_whitespace().skip(11);
-    let user: u32 = fields.next()?.parse().ok()?;
-    let system: u32 = fields.next()?.parse().ok()?;
-    Some((f64::from(user) / USER_HZ, f64::from(system) / USER_HZ))
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((ticks(user) / USER_HZ, ticks(system) / USER_HZ))
+}
+
+/// Clock ticks as a float: the counters of `/proc` are 64 bit, so they go in two halves.
+fn ticks(count: u64) -> f64 {
+    let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
+    let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
 fn process_instruments(meter: &opentelemetry::metrics::Meter) {
@@ -126,7 +133,7 @@ impl RuntimeMetrics {
         }
         let exporter = builder
             .build()
-            .map_err(|error| OtelError::Exporter(error.to_string()))?;
+            .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
         Self::with_exporter(
             settings,
             StateMetricExporter::new(exporter, observed),

@@ -348,13 +348,17 @@ impl Flusher {
             Component::Exporter,
             "flush",
             self.flush_once(waiter),
-            |()| false,
+            |failed| *failed,
         )
         .await;
     }
 
-    async fn flush_once(&self, waiter: &dyn Waiter) {
+    /// Whether the flush failed: a store that cannot take more, a chunk parked, or counts dropped (Go `flushSpan.end`:
+    /// a failed flush is an error status).
+    async fn flush_once(&self, waiter: &dyn Waiter) -> bool {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
+        let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
+        let mut failed = false;
         let mut blocked = self.settle_parked().await;
         // the ledger is drained on every flush, whatever is parked
         let chunks = cut(self.take_owed());
@@ -369,9 +373,11 @@ impl Flusher {
                 Sent::Done => {}
                 // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
                 Sent::Parked => {
+                    failed = true;
                     blocked.extend(flag_set);
                 }
                 Sent::Stop => {
+                    failed = true;
                     stopped_at = position.saturating_add(1);
                     break;
                 }
@@ -380,6 +386,7 @@ impl Flusher {
         for rest in chunks.iter().skip(stopped_at) {
             self.keep(&rest.records);
         }
+        failed || self.stats.dropped.load(Ordering::Relaxed) > dropped_before
     }
 
     /// The retries of a chunk are over: keep it owed (a chunk whose answer was lost is parked, never resent before the

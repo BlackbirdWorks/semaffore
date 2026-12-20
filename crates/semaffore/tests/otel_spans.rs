@@ -55,10 +55,13 @@ async fn call(
     uri: &str,
     headers: &[(&str, &str)],
 ) -> StatusCode {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", "relay.local");
+    let mut request = Request::builder().method(method).uri(uri);
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        request = request.header("host", "relay.local");
+    }
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
@@ -505,6 +508,32 @@ async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_the
         assert_eq!(
             attr(&spans[0], "user_agent.original").as_deref(),
             Some(agent.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_host_header_is_split_without_brackets() {
+    let rows = [
+        ("[::1]:8080", "::1", Some("8080")),
+        ("[::1]", "::1", None),
+        ("relay.local:8080", "relay.local", Some("8080")),
+        ("relay.local", "relay.local", None),
+    ];
+    for (host, want_address, want_port) in rows {
+        let (app, exporter, _tracer) = app(false, &[]);
+        call(&app, "POST", "/echo", &[("host", host)]).await;
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1, "{host}");
+        assert_eq!(
+            attr(&spans[0], "server.address").as_deref(),
+            Some(want_address),
+            "{host}"
+        );
+        assert_eq!(
+            attr(&spans[0], "server.port").as_deref(),
+            want_port,
+            "{host}"
         );
     }
 }

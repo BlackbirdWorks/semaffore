@@ -227,9 +227,9 @@ pub async fn traced<T, F>(
 where
     F: Future<Output = T>,
 {
-    let mut span = tracer.map(|tracer| tracer.background(component, operation));
+    let mut guard = PanicEnd(tracer.map(|tracer| tracer.background(component, operation)));
     let outcome = work.await;
-    if let Some(span) = span.as_mut() {
+    if let Some(mut span) = guard.0.take() {
         span.finish(SpanEnd {
             status: None,
             failed: failed(&outcome),
@@ -237,4 +237,23 @@ where
         });
     }
     outcome
+}
+
+/// Holds the span of a background pass while the work runs: when the work panics, the unwind drops it and the span ends
+/// with an error status (Go: a recovered panic is a failed pass, `panicguard.Call` then the failed end of the span). A
+/// drop without a panic (the future cancelled at shutdown) ends the span as it is, as Go ends a cut flush.
+struct PanicEnd(Option<Box<dyn Span>>);
+
+impl Drop for PanicEnd {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(mut span) = self.0.take()
+        {
+            span.finish(SpanEnd {
+                status: None,
+                failed: true,
+                ..SpanEnd::default()
+            });
+        }
+    }
 }

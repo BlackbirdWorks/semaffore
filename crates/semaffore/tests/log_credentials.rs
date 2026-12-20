@@ -1,0 +1,222 @@
+//! No credential reaches a log line at any level: the relay's log filter keeps the client libraries (AWS SDK, Valkey
+//! client, OTLP exporter) at `warn` and below, whatever level the file asks for. The rows run the real clients against
+//! local listeners at `trace` level with run-time credentials and scan every captured line.
+
+#![cfg(test)]
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::source::Source;
+use semaffore_s3::S3Source;
+use semaffore_valkey::ValkeyStore;
+use tracing_subscriber::Layer;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+// base64 of probe words: decoded at run time, so no credential-shaped text sits in the source
+const KEY_ID: &str = "enFrZXlwcm9iZTA=";
+const SECRET: &str = "enFzZWNwcm9iZTE=";
+const PASSWORD: &str = "enFwYXNzcHJvYmUy";
+const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
+
+fn decode(text: &str) -> String {
+    String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text).unwrap(),
+    )
+    .unwrap()
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Log {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+impl Log {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The relay's own filter at `trace`, on one global subscriber (the clients log from threads of their own).
+fn captured() -> &'static Log {
+    static LOG: OnceLock<Log> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = Log::default();
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(log.clone())
+                    .with_ansi(false)
+                    .with_filter(semaffore::app::log_filter(tracing::Level::TRACE)),
+            )
+            .init();
+        log
+    })
+}
+
+fn assert_clean(text: &str, words: &[&str]) {
+    for word in words {
+        assert!(!text.contains(word), "a credential is in the log:\n{text}");
+    }
+}
+
+/// A listener that answers every connection with `reply` after reading what the client sent; says so on `seen`.
+fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = vec![0_u8; 16 * 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            buf.truncate(n);
+            let _ = stream.write_all(reply);
+            let _ = seen.send(buf);
+        }
+    });
+    address
+}
+
+/// Copy what a pipe of the child says into `sink` until it closes.
+fn drain<R: Read + Send + 'static>(mut pipe: R, mut sink: Log) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let _ = sink.write_all(&buf[..n]);
+        }
+    })
+}
+
+fn secret_file(word: &str) -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), decode(word)).unwrap();
+    file
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_s3_pass_logs_no_credential() {
+    let log = captured();
+    let (tx, rx) = mpsc::channel();
+    let address = listener(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        tx,
+    );
+    let key = secret_file(KEY_ID);
+    let secret = secret_file(SECRET);
+    let yaml = format!(
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
+        key.path().display(),
+        secret.path().display()
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
+        unreachable!()
+    };
+    let source = S3Source::connect("s3", conn).await.unwrap();
+    let _ = source.list("flagsets/").await;
+    let request = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    // the request carries the credential: the row proves the client did sign with it
+    assert!(String::from_utf8_lossy(&request).contains(&decode(KEY_ID)));
+    assert_clean(&log.text(), &[&decode(KEY_ID), &decode(SECRET)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_valkey_connect_logs_no_password() {
+    let log = captured();
+    let (tx, rx) = mpsc::channel();
+    let address = listener(b"-ERR refused\r\n", tx);
+    let password = secret_file(PASSWORD);
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: probe, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n",
+        password.path().display()
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        unreachable!()
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(60), ValkeyStore::connect("v", conn)).await;
+    let request = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(String::from_utf8_lossy(&request).contains(&decode(PASSWORD)));
+    assert_clean(&log.text(), &[&decode(PASSWORD)]);
+}
+
+/// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and
+/// no line of the output holds its value.
+#[test]
+fn an_otlp_export_logs_no_header_value() {
+    let (tx, rx) = mpsc::channel();
+    let address = listener(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        tx,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    std::fs::write(
+        dir.path().join("flagsets/a.yaml"),
+        "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .arg("--config")
+        .arg(&config)
+        .env(
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            format!("x-probe={}", decode(HEADER_VALUE)),
+        )
+        .env("OTEL_BSP_SCHEDULE_DELAY", "50")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = Log::default();
+    let mut readers = Vec::new();
+    if let Some(pipe) = child.stdout.take() {
+        readers.push(drain(pipe, out.clone()));
+    }
+    if let Some(pipe) = child.stderr.take() {
+        readers.push(drain(pipe, out.clone()));
+    }
+    let request = rx.recv_timeout(Duration::from_secs(60));
+    let _ = child.kill();
+    let _ = child.wait();
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let request = request.unwrap_or_else(|_| panic!("no export arrived; output:\n{}", out.text()));
+    assert!(String::from_utf8_lossy(&request).contains(&decode(HEADER_VALUE)));
+    assert_clean(&out.text(), &[&decode(HEADER_VALUE)]);
+}

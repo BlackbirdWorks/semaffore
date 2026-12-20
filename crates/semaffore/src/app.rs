@@ -23,6 +23,9 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// Why the relay stopped with an error.
 #[derive(Debug, Error)]
@@ -80,6 +83,34 @@ impl Clock for WallClock {
     }
 }
 
+/// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
+///
+/// The other crates are the AWS SDK, the Valkey client, the OTLP exporter, `hyper`, `h2` and `rustls`, whatever the
+/// file asks for. The client
+/// libraries log what they send at `debug` and `trace`: the signed request of the AWS SDK holds the access key id, a
+/// Valkey `AUTH` the password, an OTLP request its headers. Go parity: semaphore never turns the request logging of
+/// its clients on, so no wire log of a client appears at any level. One place, so no level can open the door.
+#[must_use]
+pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets {
+    let mut filter =
+        tracing_subscriber::filter::Targets::new().with_default(tracing::Level::WARN.min(level));
+    for krate in [
+        "semaffore",
+        "semaffore_config",
+        "semaffore_core",
+        "semaffore_eval",
+        "semaffore_file",
+        "semaffore_http",
+        "semaffore_otel",
+        "semaffore_rules",
+        "semaffore_s3",
+        "semaffore_valkey",
+    ] {
+        filter = filter.with_target(krate, level);
+    }
+    filter
+}
+
 fn logging(bootstrap: &Bootstrap) {
     let level = match bootstrap
         .observability
@@ -92,16 +123,20 @@ fn logging(bootstrap: &Bootstrap) {
         LogLevel::Warn => tracing::Level::WARN,
         LogLevel::Error => tracing::Level::ERROR,
     };
-    let builder = tracing_subscriber::fmt().with_max_level(level);
-    // a logger is set once; a second set (tests) is not an error
-    let _ = match bootstrap
+    let layer = tracing_subscriber::fmt::layer();
+    let format = bootstrap
         .observability
         .logging
         .and_then(|l| l.format)
-        .unwrap_or(LogFormat::Json)
-    {
-        LogFormat::Json => builder.json().try_init(),
-        LogFormat::Text => builder.try_init(),
+        .unwrap_or(LogFormat::Json);
+    // a logger is set once; a second set (tests) is not an error
+    let _ = match format {
+        LogFormat::Json => tracing_subscriber::registry()
+            .with(layer.json().with_filter(log_filter(level)))
+            .try_init(),
+        LogFormat::Text => tracing_subscriber::registry()
+            .with(layer.with_filter(log_filter(level)))
+            .try_init(),
     };
 }
 
@@ -412,22 +447,30 @@ impl Telemetry {
         }
         let mut settings = OtelSettings::from_bootstrap(tracing, version);
         settings.ca_pem = ca_pem().await?;
-        let otel = if traces_on {
-            Some(Arc::new(
-                OtelTracer::otlp(&settings)
-                    .map_err(|error| WireError::Telemetry(error.to_string()))?,
-            ))
-        } else {
-            None
-        };
-        let metrics = if metrics_on {
-            Some(
-                RuntimeMetrics::otlp(&settings, &tokio::runtime::Handle::current())
-                    .map_err(|error| WireError::Telemetry(error.to_string()))?,
-            )
-        } else {
-            None
-        };
+        // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
+        let handle = tokio::runtime::Handle::current();
+        let built = tokio::task::spawn_blocking(move || {
+            let otel = if traces_on {
+                Some(Arc::new(
+                    OtelTracer::otlp(&settings)
+                        .map_err(|error| WireError::Telemetry(error.to_string()))?,
+                ))
+            } else {
+                None
+            };
+            let metrics = if metrics_on {
+                Some(
+                    RuntimeMetrics::otlp(&settings, &handle)
+                        .map_err(|error| WireError::Telemetry(error.to_string()))?,
+                )
+            } else {
+                None
+            };
+            Ok::<_, WireError>((otel, metrics))
+        })
+        .await
+        .map_err(|_| WireError::Telemetry("building the exporters did not finish".to_owned()))?;
+        let (otel, metrics) = built?;
         let tracer: Option<SharedTracer> = otel.clone().map(|otel| {
             let shared: SharedTracer = otel;
             shared
@@ -442,15 +485,29 @@ impl Telemetry {
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
     async fn shutdown(self, bound: Duration) {
         let Self { otel, metrics, .. } = self;
-        let ended = tokio::task::spawn_blocking(move || {
-            // one bound for both: the metrics get the time the traces left
-            let started = std::time::Instant::now();
-            let traces = otel.map(|otel| otel.shutdown(bound));
-            let measures =
-                metrics.map(|metrics| metrics.shutdown(bound.saturating_sub(started.elapsed())));
-            (traces, measures)
-        })
-        .await;
+        // the SDK does not hold its own deadline (the batch worker can sit in a request): the end runs on a thread of its
+        // own and is given up at `bound`, so the process stops on time (the thread dies with it)
+        let (done, ended) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("telemetry-shutdown".to_owned())
+            .spawn(move || {
+                // one bound for both: the metrics get the time the traces left
+                let started = std::time::Instant::now();
+                let traces = otel.map(|otel| otel.shutdown(bound));
+                let measures = metrics
+                    .map(|metrics| metrics.shutdown(bound.saturating_sub(started.elapsed())));
+                let _ = done.send((traces, measures));
+            });
+        if spawned.is_err() {
+            tracing::warn!("the exporters were not stopped: no thread for it");
+            return;
+        }
+        let Ok(ended) = tokio::time::timeout(bound, ended).await else {
+            tracing::warn!(
+                "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost"
+            );
+            return;
+        };
         if let Ok((traces, measures)) = ended {
             if let Some(Err(error)) = traces {
                 tracing::warn!(error = %error, "the last spans were not all exported");

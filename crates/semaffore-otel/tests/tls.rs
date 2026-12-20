@@ -207,4 +207,18 @@ fn https_collector_export_trusted_and_untrusted() {
         "{}",
         log.text()
     );
+
+    // a base endpoint with a query: the signal path goes on the path, before the query
+    let ca = authority();
+    let ca_pem = ca.pem.clone().into_bytes();
+    let (address, requests) = collector(ca);
+    let tracer = OtelTracer::otlp(&settings(
+        format!("https://localhost:{}/base/?k=v", address.port()),
+        Some(ca_pem),
+    ))
+    .unwrap();
+    one_span(&tracer);
+    tracer.shutdown(Duration::from_secs(10)).unwrap();
+    let line = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(line, "POST /base/v1/traces?k=v HTTP/1.1");
 }

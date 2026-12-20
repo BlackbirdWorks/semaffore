@@ -21,7 +21,7 @@ use semaffore_core::trace::{
 };
 
 use crate::export_state::StateSpanExporter;
-use crate::{OtelError, env, http_client, resource, signal_url};
+use crate::{BUILD_FAILED, OtelError, env, http_client, resource, signal_url};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -187,7 +187,7 @@ impl OtelTracer {
         }
         let exporter = builder
             .build()
-            .map_err(|error| OtelError::Exporter(error.to_string()))?;
+            .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
         Ok(Self::with_exporter(
             settings,
             StateSpanExporter::new(exporter, observed),
@@ -385,15 +385,26 @@ fn method_attributes(method: &str, attrs: &mut Vec<KeyValue>) {
     }
 }
 
+/// The host name and the port of a `Host` header; a bracketed IPv6 address loses its brackets (`[::1]:8080` gives
+/// `::1` and 8080), as `otelhttp` splits it with `net.SplitHostPort`.
 fn host_port(host: &str) -> (String, Option<i64>) {
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((address, "")) => (address.to_owned(), None),
+            Some((address, after)) => match after.strip_prefix(':').map(str::parse::<u16>) {
+                Some(Ok(port)) => (address.to_owned(), Some(i64::from(port))),
+                _ => (address.to_owned(), None),
+            },
+            None => (host.to_owned(), None),
+        };
+    }
     match host.rsplit_once(':') {
-        Some((name, port)) if !name.ends_with(']') || host.starts_with('[') => {
-            port.parse::<u16>().map_or_else(
-                |_| (host.to_owned(), None),
-                |p| (name.trim_matches(['[', ']']).to_owned(), Some(i64::from(p))),
-            )
-        }
-        _ => (host.trim_matches(['[', ']']).to_owned(), None),
+        // more than one colon without brackets is a bare IPv6 address: no port
+        Some((name, port)) if !name.contains(':') => port.parse::<u16>().map_or_else(
+            |_| (host.to_owned(), None),
+            |p| (name.to_owned(), Some(i64::from(p))),
+        ),
+        _ => (host.to_owned(), None),
     }
 }
 
