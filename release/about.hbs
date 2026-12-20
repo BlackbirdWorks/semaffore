@@ -1,0 +1,22 @@
+THIRD-PARTY LICENCES
+
+semaffore is MIT licensed (see LICENSE). The release binary contains the third-party
+crates listed below, each under the licence shown.
+
+Licences in use:
+{{#each overview}}
+  - {{{name}}} ({{count}} crates)
+{{/each}}
+
+{{#each licenses}}
+================================================================================
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  - {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

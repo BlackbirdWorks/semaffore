@@ -16,6 +16,8 @@ use tracing_subscriber as _;
 fn command() -> Command {
     Command::new("semaffore")
         .about("Rust feature flag relay, one use case of semaphore")
+        // The version of the workspace (`[workspace.package] version`), the one the release tag must equal.
+        .version(env!("CARGO_PKG_VERSION"))
         .arg(
             Arg::new("config")
                 .long("config")
