@@ -9,7 +9,7 @@ struct Row {
     method: &'static str,
     path: &'static str,
     headers: Vec<(&'static str, String)>,
-    body: &'static str,
+    body: String,
     status: u16,
     want: Value,
 }
@@ -18,7 +18,7 @@ fn row(
     name: &'static str,
     path: &'static str,
     headers: Vec<(&'static str, String)>,
-    body: &'static str,
+    body: &str,
     status: u16,
     want: &str,
 ) -> Row {
@@ -27,7 +27,7 @@ fn row(
         method: "POST",
         path,
         headers,
-        body,
+        body: body.to_owned(),
         status,
         want: serde_json::from_str(want).unwrap(),
     }
@@ -197,14 +197,13 @@ async fn evaluation_and_authentication_status_paths() {
 async fn body_over_the_limit_is_refused() {
     let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
     let padding = "x".repeat(200);
-    let body: &'static str =
-        Box::leak(format!(r#"{{"context":{{"targetingKey":"{padding}"}}}}"#).into_boxed_str());
+    let body = format!(r#"{{"context":{{"targetingKey":"{padding}"}}}}"#);
     let rows = vec![
         row(
             "single",
             "/ofrep/v1/evaluate/flags/bool-flag",
             with_key(decode(TENANT)),
-            body,
+            &body,
             400,
             r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"the request body is too large: the limit is 64"}"#,
         ),
@@ -212,7 +211,7 @@ async fn body_over_the_limit_is_refused() {
             "bulk",
             "/ofrep/v1/evaluate/flags",
             with_key(decode(TENANT)),
-            body,
+            &body,
             400,
             r#"{"errorCode":"INVALID_CONTEXT","reason":"ERROR"}"#,
         ),
