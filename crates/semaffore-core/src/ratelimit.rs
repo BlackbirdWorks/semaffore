@@ -4,8 +4,8 @@
 //! burst of one second's worth of requests, and a request over the limit is not made: it fails and the caller tries
 //! again at its next poll. The clock is injected.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
@@ -43,22 +43,31 @@ struct Bucket {
     last: Duration,
 }
 
-/// A source whose requests go through a limit of requests per second.
-pub struct Limited<S, C> {
-    inner: S,
-    clock: C,
+/// The limit itself: one token bucket per connection, shared by everything that makes requests through it.
+///
+/// An adapter that pages a listing takes one token per page; [`Limited`] takes one per call of a source that has no pages.
+pub struct Limit {
+    clock: Arc<dyn Elapsed>,
     per_second: f64,
     bucket: Mutex<Bucket>,
     refused: AtomicU64,
 }
 
-impl<S: Source, C: Elapsed> Limited<S, C> {
-    /// `inner` behind `per_second` requests per second (a limit of zero is no limit, the caller does not wrap).
-    pub fn new(inner: S, per_second: u32, clock: C) -> Self {
+impl std::fmt::Debug for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Limit")
+            .field("per_second", &self.per_second)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Limit {
+    /// `per_second` requests per second, a burst of one second's worth (a limit of zero is no limit: do not build one).
+    #[must_use]
+    pub fn new(per_second: u32, clock: Arc<dyn Elapsed>) -> Self {
         let last = clock.elapsed();
         let rate = f64::from(per_second);
         Self {
-            inner,
             clock,
             per_second: rate,
             bucket: Mutex::new(Bucket { tokens: rate, last }),
@@ -71,7 +80,11 @@ impl<S: Source, C: Elapsed> Limited<S, C> {
         self.refused.load(Ordering::Acquire)
     }
 
-    fn take(&self) -> Result<(), SourceError> {
+    /// Use one request of the limit.
+    ///
+    /// # Errors
+    /// [`SourceError::Failed`] with [`REFUSED`] when none is left.
+    pub fn take(&self) -> Result<(), SourceError> {
         let now = self.clock.elapsed();
         let mut bucket = self
             .bucket
@@ -94,17 +107,38 @@ impl<S: Source, C: Elapsed> Limited<S, C> {
     }
 }
 
-impl<S: Source, C: Elapsed> Source for Limited<S, C> {
+/// A source whose calls go through a [`Limit`], one request per call.
+pub struct Limited<S> {
+    inner: S,
+    limit: Arc<Limit>,
+}
+
+impl<S: Source> Limited<S> {
+    /// `inner` behind `per_second` requests per second.
+    pub fn new(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Self {
+        Self {
+            inner,
+            limit: Arc::new(Limit::new(per_second, Arc::new(clock))),
+        }
+    }
+
+    /// Requests that were not made because the limit was reached.
+    pub fn refused(&self) -> u64 {
+        self.limit.refused()
+    }
+}
+
+impl<S: Source> Source for Limited<S> {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            self.take()?;
+            self.limit.take()?;
             self.inner.list(prefix).await
         })
     }
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            self.take()?;
+            self.limit.take()?;
             self.inner.read(key).await
         })
     }

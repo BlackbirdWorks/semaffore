@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::wire::{WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::loader::Loader;
-use semaffore_core::poll::{Spread, TimerWaiter, run as poll, run_holder};
+use semaffore_core::poll::{Spread, StartGate, TimerWaiter, run_after_connections, run_holder};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, router, serve};
@@ -80,14 +80,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let parts = from_bootstrap(&bootstrap).await?;
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    for (name, store) in &parts.waits {
-        // `startup: wait`: the start fails at `startTimeout` when the store does not answer
-        if !store.wait_up(parts.start_timeout).await {
-            tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-            return Err(RunError::StartTimeout);
-        }
-        tracing::info!(connection = %name, connected = true, "segment store");
-    }
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
     let loader = Loader::new(
         parts.loader,
         parts.sources,
@@ -95,14 +89,27 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
+    let listener = TcpListener::bind(&parts.address)
+        .await
+        .map_err(RunError::Listen)?;
+    tracing::info!(address = %parts.address, "listening");
     let (stop, stopped) = watch::channel(false);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
     let holder = tokio::spawn(async move {
         run_holder(holder_registry, &TimerWaiter, holder_stop).await;
     });
+    // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
+    // the start
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<String>();
+    let start_gate = StartGate {
+        waits: parts.waits,
+        limit: parts.start_timeout,
+        status: Arc::clone(&status),
+    };
     let poller = tokio::spawn(async move {
-        poll(
+        let started = run_after_connections(
+            start_gate,
             loader,
             parts.poll,
             &TimerWaiter,
@@ -110,11 +117,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             stopped,
         )
         .await;
+        if let Err(name) = started {
+            let _ = failed_tx.send(name);
+        }
     });
-    let listener = TcpListener::bind(&parts.address)
-        .await
-        .map_err(RunError::Listen)?;
-    tracing::info!(address = %parts.address, "listening");
     let state = AppState {
         registry,
         status: Arc::clone(&status),
@@ -151,12 +157,13 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             }
         }
     };
+    let gate = start_failure(failed_rx, signal_rx);
     let server = serve(listener, router(state), async move {
         let _ = drain_rx.await;
     });
     let outcome = tokio::select! {
         result = server => result.map_err(RunError::Listen),
-        checked = watchdog => checked,
+        ended = first_start_end(gate, watchdog) => ended,
     };
     let _ = stop.send(true);
     signal_task.abort();
@@ -164,6 +171,43 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
     outcome
+}
+
+/// The first end of the start: when the watchdog and the failure of a store are both ready in one poll, the failure
+/// wins, so the log names the store (the same error is returned either way).
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when either end comes.
+pub async fn first_start_end(
+    gate: impl std::future::Future<Output = Result<(), RunError>>,
+    watchdog: impl std::future::Future<Output = Result<(), RunError>>,
+) -> Result<(), RunError> {
+    tokio::select! {
+        biased;
+        gated = gate => gated,
+        checked = watchdog => checked,
+    }
+}
+
+/// The start failure of a store that did not answer within `startTimeout`.
+///
+/// It resolves with the error only while no signal has arrived: after one the drain delay is kept and the end is clean,
+/// as the watchdog treats the flag sources (a stop ends the wait, it is not a failed start). Without a failure it never
+/// resolves.
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when a store did not answer and no signal arrived before.
+pub async fn start_failure(
+    failed: tokio::sync::oneshot::Receiver<String>,
+    signal: watch::Receiver<bool>,
+) -> Result<(), RunError> {
+    if let Ok(name) = failed.await
+        && !*signal.borrow()
+    {
+        tracing::error!(connection = %name, "segment store did not answer within startTimeout");
+        return Err(RunError::StartTimeout);
+    }
+    std::future::pending::<Result<(), RunError>>().await
 }
 
 fn seed() -> u64 {

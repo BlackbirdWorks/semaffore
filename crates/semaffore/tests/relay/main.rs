@@ -7,6 +7,8 @@ mod golden;
 #[cfg(test)]
 mod loader;
 #[cfg(test)]
+mod reload;
+#[cfg(test)]
 mod replay;
 #[cfg(test)]
 mod segments;

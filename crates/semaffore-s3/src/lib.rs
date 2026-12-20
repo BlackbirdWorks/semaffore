@@ -25,6 +25,7 @@ use aws_sdk_s3::error::{BoxError, SdkError};
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
+use semaffore_core::ratelimit::{Limit, REFUSED};
 use semaffore_core::secret::optional_secret;
 use semaffore_core::source::{
     BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
@@ -123,6 +124,9 @@ impl Intercept for CountAttempts {
     }
 }
 
+/// A listing that the request limit stopped: the pages it got and where the next one starts.
+type Partial = (Option<String>, Vec<ObjectInfo>);
+
 type BodyCache = Mutex<HashMap<String, (Version, Arc<Vec<u8>>)>>;
 
 /// A bucket as a source.
@@ -132,6 +136,8 @@ pub struct S3Source {
     page_size: usize,
     cache: BodyCache,
     stats: Arc<S3Stats>,
+    limit: Option<Arc<Limit>>,
+    partial: Mutex<HashMap<String, Partial>>,
 }
 
 impl std::fmt::Debug for S3Source {
@@ -166,6 +172,15 @@ fn timeouts(connection: &S3Connection, attempts: u32) -> TimeoutConfig {
         .build()
 }
 
+/// `client.retryMode: adaptive` (the config reader refused any other value than `standard`).
+fn adaptive(connection: &S3Connection) -> bool {
+    connection
+        .client
+        .get("retryMode")
+        .and_then(|v| v.as_str())
+        .is_some_and(|mode| mode == "adaptive")
+}
+
 impl S3Source {
     /// A source from a bootstrap S3 connection (`name` is the connection name, for errors).
     ///
@@ -193,9 +208,13 @@ impl S3Source {
             .region(region.clone())
             .timeout_config(timeouts(connection, attempts))
             .retry_config(
-                RetryConfig::standard()
-                    .with_max_attempts(attempts)
-                    .with_max_backoff(backoff),
+                if adaptive(connection) {
+                    RetryConfig::adaptive()
+                } else {
+                    RetryConfig::standard()
+                }
+                .with_max_attempts(attempts)
+                .with_max_backoff(backoff),
             )
             .load()
             .await;
@@ -225,6 +244,8 @@ impl S3Source {
             page_size: MAX_PAGE,
             cache: Mutex::new(HashMap::new()),
             stats,
+            limit: None,
+            partial: Mutex::new(HashMap::new()),
         })
     }
 
@@ -302,6 +323,17 @@ impl S3Source {
         self
     }
 
+    /// The same source behind a request limit: one request of the limit per page of a listing and per read.
+    #[must_use]
+    pub fn with_limit(mut self, limit: Arc<Limit>) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn take(&self) -> Result<(), SourceError> {
+        self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
+    }
+
     /// The request counters.
     #[must_use]
     pub fn stats(&self) -> Arc<S3Stats> {
@@ -332,9 +364,23 @@ fn etag_of(raw: &str) -> Version {
 impl Source for S3Source {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            let mut found = Vec::new();
-            let mut token: Option<String> = None;
+            // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
+            let (mut token, mut found) = self
+                .partial
+                .lock()
+                .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                .remove(prefix)
+                .unwrap_or_default();
             loop {
+                if let Err(err) = self.take() {
+                    if matches!(&err, SourceError::Failed(text) if text == REFUSED) {
+                        self.partial
+                            .lock()
+                            .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                            .insert(prefix.to_owned(), (token, found));
+                    }
+                    return Err(err);
+                }
                 self.stats.lists.fetch_add(1, Ordering::AcqRel);
                 let page = self
                     .client
@@ -359,6 +405,7 @@ impl Source for S3Source {
                     found.push(ObjectInfo {
                         key: key.to_owned(),
                         version: etag_of(etag.unwrap_or_default()),
+                        size: content.size().and_then(|size| u64::try_from(size).ok()),
                     });
                 }
                 match page.next_continuation_token() {
@@ -379,6 +426,7 @@ impl Source for S3Source {
                 .map_err(|_| SourceError::Failed("cache".to_owned()))?
                 .get(key)
                 .cloned();
+            self.take()?;
             self.stats.gets.fetch_add(1, Ordering::AcqRel);
             let sent = self
                 .client
