@@ -25,7 +25,11 @@ async fn start(status: Arc<Status>) -> (String, tokio::sync::oneshot::Sender<()>
 }
 
 async fn answer(base: &str, path: &str) -> (u16, serde_json::Value) {
-    let response = reqwest::get(format!("{base}{path}")).await.unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("{base}{path}"))
+        .send()
+        .await
+        .unwrap();
     let code = response.status().as_u16();
     (
         code,
