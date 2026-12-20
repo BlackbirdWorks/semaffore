@@ -1,0 +1,74 @@
+//! A pass of one place (semaphore `polling.Source.RefreshFiles`): the flag sets of the other places are not read.
+
+use std::sync::Arc;
+
+use semaffore::wire::from_bootstrap;
+use semaffore_config::Bootstrap;
+use semaffore_core::loader::Loader;
+use semaffore_core::state::{Registry, Status};
+
+fn flag(value: u32) -> String {
+    format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
+}
+
+#[tokio::test]
+async fn a_pass_of_one_place_reads_only_that_place() {
+    let dir = tempfile::tempdir().unwrap();
+    for place in ["a", "b"] {
+        let root = dir.path().join(place);
+        std::fs::create_dir_all(root.join("sets")).unwrap();
+        std::fs::write(
+            root.join("sets").join(format!("{place}.yaml")),
+            format!("name: {place}\nflags:\n  - key: f.yaml\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("f.yaml"), flag(1)).unwrap();
+    }
+    let yaml = format!(
+        "version: 2\nconnections:\n  one: {{type: file, path: {a}}}\n  two: {{type: file, path: {b}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\n    - {{connection: two, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+        a = dir.path().join("a").display(),
+        b = dir.path().join("b").display(),
+    );
+    let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap())
+        .await
+        .unwrap();
+    let registry = Arc::new(Registry::new());
+    let mut loader = Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    );
+    assert_eq!(loader.places(), 3, "two set sources and the default set");
+    loader.pass().await;
+    let version = |name: &str| {
+        registry
+            .load()
+            .sets()
+            .find(|set| set.name == name)
+            .map(|set| set.version.clone())
+    };
+    let (a_before, b_before) = (version("a"), version("b"));
+    assert!(a_before.is_some() && b_before.is_some());
+    for place in ["a", "b"] {
+        std::fs::write(
+            dir.path()
+                .join(place)
+                .join("sets")
+                .join(format!("{place}.yaml")),
+            format!("name: {place}\nflags:\n  - key: f.yaml\n# changed\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(place).join("f.yaml"), flag(22)).unwrap();
+    }
+    loader.pass_place(Some(0)).await;
+    assert_ne!(version("a"), a_before, "place 0 was read");
+    assert_eq!(version("b"), b_before, "place 1 was not read");
+    assert_eq!(loader.place_failures().iter().sum::<usize>(), 0);
+    loader.pass().await;
+    assert_ne!(
+        version("b"),
+        b_before,
+        "the next pass of every place reads it"
+    );
+}

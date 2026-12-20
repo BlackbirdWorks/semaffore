@@ -7,8 +7,9 @@
 //! full interval, asks at once; the passes of the poll loop and the first pull never wait for the interval and do not
 //! count towards it. A pass through a rate-limited source fails when the limit refuses it, as any other pass does.
 //!
-//! semaphore keeps one slot for each place (a lane); this relay reads all its sources in one pass, so there is one
-//! slot for the relay.
+//! semaphore keeps one slot for each place (a lane) and a call looks only at the places that hold the files of the flag
+//! set that asks (`holding`). [`Places`] is that: a [`Refresher`] (slot, interval clock and result history) for each
+//! place, and the map from a flag set to its place that the loader keeps up to date.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -55,7 +56,7 @@ struct Inner {
     interval: Duration,
     clock: Arc<dyn Elapsed>,
     waiter: Arc<dyn Waiter>,
-    wake: Notify,
+    wake: Arc<Notify>,
     state: Mutex<State>,
     progress: watch::Sender<()>,
 }
@@ -77,12 +78,23 @@ impl Refresher {
     /// interval, `waiter` waits for the end of the one that runs.
     #[must_use]
     pub fn new(interval: Duration, clock: Arc<dyn Elapsed>, waiter: Arc<dyn Waiter>) -> Self {
+        Self::sharing(interval, clock, waiter, Arc::new(Notify::new()))
+    }
+
+    /// [`Refresher::new`] that wakes `wake` when a call asks for a pass: the gates of all places share one.
+    #[must_use]
+    pub fn sharing(
+        interval: Duration,
+        clock: Arc<dyn Elapsed>,
+        waiter: Arc<dyn Waiter>,
+        wake: Arc<Notify>,
+    ) -> Self {
         let (progress, _) = watch::channel(());
         Self(Arc::new(Inner {
             interval,
             clock,
             waiter,
-            wake: Notify::new(),
+            wake,
             state: Mutex::new(State::default()),
             progress,
         }))
@@ -169,6 +181,13 @@ impl Refresher {
         self.0.wake.notified().await;
     }
 
+    /// Whether a call asked for a pass that the poll loop has not begun.
+    #[must_use]
+    pub fn is_asked(&self) -> bool {
+        let state = self.state();
+        state.asked_need > state.started
+    }
+
     /// The poll loop begins a pass.
     pub fn begin(&self) {
         let mut state = self.state();
@@ -200,28 +219,180 @@ impl Refresher {
 /// The longest a request waits for a check it asked for (`configsync.Wait`).
 pub const WAIT: Duration = Duration::from_secs(2);
 
+/// Where each flag set lives: the index of the place that holds its flag set file. The loader writes it after every
+/// pass.
+#[derive(Debug, Default)]
+pub struct PlaceMap(Mutex<BTreeMap<String, usize>>);
+
+impl PlaceMap {
+    /// Replace the map.
+    pub fn replace(&self, map: BTreeMap<String, usize>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = map;
+    }
+
+    /// The places of the named flag sets, each once, in order. A name that no place holds is left out.
+    #[must_use]
+    pub fn of(&self, names: &[String]) -> Vec<usize> {
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut places: Vec<usize> = names.iter().filter_map(|n| map.get(n).copied()).collect();
+        places.sort_unstable();
+        places.dedup();
+        places
+    }
+}
+
+/// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
+pub struct Places {
+    refreshers: Vec<Refresher>,
+    wake: Arc<Notify>,
+    map: Arc<PlaceMap>,
+}
+
+impl std::fmt::Debug for Places {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Places")
+            .field("places", &self.refreshers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Places {
+    /// `count` places, each with its own slot and `interval` between two asked passes.
+    #[must_use]
+    pub fn new(
+        count: usize,
+        interval: Duration,
+        clock: &Arc<dyn Elapsed>,
+        waiter: &Arc<dyn Waiter>,
+    ) -> Self {
+        let wake = Arc::new(Notify::new());
+        let refreshers = (0..count)
+            .map(|_| {
+                Refresher::sharing(
+                    interval,
+                    Arc::clone(clock),
+                    Arc::clone(waiter),
+                    Arc::clone(&wake),
+                )
+            })
+            .collect();
+        Self {
+            refreshers,
+            wake,
+            map: Arc::new(PlaceMap::default()),
+        }
+    }
+
+    /// The map the loader keeps.
+    #[must_use]
+    pub fn map(&self) -> Arc<PlaceMap> {
+        Arc::clone(&self.map)
+    }
+
+    /// The gate of one place.
+    #[must_use]
+    pub fn get(&self, place: usize) -> Option<&Refresher> {
+        self.refreshers.get(place)
+    }
+
+    /// Resolves when a call asked for a pass of some place.
+    pub async fn asked(&self) {
+        self.wake.notified().await;
+    }
+
+    /// The places with a pass that a call asked for and the poll loop has not begun.
+    #[must_use]
+    pub fn asked_places(&self) -> Vec<usize> {
+        self.refreshers
+            .iter()
+            .enumerate()
+            .filter(|(_, refresher)| refresher.is_asked())
+            .map(|(place, _)| place)
+            .collect()
+    }
+
+    /// A pass of every place begins.
+    pub fn begin_all(&self) {
+        self.refreshers.iter().for_each(Refresher::begin);
+    }
+
+    /// A pass of every place ended; `failures` is the failures of each place.
+    pub fn end_all(&self, failures: &[usize]) {
+        for (place, refresher) in self.refreshers.iter().enumerate() {
+            refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
+        }
+    }
+
+    /// A pass of one place begins.
+    pub fn begin(&self, place: usize) {
+        if let Some(refresher) = self.get(place) {
+            refresher.begin();
+        }
+    }
+
+    /// A pass of one place ended.
+    pub fn end(&self, place: usize, failures: &[usize]) {
+        if let Some(refresher) = self.get(place) {
+            refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
+        }
+    }
+
+    /// The poll loop stopped.
+    pub fn stop(&self) {
+        self.refreshers.iter().for_each(Refresher::stop);
+    }
+
+    /// Ask the places of the flag sets for a pass each and wait for all of them (`RefreshFiles`); every place when
+    /// none of the flag sets has a place. The places wait for their own intervals, none for another.
+    ///
+    /// # Errors
+    /// The error of the first place whose pass failed or that stopped.
+    pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
+        let mut places = self.map.of(flag_sets);
+        if places.is_empty() {
+            places = (0..self.refreshers.len()).collect();
+        }
+        let mut calls = tokio::task::JoinSet::new();
+        for place in places {
+            if let Some(refresher) = self.get(place).cloned() {
+                calls.spawn(async move { refresher.refresh().await });
+            }
+        }
+        let mut result = Ok(());
+        while let Some(done) = calls.join_next().await {
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => result = result.and(Err(err)),
+                Err(_) => result = result.and(Err(RefreshError::Pass)),
+            }
+        }
+        result
+    }
+}
+
 /// What a request that is behind asks of the relay: look at the flag sources now, and wait for it, but only so long
 /// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
 pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
-    /// Ask for a check that starts after this call and wait for it, at most the bound. True when a check that started
-    /// after the call ended without a failure; false when the wait ended first or the check failed. The caller answers
-    /// with what the relay holds then, whatever this says (semaphore never answers an error for it).
-    fn check_now(&self) -> BoxFuture<'_, bool>;
+    /// Ask for a check of the places of the named flag sets that starts after this call and wait for it, at most the
+    /// bound. True when a check that started after the call ended without a failure; false when the wait ended first
+    /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
+    /// answers an error for it).
+    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool>;
 }
 
-/// The [`Refresher`] with the bound of the wait, on a timer that tests drive.
+/// The [`Places`] with the bound of the wait, on a timer that tests drive.
 pub struct BoundedCheck {
-    refresher: Refresher,
+    places: Arc<Places>,
     bound: Duration,
     timer: Arc<dyn Waiter>,
 }
 
 impl BoundedCheck {
-    /// A check through `refresher` that stops waiting after `bound`, measured by `timer`.
+    /// A check through `places` that stops waiting after `bound`, measured by `timer`.
     #[must_use]
-    pub fn new(refresher: Refresher, bound: Duration, timer: Arc<dyn Waiter>) -> Self {
+    pub fn new(places: Arc<Places>, bound: Duration, timer: Arc<dyn Waiter>) -> Self {
         Self {
-            refresher,
+            places,
             bound,
             timer,
         }
@@ -237,10 +408,11 @@ impl std::fmt::Debug for BoundedCheck {
 }
 
 impl ConfigCheck for BoundedCheck {
-    fn check_now(&self) -> BoxFuture<'_, bool> {
+    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+        let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
             tokio::select! {
-                result = self.refresher.refresh() => result.is_ok(),
+                result = self.places.refresh(&flag_sets) => result.is_ok(),
                 () = self.timer.wait(self.bound) => false,
             }
         })

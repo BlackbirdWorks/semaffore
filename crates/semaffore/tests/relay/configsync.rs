@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::refresh::{BoundedCheck, Refresher, WAIT};
+use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_http::server::{router, serve};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::net::TcpListener;
@@ -83,10 +83,16 @@ impl Sync {
         let clock_port: Arc<dyn Elapsed> = clock.clone();
         let interval_port: Arc<dyn Waiter> = interval.clone();
         let bound_port: Arc<dyn Waiter> = bound.clone();
-        let refresher = Refresher::new(SECOND, clock_port, interval_port);
+        let places = Arc::new(Places::new(
+            loader.places(),
+            SECOND,
+            &clock_port,
+            &interval_port,
+        ));
+        loader = loader.with_place_map(places.map());
         let mut settings = (*state.settings).clone();
         settings.config_check = Some(Arc::new(BoundedCheck::new(
-            refresher.clone(),
+            Arc::clone(&places),
             WAIT,
             bound_port,
         )));
@@ -105,7 +111,7 @@ impl Sync {
                     &*waiter,
                     Spread::new(1),
                     stopped,
-                    Some(&refresher),
+                    Some(&*places),
                 )
                 .await;
             }));

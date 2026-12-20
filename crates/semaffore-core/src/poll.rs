@@ -7,7 +7,7 @@ use semaffore_config::FlagSets;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
-use crate::refresh::Refresher;
+use crate::refresh::Places;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -172,7 +172,7 @@ pub async fn run_after_connections_refreshable(
     waiter: &dyn Waiter,
     spread: Spread,
     stop: watch::Receiver<bool>,
-    refresher: Option<&Refresher>,
+    places: Option<&Places>,
 ) -> Result<(), String> {
     let StartGate {
         waits,
@@ -185,7 +185,7 @@ pub async fn run_after_connections_refreshable(
         waiter,
         spread,
         stop.clone(),
-        refresher
+        places
     ));
     let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, stop));
     let mut waiting = true;
@@ -235,24 +235,26 @@ pub async fn run(
     run_refreshable(loader, settings, waiter, spread, stop, None).await;
 }
 
-/// [`run`] that also runs a pass at once when a call of `refresher` asks for one (`server.configSync`). The first pass
-/// and the passes of the schedule never wait for the interval of the refresher.
+/// [`run`] with the checks that clients ask for (`server.configSync`).
+///
+/// A pass of a place runs at once when a call of `places` asks for one. The first pass and the passes of the schedule never wait for the interval of a place, and cover every place; an asked
+/// pass covers its own place and the next scheduled pass is counted from its end.
 pub async fn run_refreshable(
     mut loader: Loader,
     settings: PollSettings,
     waiter: &dyn Waiter,
     mut spread: Spread,
     mut stop: watch::Receiver<bool>,
-    refresher: Option<&Refresher>,
+    places: Option<&Places>,
 ) {
     let mut failures: u32 = 0;
     loop {
-        if let Some(refresher) = refresher {
-            refresher.begin();
+        if let Some(places) = places {
+            places.begin_all();
         }
-        let report = loader.pass().await;
-        if let Some(refresher) = refresher {
-            refresher.end(report.failures == 0);
+        let report = Box::pin(loader.pass()).await;
+        if let Some(places) = places {
+            places.end_all(loader.place_failures());
         }
         failures = if report.failures > 0 {
             failures.saturating_add(1)
@@ -260,19 +262,32 @@ pub async fn run_refreshable(
             0
         };
         let delay = settings.delay(failures, spread.next_unit());
-        tokio::select! {
-            () = waiter.wait(delay) => {}
-            () = async {
-                match refresher {
-                    Some(refresher) => refresher.asked().await,
-                    None => std::future::pending().await,
+        loop {
+            tokio::select! {
+                () = waiter.wait(delay) => break,
+                () = async {
+                    match places {
+                        Some(places) => places.asked().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(places) = places {
+                        for place in places.asked_places() {
+                            places.begin(place);
+                            Box::pin(loader.pass_place(Some(place))).await;
+                            places.end(place, loader.place_failures());
+                        }
+                    }
                 }
-            } => {}
-            _ = stop.changed() => {}
+                _ = stop.changed() => break,
+            }
+            if *stop.borrow() {
+                break;
+            }
         }
         if *stop.borrow() {
-            if let Some(refresher) = refresher {
-                refresher.stop();
+            if let Some(places) = places {
+                places.stop();
             }
             return;
         }

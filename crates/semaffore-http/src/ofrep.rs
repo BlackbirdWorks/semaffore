@@ -467,9 +467,12 @@ pub async fn evaluate_bulk(
     // relay look at its sources, once, bounded. A request without the parameters never gets here.
     if let (Some(raw), Some(check)) = (query.as_deref(), state.settings.config_check.as_deref())
         && let Some(target) = configsync::Target::from_query(raw)
-        && configsync::behind(&state.registry.load(), set.as_ref(), &target)
+        && let snapshot = state.registry.load()
+        && configsync::behind(&snapshot, set.as_ref(), &target)
     {
-        if !check.check_now().await {
+        // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
+        let names = configsync::names_of(&snapshot, set.as_ref());
+        if !check.check_now(&names).await {
             tracing::debug!("the check that a request asked for did not finish in time");
         }
         // the flag set is read again: whatever the check found, the answer is what the relay serves now (a key that

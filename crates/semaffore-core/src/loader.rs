@@ -28,6 +28,7 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
 use crate::ratelimit::REFUSED;
+use crate::refresh::PlaceMap;
 use crate::segments::SegmentSetup;
 use crate::source::{MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version};
 use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
@@ -273,6 +274,9 @@ struct SetDef {
     /// The flag set file itself is not usable now (invalid, refused or unreadable): the definition is its last good one,
     /// and the flag set is held whole (semaphore: `onSet` and `onUnreadable` leave no current version).
     held: bool,
+    /// The place that holds the flag set file: the index of its set source, or the number of set sources for the
+    /// flag set `default`.
+    place: usize,
 }
 
 /// How the last flag set file read went.
@@ -343,6 +347,10 @@ pub struct Loader {
     set_read: SetRead,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
+    // the failures of the last pass, by place
+    place_failures: Vec<usize>,
+    // where each flag set lives, told to the gate of the checks that clients ask for
+    place_map: Option<Arc<PlaceMap>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -406,7 +414,28 @@ impl Loader {
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
             served: HashMap::new(),
+            place_failures: Vec::new(),
+            place_map: None,
         }
+    }
+
+    /// Tell `map` where each flag set lives after every pass.
+    #[must_use]
+    pub fn with_place_map(mut self, map: Arc<PlaceMap>) -> Self {
+        self.place_map = Some(map);
+        self
+    }
+
+    /// The number of places: one for each set source, and one for the flag set `default`.
+    #[must_use]
+    pub const fn places(&self) -> usize {
+        self.cfg.set_sources.len().saturating_add(1)
+    }
+
+    /// The failures of the last pass in each place (an empty list before the first pass).
+    #[must_use]
+    pub fn place_failures(&self) -> &[usize] {
+        &self.place_failures
     }
 
     fn note(&mut self, file: String, problem: Problem) {
@@ -813,7 +842,7 @@ impl Loader {
         }
     }
 
-    async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
+    async fn discover(&mut self, failures: &mut usize, only: Option<usize>) -> Vec<SetDef> {
         let mut defs = Vec::new();
         if let Some(default) = self.cfg.default_set.clone() {
             defs.push(SetDef {
@@ -825,12 +854,21 @@ impl Loader {
                 object_version: Version::new("default"),
                 label: "default".to_owned(),
                 held: false,
+                place: self.cfg.set_sources.len(),
             });
         }
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
             };
+            if only.is_some_and(|place| place != index) {
+                // a pass of another place: this one is not looked at, what it listed last stands
+                if let Some(found) = self.listed.get(&index) {
+                    defs.extend(found.iter().cloned());
+                }
+                continue;
+            }
+            let before = *failures;
             match self
                 .list_entry(
                     &spec.connection,
@@ -864,6 +902,7 @@ impl Loader {
                                     self.set_read,
                                     SetRead::Held | SetRead::StoreFailed { held: true }
                                 ),
+                                place: index,
                             });
                         }
                     }
@@ -885,6 +924,9 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     self.note_listing_failure(&err);
                 }
+            }
+            if let Some(slot) = self.place_failures.get_mut(index) {
+                *slot = failures.saturating_sub(before);
             }
             if let Some(found) = self.listed.get(&index) {
                 defs.extend(found.iter().cloned());
@@ -1279,15 +1321,114 @@ impl Loader {
             .insert(state.name.clone(), jiff::Timestamp::now());
     }
 
+    /// Tell the readiness how the pass went.
+    fn report_status(&self, failures: usize, sets: usize) {
+        let unread = self.spec_read.iter().any(|read| !read);
+        let degraded = failures > 0
+            || !self.pass_problems.is_empty()
+            || self
+                .flag_files
+                .values()
+                .any(|c| c.rejected > 0 || c.refused.is_some());
+        // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
+        self.status
+            .pass_done(unread, degraded, sets == 0 && !self.incomplete);
+    }
+
+    /// A flag set that left is forgotten.
+    fn forget_sets(&mut self, names: &[String]) {
+        self.announced.retain(|name, _| names.contains(name));
+        self.modified.retain(|name, _| names.contains(name));
+        self.served.retain(|name, _| names.contains(name));
+        self.segment_ids.retain(|name, _| names.contains(name));
+    }
+
+    /// Tell of the flag sets whose version changed.
+    fn announce(&mut self, states: &[FlagSetState]) {
+        for state in states {
+            let changed = self.announced.get(&state.name) != Some(&state.version);
+            if changed {
+                tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
+                self.note_change(state);
+            }
+        }
+    }
+
+    /// The state a pass starts from: a pass of every place forgets the problems and files of the last one, a pass of
+    /// one place only its own failures.
+    fn begin_pass(&mut self, only: Option<usize>) {
+        let count = self.places();
+        self.place_failures.resize(count, 0);
+        if only.is_none() {
+            self.pass_problems.clear();
+            self.touched.clear();
+            self.place_failures.fill(0);
+        } else if let Some(slot) = only.and_then(|place| self.place_failures.get_mut(place)) {
+            *slot = 0;
+        }
+    }
+
+    /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
+    fn forget_untouched(&mut self) {
+        let touched = std::mem::take(&mut self.touched);
+        self.flag_files.retain(|id, _| touched.contains(id));
+        self.segment_files.retain(|id, _| touched.contains(id));
+        self.segment_refused.retain(|id, _| touched.contains(id));
+        self.refusals
+            .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
+    }
+
+    /// Read the snapshot segment sets of the flag sets again.
+    async fn refresh_segments<'a>(states: impl Iterator<Item = &'a FlagSetState>) {
+        for state in states {
+            if let Some(handle) = &state.segments {
+                let failed = handle.0.refresh().await;
+                if failed > 0 {
+                    tracing::warn!(flag_set = %state.name, failed, "snapshot segments could not be refreshed, keeping the last good sets");
+                }
+            }
+        }
+    }
+
+    /// The flag set of a place that this pass does not read: what it served stays, its keys stay claimed.
+    fn serve_unread(
+        &self,
+        def: &SetDef,
+        claimed: &mut Vec<ApiKey>,
+        states: &mut Vec<FlagSetState>,
+    ) {
+        let Some(held) = self.served.get(&def.name) else {
+            claimed.extend(def.api_keys.iter().cloned());
+            return;
+        };
+        let mut state = held.clone();
+        state.api_keys.clone_from(&def.api_keys);
+        let before = state.api_keys.len();
+        state.api_keys.retain(|k| !claimed.contains(k));
+        if before == 0 || !state.api_keys.is_empty() {
+            claimed.extend(state.api_keys.iter().cloned());
+            states.push(state);
+        }
+    }
+
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
     pub async fn pass(&mut self) -> PassReport {
+        Box::pin(self.pass_place(None)).await
+    }
+
+    /// A pass over one place (semaphore `polling.Source.RefreshFiles`: the places that hold the files of the flag set
+    /// that asked, and no other), or over every place when `only` is none. The flag sets of the other places keep
+    /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
+    /// every place.
+    pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
         let mut rejected = 0_usize;
-        self.pass_problems.clear();
+        self.begin_pass(only);
         self.listing_failures.clear();
         self.incomplete = false;
-        self.touched.clear();
-        let defs = Box::pin(self.discover(&mut failures)).await;
+        let defs = Box::pin(self.discover(&mut failures, only)).await;
+        let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
+        let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets: BTreeSet<String> = defs.iter().map(|d| d.label.clone()).collect();
         self.telling.held_sets = defs
             .iter()
@@ -1303,10 +1444,21 @@ impl Loader {
                 continue;
             }
             names.push(def.name.clone());
+            places.insert(def.name.clone(), def.place);
+            if only.is_some_and(|place| place != def.place) {
+                // another place: the flag set serves what it served, nothing of it is read
+                self.serve_unread(def, &mut claimed, &mut states);
+                continue;
+            }
+            fresh_sets.insert(def.name.clone());
             let events = self.problem_events;
             self.build_fresh = 0;
             self.no_segments = false;
+            let failed_before = failures;
             let mut state = Box::pin(self.build(def, &mut failures, &mut rejected)).await;
+            if let Some(slot) = self.place_failures.get_mut(def.place) {
+                *slot = slot.saturating_add(failures.saturating_sub(failed_before));
+            }
             let had_problem = self.problem_events != events;
             if self.no_segments {
                 self.fail_set_whole(def);
@@ -1337,46 +1489,29 @@ impl Loader {
             claimed.extend(state.api_keys.iter().cloned());
             states.push(state);
         }
-        for state in &states {
-            let changed = self.announced.get(&state.name) != Some(&state.version);
-            if changed {
-                tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
-                self.note_change(state);
-            }
+        self.announce(&states);
+        self.forget_sets(&names);
+        if only.is_none() {
+            self.forget_untouched();
         }
-        self.announced.retain(|name, _| names.contains(name));
-        self.modified.retain(|name, _| names.contains(name));
-        self.served.retain(|name, _| names.contains(name));
-        self.segment_ids.retain(|name, _| names.contains(name));
-        let touched = std::mem::take(&mut self.touched);
-        self.flag_files.retain(|id, _| touched.contains(id));
-        self.segment_files.retain(|id, _| touched.contains(id));
-        self.segment_refused.retain(|id, _| touched.contains(id));
-        self.refusals
-            .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
-        for state in &states {
-            if let Some(handle) = &state.segments {
-                let failed = handle.0.refresh().await;
-                if failed > 0 {
-                    tracing::warn!(flag_set = %state.name, failed, "snapshot segments could not be refreshed, keeping the last good sets");
-                }
-            }
+        if let Some(map) = &self.place_map {
+            map.replace(places);
         }
+        Self::refresh_segments(states.iter().filter(|s| fresh_sets.contains(&s.name))).await;
         let flags = states.iter().map(|s| s.flags.len()).sum();
         let sets = states.len();
         self.registry
             .store(Snapshot::new(states).with_modified(self.modified.clone()));
+        if only.is_some() {
+            return PassReport {
+                sets,
+                flags,
+                failures,
+                rejected,
+            };
+        }
         self.tell_problems(&live_sets);
-        let unread = self.spec_read.iter().any(|read| !read);
-        let degraded = failures > 0
-            || !self.pass_problems.is_empty()
-            || self
-                .flag_files
-                .values()
-                .any(|c| c.rejected > 0 || c.refused.is_some());
-        // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
-        self.status
-            .pass_done(unread, degraded, sets == 0 && !self.incomplete);
+        self.report_status(failures, sets);
         PassReport {
             sets,
             flags,

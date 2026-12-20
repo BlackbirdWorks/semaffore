@@ -206,3 +206,119 @@ async fn a_call_gets_the_result_of_its_own_pass() {
     rig.refresher.end(true);
     assert_eq!(call.await.unwrap(), Err(RefreshError::Pass));
 }
+
+/// The places of two flag sets, "a" on place 0 and "b" on place 1.
+fn places(
+    interval: Duration,
+) -> (
+    Arc<semaffore_core::refresh::Places>,
+    Arc<TestClock>,
+    Arc<ManualWaiter>,
+) {
+    let clock = Arc::new(TestClock::default());
+    let waiter = Arc::new(ManualWaiter::new());
+    let clock_port: Arc<dyn Elapsed> = clock.clone();
+    let waiter_port: Arc<dyn Waiter> = waiter.clone();
+    let places = Arc::new(semaffore_core::refresh::Places::new(
+        2,
+        interval,
+        &clock_port,
+        &waiter_port,
+    ));
+    places.map().replace(
+        [("a".to_owned(), 0), ("b".to_owned(), 1)]
+            .into_iter()
+            .collect(),
+    );
+    (places, clock, waiter)
+}
+
+fn ask(
+    places: &Arc<semaffore_core::refresh::Places>,
+    names: &[&str],
+) -> JoinHandle<Result<(), RefreshError>> {
+    let places = Arc::clone(places);
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    tokio::spawn(async move { places.refresh(&names).await })
+}
+
+/// Let the loop see the asks that were made: the places that have a pass asked and not begun.
+async fn asked(places: &semaffore_core::refresh::Places, want: &[usize]) {
+    while places.asked_places() != want {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn an_ask_for_one_flag_set_looks_only_at_its_place() {
+    let (places, _clock, _waiter) = places(SECOND);
+    let call = ask(&places, &["a"]);
+    asked(&places, &[0]).await;
+    places.begin(0);
+    places.end(0, &[0, 0]);
+    assert_eq!(call.await.unwrap(), Ok(()));
+    assert!(places.asked_places().is_empty(), "place 1 was not asked");
+}
+
+#[tokio::test]
+async fn asks_for_two_places_do_not_wait_for_each_other() {
+    let (places, _clock, waiter) = places(SECOND);
+    let first = ask(&places, &["a"]);
+    let second = ask(&places, &["b"]);
+    asked(&places, &[0, 1]).await;
+    assert_eq!(waiter.waits(), 0, "neither waits for an interval");
+    places.begin(1);
+    places.end(1, &[0, 0]);
+    assert_eq!(second.await.unwrap(), Ok(()), "b ended before a began");
+    assert!(!first.is_finished());
+    places.begin(0);
+    places.end(0, &[0, 0]);
+    assert_eq!(first.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn the_interval_is_the_interval_of_a_place() {
+    let (places, _clock, waiter) = places(SECOND);
+    let first = ask(&places, &["a"]);
+    asked(&places, &[0]).await;
+    places.begin(0);
+    places.end(0, &[0, 0]);
+    first.await.unwrap().unwrap();
+    // a again inside its interval waits; b has an interval of its own and asks at once
+    let again = ask(&places, &["a"]);
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        places.asked_places().is_empty(),
+        "a waits for the end of its interval"
+    );
+    let other = ask(&places, &["b"]);
+    asked(&places, &[1]).await;
+    places.begin(1);
+    places.end(1, &[0, 0]);
+    other.await.unwrap().unwrap();
+    again.abort();
+}
+
+#[tokio::test]
+async fn a_failing_place_fails_only_its_own_asks() {
+    let (places, _clock, _waiter) = places(SECOND);
+    let first = ask(&places, &["a"]);
+    let second = ask(&places, &["b"]);
+    asked(&places, &[0, 1]).await;
+    places.begin_all();
+    places.end_all(&[2, 0]);
+    assert_eq!(first.await.unwrap(), Err(RefreshError::Pass));
+    assert_eq!(second.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn a_flag_set_that_no_place_holds_asks_every_place() {
+    let (places, _clock, _waiter) = places(SECOND);
+    let call = ask(&places, &["nobody"]);
+    asked(&places, &[0, 1]).await;
+    places.begin_all();
+    places.end_all(&[0, 0]);
+    assert_eq!(call.await.unwrap(), Ok(()));
+}

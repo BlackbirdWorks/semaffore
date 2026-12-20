@@ -12,8 +12,8 @@ use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
     Spread, StartGate, TimerWaiter, Waiter, run_after_connections_refreshable, run_holder,
 };
-use semaffore_core::ratelimit::Monotonic;
-use semaffore_core::refresh::{BoundedCheck, Refresher, WAIT};
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
+use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, ops_router, router, serve};
@@ -106,12 +106,10 @@ fn logging(bootstrap: &Bootstrap) {
 
 /// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
 /// surface asks it through [`BoundedCheck`].
-fn timed_refresher(interval: Duration) -> Refresher {
-    Refresher::new(
-        interval,
-        Arc::new(Monotonic::start()),
-        Arc::new(TimerWaiter),
-    )
+fn timed_places(count: usize, interval: Duration) -> Places {
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    Places::new(count, interval, &clock, &waiter)
 }
 
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
@@ -134,6 +132,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
+    let places = Arc::new(timed_places(loader.places(), parts.config_sync_interval));
+    let loader = loader.with_place_map(places.map());
     let listener = bind("main", &parts.address).await?;
     tracing::info!(address = %parts.address, "listening");
     let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
@@ -151,10 +151,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         limit: parts.start_timeout,
         status: Arc::clone(&status),
     };
-    let refresher = timed_refresher(parts.config_sync_interval);
     let mut settings = parts.settings;
     settings.config_check = Some(Arc::new(BoundedCheck::new(
-        refresher.clone(),
+        Arc::clone(&places),
         WAIT,
         Arc::new(TimerWaiter),
     )));
@@ -166,7 +165,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             &TimerWaiter,
             Spread::new(seed()),
             stopped,
-            Some(&refresher),
+            Some(&*places),
         )
         .await;
         if let Err(name) = started {
