@@ -8,6 +8,7 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::{Flags, Layout, SegmentsDocument};
 use semaffore_core::evaluation::{evaluate_many, evaluate_one};
+use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
 use semaffore_eval::{Context, Queries};
@@ -23,6 +24,13 @@ targeted:
   targeting:
     - name: pro
       query: 'plan eq \"pro\" and country in [\"se\", \"no\", \"fi\"]'
+      variation: on
+  defaultRule: {variation: off}
+jsonlogic:
+  variations: {on: true, off: false}
+  targeting:
+    - name: pro
+      query: '{\"and\": [{\"==\": [{\"var\": \"plan\"}, \"pro\"]}, {\"in\": [{\"var\": \"country\"}, [\"se\", \"no\", \"fi\"]]}]}'
       variation: on
   defaultRule: {variation: off}
 in-segment:
@@ -68,6 +76,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
             (!found.is_empty()).then(|| (key.clone(), found))
         })
         .collect();
+    let failures = Arc::new(RuleFailureLog::new(&flags, Arc::default()));
     FlagSetState {
         name: "bench".to_owned(),
         api_keys: Vec::new(),
@@ -77,6 +86,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         terms,
         segments: Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
         flag_segments: BTreeMap::new(),
+        failures,
     }
 }
 
@@ -118,6 +128,7 @@ fn benches(c: &mut Criterion) {
     for (label, name) in [
         ("single_plain", "plain"),
         ("single_targeting", "targeted"),
+        ("single_jsonlogic", "jsonlogic"),
         ("single_segment", "in-segment"),
     ] {
         c.bench_function(label, |b| {

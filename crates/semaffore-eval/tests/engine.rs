@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, Queries, evaluate};
+use semaffore_eval::{Clock, Context, Queries, RuleFailure, evaluate};
 
 struct Fixed;
 impl Clock for Fixed {
@@ -255,4 +255,93 @@ late:
     };
     assert_eq!(at("9999-12-31T11:59:59Z"), "a");
     assert_eq!(at("9999-12-31T12:00:00Z"), "b");
+}
+
+#[test]
+fn a_rule_that_cannot_be_evaluated_is_named_by_place_only() {
+    // rule 0 fails (the Go library panics), rule 1 needs more work than the limit allows, rule 2 matches
+    let big = vec!["0"; 400].join(",");
+    let text = format!(
+        r#"
+f:
+  variations: {{on: true, off: false}}
+  targeting:
+    - query: '{{"%":[1]}}'
+      variation: off
+    - query: '{{"contains_all":[[{big}],[{big}]]}}'
+      variation: off
+    - query: '{{"==":[1,1]}}'
+      variation: on
+  defaultRule: {{variation: off}}
+"#
+    );
+    let flags = Flags::from_yaml(&text).unwrap().0;
+    let got = evaluate(
+        flags.get("f").unwrap(),
+        "f",
+        &Context::default(),
+        &Fixed,
+        &Queries::for_flags(flags.values()),
+        &semaffore_rules::NoSegments,
+    );
+    assert_eq!(got.variation, "on");
+    assert_eq!(
+        got.rule_failures,
+        vec![
+            RuleFailure {
+                rule_index: 0,
+                limit: false
+            },
+            RuleFailure {
+                rule_index: 1,
+                limit: true
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_flag_config_error_keeps_the_rules_that_failed_before_it() {
+    // rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen)
+    let flags = Flags::from_yaml(
+        r#"
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - name: broken
+      query: '{"%":[1]}'
+      variation: off
+    - name: ramp
+      progressiveRollout:
+        initial: {variation: off, percentage: 0, date: 2025-02-01T00:00:00Z}
+        end: {variation: on, percentage: 100, date: 2025-01-01T00:00:00Z}
+  defaultRule: {variation: off}
+"#,
+    )
+    .unwrap()
+    .0;
+    let flag = flags.get("f").unwrap();
+    let ctx = Context {
+        key: "u1".into(),
+        ..Context::default()
+    };
+    let got = evaluate(
+        flag,
+        "f",
+        &ctx,
+        &Fixed,
+        &Queries::for_flags([flag]),
+        &semaffore_rules::NoSegments,
+    );
+    assert_eq!(
+        got.error_code.map(semaffore_eval::ErrorCode::as_str),
+        Some("FLAG_CONFIG")
+    );
+    assert_eq!(
+        got.rule_failures,
+        vec![RuleFailure {
+            rule_index: 0,
+            limit: false
+        }]
+    );
 }

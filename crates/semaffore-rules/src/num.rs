@@ -33,3 +33,171 @@ pub fn float_to_int(value: f64) -> Option<i64> {
 pub fn is_integral(value: f64) -> bool {
     value.is_finite() && value.trunc().total_cmp(&value).is_eq()
 }
+
+/// Go's `strconv.ParseFloat(text, 64)`.
+///
+/// `None` is a syntax error; a value out of range is infinite, as Go returns it
+/// with `ErrRange`. Beside decimal numbers Go reads hexadecimal floats (`0x1p3`), `inf`, `infinity` and `nan` in any
+/// case, and underscores between digits (`1_000`).
+#[must_use]
+pub fn go_parse_float(text: &str) -> Option<f64> {
+    if text.contains('_') {
+        if !underscores_ok(text) {
+            return None;
+        }
+        let stripped: String = text.chars().filter(|c| *c != '_').collect();
+        return parse_without_underscores(&stripped);
+    }
+    parse_without_underscores(text)
+}
+
+fn parse_without_underscores(text: &str) -> Option<f64> {
+    let (negative, body) = match text.as_bytes().first() {
+        Some(b'-') => (true, text.get(1..)?),
+        Some(b'+') => (false, text.get(1..)?),
+        _ => (false, text),
+    };
+    let lower = body.to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix("0x") {
+        let value = parse_hex(hex).filter(|value| value.is_finite())?;
+        return Some(if negative { -value } else { value });
+    }
+    // Rust and Go share the decimal grammar and the special words, except `+nan` and `-nan`, which only Rust reads
+    if body.eq_ignore_ascii_case("nan") && text.len() != body.len() {
+        return None;
+    }
+    // the sign is part of the text for Rust; a second sign is not valid in either
+    if body.starts_with(['+', '-']) {
+        return None;
+    }
+    // Go reads a value out of range with an error that the library's `ToNumber` does not recognise: not a number
+    let value = text.parse::<f64>().ok()?;
+    let word = body
+        .get(..1)
+        .is_some_and(|first| first.eq_ignore_ascii_case("i"));
+    (value.is_finite() || word || value.is_nan()).then_some(value)
+}
+
+/// Go's `underscoreOK`: underscores only between digits or between a base prefix and a digit.
+fn underscores_ok(text: &str) -> bool {
+    let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let bytes = body.as_bytes();
+    let mut saw = b'^';
+    let mut hex = false;
+    let mut start = 0;
+    if let (Some(b'0'), Some(second)) = (bytes.first(), bytes.get(1)) {
+        let second = second.to_ascii_lowercase();
+        if matches!(second, b'b' | b'o' | b'x') {
+            start = 2;
+            saw = b'0';
+            hex = second == b'x';
+        }
+    }
+    for byte in bytes.iter().skip(start) {
+        let lower = byte.to_ascii_lowercase();
+        if byte.is_ascii_digit() || (hex && matches!(lower, b'a'..=b'f')) {
+            saw = b'0';
+        } else if *byte == b'_' {
+            if saw != b'0' {
+                return false;
+            }
+            saw = b'_';
+        } else if saw == b'_' {
+            return false;
+        } else {
+            saw = b'!';
+        }
+    }
+    saw != b'_'
+}
+
+/// The text after `0x`: hexadecimal digits with one optional point and a mandatory binary exponent.
+fn parse_hex(text: &str) -> Option<f64> {
+    let (mantissa, exponent) = text.split_once('p')?;
+    let exponent: i64 = {
+        let (sign, digits) = match exponent.as_bytes().first() {
+            Some(b'-') => (-1_i64, exponent.get(1..)?),
+            Some(b'+') => (1, exponent.get(1..)?),
+            _ => (1, exponent),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // an exponent beyond any range saturates: the result is then zero or infinite
+        let magnitude = digits.parse::<i64>().unwrap_or(1 << 40).min(1 << 40);
+        magnitude.checked_mul(sign)?
+    };
+    let mut value: u128 = 0;
+    let mut sticky = false;
+    let mut shift: i64 = 0;
+    let mut seen_point = false;
+    let mut digits = 0_usize;
+    for c in mantissa.chars() {
+        if c == '.' {
+            if seen_point {
+                return None;
+            }
+            seen_point = true;
+            continue;
+        }
+        let digit = u128::from(c.to_digit(16)?);
+        digits = digits.saturating_add(1);
+        if value >> 120 == 0 {
+            value = (value << 4) | digit;
+            if seen_point {
+                shift = shift.checked_sub(4)?;
+            }
+        } else {
+            // more digits than fit: only whether any is non-zero still matters
+            sticky |= digit != 0;
+            if !seen_point {
+                shift = shift.checked_add(4)?;
+            }
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if value == 0 {
+        return Some(0.0);
+    }
+    if sticky {
+        value |= 1;
+    }
+    Some(scale(value, exponent.checked_add(shift)?))
+}
+
+/// `value * 2^exponent`, rounded once to the nearest even float.
+fn scale(value: u128, exponent: i64) -> f64 {
+    let bits = i64::from(128_u32.saturating_sub(value.leading_zeros()));
+    // the smallest exponent of a 53 bit mantissa is -1074
+    let drop = bits
+        .saturating_sub(53)
+        .max((-1074_i64).saturating_sub(exponent))
+        .max(0);
+    let dropped = u32::try_from(drop).unwrap_or(u32::MAX);
+    let mut kept = value.checked_shr(dropped).unwrap_or(0);
+    if dropped > 0 {
+        let rest = if dropped >= 128 {
+            value
+        } else {
+            value & 1_u128.wrapping_shl(dropped).wrapping_sub(1)
+        };
+        let half = 1_u128.checked_shl(dropped.saturating_sub(1)).unwrap_or(0);
+        if dropped > 128 {
+            kept = 0;
+        } else if rest > half || (rest == half && kept & 1 == 1) {
+            kept = kept.saturating_add(1);
+        }
+    }
+    let hi = u32::try_from(kept >> 32).unwrap_or(u32::MAX);
+    let lo = u32::try_from(kept & 0xffff_ffff).unwrap_or(0);
+    let mut result = f64::from(hi).mul_add(4_294_967_296.0, f64::from(lo));
+    let mut remaining = exponent.saturating_add(drop);
+    while remaining != 0 && result != 0.0 && result.is_finite() {
+        let step = remaining.clamp(-500, 500);
+        result *= 2.0_f64.powi(i32::try_from(step).unwrap_or(0));
+        remaining = remaining.saturating_sub(step);
+    }
+    result
+}

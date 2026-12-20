@@ -1,0 +1,175 @@
+//! JSON Logic rules with `inSegment` terms, end to end: files for flags and segments, an in-memory store, the
+//! lookups of one evaluation in one call to the store.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use serde_json::{Value, json};
+
+use crate::Rig;
+
+const SET: &str = "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENTS: &str = "segments:
+  - {name: beta, connection: mem, mode: lookup}
+  - {name: gamma, connection: mem, mode: lookup, onError: member}
+";
+const FLAGS: &str = "
+beta-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: '{\"inSegment\":[{\"var\":\"userId\"},\"beta\"]}', variation: a}
+  defaultRule: {name: default, variation: b}
+gamma-only:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-gamma, query: '{\"inSegment\":[{\"var\":\"userId\"},\"gamma\"]}', variation: a}
+  defaultRule: {name: default, variation: b}
+both:
+  variations: {a: A, b: B}
+  targeting:
+    - name: in-both
+      query: '{\"and\":[{\"inSegment\":[{\"var\":\"userId\"},\"beta\"]},{\"inSegment\":[{\"var\":\"userId\"},\"gamma\"]},{\">\":[{\"var\":\"age\"},17]}]}'
+      variation: a
+  defaultRule: {name: default, variation: b}
+";
+
+async fn rig(store: &Arc<MemoryStore>) -> Rig {
+    let files = [
+        ("flagsets/s.yaml", SET.to_owned()),
+        ("flags.yaml", FLAGS.to_owned()),
+        ("segs.yaml", SEGMENTS.to_owned()),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+    stores.insert("mem".to_owned(), store.clone());
+    prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::default(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    prepared.loader.pass().await;
+    prepared.serve().await
+}
+
+async fn single(rig: &Rig, flag: &str, context: Value) -> Value {
+    let text = rig
+        .client
+        .post(rig.url(&format!("/ofrep/v1/evaluate/flags/{flag}")))
+        .header("Content-Type", "application/json")
+        .body(json!({ "context": context }).to_string())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn member_non_member_and_store_error_follow_on_error() {
+    struct Row {
+        name: &'static str,
+        flag: &'static str,
+        user: &'static str,
+        down: bool,
+        want_variant: &'static str,
+        want_status: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "member",
+            flag: "beta-only",
+            user: "alice",
+            down: false,
+            want_variant: "a",
+            want_status: None,
+        },
+        Row {
+            name: "non member",
+            flag: "beta-only",
+            user: "bob",
+            down: false,
+            want_variant: "b",
+            want_status: None,
+        },
+        Row {
+            name: "store down, onError notMember (default)",
+            flag: "beta-only",
+            user: "alice",
+            down: true,
+            want_variant: "b",
+            want_status: Some("STORE_ERROR"),
+        },
+        Row {
+            name: "store down, onError member",
+            flag: "gamma-only",
+            user: "bob",
+            down: true,
+            want_variant: "a",
+            want_status: Some("STORE_ERROR"),
+        },
+    ];
+    for row in rows {
+        let store = Arc::new(MemoryStore::new());
+        store.put_set(
+            &default_key("", "beta", semaffore_config::Layout::Set),
+            &["alice"],
+        );
+        store.put_set(
+            &default_key("", "gamma", semaffore_config::Layout::Set),
+            &["alice"],
+        );
+        store.set_down(row.down);
+        let rig = Box::pin(rig(&store)).await;
+        let got = single(
+            &rig,
+            row.flag,
+            json!({"targetingKey": "t", "userId": row.user}),
+        )
+        .await;
+        assert_eq!(got["variant"], row.want_variant, "{}", row.name);
+        assert_eq!(
+            got["metadata"]
+                .get("semaphore_segmentStatus")
+                .and_then(Value::as_str),
+            row.want_status,
+            "{}",
+            row.name
+        );
+        rig.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn two_segments_in_one_rule_are_one_call_to_the_store() {
+    let store = Arc::new(MemoryStore::new());
+    for segment in ["beta", "gamma"] {
+        store.put_set(
+            &default_key("", segment, semaffore_config::Layout::Set),
+            &["alice"],
+        );
+    }
+    let rig = Box::pin(rig(&store)).await;
+    let got = single(
+        &rig,
+        "both",
+        json!({"targetingKey": "t", "userId": "alice", "age": 30}),
+    )
+    .await;
+    assert_eq!(got["variant"], "a");
+    assert_eq!(store.calls(), 1, "both lookups travel in one batch");
+    // the plain JSON Logic term of the same rule decides too: a member of both who is too young
+    let young = single(
+        &rig,
+        "both",
+        json!({"targetingKey": "t", "userId": "alice", "age": 10}),
+    )
+    .await;
+    assert_eq!(young["variant"], "b");
+    rig.stop().await;
+}
