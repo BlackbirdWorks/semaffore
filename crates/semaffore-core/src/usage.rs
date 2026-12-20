@@ -46,6 +46,10 @@ pub enum UsageError {
     /// The store refused the batch for good.
     #[error("the usage store refused the batch")]
     Refused,
+    /// The transaction was applied, but the store refused some of its commands for good: this many uses are lost
+    /// (semaphore `judgeCommitted`, `lostUses`). The rest of the batch is written and is not sent again.
+    #[error("the usage store applied the batch but refused some of its counts")]
+    PartlyRefused(i64),
     /// No answer came and the transaction may have been applied: ask [`UsageSink::settle`] before any resend.
     #[error("the usage store did not answer; the batch may be applied")]
     Lost(AttemptId),

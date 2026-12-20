@@ -168,6 +168,53 @@ struct Attempt {
     at: i64,
 }
 
+/// The commands of one chunk, and for each `HINCRBY` what it counts (Go `Op` with `Weight`, `Rollup`).
+struct Built {
+    ops: Vec<Vec<String>>,
+    uses: Vec<Option<CountedUse>>,
+}
+
+/// What one `HINCRBY` counts: the flag, the uses, the day it belongs to and whether the key is the daily one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CountedUse {
+    flag: String,
+    weight: i64,
+    day: i64,
+    daily: bool,
+}
+
+/// One bucket key of a chunk.
+struct Bucket {
+    expire: i64,
+    day: i64,
+    daily: bool,
+    counts: BTreeMap<String, i64>,
+}
+
+/// The uses the store refused in an applied transaction, each use once (Go `lostUses`): a use is counted in an hourly and
+/// in a daily counter, so when both refused it, or the daily one alone, the daily count is what is lost; when only
+/// hourly counters refused, the sum of those is.
+fn lost_uses(built: &Built, refused: &[Option<String>]) -> i64 {
+    let mut groups: BTreeMap<(i64, &str), (i64, i64)> = BTreeMap::new();
+    for (counted, reply) in built.uses.iter().zip(refused) {
+        let (Some(counted), Some(_)) = (counted, reply) else {
+            continue;
+        };
+        let held = groups
+            .entry((counted.day, counted.flag.as_str()))
+            .or_insert((0, 0));
+        if counted.daily {
+            held.0 = held.0.saturating_add(counted.weight);
+        } else {
+            held.1 = held.1.saturating_add(counted.weight);
+        }
+    }
+    groups
+        .values()
+        .map(|(daily, hourly)| (*daily).max(*hourly))
+        .fold(0_i64, i64::saturating_add)
+}
+
 /// A delivery marker of one transaction.
 struct Marker {
     key: String,
@@ -226,11 +273,12 @@ impl ValkeyUsageSink {
         records: &[UsageRecord],
         now: i64,
         marker: Option<&Marker>,
-    ) -> Vec<Vec<String>> {
-        let mut buckets: BTreeMap<String, (i64, BTreeMap<&str, i64>)> = BTreeMap::new();
+    ) -> Built {
+        let mut buckets: BTreeMap<String, Bucket> = BTreeMap::new();
         let mut last: BTreeMap<&str, i64> = BTreeMap::new();
         for record in records.iter().filter(|r| r.count > 0) {
             let used = record.last_used;
+            let day = floor(used, DAY);
             if !self.retention.hourly.is_zero() {
                 let start = floor(used, HOUR);
                 let expire = start
@@ -239,21 +287,30 @@ impl ValkeyUsageSink {
                 if let Ok(at) = Timestamp::from_second(start) {
                     let entry = buckets
                         .entry(self.layout.hour_key(flag_set, at))
-                        .or_insert((expire, BTreeMap::new()));
-                    let total = entry.1.entry(&record.flag).or_insert(0);
+                        .or_insert_with(|| Bucket {
+                            expire,
+                            day,
+                            daily: false,
+                            counts: BTreeMap::new(),
+                        });
+                    let total = entry.counts.entry(record.flag.clone()).or_insert(0);
                     *total = total.saturating_add(record.count);
                 }
             }
             if !self.retention.daily.is_zero() {
-                let start = floor(used, DAY);
-                let expire = start
+                let expire = day
                     .saturating_add(DAY)
                     .saturating_add(secs(self.retention.daily));
-                if let Ok(at) = Timestamp::from_second(start) {
+                if let Ok(at) = Timestamp::from_second(day) {
                     let entry = buckets
                         .entry(self.layout.day_key(flag_set, at))
-                        .or_insert((expire, BTreeMap::new()));
-                    let total = entry.1.entry(&record.flag).or_insert(0);
+                        .or_insert_with(|| Bucket {
+                            expire,
+                            day,
+                            daily: true,
+                            counts: BTreeMap::new(),
+                        });
+                    let total = entry.counts.entry(record.flag.clone()).or_insert(0);
                     *total = total.saturating_add(record.count);
                 }
             }
@@ -261,11 +318,19 @@ impl ValkeyUsageSink {
             *slot = (*slot).max(used);
         }
         let mut ops = Vec::new();
-        for (key, (expire, counts)) in &buckets {
-            for (flag, count) in counts {
+        let mut uses = Vec::new();
+        for (key, bucket) in &buckets {
+            for (flag, count) in &bucket.counts {
                 ops.push(cmd(&["HINCRBY", key, flag, &count.to_string()]));
+                uses.push(Some(CountedUse {
+                    flag: flag.clone(),
+                    weight: *count,
+                    day: bucket.day,
+                    daily: bucket.daily,
+                }));
             }
-            ops.push(cmd(&["EXPIREAT", key, &expire.to_string()]));
+            ops.push(cmd(&["EXPIREAT", key, &bucket.expire.to_string()]));
+            uses.push(None);
         }
         let last_key = self.layout.last_key(flag_set);
         let mut zadd = cmd(&["ZADD", &last_key, "GT"]);
@@ -296,7 +361,8 @@ impl ValkeyUsageSink {
                 &MARKER_TTL_SECONDS.to_string(),
             ]));
         }
-        ops
+        uses.resize(ops.len(), None);
+        Built { ops, uses }
     }
 }
 
@@ -403,21 +469,44 @@ impl UsageSink for ValkeyUsageSink {
             let mut marker = self
                 .marker_due(now)
                 .then(|| self.new_marker(&first.flag_set, index));
-            let ops = self.commands(&first.flag_set, records, now, marker.as_ref());
-            let mut result = self.store.transaction(&ops).await;
+            let mut built = self.commands(&first.flag_set, records, now, marker.as_ref());
+            let mut result = self.store.transaction(&built.ops).await;
             if marker.is_some()
                 && matches!(&result, Err(WriteError::Refused { code, command })
                     if code == "NOPERM" && command.as_deref() == Some("set"))
             {
                 self.note_marker(false, true, now);
                 marker = None;
-                let plain = self.commands(&first.flag_set, records, now, None);
-                result = self.store.transaction(&plain).await;
-            } else if marker.is_some() && result.is_ok() {
-                self.note_marker(false, false, now);
+                built = self.commands(&first.flag_set, records, now, None);
+                result = self.store.transaction(&built.ops).await;
             }
             match result {
-                Ok(()) => Ok(()),
+                Ok(replies) => {
+                    let mut refused = replies;
+                    // a marker refused at run time (Go `markerDenied`): the counts are in, the marker is not
+                    if marker.is_some() {
+                        let denied = refused
+                            .last()
+                            .is_some_and(|r| r.as_deref() == Some("NOPERM"));
+                        self.note_marker(false, denied, now);
+                        if denied {
+                            refused.pop();
+                        }
+                    }
+                    let lost = lost_uses(&built, &refused);
+                    if refused.iter().any(Option::is_some) {
+                        tracing::warn!(
+                            refused = refused.iter().flatten().count(),
+                            lost,
+                            "the usage store applied a transaction but refused some of its commands"
+                        );
+                    }
+                    if lost > 0 {
+                        Err(UsageError::PartlyRefused(lost))
+                    } else {
+                        Ok(())
+                    }
+                }
                 Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
                 Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
                 Err(WriteError::Owed) => Err(UsageError::Unavailable),

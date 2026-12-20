@@ -10,9 +10,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
+use semaffore_core::poll::Waiter;
 use semaffore_core::segments::StoreError;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
+use semaffore_core::source::BoxFuture;
+use semaffore_core::usage::{
+    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
 
@@ -838,13 +845,16 @@ async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
     assert_eq!(server.cli(&["HGET", "h", "f"]), "", "nothing was applied");
     assert_eq!(
         store
-            .transaction(&[command(&["HINCRBY", "plain", "f", "1"])])
+            .transaction(&[
+                command(&["HINCRBY", "h", "g", "1"]),
+                command(&["HINCRBY", "plain", "f", "1"]),
+                command(&["HINCRBY", "h", "g", "1"])
+            ])
             .await,
-        Err(WriteError::Refused {
-            code: "WRONGTYPE".to_owned(),
-            command: None
-        })
+        Ok(vec![None, Some("WRONGTYPE".to_owned()), None]),
+        "a command refused inside an applied EXEC is its own reply; the others are applied"
     );
+    assert_eq!(server.cli(&["HGET", "h", "g"]), "2");
     assert_eq!(
         store.transaction(&[command(&["NOSUCHCOMMAND", "x"])]).await,
         Err(WriteError::Refused {
@@ -904,4 +914,196 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     // a primary is not read-only
     let plain = main.store().await;
     assert!(!plain.read_only_endpoint());
+}
+
+/// 2099-12-31T23:59:59Z: far in the future, so no expiry removes a key under a row.
+const NOW: i64 = 4_102_444_799;
+
+fn usage_sink(store: Arc<ValkeyStore>, retention: Retention) -> ValkeyUsageSink {
+    let store = Arc::try_unwrap(store).ok().unwrap();
+    ValkeyUsageSink::new(
+        store,
+        Layout::new("").unwrap(),
+        retention,
+        Box::new(|| NOW),
+        "row",
+    )
+}
+
+fn record(set: &str, flag: &str, count: i64, last_used: i64) -> UsageRecord {
+    UsageRecord {
+        flag_set: set.to_owned(),
+        flag: flag.to_owned(),
+        count,
+        last_used,
+    }
+}
+
+/// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
+#[tokio::test]
+async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {
+    let server = Server::start("usage-gt").await;
+    let sink = usage_sink(server.store().await, Retention::default());
+    sink.export(&[record("s", "a", 2, NOW - 100)], 0)
+        .await
+        .unwrap();
+    // 22:36:39, an hour earlier
+    sink.export(&[record("s", "a", 3, NOW - 5000)], 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.cli(&["ZSCORE", "semaphore:usage:v1:{s}:last", "a"]),
+        (NOW - 100).to_string()
+    );
+    for (key, want) in [
+        ("semaphore:usage:v1:{s}:h:2099-12-31T23", "2"),
+        ("semaphore:usage:v1:{s}:h:2099-12-31T22", "3"),
+        ("semaphore:usage:v1:{s}:d:2099-12-31", "5"),
+    ] {
+        assert_eq!(server.cli(&["HGET", key, "a"]), want, "{key}");
+    }
+}
+
+/// Go `buildOps`: `ZREMRANGEBYSCORE` prunes what is older than the retention, `EXPIREAT` of now plus the retention;
+/// a last-use retention of zero is `PERSIST` and nothing is pruned; a bucket kind that is off writes no key.
+#[tokio::test]
+async fn retention_prunes_persists_and_the_switches_turn_buckets_off() {
+    let server = Server::start("usage-retention").await;
+    let year: i64 = 31_536_000;
+    let old = NOW - year - 100;
+    let kept = Retention::default();
+    let store = server.store().await;
+    let sink = usage_sink(store, kept);
+    sink.export(
+        &[record("a", "old", 1, old), record("a", "new", 1, NOW - 1)],
+        0,
+    )
+    .await
+    .unwrap();
+    let last = "semaphore:usage:v1:{a}:last";
+    assert_eq!(server.cli(&["ZSCORE", last, "old"]), "", "pruned");
+    assert_eq!(server.cli(&["ZSCORE", last, "new"]), (NOW - 1).to_string());
+    assert_eq!(server.cli(&["EXPIRETIME", last]), (NOW + year).to_string());
+    // zero retention of the last uses: PERSIST, and the old use stays
+    let sink = usage_sink(
+        server.store().await,
+        Retention {
+            last_used: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    sink.export(&[record("a", "old", 1, old)], 0).await.unwrap();
+    assert_eq!(server.cli(&["ZSCORE", last, "old"]), old.to_string());
+    assert_eq!(server.cli(&["TTL", last]), "-1", "no expiry");
+    // hourly off: only the daily key; daily off: only the hourly key
+    let hourly_off = usage_sink(
+        server.store().await,
+        Retention {
+            hourly: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    hourly_off
+        .export(&[record("h", "a", 1, NOW)], 0)
+        .await
+        .unwrap();
+    assert_eq!(server.cli(&["KEYS", "semaphore:usage:v1:{h}:h:*"]), "");
+    assert_eq!(
+        server.cli(&["KEYS", "semaphore:usage:v1:{h}:d:*"]),
+        "semaphore:usage:v1:{h}:d:2099-12-31"
+    );
+    let daily_off = usage_sink(
+        server.store().await,
+        Retention {
+            daily: Duration::ZERO,
+            ..Retention::default()
+        },
+    );
+    daily_off
+        .export(&[record("d", "a", 1, NOW)], 0)
+        .await
+        .unwrap();
+    assert_eq!(server.cli(&["KEYS", "semaphore:usage:v1:{d}:d:*"]), "");
+    assert_eq!(
+        server.cli(&["KEYS", "semaphore:usage:v1:{d}:h:*"]),
+        "semaphore:usage:v1:{d}:h:2099-12-31T23"
+    );
+}
+
+/// A sink that refuses until it is opened, as a store that is down.
+struct Gate {
+    inner: ValkeyUsageSink,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl UsageSink for Gate {
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            self.inner.export(records, index)
+        } else {
+            Box::pin(async { Err(UsageError::Unavailable) })
+        }
+    }
+
+    fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        self.inner.settle(attempt)
+    }
+}
+
+struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Go queues one event for each drain: three drains in three hours while the store refuses are three hour buckets
+/// with their own counts once it accepts, and one day bucket with the sum.
+#[tokio::test]
+async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
+    let server = Server::start("usage-owed").await;
+    let gate = Arc::new(Gate {
+        inner: usage_sink(server.store().await, Retention::default()),
+        open: std::sync::atomic::AtomicBool::new(false),
+    });
+    let ledger = Arc::new(UsageLedger::new());
+    let settings = FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 1,
+            on_exhausted: OnExhausted::Keep,
+            ..RetrySettings::default()
+        },
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), gate.clone(), settings);
+    // 21:30:00, 22:30:00 and 23:30:00 of 2099-12-31
+    for (at, uses) in [
+        (4_102_435_800_i64, 2),
+        (4_102_439_400, 1),
+        (4_102_443_000, 4),
+    ] {
+        for _ in 0..uses {
+            ledger.count("s", "a", at);
+        }
+        flusher.flush(&NoWait).await;
+        assert_eq!(server.cli(&["KEYS", "semaphore:usage:*"]), "", "refused");
+    }
+    assert_eq!(flusher.owed_count(), 7);
+    gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    flusher.flush(&NoWait).await;
+    assert_eq!(flusher.owed_count(), 0);
+    assert_eq!(flusher.stats().dropped(), 0);
+    for (hour, want) in [("21", "2"), ("22", "1"), ("23", "4")] {
+        let key = format!("semaphore:usage:v1:{{s}}:h:2099-12-31T{hour}");
+        assert_eq!(server.cli(&["HGET", &key, "a"]), want, "{key}");
+    }
+    assert_eq!(
+        server.cli(&["HGET", "semaphore:usage:v1:{s}:d:2099-12-31", "a"]),
+        "7"
+    );
 }

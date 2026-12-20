@@ -182,6 +182,30 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     assert_eq!(sink.batches().len(), 0);
 }
 
+/// Go `judgeCommitted`: an applied transaction with refused commands is never sent again; only the refused uses are
+/// counted as dropped.
+#[tokio::test]
+async fn an_applied_batch_with_refused_counts_is_not_sent_again_and_drops_only_those() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = ManualWaiter::new();
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    for at in 1..=5 {
+        ledger.count("s", "a", at);
+    }
+    sink.script([Err(UsageError::PartlyRefused(2))]);
+    flusher.flush(&waiter).await;
+    let stats = flusher.stats();
+    assert_eq!(
+        (stats.written(), stats.dropped(), stats.chunks()),
+        (3, 2, 1)
+    );
+    assert_eq!(flusher.owed_count(), 0);
+    assert_eq!(waiter.waits(), 0, "no retry");
+    flusher.flush(&waiter).await;
+    assert_eq!(sink.batches().len(), 0, "nothing is sent again");
+}
+
 fn quick_retry() -> FlushSettings {
     FlushSettings {
         retry: RetrySettings {

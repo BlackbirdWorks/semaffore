@@ -20,7 +20,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
-    PipelineExt, ServerCredentials, TlsConfig, ValkeyValue, pipe,
+    PipelineExt, PipelineOptions, ServerCredentials, TlsConfig, ValkeyValue, pipe,
 };
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
@@ -545,13 +545,26 @@ impl ValkeyStore {
         self.read_only.load(Ordering::Relaxed)
     }
 
+    /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
+    /// `exec` with `raise_on_error = false`) instead of failing the whole call with the first one.
     async fn run_on(
         client: &Client,
         pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        match client {
-            Client::Standalone(client) => pipeline.query_async(client).await,
-            Client::Cluster(client) => pipeline.query_async(client).await,
+        match (client, inline) {
+            (Client::Standalone(client), false) => pipeline.query_async(client).await,
+            (Client::Cluster(client), false) => pipeline.query_async(client).await,
+            (Client::Standalone(client), true) => {
+                client
+                    .exec(pipeline, false, &PipelineOptions::default())
+                    .await
+            }
+            (Client::Cluster(client), true) => {
+                client
+                    .exec(pipeline, false, None, &PipelineOptions::default())
+                    .await
+            }
         }
     }
 
@@ -562,11 +575,19 @@ impl ValkeyStore {
         &self,
         pipeline: &glide::pipeline::Pipeline,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
+        self.run_mode(pipeline, false).await
+    }
+
+    async fn run_mode(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
         let client = self.client.load_full();
-        let result = Self::run_on(&client, pipeline).await;
+        let result = Self::run_on(&client, pipeline, inline).await;
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
-                Self::run_on(&self.client.load_full(), pipeline).await
+                Self::run_on(&self.client.load_full(), pipeline, inline).await
             }
             other => other,
         }
@@ -640,12 +661,17 @@ impl ValkeyStore {
         }
     }
 
-    /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The replies are dropped. A reply is
-    /// judged by its code ([`WriteError`]); no answer in time is [`WriteError::Lost`].
+    /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
+    /// code of its error reply (`None` for a command that was applied): a command refused inside an applied `EXEC`
+    /// (for example `WRONGTYPE`) does not fail the others. A refusal of the whole transaction is judged by its code
+    /// ([`WriteError`]); no answer in time is [`WriteError::Lost`].
     ///
     /// # Errors
     /// [`WriteError`] when the transaction fails.
-    pub async fn transaction(&self, commands: &[Vec<String>]) -> Result<(), WriteError> {
+    pub async fn transaction(
+        &self,
+        commands: &[Vec<String>],
+    ) -> Result<Vec<Option<String>>, WriteError> {
         let mut pipeline = pipe();
         pipeline.atomic();
         for command in commands {
@@ -657,10 +683,17 @@ impl ValkeyStore {
                 pipeline.arg(arg);
             }
         }
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(_)) => Ok(()),
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+            Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
+                .into_iter()
+                .map(|reply| match reply {
+                    ValkeyValue::ServerError(err) => Some(err.err_code().to_owned()),
+                    _ => None,
+                })
+                .collect()),
             Ok(Err(err)) => Err(self.write_refusal(classify_write(&err))),
-            Err(_) => Err(WriteError::Lost),
+            // a timeout, or an answer that does not hold one reply for each command: the outcome is unknown
+            Ok(Ok(_)) | Err(_) => Err(WriteError::Lost),
         }
     }
 

@@ -370,6 +370,17 @@ impl Flusher {
                     self.keep(chunk);
                     return false;
                 }
+                UsageError::PartlyRefused(lost) => {
+                    // applied: never sent again; only the refused uses are lost
+                    let lost = lost.clamp(0, total);
+                    self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
+                    self.stats.chunks.fetch_add(1, Ordering::Relaxed);
+                    self.stats
+                        .written
+                        .fetch_add(total.saturating_sub(lost), Ordering::Relaxed);
+                    tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
+                    return true;
+                }
                 UsageError::Refused => {
                     self.stats.dropped.fetch_add(total, Ordering::Relaxed);
                     tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
