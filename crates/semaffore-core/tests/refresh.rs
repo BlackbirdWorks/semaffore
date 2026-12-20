@@ -1,0 +1,193 @@
+//! The gate of the checks that clients ask for (`server.configSync.minInterval`): rows on an injected clock and a
+//! waiter that is ticked by the test, no real time. The test plays the poll loop through `begin`, `end` and `asked`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use semaffore_core::poll::Waiter;
+use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::refresh::{RefreshError, Refresher};
+use semaffore_testhelpers::ManualWaiter;
+use tokio::task::JoinHandle;
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct TestClock(AtomicU64);
+
+impl TestClock {
+    fn advance(&self, by: Duration) {
+        let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        self.0.fetch_add(nanos, Ordering::SeqCst);
+    }
+}
+
+impl Elapsed for TestClock {
+    fn elapsed(&self) -> Duration {
+        Duration::from_nanos(self.0.load(Ordering::SeqCst))
+    }
+}
+
+struct Rig {
+    refresher: Refresher,
+    clock: Arc<TestClock>,
+    waiter: Arc<ManualWaiter>,
+}
+
+fn rig(interval: Duration) -> Rig {
+    let clock = Arc::new(TestClock::default());
+    let waiter = Arc::new(ManualWaiter::new());
+    let clock_port: Arc<dyn Elapsed> = clock.clone();
+    let waiter_port: Arc<dyn Waiter> = waiter.clone();
+    Rig {
+        refresher: Refresher::new(interval, clock_port, waiter_port),
+        clock,
+        waiter,
+    }
+}
+
+impl Rig {
+    fn call(&self) -> JoinHandle<Result<(), RefreshError>> {
+        let refresher = self.refresher.clone();
+        tokio::spawn(async move { refresher.refresh().await })
+    }
+
+    /// Let the call get as far as it goes: to its wait for the interval, or to its ask.
+    async fn waiting(&self, waits: u64) {
+        while self.waiter.waits() < waits {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Whether a call asked for a pass that the poll loop has not taken yet.
+    async fn pending_ask(&self) -> bool {
+        tokio::select! {
+            biased;
+            () = self.refresher.asked() => true,
+            () = std::future::ready(()) => false,
+        }
+    }
+
+    /// One pass of the loop: it takes the ask, runs, ends.
+    async fn pass(&self, ok: bool) {
+        self.refresher.asked().await;
+        self.refresher.begin();
+        self.refresher.end(ok);
+    }
+}
+
+#[tokio::test]
+async fn first_call_asks_at_once() {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    rig.pass(true).await;
+    assert_eq!(call.await.unwrap(), Ok(()));
+    assert_eq!(rig.waiter.waits(), 0);
+}
+
+#[tokio::test]
+async fn a_call_inside_the_interval_waits_for_its_end() {
+    let rig = rig(SECOND);
+    let first = rig.call();
+    rig.pass(true).await;
+    first.await.unwrap().unwrap();
+
+    rig.clock.advance(Duration::from_millis(300));
+    let second = rig.call();
+    rig.waiting(1).await;
+    assert!(!rig.pending_ask().await, "no look inside the interval");
+
+    rig.clock.advance(Duration::from_millis(700));
+    rig.waiter.tick();
+    rig.pass(true).await;
+    assert_eq!(second.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn calls_that_wait_for_one_end_share_one_pass() {
+    let rig = rig(SECOND);
+    let first = rig.call();
+    rig.pass(true).await;
+    first.await.unwrap().unwrap();
+
+    let calls = [rig.call(), rig.call(), rig.call()];
+    rig.waiting(3).await;
+    rig.clock.advance(SECOND);
+    for _ in 0..3 {
+        rig.waiter.tick();
+    }
+    rig.pass(true).await;
+    for call in calls {
+        assert_eq!(call.await.unwrap(), Ok(()));
+    }
+    assert!(!rig.pending_ask().await, "one pass answered all three");
+}
+
+#[tokio::test]
+async fn a_call_after_the_interval_asks_at_once() {
+    let rig = rig(SECOND);
+    let first = rig.call();
+    rig.pass(true).await;
+    first.await.unwrap().unwrap();
+
+    rig.clock.advance(SECOND);
+    let second = rig.call();
+    rig.pass(true).await;
+    assert_eq!(second.await.unwrap(), Ok(()));
+    assert_eq!(rig.waiter.waits(), 0);
+}
+
+#[tokio::test]
+async fn no_interval_asks_every_time() {
+    let rig = rig(Duration::ZERO);
+    for _ in 0..3 {
+        let call = rig.call();
+        rig.pass(true).await;
+        assert_eq!(call.await.unwrap(), Ok(()));
+    }
+    assert_eq!(rig.waiter.waits(), 0);
+}
+
+#[tokio::test]
+async fn the_pass_of_a_call_starts_after_the_call() {
+    let rig = rig(SECOND);
+    rig.refresher.begin(); // a pass of the schedule is running
+    let call = rig.call();
+    rig.waiting(0).await;
+    while !rig.pending_ask().await {
+        tokio::task::yield_now().await;
+    }
+    rig.refresher.end(true); // the pass that was running ends: it does not answer the call
+    tokio::task::yield_now().await;
+    assert!(!call.is_finished());
+    rig.pass_without_ask(true);
+    assert_eq!(call.await.unwrap(), Ok(()));
+}
+
+impl Rig {
+    fn pass_without_ask(&self, ok: bool) {
+        self.refresher.begin();
+        self.refresher.end(ok);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_pass_is_the_error_of_the_call() {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    rig.pass(false).await;
+    assert_eq!(call.await.unwrap(), Err(RefreshError::Pass));
+}
+
+#[tokio::test]
+async fn stopping_ends_the_waiting_calls() {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    while !rig.pending_ask().await {
+        tokio::task::yield_now().await;
+    }
+    rig.refresher.stop();
+    assert_eq!(call.await.unwrap(), Err(RefreshError::Stopped));
+    assert_eq!(rig.refresher.refresh().await, Err(RefreshError::Stopped));
+}

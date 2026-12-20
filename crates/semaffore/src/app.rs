@@ -9,8 +9,10 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Spread, StartGate, TimerWaiter, Waiter, run_after_connections, run_holder,
+    Spread, StartGate, TimerWaiter, Waiter, run_after_connections_refreshable, run_holder,
 };
+use semaffore_core::ratelimit::Monotonic;
+use semaffore_core::refresh::Refresher;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, router, serve};
@@ -73,6 +75,16 @@ fn logging(bootstrap: &Bootstrap) {
     };
 }
 
+/// The gate of the checks that clients ask for, on the real clock and timer; the HTTP surface takes a clone of it when
+/// it serves them.
+fn timed_refresher(interval: Duration) -> Refresher {
+    Refresher::new(
+        interval,
+        Arc::new(Monotonic::start()),
+        Arc::new(TimerWaiter),
+    )
+}
+
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
 ///
 /// # Errors
@@ -112,13 +124,14 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         status: Arc::clone(&status),
     };
     let poller = tokio::spawn(async move {
-        let started = run_after_connections(
+        let started = run_after_connections_refreshable(
             start_gate,
             loader,
             parts.poll,
             &TimerWaiter,
             Spread::new(seed()),
             stopped,
+            Some(&timed_refresher(parts.config_sync_interval)),
         )
         .await;
         if let Err(name) = started {

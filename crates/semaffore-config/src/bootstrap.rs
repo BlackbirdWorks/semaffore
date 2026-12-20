@@ -13,6 +13,19 @@ use crate::scalar::{ByteSize, DelayOrZero, Duration};
 /// The only schema version of the bootstrap file.
 pub const VERSION: u32 = 2;
 
+/// The shortest `flagSets.pollInterval` and `server.configSync.minInterval` (`MinPollInterval`).
+pub const MIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The longest a request waits for a check it asked for, and so the largest `server.configSync.minInterval`
+/// (`configsync.Wait`).
+pub const CONFIG_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The default `server.configSync.minInterval` (`configsync.MinInterval`).
+pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The exclusive upper bound of `flagSets.jitter` (`MaxJitterFraction`).
+const MAX_JITTER: f64 = 1.0;
+
 /// A secret reference: exactly one of an environment variable, a base64 variable or a file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -912,6 +925,8 @@ impl Bootstrap {
                 ));
             }
         }
+        self.validate_flag_sets()?;
+        self.validate_config_sync()?;
         for (index, listener) in self.server.listeners.iter().enumerate() {
             if !valid_name(&listener.name) {
                 return Err(ConfigError::invalid(
@@ -931,6 +946,128 @@ impl Bootstrap {
                 AdminKey::Secret(secret) => secret.check(&format!("auth.adminKeys[{index}]"))?,
                 AdminKey::Plain(_) => {}
             }
+        }
+        Ok(())
+    }
+
+    /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
+    fn validate_flag_sets(&self) -> Result<(), ConfigError> {
+        let Some(sets) = &self.flag_sets else {
+            return Ok(());
+        };
+        if let Some(jitter) = sets.jitter
+            && !(0.0..MAX_JITTER).contains(&jitter)
+        {
+            return Err(ConfigError::invalid(
+                "flagSets.jitter",
+                "expected a number from 0 up to, not including, 1",
+            ));
+        }
+        if let Some(interval) = sets.poll_interval
+            && interval.get() < MIN_POLL_INTERVAL
+        {
+            return Err(ConfigError::invalid(
+                "flagSets.pollInterval",
+                "expected at least 1s",
+            ));
+        }
+        if sets.max_objects == Some(0) {
+            return Err(ConfigError::invalid(
+                "flagSets.maxObjects",
+                "expected a positive integer",
+            ));
+        }
+        if sets.sources.is_empty() && self.flags.is_none() {
+            return Err(ConfigError::invalid(
+                "flagSets.sources",
+                "name at least one source: a connection and a prefix",
+            ));
+        }
+        for (index, source) in sets.sources.iter().enumerate() {
+            let base = format!("flagSets.sources[{index}]");
+            match self.connections.get(&source.connection) {
+                Some(Connection::S3(s3)) if s3.bucket.as_deref().is_none_or(str::is_empty) => {
+                    return Err(ConfigError::invalid(
+                        format!("{base}.connection"),
+                        format!("connection {:?} sets no bucket", source.connection),
+                    ));
+                }
+                Some(Connection::S3(_) | Connection::File(_)) if source.key.is_some() => {
+                    return Err(ConfigError::invalid(
+                        format!("{base}.key"),
+                        format!(
+                            "connection {:?} is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix",
+                            source.connection
+                        ),
+                    ));
+                }
+                Some(Connection::Valkey(_)) => {
+                    if source.key.is_some() && source.prefix.is_some() {
+                        return Err(ConfigError::invalid(base, "set key or prefix, not both"));
+                    }
+                    if let Some(key) = &source.key {
+                        let lower = key.to_ascii_lowercase();
+                        if ![".yaml", ".yml", ".json"]
+                            .iter()
+                            .any(|e| lower.ends_with(e))
+                        {
+                            return Err(ConfigError::invalid(
+                                format!("{base}.key"),
+                                "expected a flag set file: .yaml, .yml or .json",
+                            ));
+                        }
+                        if key.starts_with('/') || key.contains('\0') || key.contains("..") {
+                            return Err(ConfigError::invalid(
+                                format!("{base}.key"),
+                                "expected a key without a leading slash and without ..",
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(prefix) = &source.prefix
+                && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
+            {
+                return Err(ConfigError::invalid(
+                    format!("{base}.prefix"),
+                    "expected a key prefix without a leading slash and without ..",
+                ));
+            }
+            if let Some(first) = sets.sources.iter().take(index).position(|s| s == source) {
+                return Err(ConfigError::invalid(
+                    base,
+                    format!("same connection and prefix as flagSets.sources[{first}]"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
+    /// at most `flagSets.pollInterval`.
+    fn validate_config_sync(&self) -> Result<(), ConfigError> {
+        const PATH: &str = "server.configSync.minInterval";
+        let Some(min) = self.server.config_sync.and_then(|c| c.min_interval) else {
+            return Ok(());
+        };
+        let min = min.get();
+        if min < MIN_POLL_INTERVAL {
+            return Err(ConfigError::invalid(PATH, "expected at least 1s"));
+        }
+        if min > CONFIG_SYNC_WAIT {
+            return Err(ConfigError::invalid(
+                PATH,
+                "expected at most 2s, the longest a request waits for a check",
+            ));
+        }
+        if let Some(interval) = self.flag_sets.as_ref().and_then(|s| s.poll_interval)
+            && min > interval.get()
+        {
+            return Err(ConfigError::invalid(
+                PATH,
+                "expected at most flagSets.pollInterval",
+            ));
         }
         Ok(())
     }

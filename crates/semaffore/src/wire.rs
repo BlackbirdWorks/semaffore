@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection, Entry, OverflowPolicy, Role, Startup};
+use semaffore_config::{
+    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, OverflowPolicy, Role, Startup,
+};
 use thiserror::Error;
 
 use semaffore_core::flush::{
@@ -58,6 +60,8 @@ pub struct Parts {
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The poll schedule.
     pub poll: PollSettings,
+    /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
+    pub config_sync_interval: Duration,
     /// The settings of the server.
     pub settings: Settings,
     /// The address of the client API listener.
@@ -84,6 +88,18 @@ fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Ent
         key: key.cloned(),
         prefix: prefix.cloned(),
     }
+}
+
+/// `server.configSync.minInterval`, default 1s (the validation bounds it).
+fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .server
+        .config_sync
+        .and_then(|sync| sync.min_interval)
+        .map_or(
+            DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
+            semaffore_config::Duration::get,
+        )
 }
 
 /// Make the parts of a relay from a bootstrap file.
@@ -171,6 +187,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         },
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,
         start_timeout: bootstrap

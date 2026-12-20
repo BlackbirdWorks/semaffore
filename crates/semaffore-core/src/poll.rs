@@ -7,6 +7,7 @@ use semaffore_config::FlagSets;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
+use crate::refresh::Refresher;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -157,12 +158,35 @@ pub async fn run_after_connections(
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
+    run_after_connections_refreshable(gate, loader, settings, waiter, spread, stop, None).await
+}
+
+/// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
+///
+/// # Errors
+/// The name of the first connection that did not answer within `limit`.
+pub async fn run_after_connections_refreshable(
+    gate: StartGate,
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+    refresher: Option<&Refresher>,
+) -> Result<(), String> {
     let StartGate {
         waits,
         limit,
         status,
     } = gate;
-    let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
+    let mut passes = std::pin::pin!(run_refreshable(
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop.clone(),
+        refresher
+    ));
     let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, stop));
     let mut waiting = true;
     loop {
@@ -202,15 +226,34 @@ async fn wait_for_connections(
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
 pub async fn run(
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+) {
+    run_refreshable(loader, settings, waiter, spread, stop, None).await;
+}
+
+/// [`run`] that also runs a pass at once when a call of `refresher` asks for one (`server.configSync`). The first pass
+/// and the passes of the schedule never wait for the interval of the refresher.
+pub async fn run_refreshable(
     mut loader: Loader,
     settings: PollSettings,
     waiter: &dyn Waiter,
     mut spread: Spread,
     mut stop: watch::Receiver<bool>,
+    refresher: Option<&Refresher>,
 ) {
     let mut failures: u32 = 0;
     loop {
+        if let Some(refresher) = refresher {
+            refresher.begin();
+        }
         let report = loader.pass().await;
+        if let Some(refresher) = refresher {
+            refresher.end(report.failures == 0);
+        }
         failures = if report.failures > 0 {
             failures.saturating_add(1)
         } else {
@@ -219,9 +262,18 @@ pub async fn run(
         let delay = settings.delay(failures, spread.next_unit());
         tokio::select! {
             () = waiter.wait(delay) => {}
+            () = async {
+                match refresher {
+                    Some(refresher) => refresher.asked().await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             _ = stop.changed() => {}
         }
         if *stop.borrow() {
+            if let Some(refresher) = refresher {
+                refresher.stop();
+            }
             return;
         }
     }
