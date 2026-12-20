@@ -9,7 +9,8 @@ use semaffore_config::{
 };
 
 use super::{
-    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Store, Ticker, default_key,
+    DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
+    Store, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -50,6 +51,8 @@ pub struct SegmentSetup {
     pub lru: Option<LruSettings>,
     /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
     pub max_id: usize,
+    /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
+    pub states: super::ConnStates,
 }
 
 impl std::fmt::Debug for SegmentSetup {
@@ -65,6 +68,7 @@ impl SegmentSetup {
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
         let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
+        segments.set_states(self.states.clone());
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
@@ -87,6 +91,13 @@ impl SegmentSetup {
             .unwrap_or_else(|| default_key(prefix, &def.name, layout));
         let missing = def.missing_key.unwrap_or(MissingKey::NotMember);
         let on_error = def.on_error.unwrap_or(OnError::NotMember);
+        // a segment that declares no interval gets the default; the document reader checked the bounds
+        let interval = def
+            .version
+            .as_ref()
+            .and_then(|v| v.interval.as_deref())
+            .and_then(|text| text.parse::<semaffore_config::Duration>().ok())
+            .map_or(DEFAULT_VERSION_INTERVAL, semaffore_config::Duration::get);
         match def.mode.unwrap_or(Mode::Snapshot) {
             Mode::Snapshot => {
                 let version = match &def.version {
@@ -96,6 +107,8 @@ impl SegmentSetup {
                     Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
                     _ => SnapshotVersion::Always,
                 };
+                let meta_key =
+                    (version == SnapshotVersion::Always).then(|| meta_key(prefix, &def.name));
                 segments.add_snapshot(
                     &def.name,
                     SnapshotSpec {
@@ -105,6 +118,8 @@ impl SegmentSetup {
                         on_error,
                         normalize: Normalize::None,
                         version,
+                        meta_key,
+                        interval,
                     },
                 );
             }
@@ -126,6 +141,13 @@ impl SegmentSetup {
                     .unwrap_or(DEFAULT_ENTRIES);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
+                // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
+                let declares = def
+                    .version
+                    .as_ref()
+                    .is_some_and(|v| v.key.is_some() || v.value.is_some());
+                let meta_key =
+                    (!declares && enabled && entries > 0).then(|| meta_key(prefix, &def.name));
                 segments.add_lookup(
                     &def.name,
                     LookupSpec {
@@ -139,6 +161,13 @@ impl SegmentSetup {
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },
                         hold,
+                        meta_key,
+                        version_key: def
+                            .version
+                            .as_ref()
+                            .and_then(|v| v.key.clone())
+                            .filter(|_| enabled && entries > 0),
+                        interval,
                     },
                 );
             }

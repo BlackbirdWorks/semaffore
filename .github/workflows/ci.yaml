@@ -103,7 +103,7 @@ jobs:
         run: |
           cargo test --locked -p semaffore --features emulator --test emulator
           cargo test --locked -p semaffore-valkey --features emulator --test valkey
-          cargo test --locked -p semaffore --features emulator --test valkey_read_only --test valkey_usage
+          cargo test --locked -p semaffore --features emulator --test valkey_read_only --test valkey_usage --test valkey_start_refused
 
   # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
   # requests, and their answers are compared (crates/semaffore/tests/differential.rs). The image is pulled here, so a

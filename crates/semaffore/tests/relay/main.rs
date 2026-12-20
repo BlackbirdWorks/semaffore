@@ -92,7 +92,7 @@ impl Rig {
             dir.path().display()
         );
         let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-        let parts = from_bootstrap(&bootstrap).await.unwrap();
+        let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
         let loader = Loader::new(

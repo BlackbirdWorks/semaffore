@@ -32,6 +32,57 @@ pub enum Reply {
     Exists(bool),
 }
 
+/// What the segment writer recorded about a segment (`HMGET` of the metadata hash, semaphore `redisproto.Meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkMeta {
+    /// The counter of the changes; `None` for a hash that only carries the pending mark (written the first time).
+    pub version: Option<i64>,
+    /// The time of the last change, UTC, as the writer wrote it.
+    pub updated_at: Option<String>,
+    /// The number of members after the last change; `None` when the writer did not count them.
+    pub members: Option<i64>,
+    /// A change is begun and not yet announced.
+    pub pending: bool,
+}
+
+impl SdkMeta {
+    /// The version token: the counter and the time of the change as one opaque string, so a hash that is deleted and
+    /// written again with the same counter is still a change (semaphore `valkeysegment.metaVersion`).
+    #[must_use]
+    pub fn token(&self) -> Option<String> {
+        let version = self.version?;
+        Some(
+            self.updated_at
+                .as_ref()
+                .map_or_else(|| format!("m:{version}"), |at| format!("m:{version}:{at}")),
+        )
+    }
+}
+
+/// What one metadata key answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaRead {
+    /// No hash: the segment is written by hand.
+    Absent,
+    /// A hash that was read.
+    Found(SdkMeta),
+    /// A hash that cannot be decoded, or a key of another kind: read as absent, told once.
+    Bad,
+    /// The user may not read it (`NOPERM`, unknown command).
+    Denied,
+    /// The read of this key failed.
+    Failed,
+}
+
+/// What one watcher call read: the declared version keys and the metadata of the segment writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchRead {
+    /// One answer for each version key, in the order of the keys: the token, `None` for a key that does not exist.
+    pub versions: Vec<Result<Option<String>, StoreError>>,
+    /// One answer for each metadata key, in the order of the keys.
+    pub meta: Vec<MetaRead>,
+}
+
 /// A store failure. It carries no key, id or credential.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StoreError {
@@ -48,6 +99,18 @@ pub enum StoreError {
 
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// The commands that the segments served from this store need: the start check probes them (semaphore
+    /// `Provider.Init`). A store with no start check ignores it.
+    fn declare(&self, plan: &super::ProbePlan) {
+        let _ = plan;
+    }
+
+    /// Did the start check find that the user may not read the metadata (`HMGET`, semaphore `probeMeta`)? Answers true
+    /// once: the first read of the metadata of the connection then starts from the denial, as `Init` leaves a provider.
+    fn take_meta_denial(&self) -> bool {
+        false
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,
@@ -65,6 +128,35 @@ pub trait Store: Send + Sync {
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
         let _ = key;
         Box::pin(async { Ok(None) })
+    }
+
+    /// Read the metadata of the segments `keys` (one `HMGET` each) in ONE call, the replies in the order of the keys.
+    /// A store with no metadata answers every key as absent.
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move { Ok(vec![MetaRead::Absent; keys.len()]) })
+    }
+
+    /// Read the declared version keys (one `GET` each) and the metadata of the segments `meta` (one `HMGET` each) in ONE
+    /// call, the answers in the order of the keys (semaphore: the version poll of a connection). The default reads them one
+    /// after the other; a store that can pipeline makes it one round trip.
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let mut read = Vec::with_capacity(versions.len());
+            for key in versions {
+                read.push(self.version(key).await);
+            }
+            Ok(WatchRead {
+                versions: read,
+                meta: self.metadata(meta).await?,
+            })
+        })
     }
 
     /// Read a version key (`GET`); `None` when it does not exist.

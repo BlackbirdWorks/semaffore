@@ -13,7 +13,7 @@ use semaffore_core::flush::{
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Monotonic};
-use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
+use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::FileSource;
@@ -77,6 +77,8 @@ pub struct Parts {
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
     pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The stores of the `startup: skip` connections: each is checked once the relay runs and only reported.
+    pub checks: Vec<(String, Arc<dyn Awaited>)>,
     /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
     pub read_only: Vec<String>,
     /// The usage flusher of the exporter, when the bootstrap file has one.
@@ -100,7 +102,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
-    let mut waits: Vec<(String, Arc<dyn Awaited>)> = Vec::new();
+    let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
@@ -125,7 +127,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 if bootstrap_reads_flags_from(bootstrap, name) {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
-                let store = valkey_store(name, valkey, &mut waits).await?;
+                let store = valkey_store(name, valkey, &mut gates).await?;
                 if store.read_only_endpoint() {
                     read_only.push(name.clone());
                 }
@@ -191,7 +193,8 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             .and_then(|s| s.timeout)
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
         segment_setup: segment_setup(bootstrap, stores, prefixes),
-        waits,
+        waits: gates.waits,
+        checks: gates.checks,
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
     })
@@ -396,6 +399,7 @@ fn segment_setup(
     prefixes: BTreeMap<String, String>,
 ) -> SegmentSetup {
     SegmentSetup {
+        states: ConnStates::default(),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),
@@ -409,18 +413,27 @@ fn segment_setup(
     }
 }
 
+/// The stores that have a start-up check, by what the connection's `startup` asks of the start.
+#[derive(Default)]
+struct Gates {
+    waits: Vec<(String, Arc<dyn Awaited>)>,
+    checks: Vec<(String, Arc<dyn Awaited>)>,
+}
+
 async fn valkey_store(
     name: &str,
     valkey: &semaffore_config::ValkeyConnection,
-    waits: &mut Vec<(String, Arc<dyn Awaited>)>,
+    gates: &mut Gates,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
     let store = Arc::new(ValkeyStore::connect(name, valkey).await?);
     if valkey.startup == Some(Startup::Wait) {
         let awaited: Arc<dyn Awaited> = store.clone();
-        waits.push((name.to_owned(), awaited));
+        gates.waits.push((name.to_owned(), awaited));
     } else {
-        // `startup: skip` (Go) does not wait for the store: the state is told when the first lookup sees it change
+        // `startup: skip` (Go) does not wait for the store: its check runs beside the start and only reports
         tracing::info!(connection = %name, "segment store configured, not waited for");
+        let awaited: Arc<dyn Awaited> = store.clone();
+        gates.checks.push((name.to_owned(), awaited));
     }
     Ok(store)
 }

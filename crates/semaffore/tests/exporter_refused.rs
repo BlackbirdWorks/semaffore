@@ -4,6 +4,7 @@
 
 use semaffore::wire::{WireError, from_bootstrap};
 use semaffore_config::Bootstrap;
+use semaffore_testhelpers::capture_logs;
 
 const BASE: &str =
     "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\nexporters:\n";
@@ -72,31 +73,13 @@ async fn meta_is_a_known_key_of_the_exporter_and_the_start_goes_on() {
 /// for semaphore starts, the key has no effect and one warning line says so.
 #[tokio::test]
 async fn read_connection_is_accepted_with_one_warning_at_the_start() {
-    #[derive(Clone, Default)]
-    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let log = Log::default();
-    let writer = log.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish(),
-    );
+    let log = capture_logs();
     let yaml = format!(
         "{BASE}  a: {{kind: valkey, connection: v, readConnection: v, eventType: usage}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     assert!(from_bootstrap(&bootstrap).await.is_ok());
-    let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    let text = log.text();
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| l.contains("readConnection"))

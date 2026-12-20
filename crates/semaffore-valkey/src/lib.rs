@@ -10,12 +10,14 @@
 //! among the addresses, for example a Global Datastore secondary) is served by [`GlideOptions::read_only_endpoint`].
 //! Errors and logs carry no key, member or credential.
 
+pub mod dial;
 pub mod usage;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use glide::{
@@ -24,7 +26,8 @@ use glide::{
 };
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
-use semaffore_core::segments::{Command, Reply, Store, StoreError};
+use semaffore_core::poll::{Check, Class};
+use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 use semaffore_core::source::BoxFuture;
 use thiserror::Error;
 
@@ -44,6 +47,21 @@ const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 pub const DISCOVERY_BOUND: Duration = Duration::from_secs(1);
 /// Default read attempts.
 const DEFAULT_ATTEMPTS: u32 = 3;
+/// First wait before a refused transaction is tried again, then twice the wait up to [`TX_RECHECK_MAX`] (semaphore
+/// `recheck`).
+const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
+/// Longest wait between tries of a refused transaction.
+const TX_RECHECK_MAX: Duration = Duration::from_mins(15);
+/// The key the one-command transaction of a try reads; it need not exist.
+/// The fields a reader asks of the metadata hash (semaphore `redisproto.MetaReadFields`).
+const META_FIELDS: [&str; 6] = [
+    "version",
+    "updatedAt",
+    "members",
+    "layout",
+    "mode",
+    "pending",
+];
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
 
@@ -88,6 +106,130 @@ pub struct GlideOptions {
     /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
     /// of one flush), because one transaction of 500 flags is about a thousand commands.
     pub default_io_timeout: Option<Duration>,
+    /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
+    pub transaction_recheck: Option<Duration>,
+    /// The roots the platform trusts, when not read from the platform (a test puts a run-time root here). `None`
+    /// reads them once, off the runtime workers.
+    pub system_roots: Option<dial::SystemRoots>,
+}
+
+/// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
+///
+/// A `NOPERM`, a command or subcommand the server does not know, or an `EXEC` aborted because of a `NOPERM`. No other error says anything of
+/// the permissions of the user.
+#[must_use]
+pub fn is_denied(err: &GlideError) -> bool {
+    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
+        return false;
+    };
+    reply_code(err).as_deref() == Some("NOPERM")
+        || message.contains("NOPERM")
+        || message.contains("unknown command")
+        || message.contains("unknown subcommand")
+}
+
+/// Does the error refuse `MULTI` or `EXEC` themselves?
+///
+/// Semaphore reads the denial only from the replies of `MULTI` and
+/// `EXEC` (`transport.go` `transaction`); a refused queued command (a lookup command the user may not run) is that
+/// lookup's error. GLIDE hands over the first error reply of the transaction, so the command the text names tells which
+/// reply it was.
+#[must_use]
+pub fn is_transaction_denied(err: &GlideError) -> bool {
+    if !is_denied(err) {
+        return false;
+    }
+    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
+        return false;
+    };
+    if let Some(name) = named_command(message) {
+        return matches!(name.as_str(), "multi" | "exec");
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("unknown command 'multi'") || lower.contains("unknown command 'exec'")
+}
+
+/// Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
+struct Transaction {
+    on: AtomicBool,
+    /// `atomic` was set in the connection: a refusal is an error, never a fallback.
+    explicit: bool,
+    first_wait: Duration,
+    epoch: Instant,
+    due_ms: AtomicU64,
+    wait_ms: AtomicU64,
+    probing: AtomicBool,
+    tries: AtomicU64,
+}
+
+impl Transaction {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn arm(&self, wait: Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.wait_ms.store(ms, Ordering::Relaxed);
+        self.due_ms
+            .store(self.now_ms().saturating_add(ms), Ordering::Relaxed);
+    }
+
+    /// The transaction is refused: off, one warning, the first try after the first wait.
+    fn disable(&self, name: &str) {
+        if self.on.swap(false, Ordering::Relaxed) {
+            self.arm(self.first_wait);
+            tracing::warn!(connection = %name, "the valkey user has no MULTI or EXEC permission (+multi +exec), so the segment lookups run without a transaction: the existence of a set and the membership of an id are not read at one instant; grant the permissions or set atomic to false; the relay tries again after one minute, then at twice the wait up to 15 minutes, and goes back to the transaction when it is allowed");
+        }
+    }
+
+    /// Is a try due? The one caller that gets true makes it.
+    fn claim(&self) -> bool {
+        !self.on.load(Ordering::Relaxed)
+            && !self.explicit
+            && self.now_ms() >= self.due_ms.load(Ordering::Relaxed)
+            && self
+                .probing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+    }
+
+    fn failed(&self) {
+        let wait = Duration::from_millis(self.wait_ms.load(Ordering::Relaxed))
+            .saturating_mul(2)
+            .min(TX_RECHECK_MAX);
+        self.arm(wait);
+        self.probing.store(false, Ordering::Release);
+    }
+
+    fn restored(&self, name: &str) {
+        self.on.store(true, Ordering::Relaxed);
+        self.probing.store(false, Ordering::Release);
+        tracing::info!(connection = %name, "the valkey user may run MULTI and EXEC again: the segment lookups run in a transaction again");
+    }
+}
+
+/// The claim of one try of the refused transaction: the try is counted when it ends, and the claim is given back when
+/// it ended with no answer (a panic).
+struct Claim {
+    tx: Arc<Transaction>,
+    settled: bool,
+}
+
+impl Claim {
+    /// The try has its answer: it is counted, and the claim is kept for the schedule to settle.
+    fn settle(&mut self) {
+        self.settled = true;
+        self.tx.tries.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.tx.tries.fetch_add(1, Ordering::Relaxed);
+            self.tx.probing.store(false, Ordering::Release);
+        }
+    }
 }
 
 enum Client {
@@ -98,19 +240,89 @@ enum Client {
 /// The segment store of one `type: valkey` connection on GLIDE.
 pub struct ValkeyStore {
     name: String,
-    client: ArcSwap<Client>,
+    endpoint: Arc<Endpoint>,
     /// What the client was made from, kept for a standalone connection with one address that is not yet known to be
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
-    rebuild: tokio::sync::Mutex<()>,
-    atomic: bool,
+    tx: Arc<Transaction>,
+    /// The first address, dialled by the relay itself to tell why a connection cannot be made.
+    dial: Option<dial::Dial>,
+    /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
+    plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
+    meta_denied: AtomicBool,
+    /// The task of the last try of the transaction; ended with the store.
+    retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The look for a primary that did not end within [`DISCOVERY_BOUND`] and goes on; ended with the store.
+    late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     attempts: u32,
     lookup_timeout: Duration,
     io_timeout: Duration,
+    /// What the connection is, for the text of a failed start.
+    target: semaffore_core::poll::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
+}
+
+/// A look for a primary that is still going on.
+type Probe =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<GlideClient, GlideError>> + Send>>;
+
+/// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
+/// primary.
+struct Endpoint {
+    client: ArcSwap<Client>,
     read_only: AtomicBool,
+    rebuild: tokio::sync::Mutex<()>,
+}
+
+impl Endpoint {
+    /// Swap in a static client. `failed` is the client a request found without a primary (`None` for the late look).
+    /// False when the client cannot be made.
+    async fn to_static(&self, link: &Link, name: &str, failed: Option<&Arc<Client>>) -> bool {
+        let _one = self.rebuild.lock().await;
+        let moved = failed.map_or_else(
+            || self.read_only.load(Ordering::Relaxed),
+            |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
+        );
+        if moved {
+            // another request, or the late look, made it while this one waited
+            return self.read_only.load(Ordering::Relaxed);
+        }
+        let again = Link {
+            read_only_endpoint: true,
+            ..link.clone()
+        };
+        let Ok(client) = Box::pin(again.standalone(true)).await else {
+            return false;
+        };
+        self.client.store(Arc::new(Client::Standalone(client)));
+        self.read_only.store(true, Ordering::Relaxed);
+        tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
+        true
+    }
+}
+
+impl Drop for ValkeyStore {
+    fn drop(&mut self) {
+        let task = self
+            .retry
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+        let late = self
+            .late
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = late {
+            task.abort();
+        }
+    }
 }
 
 impl std::fmt::Debug for ValkeyStore {
@@ -275,8 +487,18 @@ pub fn reply_code(err: &GlideError) -> Option<String> {
     is_code_word(word).then(|| word.to_owned())
 }
 
-/// The command a `NOPERM` text names: `... to run the 'set' command` gives `set`.
+/// The command a reply text names. A `NOPERM` text is `User <name> has no permissions to run the '<command>' command`
+/// in Valkey 9 (`'<command>|<subcommand>'` for a subcommand): the command is the token after the last `to run the '`
+/// up to the next quote, and the text must go on with `' command`. The user name comes before it, and the server
+/// forbids spaces in a name, so no name can carry that text. Another text (`wrong number of arguments for 'x'
+/// command`) has no user name: the quoted word before `' command`.
 fn named_command(message: &str) -> Option<String> {
+    if let Some((_, after)) = message.rsplit_once("to run the '") {
+        let (name, rest) = after.split_once('\'')?;
+        return rest
+            .starts_with(" command")
+            .then(|| name.to_ascii_lowercase());
+    }
     let (before, _) = message.split_once("' command")?;
     let (_, name) = before.rsplit_once('\'')?;
     Some(name.to_ascii_lowercase())
@@ -310,6 +532,23 @@ pub fn classify_write(err: &GlideError) -> WriteError {
     }
 }
 
+/// What the connection is, for the text of a failed start: the addresses as the bootstrap file gives them.
+fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::poll::Target {
+    semaffore_core::poll::Target {
+        kind: "valkey",
+        endpoint: conn.addresses.join(","),
+        dial_bound,
+    }
+}
+
+/// The read attempts of a connection (`retry.attempts`, at least one).
+fn attempts_of(conn: &ValkeyConnection) -> u32 {
+    conn.retry
+        .and_then(|r| r.attempts)
+        .map_or(DEFAULT_ATTEMPTS, u32::from)
+        .max(1)
+}
+
 /// What a client is made from.
 #[derive(Clone)]
 struct Link {
@@ -317,8 +556,8 @@ struct Link {
     read_from: ReadFrom,
     io_timeout: Duration,
     connect_timeout: Duration,
-    tls: bool,
-    ca: Option<Vec<u8>>,
+    /// The roots the client trusts as PEM texts: set when TLS is on.
+    tls: Option<Vec<Vec<u8>>>,
     credentials: Option<ServerCredentials>,
     db: i64,
     read_only_endpoint: bool,
@@ -338,11 +577,11 @@ impl Link {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
         }
-        if self.tls {
+        if let Some(pems) = self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
-        }
-        if let Some(pem) = self.ca {
-            cfg = cfg.tls_ca_cert(pem);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem);
+            }
         }
         if let Some(creds) = self.credentials {
             cfg = cfg.credentials(creds);
@@ -363,11 +602,11 @@ impl Link {
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
         }
-        if self.tls {
+        if let Some(pems) = self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
-        }
-        if let Some(pem) = self.ca {
-            cfg = cfg.tls_ca_cert(pem);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem);
+            }
         }
         if let Some(creds) = self.credentials {
             cfg = cfg.credentials(creds);
@@ -383,6 +622,47 @@ impl ValkeyStore {
     /// [`ValkeyBuildError`] for settings that cannot be used.
     pub async fn connect(name: &str, conn: &ValkeyConnection) -> Result<Self, ValkeyBuildError> {
         Box::pin(Self::connect_with(name, conn, &GlideOptions::default())).await
+    }
+
+    /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
+    /// CA bundle.
+    async fn roots(
+        name: &str,
+        tls: Option<&semaffore_config::StoreTls>,
+        options: &GlideOptions,
+    ) -> Result<Option<dial::Roots>, ValkeyBuildError> {
+        let Some(tls) = tls else {
+            return Ok(None);
+        };
+        let ca = match tls.ca_bundle_file.as_deref() {
+            Some(path) => Some(
+                tokio::fs::read(path)
+                    .await
+                    .map_err(|_| ValkeyBuildError::CaBundle(name.to_owned()))?,
+            ),
+            None => None,
+        };
+        let system = match &options.system_roots {
+            Some(system) => system.clone(),
+            None => dial::native_roots().await,
+        };
+        Ok(Some(dial::Roots::new(system, ca)))
+    }
+
+    /// A `tls.serverName` is refused: GLIDE takes the name to check from the address and has no setting for another
+    /// one (SNI and the certificate name come from the host), so the setting is refused rather than ignored.
+    fn refuse_server_name(name: &str, conn: &ValkeyConnection) -> Result<(), ValkeyBuildError> {
+        if conn
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.enable && t.server_name.is_some())
+        {
+            return Err(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "tls.serverName (the GLIDE client checks the certificate against the address host)",
+            ));
+        }
+        Ok(())
     }
 
     /// Like [`Self::connect`], with the deployment settings of `options`.
@@ -403,6 +683,7 @@ impl ValkeyStore {
                 "a read-only endpoint in cluster mode (the cluster client reads replicas through readFrom)",
             ));
         }
+        Self::refuse_server_name(name, conn)?;
         if conn.addresses.is_empty() {
             return Err(ValkeyBuildError::NoAddress(name.to_owned()));
         }
@@ -420,37 +701,21 @@ impl ValkeyStore {
             .and_then(|t| t.connect)
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
-        let ca = match tls.and_then(|t| t.ca_bundle_file.as_deref()) {
-            Some(path) => Some(
-                tokio::fs::read(path)
-                    .await
-                    .map_err(|_| ValkeyBuildError::CaBundle(name.to_owned()))?,
-            ),
-            None => None,
-        };
-        let credentials = if conn.password.is_some() {
-            let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
-                .await
-                .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
-            Some(match conn.username.as_deref().filter(|u| !u.is_empty()) {
-                Some(user) => ServerCredentials::username_password(user, password),
-                None => ServerCredentials::password(password),
-            })
-        } else {
-            None
-        };
+        let roots = Self::roots(name, tls, options).await?;
+        let credentials = Self::credentials(name, conn).await?;
+        let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
             io_timeout,
             connect_timeout,
-            tls: tls.is_some(),
-            ca,
+            tls: roots.as_ref().map(dial::Roots::pems),
             credentials,
             db: i64::from(conn.db.unwrap_or(0)),
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
+        let mut watch = None;
         let (client, read_only, link) = if options.cluster {
             (
                 Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?),
@@ -458,32 +723,93 @@ impl ValkeyStore {
                 None,
             )
         } else {
-            let (client, read_only) = Self::standalone_client(name, link.clone()).await?;
+            let (client, read_only, late) = Self::standalone_client(name, link.clone()).await?;
+            watch = late;
             // one address that is not known to be read-only: a store that was down at the start may come up later as
             // a replica-only endpoint, so the link is kept to look again when a request says so
             let again = (!read_only && link.addresses.len() == 1).then_some(link);
             (Client::Standalone(client), read_only, again)
         };
+        let endpoint = Arc::new(Endpoint {
+            client: ArcSwap::from_pointee(client),
+            read_only: AtomicBool::new(read_only),
+            rebuild: tokio::sync::Mutex::new(()),
+        });
+        // the look for a primary that is still going on is finished in the background: a reply of no primary then
+        // makes the endpoint read-only, as it would have at the start
+        let late = Self::spawn_look(watch, link.as_ref(), &endpoint, name);
         Ok(Self {
             name: name.to_owned(),
-            client: ArcSwap::from_pointee(client),
+            endpoint,
             link,
-            rebuild: tokio::sync::Mutex::new(()),
-            atomic: conn.atomic.unwrap_or(true),
-            attempts: conn
-                .retry
-                .and_then(|r| r.attempts)
-                .map_or(DEFAULT_ATTEMPTS, u32::from)
-                .max(1),
+            late: Mutex::new(late),
+            tx: Arc::new(Transaction {
+                on: AtomicBool::new(conn.atomic.unwrap_or(true)),
+                explicit: conn.atomic.is_some(),
+                first_wait: options.transaction_recheck.unwrap_or(TX_RECHECK_FIRST),
+                epoch: Instant::now(),
+                due_ms: AtomicU64::new(0),
+                wait_ms: AtomicU64::new(0),
+                probing: AtomicBool::new(false),
+                tries: AtomicU64::new(0),
+            }),
+            dial,
+            plan: arc_swap::ArcSwapOption::empty(),
+            meta_denied: AtomicBool::new(false),
+            retry: Mutex::new(None),
+            attempts: attempts_of(conn),
             lookup_timeout: conn
                 .lookup_timeout
                 .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
             io_timeout,
+            target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
-            read_only: AtomicBool::new(read_only),
         })
+    }
+
+    /// The credentials of the connection: none without a password.
+    async fn credentials(
+        name: &str,
+        conn: &ValkeyConnection,
+    ) -> Result<Option<ServerCredentials>, ValkeyBuildError> {
+        if conn.password.is_none() {
+            return Ok(None);
+        }
+        let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
+            .await
+            .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
+        Ok(Some(
+            match conn.username.as_deref().filter(|u| !u.is_empty()) {
+                Some(user) => ServerCredentials::username_password(user, password),
+                None => ServerCredentials::password(password),
+            },
+        ))
+    }
+
+    fn spawn_look(
+        watch: Option<Probe>,
+        link: Option<&Link>,
+        endpoint: &Arc<Endpoint>,
+        name: &str,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let (probe, link) = watch.zip(link)?;
+        Some(tokio::spawn(Self::finish_look(
+            probe,
+            Arc::clone(endpoint),
+            link.clone(),
+            name.to_owned(),
+        )))
+    }
+
+    /// The end of a look for a primary that outlasted [`DISCOVERY_BOUND`].
+    async fn finish_look(probe: Probe, endpoint: Arc<Endpoint>, link: Link, name: String) {
+        if let Err(err) = probe.await
+            && is_no_primary(&err)
+        {
+            endpoint.to_static(&link, &name, None).await;
+        }
     }
 
     /// The standalone client of a link. A link that is not read-only is connected at once, so that an endpoint with
@@ -493,29 +819,40 @@ impl ValkeyStore {
     async fn standalone_client(
         name: &str,
         link: Link,
-    ) -> Result<(GlideClient, bool), ValkeyBuildError> {
+    ) -> Result<(GlideClient, bool, Option<Probe>), ValkeyBuildError> {
         let broken = || ValkeyBuildError::Client(name.to_owned());
         if link.read_only_endpoint {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, true));
+            return Ok((client, true, None));
         }
         // the look for a primary never holds the start for the connect timeout of a store that is down: Go's `skip`
-        // does not wait for the store at all, so the look is bounded and the lazy client takes over
-        let probe =
-            tokio::time::timeout(DISCOVERY_BOUND, Box::pin(link.clone().standalone(false))).await;
-        let Ok(Err(err)) = probe else {
+        // does not wait for the store at all. The bound only ends the wait of the start; it never decides the mode: a
+        // look that is still going on is finished in the background, and a reply of no primary then makes the
+        // endpoint read-only
+        let mut probe: Probe = Box::pin(link.clone().standalone(false));
+        let outcome = tokio::select! {
+            outcome = &mut probe => Some(outcome),
+            () = tokio::time::sleep(DISCOVERY_BOUND) => None,
+        };
+        let Some(outcome) = outcome else {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, Some(probe)));
+        };
+        let Err(err) = outcome else {
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, false, None));
         };
         if !is_no_primary(&err) {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, None));
         }
         if link.addresses.len() != 1 {
             // a store problem never stops the relay: during a failover every node of the list can be a replica for a
@@ -524,7 +861,7 @@ impl ValkeyStore {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, None));
         }
         let client = Box::pin(
             Link {
@@ -536,13 +873,13 @@ impl ValkeyStore {
         .await
         .map_err(|_| broken())?;
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
-        Ok((client, true))
+        Ok((client, true, None))
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
     #[must_use]
     pub fn read_only_endpoint(&self) -> bool {
-        self.read_only.load(Ordering::Relaxed)
+        self.endpoint.read_only.load(Ordering::Relaxed)
     }
 
     /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
@@ -583,11 +920,11 @@ impl ValkeyStore {
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        let client = self.client.load_full();
+        let client = self.endpoint.client.load_full();
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
-                Self::run_on(&self.client.load_full(), pipeline, inline).await
+                Self::run_on(&self.endpoint.client.load_full(), pipeline, inline).await
             }
             other => other,
         }
@@ -598,22 +935,9 @@ impl ValkeyStore {
         let Some(link) = &self.link else {
             return false;
         };
-        let _one = self.rebuild.lock().await;
-        if !Arc::ptr_eq(failed, &self.client.load_full()) {
-            // another request made it while this one waited
-            return self.read_only.load(Ordering::Relaxed);
-        }
-        let again = Link {
-            read_only_endpoint: true,
-            ..link.clone()
-        };
-        let Ok(client) = Box::pin(again.standalone(true)).await else {
-            return false;
-        };
-        self.client.store(Arc::new(Client::Standalone(client)));
-        self.read_only.store(true, Ordering::Relaxed);
-        tracing::info!(connection = %self.name, "the valkey connection is read-only: the endpoint has no primary");
-        true
+        self.endpoint
+            .to_static(link, &self.name, Some(failed))
+            .await
     }
 
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
@@ -630,7 +954,25 @@ impl ValkeyStore {
         answered
     }
 
-    /// Wait until the server answers, for at most `limit` (a `startup: wait` connection).
+    /// The error a `PING` gets, `None` when it is answered; a `PING` that is not answered in time is a
+    /// [`GlideError::Timeout`]. The text may name the address: it is for the rows that read the real error of the
+    /// client, never for a log.
+    pub async fn ping_error(&self) -> Option<GlideError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("PING");
+        match tokio::time::timeout(
+            self.io_timeout.max(Duration::from_secs(1)),
+            self.run(&pipeline),
+        )
+        .await
+        {
+            Ok(Ok(_)) => None,
+            Ok(Err(err)) => Some(err),
+            Err(_) => Some(GlideError::Timeout("no answer in time".to_owned())),
+        }
+    }
+
+    /// Wait until the server answers, for at most `limit`.
     pub async fn wait_up(&self, limit: Duration) -> bool {
         let wait = async {
             while !self.ping().await {
@@ -638,6 +980,145 @@ impl ValkeyStore {
             }
         };
         tokio::time::timeout(limit, wait).await.is_ok()
+    }
+
+    /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
+    /// it), then the commands the declared segments of the connection need, each alone: `SMISMEMBER` (and `EXISTS` of a
+    /// checked key) of the set namespaces, `EXISTS` of the keys namespaces, `SSCAN` and `GET` of the snapshots. A
+    /// command the user may not run is [`Class::Permission`]. When the lookups run in a transaction and there is a
+    /// lookup command, the same commands run in `MULTI`/`EXEC` (`probeTransaction`): a user that may not run them is
+    /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
+    /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
+    pub async fn probe(&self) -> Check {
+        match self.probe_commands_check().await {
+            Check::Passed => self.probe_meta().await,
+            other @ Check::Failed(..) => other,
+        }
+    }
+
+    /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
+    /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
+    /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
+    async fn probe_meta(&self) -> Check {
+        let Some(key) = self.plan.load_full().and_then(|plan| plan.meta_key.clone()) else {
+            return Check::Passed;
+        };
+        let mut pipeline = pipe();
+        pipeline.cmd("HMGET").arg(&key).arg("version");
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+            Ok(Ok(values)) => match values.first() {
+                Some(ValkeyValue::ServerError(err)) => match err.err_code() {
+                    "WRONGTYPE" => Check::Passed,
+                    "NOPERM" => self.deny_meta(),
+                    _ if err
+                        .details()
+                        .unwrap_or_default()
+                        .contains("unknown command") =>
+                    {
+                        self.deny_meta()
+                    }
+                    _ => Check::Failed(Class::Other, ""),
+                },
+                Some(_) => Check::Passed,
+                None => Check::Failed(Class::Other, ""),
+            },
+            Ok(Err(err)) => Check::Failed(self.failed_class(&err).await, ""),
+            Err(_) => Check::Failed(self.unreached().await, ""),
+        }
+    }
+
+    /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
+    /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
+    async fn failed_class(&self, err: &GlideError) -> Class {
+        match classify_check(err) {
+            // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
+            Class::Timeout => self.unreached().await,
+            class => class,
+        }
+    }
+
+    /// A try that was not answered: why the connection cannot be made, else a timeout.
+    async fn unreached(&self) -> Class {
+        match &self.dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
+            None => Class::Timeout,
+        }
+    }
+
+    fn deny_meta(&self) -> Check {
+        self.meta_denied.store(true, Ordering::Relaxed);
+        Check::Passed
+    }
+
+    async fn probe_commands_check(&self) -> Check {
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let limit = self.io_timeout.max(Duration::from_secs(1));
+        match tokio::time::timeout(limit, self.run(&ping)).await {
+            Ok(Ok(_)) => self.note(true),
+            Ok(Err(err)) if is_denied(&err) => self.note(true),
+            Ok(Err(err)) => {
+                self.note(false);
+                return Check::Failed(self.failed_class(&err).await, "");
+            }
+            Err(_) => {
+                self.note(false);
+                return Check::Failed(self.unreached().await, "");
+            }
+        }
+        let Some(plan) = self.plan.load_full() else {
+            return Check::Failed(Class::NotUsed, "");
+        };
+        for (name, words) in probe_commands(&plan, false) {
+            let pipeline = pipeline_of(&[words]);
+            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
+            }
+        }
+        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
+            return Check::Passed;
+        }
+        let commands: Vec<Vec<String>> = probe_commands(&plan, true)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        // one transaction for each hash slot on a cluster, as the lookups send them (semaphore `probeTransaction` goes
+        // through the same `do`); all sent together
+        let groups = if matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
+            slot_groups(&commands)
+        } else {
+            vec![commands]
+        };
+        let calls = groups.iter().map(|group| async move {
+            let mut pipeline = pipeline_of(group);
+            pipeline.atomic();
+            tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await
+        });
+        let mut denied = false;
+        for answer in futures::future::join_all(calls).await {
+            match answer {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_transaction_denied(&err) => denied = true,
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
+            }
+        }
+        if !denied {
+            return Check::Passed;
+        }
+        if self.tx.explicit {
+            // semaphore: an `ErrInit` that wraps `ErrServer` with no reply code is `ClassOther`
+            Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            )
+        } else {
+            self.tx.disable(&self.name);
+            Check::Passed
+        }
     }
 
     /// Runs one command and returns its error classified: for writes against a replica this is
@@ -750,9 +1231,73 @@ impl ValkeyStore {
         }
     }
 
-    fn batch(&self, commands: &[&Command]) -> glide::pipeline::Pipeline {
+    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_transaction_denied`]).
+    #[must_use]
+    pub fn transaction_enabled(&self) -> bool {
+        self.tx.on.load(Ordering::Relaxed)
+    }
+
+    /// How many tries of the refused transaction have ended (never part of an evaluation's round trip).
+    #[must_use]
+    pub fn transaction_tries(&self) -> u64 {
+        self.tx.tries.load(Ordering::Relaxed)
+    }
+
+    /// When the transaction is off for a refusal and a try is due, the one caller that claims it starts it in the
+    /// background and goes on at once: no evaluation waits for the try or pays its round trip (semaphore
+    /// `startRetryTx`). The try is one lookup command in `MULTI`/`EXEC`; it is back on when the command runs, any other
+    /// reply leaves it off until the next try.
+    fn start_retry(&self) {
+        if !self.tx.claim() {
+            return;
+        }
+        let client = self.endpoint.client.load_full();
+        let tx = Arc::clone(&self.tx);
+        let name = self.name.clone();
+        let limit = self.io_timeout;
+        // the first lookup probe of the connection is the command (semaphore `retryTx`): a key the segments already
+        // read, never a key of the relay's own
+        let command = self
+            .plan
+            .load_full()
+            .and_then(|plan| probe_commands(&plan, true).into_iter().next())
+            .map(|(_, words)| words);
+        let task = tokio::spawn(async move {
+            // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
+            let mut guard = Claim {
+                tx: Arc::clone(&tx),
+                settled: false,
+            };
+            // no lookup command declared: nothing to try, the claim goes back
+            let Some(words) = command else {
+                return;
+            };
+            let mut pipeline = pipeline_of(&[words]);
+            pipeline.atomic();
+            let answer = tokio::time::timeout(limit, Self::run_on(&client, &pipeline, false)).await;
+            guard.settle();
+            // a key of another kind (WRONGTYPE) is an answer of the command: MULTI and EXEC ran
+            let ran = match &answer {
+                Ok(Ok(_)) => true,
+                Ok(Err(err)) => reply_code(err).as_deref() == Some("WRONGTYPE"),
+                Err(_) => false,
+            };
+            if ran {
+                tx.restored(&name);
+            } else {
+                tx.failed();
+            }
+        });
+        let mut slot = self
+            .retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(task);
+    }
+
+    fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
         let mut pipeline = pipe();
-        if self.atomic {
+        if transaction {
             pipeline.atomic();
         }
         for command in commands {
@@ -770,9 +1315,22 @@ impl ValkeyStore {
 
     /// One attempt of one batch.
     async fn once(&self, commands: &[&Command]) -> Result<Vec<ValkeyValue>, StoreError> {
-        let pipeline = self.batch(commands);
+        self.start_retry();
+        let transaction = self.tx.on.load(Ordering::Relaxed);
+        let pipeline = Self::batch(commands, transaction);
         match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
             Ok(Ok(values)) => Ok(values),
+            // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
+            // transaction (this once; the next calls go out plain), so that no evaluation fails for it
+            Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+                self.tx.disable(&self.name);
+                let pipeline = Self::batch(commands, false);
+                match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
+                    Ok(Ok(values)) => Ok(values),
+                    Ok(Err(err)) => Err(classify(&err)),
+                    Err(_) => Err(StoreError::Unavailable),
+                }
+            }
             Ok(Err(err)) => Err(classify(&err)),
             Err(_) => Err(StoreError::Unavailable),
         }
@@ -799,7 +1357,7 @@ impl ValkeyStore {
 
     /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together.
     async fn values(&self, commands: &[Command]) -> Result<Vec<ValkeyValue>, StoreError> {
-        if !matches!(*self.client.load_full(), Client::Cluster(_)) {
+        if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             return self.batch_retry(&all).await;
         }
@@ -890,12 +1448,24 @@ impl ValkeyStore {
 }
 
 impl semaffore_core::poll::Awaited for ValkeyStore {
-    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool> {
-        Box::pin(Self::wait_up(self, limit))
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(self.probe())
+    }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        self.target.clone()
     }
 }
 
 impl Store for ValkeyStore {
+    fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
+        self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::Relaxed)
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],
@@ -964,6 +1534,93 @@ impl Store for ValkeyStore {
         })
     }
 
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
+            let mut pipeline = pipe();
+            for key in keys {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+                Ok(Ok(values)) if values.len() == keys.len() => {
+                    self.note(true);
+                    Ok(values.iter().map(decode_meta).collect())
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let total = versions.len().saturating_add(meta.len());
+            if total == 0 {
+                return Ok(WatchRead {
+                    versions: Vec::new(),
+                    meta: Vec::new(),
+                });
+            }
+            // one pipelined call (no transaction): a `GET` for each version key, then one `HMGET` for each metadata key, the
+            // error replies kept one by one
+            let mut pipeline = pipe();
+            for key in versions {
+                pipeline.cmd("GET").arg(key);
+            }
+            for key in meta {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+                Ok(Ok(values)) if values.len() == total => {
+                    self.note(true);
+                    let (gets, hashes) = values.split_at(versions.len());
+                    Ok(WatchRead {
+                        versions: gets.iter().map(decode_version).collect(),
+                        meta: hashes.iter().map(decode_meta).collect(),
+                    })
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move {
             let mut pipeline = pipe();
@@ -993,5 +1650,227 @@ impl Store for ValkeyStore {
                 }
             }
         })
+    }
+}
+
+/// One `GET` reply of a version key: the value with the `v:` prefix, `None` for a key that does not exist.
+fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError> {
+    match value {
+        ValkeyValue::BulkString(bytes) => Ok(Some(format!(
+            "{VERSION_PREFIX}{}",
+            String::from_utf8_lossy(bytes)
+        ))),
+        ValkeyValue::Nil => Ok(None),
+        ValkeyValue::ServerError(_) => Err(StoreError::Unavailable),
+        _ => Err(StoreError::Protocol),
+    }
+}
+
+/// The shape that Go's `time.Parse(time.RFC3339Nano, ...)` accepts: `T` between date and time, and `Z` or `+hh:mm`.
+fn is_rfc3339(text: &str) -> bool {
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return false;
+    }
+    if text.ends_with('Z') {
+        return true;
+    }
+    text.len()
+        .checked_sub(6)
+        .and_then(|at| text.get(at..))
+        .is_some_and(|tail| tail.starts_with(['+', '-']) && tail.as_bytes().get(3) == Some(&b':'))
+}
+
+/// One `HMGET` reply of [`META_FIELDS`] as the metadata it holds (semaphore `redisproto.DecodeMetaReply`): none of the
+/// fields is absent; only the pending mark is a segment written for the first time; the version, the time, the layout
+/// and the mode must all be there and well formed (the count of members is optional), or the hash is bad.
+fn decode_meta(value: &ValkeyValue) -> MetaRead {
+    let items = match value {
+        ValkeyValue::ServerError(err) => {
+            let detail = err.details().unwrap_or_default();
+            return match err.err_code() {
+                "WRONGTYPE" => MetaRead::Bad,
+                "NOPERM" => MetaRead::Denied,
+                _ if detail.contains("unknown command")
+                    || detail.contains("unknown subcommand") =>
+                {
+                    MetaRead::Denied
+                }
+                _ => MetaRead::Failed,
+            };
+        }
+        ValkeyValue::Array(items) if items.len() == META_FIELDS.len() => items,
+        _ => return MetaRead::Bad,
+    };
+    let mut fields: Vec<Option<String>> = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            ValkeyValue::Nil => fields.push(None),
+            ValkeyValue::BulkString(bytes) => {
+                fields.push(Some(String::from_utf8_lossy(bytes).into_owned()));
+            }
+            _ => return MetaRead::Bad,
+        }
+    }
+    let [version, updated, members, layout, mode, pending] = fields.as_slice() else {
+        return MetaRead::Bad;
+    };
+    let pending = pending.is_some();
+    if version.is_none()
+        && updated.is_none()
+        && members.is_none()
+        && layout.is_none()
+        && mode.is_none()
+    {
+        return if pending {
+            MetaRead::Found(SdkMeta {
+                version: None,
+                updated_at: None,
+                members: None,
+                pending,
+            })
+        } else {
+            MetaRead::Absent
+        };
+    }
+    let (Some(version), Some(updated), Some(_), Some(_)) = (version, updated, layout, mode) else {
+        return MetaRead::Bad;
+    };
+    let Ok(version) = version.parse::<i64>() else {
+        return MetaRead::Bad;
+    };
+    // Go reads `time.RFC3339Nano`: a `T`, then `Z` or an offset with a colon; jiff takes more forms than that
+    let Some(updated) = is_rfc3339(updated)
+        .then(|| updated.parse::<jiff::Timestamp>().ok())
+        .flatten()
+    else {
+        return MetaRead::Bad;
+    };
+    let members = match members {
+        Some(text) => match text.parse::<i64>() {
+            Ok(count) => Some(count),
+            Err(_) => return MetaRead::Bad,
+        },
+        None => None,
+    };
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some(updated.to_string()),
+        members,
+        pending,
+    })
+}
+
+/// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a
+/// transaction (`lookups_only`) the snapshot reads are left out: they never run in one.
+fn probe_commands(
+    plan: &semaffore_core::segments::ProbePlan,
+    lookups_only: bool,
+) -> Vec<(&'static str, Vec<String>)> {
+    use semaffore_core::segments::{PROBE_ID, SnapshotProbe};
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (key, checked) in &plan.sets {
+        out.push(("SMISMEMBER", words(&["SMISMEMBER", key, PROBE_ID])));
+        if *checked {
+            out.push(("EXISTS", words(&["EXISTS", key])));
+        }
+    }
+    for key in &plan.keys {
+        out.push(("EXISTS", words(&["EXISTS", key])));
+    }
+    if !lookups_only {
+        for snapshot in &plan.snapshots {
+            out.push(match snapshot {
+                SnapshotProbe::Scan(key) => ("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])),
+                SnapshotProbe::Get(key) => ("GET", words(&["GET", key])),
+            });
+        }
+    }
+    out
+}
+
+/// The commands of the start check split by the hash slot of their key, in the order of the slots.
+///
+/// A transaction on a cluster holds the keys of one slot only, as the lookups send them. A command with no key goes
+/// with slot 0.
+#[must_use]
+pub fn slot_groups(commands: &[Vec<String>]) -> Vec<Vec<Vec<String>>> {
+    let mut groups: BTreeMap<u16, Vec<Vec<String>>> = BTreeMap::new();
+    for words in commands {
+        let slot = words.get(1).map_or(0, |key| slot_of(key));
+        groups.entry(slot).or_default().push(words.clone());
+    }
+    groups.into_values().collect()
+}
+
+/// A pipeline of commands given as words.
+fn pipeline_of(commands: &[Vec<String>]) -> glide::pipeline::Pipeline {
+    let mut pipeline = pipe();
+    for words in commands {
+        if let Some((name, rest)) = words.split_first() {
+            pipeline.cmd(name);
+            for word in rest {
+                pipeline.arg(word.as_str());
+            }
+        }
+    }
+    pipeline
+}
+
+/// The text of a client error without the address the relay supplied: the client names the address between backticks
+/// (``Received error for address `host:port`: <message>``), and a host name may hold any word.
+fn without_address(message: &str) -> &str {
+    const MARK: &str = "Received error for address `";
+    match message.split_once(MARK) {
+        Some((_, rest)) => rest.split_once("`: ").map_or(rest, |(_, tail)| tail),
+        None => message,
+    }
+}
+
+/// The class of a client error for the start check (semaphore `connectcheck.Classify` and `OfReplyCode`), decided by
+/// the KIND of the error, never by a word anywhere in its text.
+///
+/// | what the client gives | Go | class |
+/// |---|---|---|
+/// | the `Timeout` kind, or a message that is exactly `timed out` | `context.DeadlineExceeded` | `timeout` |
+/// | a server reply whose FIRST word is `NOPERM` | `OfReplyCode` | `permission` |
+/// | a server reply whose first word is `WRONGPASS` or `NOAUTH`, or an `invalid username-password` message | `OfReplyCode` | `auth` |
+/// | a message that STARTS with `Connection refused` (the `io::Error` text) | `syscall.ECONNREFUSED` | `refused` |
+/// | a message that STARTS with `failed to lookup address` | `*net.DNSError` | `dns` |
+/// | anything else | | `other` |
+///
+/// The address the relay supplied is cut out before any test ([`without_address`]), so a host name holding `tls`,
+/// `dns` or `noauth` decides nothing. The client reports a failure to make the connection (refused, no such name, TLS)
+/// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`dial`]).
+#[must_use]
+pub fn classify_check(err: &GlideError) -> Class {
+    if matches!(err, GlideError::Timeout(_)) {
+        return Class::Timeout;
+    }
+    let message = without_address(err.message());
+    match reply_code(&GlideError::Request(message.to_owned())).as_deref() {
+        Some("NOPERM") => return Class::Permission,
+        Some("WRONGPASS" | "NOAUTH") => return Class::Auth,
+        _ => {}
+    }
+    // a server reply (a request error that the client did not wrap in a connect failure of its own, which names the
+    // address) is classed by its code alone: its text cannot say refused, dns or timeout
+    if matches!(err, GlideError::Request(_) | GlideError::ExecAbort(_))
+        && message.len() == err.message().len()
+    {
+        return Class::Other;
+    }
+    if message.starts_with("invalid username-password")
+        || message.starts_with("AuthenticationFailed")
+    {
+        Class::Auth
+    } else if message.starts_with("Connection refused") {
+        Class::Refused
+    } else if message.starts_with("failed to lookup address") {
+        Class::Dns
+    } else if message.trim_end() == "timed out" || message.starts_with("Connection timed out") {
+        Class::Timeout
+    } else {
+        Class::Other
     }
 }
