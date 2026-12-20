@@ -72,7 +72,7 @@ fn recognition_follows_is_json_object() {
 
 #[test]
 fn load_errors() {
-    let rows: [(&str, &str, JsonLogicError); 5] = [
+    let rows: [(&str, &str, JsonLogicError); 4] = [
         (
             "empty object (ValidateJsonLogic)",
             "{}",
@@ -88,11 +88,6 @@ fn load_errors() {
             "unknown operator in a list",
             r#"{"and":[{"nope":1}]}"#,
             JsonLogicError::Invalid,
-        ),
-        (
-            "operator not implemented yet",
-            r#"{"map":[[1],{"var":""}]}"#,
-            JsonLogicError::Unsupported("map".to_owned()),
         ),
     ];
     for (name, query, want) in rows {
@@ -118,6 +113,29 @@ fn hostile_documents_do_not_blow_the_stack() {
     ));
     let long = format!("{{\"and\":[{}]}}", vec!["true"; 200_000].join(","));
     assert!(Query::parse(&long).is_err());
+}
+
+#[test]
+fn nesting_limit_is_64_levels_of_arrays_and_objects() {
+    // one limit, measured on the JSON text: 64 levels load, 65 do not (the JSON reader's own limit is 128)
+    let nested = |levels: usize| format!("{}1{}", r#"{"!":"#.repeat(levels), "}".repeat(levels));
+    assert!(Query::parse(&nested(64)).is_ok());
+    assert!(matches!(
+        Query::parse(&nested(65)),
+        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
+    ));
+    let lists = |levels: usize| {
+        format!(
+            "{{\"in\":[1,{}1{}]}}",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        )
+    };
+    assert!(Query::parse(&lists(62)).is_ok());
+    assert!(matches!(
+        Query::parse(&lists(63)),
+        Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
+    ));
 }
 
 fn build(next: &mut dyn FnMut() -> u64, ops: &[&str], depth: u32) -> Value {

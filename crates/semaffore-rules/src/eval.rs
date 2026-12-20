@@ -28,6 +28,10 @@ pub enum EvalError {
     /// A JSON Logic document that cannot be applied to the context (an operator given an argument of the wrong shape).
     #[error("jsonlogic: the rule cannot be applied to the context")]
     JsonLogic,
+    /// A JSON Logic evaluation that needed more work than the limit allows (steps of array operators, bytes of
+    /// text). The Go library has no such limit.
+    #[error("jsonlogic: the rule needs more work than the limit allows")]
+    JsonLogicLimit,
 }
 
 /// Membership of the subject in a segment, as the store answers it.
