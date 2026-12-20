@@ -44,8 +44,9 @@ pub enum RunError {
         /// The I/O error.
         source: std::io::Error,
     },
-    /// The flag sources were not all read inside `startTimeout`.
-    #[error("the flag sources were not read within the start timeout")]
+    /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
+    /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
+    #[error("the start failed: the start timeout is over and a flag source was never read")]
     StartTimeout,
     /// A connection that the start waits for did not connect (`connectcheck.Gate.Record`): the text names the
     /// connection, its kind and endpoint, the class and what to check.
@@ -287,7 +288,13 @@ async fn start_watchdog(
         () = async {
             tokio::time::sleep(deadline).await;
             gate_done.await;
-        } => Err(RunError::StartTimeout),
+        } => {
+            // semaphore `Consumer.noteTimeout`: the one line of the bound
+            tracing::error!(
+                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+            );
+            Err(RunError::StartTimeout)
+        }
         _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
     }
 }
