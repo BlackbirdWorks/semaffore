@@ -111,6 +111,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         )
         .await;
     });
+    let flusher = parts.flusher.map(|flusher| {
+        let stopped = stop.subscribe();
+        tokio::spawn(async move { flusher.run(&TimerWaiter, stopped).await })
+    });
     let listener = TcpListener::bind(&parts.address)
         .await
         .map_err(RunError::Listen)?;
@@ -163,6 +167,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // a fresh timeout for the end of the poller, not the cancelled signal context
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
+    if let Some(flusher) = flusher {
+        // the last flush: the listener is down, so every answer is counted
+        let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
+    }
     outcome
 }
 

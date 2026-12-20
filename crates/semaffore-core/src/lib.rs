@@ -9,6 +9,7 @@
 //! `modules/core/segment` and `resolver` -> [`segments`].
 
 pub mod evaluation;
+pub mod flush;
 pub mod loader;
 pub mod poll;
 pub mod ratelimit;

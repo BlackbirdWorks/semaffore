@@ -13,6 +13,8 @@ mod segments;
 #[cfg(test)]
 mod status;
 #[cfg(test)]
+mod usage;
+#[cfg(test)]
 mod version;
 
 use std::sync::Arc;

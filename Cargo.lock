@@ -2928,6 +2928,7 @@ dependencies = [
  "jiff",
  "semaffore-core",
  "semaffore-eval",
+ "tokio",
 ]
 
 [[package]]

@@ -470,6 +470,30 @@ impl ValkeyStore {
         }
     }
 
+    /// Runs the commands as one `MULTI`/`EXEC` and returns the error classified (a write to a replica is
+    /// [`StoreError::ReadOnly`]). One round trip; not retried. The replies are dropped.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the transaction fails.
+    pub async fn transaction(&self, commands: &[Vec<String>]) -> Result<(), StoreError> {
+        let mut pipeline = pipe();
+        pipeline.atomic();
+        for command in commands {
+            let Some((name, rest)) = command.split_first() else {
+                return Err(StoreError::Protocol);
+            };
+            pipeline.cmd(name);
+            for arg in rest {
+                pipeline.arg(arg);
+            }
+        }
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(self.refusal(classify(&err))),
+            Err(_) => Err(StoreError::Unavailable),
+        }
+    }
+
     /// How many writes the server has refused with `READONLY` (a counter for the operator, never a key or value).
     #[must_use]
     pub fn read_only_refusals(&self) -> u64 {

@@ -783,12 +783,10 @@ pub struct Exporter {
     pub daily_retention: Option<Duration>,
     /// Last-used retention (`0` or a duration).
     pub last_used_retention: Option<DelayOrZero>,
-    /// Hourly buckets.
-    #[serde(default)]
-    pub hourly_buckets: bool,
-    /// Daily buckets.
-    #[serde(default)]
-    pub daily_buckets: bool,
+    /// Hourly buckets (default on; `false` turns them off).
+    pub hourly_buckets: Option<bool>,
+    /// Daily buckets (default on; `false` turns them off).
+    pub daily_buckets: Option<bool>,
     /// Roll up.
     #[serde(default)]
     pub roll_up: bool,

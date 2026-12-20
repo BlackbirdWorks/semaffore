@@ -364,6 +364,7 @@ pub async fn evaluate_one(
         None => None,
     };
     let Some(outcome) = outcome else {
+        // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
             StatusCode::NOT_FOUND,
             &NotFound {
@@ -373,6 +374,11 @@ pub async fn evaluate_one(
             },
         );
     };
+    if let (Some(ledger), Some(set)) = (&state.settings.usage, &set) {
+        // every answer that holds the flag counts, an error and a disabled flag too (Go `countUsage` runs before the
+        // reason is read)
+        ledger.count(&set.name, &flag_key, state.clock.now().as_second());
+    }
     if outcome.reason == Reason::Error {
         return json_body(
             StatusCode::BAD_REQUEST,
@@ -462,6 +468,15 @@ pub async fn evaluate_bulk(
         Some(set) => evaluation::evaluate_many(set, &wanted, &ctx, &*state.clock).await,
         None => Vec::new(),
     };
+    if let (Some(ledger), Some(set)) = (&state.settings.usage, &set) {
+        // the answer holds the flags of the list that the set holds (all when the list is empty), each once, and it
+        // counts as well when the client answers 304: it holds the answer and uses its flags (Go `noteBulk`,
+        // `noteNotModified`)
+        let now = state.clock.now().as_second();
+        for (key, _) in &outcomes {
+            ledger.count(&set.name, key, now);
+        }
+    }
     let flags = outcomes
         .iter()
         .map(|(key, outcome)| {

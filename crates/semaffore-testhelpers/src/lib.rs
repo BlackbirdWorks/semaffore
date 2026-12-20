@@ -6,8 +6,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
+use semaffore_core::poll::Waiter;
 use semaffore_core::segments::{Command, Reply, Store, StoreError, Ticker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -180,5 +182,100 @@ impl Source for FailingSource {
     fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(SourceError::Failed("unreachable".to_owned())) })
+    }
+}
+
+/// A usage sink that records every batch it takes. Scripted answers (`script`) are given first, one for each call; when
+/// the script is empty a call is answered `Ok`. A refused batch is recorded too.
+#[derive(Default)]
+pub struct MemoryUsageSink {
+    batches: Mutex<Vec<Vec<UsageRecord>>>,
+    script: Mutex<std::collections::VecDeque<Result<(), UsageError>>>,
+}
+
+impl MemoryUsageSink {
+    /// An empty sink.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Answer the next calls with these results, in order.
+    pub fn script(&self, answers: impl IntoIterator<Item = Result<(), UsageError>>) {
+        lock(&self.script).extend(answers);
+    }
+
+    /// The batches received so far, in order.
+    #[must_use]
+    pub fn batches(&self) -> Vec<Vec<UsageRecord>> {
+        lock(&self.batches).clone()
+    }
+
+    /// The sum of the counts of the batches the sink took, by flag set and flag.
+    #[must_use]
+    pub fn totals(&self) -> std::collections::BTreeMap<(String, String), i64> {
+        let mut out = std::collections::BTreeMap::new();
+        for record in lock(&self.batches).iter().flatten() {
+            let total = out
+                .entry((record.flag_set.clone(), record.flag.clone()))
+                .or_insert(0_i64);
+            *total = total.saturating_add(record.count);
+        }
+        out
+    }
+}
+
+impl UsageSink for MemoryUsageSink {
+    fn export<'a>(&'a self, records: &'a [UsageRecord]) -> BoxFuture<'a, Result<(), UsageError>> {
+        let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
+        if answer.is_ok() {
+            lock(&self.batches).push(records.to_vec());
+        }
+        Box::pin(async move { answer })
+    }
+}
+
+/// A waiter that resolves only when the test lets it: `tick` lets one wait resolve. No timer, no sleep.
+pub struct ManualWaiter {
+    permits: tokio::sync::Semaphore,
+    waits: AtomicU64,
+}
+
+impl Default for ManualWaiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManualWaiter {
+    /// A waiter with no tick.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            permits: tokio::sync::Semaphore::const_new(0),
+            waits: AtomicU64::new(0),
+        }
+    }
+
+    /// Let one wait resolve.
+    pub fn tick(&self) {
+        self.permits.add_permits(1);
+    }
+
+    /// How many waits were asked for.
+    #[must_use]
+    pub fn waits(&self) -> u64 {
+        self.waits.load(Ordering::SeqCst)
+    }
+}
+
+impl Waiter for ManualWaiter {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if let Ok(permit) = self.permits.acquire().await {
+                permit.forget();
+            }
+        })
     }
 }
