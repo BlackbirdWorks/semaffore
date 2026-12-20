@@ -359,7 +359,8 @@ impl Segments {
         let Some(watch) = watches.get_mut(connection) else {
             return;
         };
-        let now = watch.now;
+        // the time of the end of this refresh, not the start of the read (semaphore `refreshed` takes `env.now()`)
+        let now = self.clock.elapsed();
         if worked {
             watch.last_ok.insert(name.to_owned(), now);
             snap.overdue.store(false, Ordering::Release);

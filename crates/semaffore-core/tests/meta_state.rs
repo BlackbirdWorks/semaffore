@@ -10,10 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
+use semaffore_core::segments::Ticker;
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+    Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_rules::SegmentLookup;
 use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
 use tokio::sync::Notify;
 
@@ -230,4 +232,120 @@ async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
         );
     }
     unread.saturating_add(segments.refresh().await)
+}
+
+/// A store whose set read takes time on the clock of the test.
+struct Slow {
+    inner: Arc<MemoryStore>,
+    clock: Arc<ManualTicker>,
+}
+
+impl Store for Slow {
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.inner.round_trip(commands)
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        self.clock.advance(Duration::from_secs(4));
+        self.inner.members(key)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+async fn stale_of(segments: &Segments) -> bool {
+    let alice = serde_json::Value::String("alice".to_owned());
+    segments
+        .prefetch(&[("sa", "alice")])
+        .await
+        .stale("sa", Some(&alice))
+}
+
+#[tokio::test]
+async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
+    let inner = Arc::new(MemoryStore::new());
+    inner.put_set(
+        &semaffore_core::segments::default_key("", "sa", semaffore_config::Layout::Set),
+        &["alice"],
+    );
+    inner.put_version("ver", "1");
+    let clock = Arc::new(ManualTicker::default());
+    let slow: Arc<dyn Store> = Arc::new(Slow {
+        inner: Arc::clone(&inner),
+        clock: Arc::clone(&clock),
+    });
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        stores: BTreeMap::from([("a".to_owned(), slow)]),
+        prefixes: BTreeMap::new(),
+        clock: clock.clone(),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(
+        "segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n",
+    )
+    .unwrap();
+    let segments = setup.build(&doc.segments);
+    assert_eq!(segments.refresh().await, 0);
+    let start = clock.elapsed();
+    let _ = segments.watch_due("a", start, &mut |_| Duration::ZERO);
+    segments.watch_overdue("a", start);
+    // the version moved: the watcher pulls the set, and the read takes four intervals
+    inner.put_version("ver", "2");
+    assert_eq!(segments.watch_pass("a", Due::ALL).await, 0);
+    assert_eq!(clock.elapsed(), start + Duration::from_secs(4));
+    // one second after the read ended is fresh; counted from its start it would be five intervals old
+    segments.watch_overdue("a", start + Duration::from_secs(5));
+    assert!(!stale_of(&segments).await);
+}
+
+#[tokio::test]
+async fn a_load_that_works_after_a_failed_watcher_pass_ends_the_failure() {
+    let store = store_with("sa", MetaRead::Absent);
+    store.put_version("ver", "1");
+    let (segments, _) = rig(
+        "segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n",
+        &[("a", shared(&store))],
+    );
+    let _ = segments.watch_due("a", Duration::ZERO, &mut |_| Duration::ZERO);
+    store.set_down(true);
+    assert_eq!(segments.watch_pass("a", Due::ALL).await, 1);
+    store.set_down(false);
+    // the loader's own retry reads the set: it is no longer failing
+    assert_eq!(segments.refresh().await, 0);
+    assert!(!stale_of(&segments).await);
+}
+
+#[tokio::test]
+async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metadata() {
+    let store = store_with("sa", announced(1));
+    let clock = Arc::new(ManualTicker::default());
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        stores: BTreeMap::from([("a".to_owned(), shared(&store))]),
+        prefixes: BTreeMap::new(),
+        clock: clock.clone(),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(ONE).unwrap();
+    let (first, second) = (setup.build(&doc.segments), setup.build(&doc.segments));
+    assert_eq!(pass(&first).await, 0);
+    assert_eq!(pass(&second).await, 0);
+    assert_eq!(second.meta_of("sa").unwrap().meta.version, Some(1));
+    // the writer's user loses HMGET: the first flag set sees the denial, the second does not read the metadata now
+    store.put_meta(&key_of("sa"), MetaRead::Denied);
+    assert_eq!(pass(&first).await, 0);
+    let loads = second.stats().snapshot_loads;
+    assert_eq!(pass(&second).await, 0);
+    assert_eq!(second.stats().snapshot_loads, loads + 1, "read in full");
 }

@@ -591,6 +591,13 @@ impl Segments {
     /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
     /// when the read of the last pass failed (what was read before is never a fresh token).
     fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
+        // a connection that denies the read keeps no token (semaphore `disableMeta` clears the state of every segment
+        // of the provider): the set is read in full, also for a flag set that did not see the denial itself
+        if let Some(snap) = self.snapshots.get(name)
+            && self.states.of(&snap.spec.connection).is_off()
+        {
+            return Ok(None);
+        }
         let table = lock(&self.meta);
         if table.failed.contains(name) {
             return Err(StoreError::Unavailable);
@@ -654,6 +661,8 @@ impl Segments {
         snap.members.store(Arc::new(held));
         *lock(&snap.seen_version) = version;
         *lock(&snap.loaded) = true;
+        // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
+        snap.failing.store(false, Ordering::Release);
         Ok(())
     }
 

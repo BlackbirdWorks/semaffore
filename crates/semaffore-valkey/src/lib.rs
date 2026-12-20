@@ -53,7 +53,6 @@ const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
 /// Longest wait between tries of a refused transaction.
 const TX_RECHECK_MAX: Duration = Duration::from_mins(15);
 /// The key the one-command transaction of a try reads; it need not exist.
-const TX_PROBE_KEY: &str = "semaffore-transaction-probe";
 /// The fields a reader asks of the metadata hash (semaphore `redisproto.MetaReadFields`).
 const META_FIELDS: [&str; 6] = [
     "version",
@@ -1086,24 +1085,39 @@ impl ValkeyStore {
             .into_iter()
             .map(|(_, words)| words)
             .collect();
-        let mut pipeline = pipeline_of(&commands);
-        pipeline.atomic();
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(_)) => Check::Passed,
-            Ok(Err(err)) if is_transaction_denied(&err) => {
-                if self.tx.explicit {
-                    // semaphore: an `ErrInit` that wraps `ErrServer` with no reply code is `ClassOther`
-                    Check::Failed(
-                        Class::Other,
-                        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
-                    )
-                } else {
-                    self.tx.disable(&self.name);
-                    Check::Passed
-                }
+        // one transaction for each hash slot on a cluster, as the lookups send them (semaphore `probeTransaction` goes
+        // through the same `do`); all sent together
+        let groups = if matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
+            slot_groups(&commands)
+        } else {
+            vec![commands]
+        };
+        let calls = groups.iter().map(|group| async move {
+            let mut pipeline = pipeline_of(group);
+            pipeline.atomic();
+            tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await
+        });
+        let mut denied = false;
+        for answer in futures::future::join_all(calls).await {
+            match answer {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_transaction_denied(&err) => denied = true,
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
             }
-            Ok(Err(err)) => Check::Failed(self.failed_class(&err).await, ""),
-            Err(_) => Check::Failed(self.unreached().await, ""),
+        }
+        if !denied {
+            return Check::Passed;
+        }
+        if self.tx.explicit {
+            // semaphore: an `ErrInit` that wraps `ErrServer` with no reply code is `ClassOther`
+            Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            )
+        } else {
+            self.tx.disable(&self.name);
+            Check::Passed
         }
     }
 
@@ -1241,18 +1255,34 @@ impl ValkeyStore {
         let tx = Arc::clone(&self.tx);
         let name = self.name.clone();
         let limit = self.io_timeout;
+        // the first lookup probe of the connection is the command (semaphore `retryTx`): a key the segments already
+        // read, never a key of the relay's own
+        let command = self
+            .plan
+            .load_full()
+            .and_then(|plan| probe_commands(&plan, true).into_iter().next())
+            .map(|(_, words)| words);
         let task = tokio::spawn(async move {
             // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
             let mut guard = Claim {
                 tx: Arc::clone(&tx),
                 settled: false,
             };
-            let mut pipeline = pipe();
+            // no lookup command declared: nothing to try, the claim goes back
+            let Some(words) = command else {
+                return;
+            };
+            let mut pipeline = pipeline_of(&[words]);
             pipeline.atomic();
-            pipeline.cmd("EXISTS").arg(TX_PROBE_KEY);
             let answer = tokio::time::timeout(limit, Self::run_on(&client, &pipeline, false)).await;
             guard.settle();
-            if matches!(answer, Ok(Ok(_))) {
+            // a key of another kind (WRONGTYPE) is an answer of the command: MULTI and EXEC ran
+            let ran = match &answer {
+                Ok(Ok(_)) => true,
+                Ok(Err(err)) => reply_code(err).as_deref() == Some("WRONGTYPE"),
+                Err(_) => false,
+            };
+            if ran {
                 tx.restored(&name);
             } else {
                 tx.failed();
@@ -1757,6 +1787,20 @@ fn probe_commands(
         }
     }
     out
+}
+
+/// The commands of the start check split by the hash slot of their key, in the order of the slots.
+///
+/// A transaction on a cluster holds the keys of one slot only, as the lookups send them. A command with no key goes
+/// with slot 0.
+#[must_use]
+pub fn slot_groups(commands: &[Vec<String>]) -> Vec<Vec<Vec<String>>> {
+    let mut groups: BTreeMap<u16, Vec<Vec<String>>> = BTreeMap::new();
+    for words in commands {
+        let slot = words.get(1).map_or(0, |key| slot_of(key));
+        groups.entry(slot).or_default().push(words.clone());
+    }
+    groups.into_values().collect()
 }
 
 /// A pipeline of commands given as words.

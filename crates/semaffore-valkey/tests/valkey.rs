@@ -517,7 +517,11 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             },
         )
         .await;
-        let segments = segments(store, &defs);
+        // the start check holds keys of several slots: one transaction for each slot, as the lookups send them
+        let plain: Vec<ProbeSegment> = names.iter().map(|n| seg(n, n, false, None)).collect();
+        store.declare(&ProbePlan::of(&plain));
+        assert_eq!(store.probe().await, Check::Passed, "{atomic}");
+        let segments = segments(Arc::clone(&store), &defs);
         let got = segments.prefetch(&names.map(|n| (n, "alice"))).await;
         let subject = Value::String("alice".to_owned());
         for name in names {
@@ -1317,6 +1321,8 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     let key = default_key("", "s", semaffore_config::Layout::Set);
     server.cli(&["SADD", &key, "alice", "bob", "carol"]);
     server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    // the user reaches the keys of the segments only: the try of the transaction must not need any other key
+    server.cli(&["ACL", "SETUSER", "default", "resetkeys", "~semaphore:*"]);
     let options = GlideOptions {
         transaction_recheck: Some(Duration::from_millis(50)),
         ..GlideOptions::default()
@@ -1324,6 +1330,8 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     let store = connect(&[server.address()], "", &options).await;
     assert!(store.transaction_enabled());
     let segments = segments(Arc::clone(&store), DEFS);
+    // the loader tells the store which keys the segments use: the try of the transaction reads the first of them
+    segments.declare_uses();
     // the first evaluation: refused once, answered by the plain call, the transaction is off
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -1342,7 +1350,9 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
         (SegmentState::NotMember, false)
     );
     assert_eq!(segments.stats().round_trips, trips + 2);
-    assert_eq!(server.calls("smismember") - smis, 2);
+    // the two evaluations, and any try of the transaction in the background (its lookup command runs plain when
+    // MULTI is refused): never one inside a MULTI
+    assert!(server.calls("smismember") - smis >= 2);
     assert_eq!(server.calls("multi"), multi);
     // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
     server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
@@ -2033,4 +2043,45 @@ async fn the_start_check_sends_the_metadata_read_and_follows_when_it_is_allowed(
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.stats().meta_reads, 1);
     assert!(segments.meta_of("a").is_some());
+}
+
+#[test]
+fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
+    assert_eq!(slot_of("foo"), 12182);
+    assert_eq!(slot_of("bar"), 5061);
+    assert_eq!(
+        slot_of("{user1000}.following"),
+        slot_of("{user1000}.followers")
+    );
+    let commands = vec![
+        words(&["EXISTS", "foo"]),
+        words(&["EXISTS", "{user1000}.following"]),
+        words(&["SMISMEMBER", "bar", "init-probe"]),
+        words(&["EXISTS", "{user1000}.followers"]),
+    ];
+    let groups = semaffore_valkey::slot_groups(&commands);
+    let keys: Vec<Vec<&str>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .filter_map(|words| words.get(1).map(String::as_str))
+                .collect()
+        })
+        .collect();
+    let slot_order = {
+        let mut slots = vec![
+            (slot_of("foo"), vec!["foo"]),
+            (slot_of("bar"), vec!["bar"]),
+            (
+                slot_of("{user1000}.following"),
+                vec!["{user1000}.following", "{user1000}.followers"],
+            ),
+        ];
+        slots.sort_by_key(|(slot, _)| *slot);
+        slots.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
+    };
+    assert_eq!(keys, slot_order);
 }
