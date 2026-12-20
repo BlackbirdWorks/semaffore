@@ -311,3 +311,37 @@ async fn static_snapshot_normalisation_and_undefined() {
     ); // the read fails: one segment unread, the set stays
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
 }
+
+/// An id over the limit is answered as not a member without a call: it is neither a cache hit nor a miss, in the
+/// counters and in the tally of the span (Go `normalized.oversized`, which counts it apart).
+#[tokio::test]
+async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
+    let store = populated();
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 8);
+    segments.add_store("v", store.clone());
+    segments.add_lookup(
+        "s",
+        spec(Layout::Set, "s", MissingKey::NotMember, OnError::Unknown),
+    );
+    let got = segments.prefetch(&[("s", "far-too-long-an-id")]).await;
+    let tally = got.tally();
+    assert_eq!(
+        (tally.hits, tally.misses, tally.store_calls),
+        (0, 0, 0),
+        "the tally"
+    );
+    let stats = segments.stats();
+    assert_eq!(
+        (stats.lru_hits, stats.lru_misses, stats.round_trips),
+        (0, 0, 0),
+        "the counters"
+    );
+    assert_eq!(
+        semaffore_rules::SegmentLookup::state(
+            &got,
+            "s",
+            Some(&serde_json::Value::String("far-too-long-an-id".to_owned()))
+        ),
+        NotMember
+    );
+}

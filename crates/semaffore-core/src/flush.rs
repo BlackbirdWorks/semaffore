@@ -358,8 +358,10 @@ impl Flusher {
     async fn flush_once(&self, waiter: &dyn Waiter) -> bool {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
-        let mut failed = false;
         let mut blocked = self.settle_parked().await;
+        // a flag set whose lost answer the store could not settle sends nothing now: the flush did not do its work, even
+        // when no new count of that set is owed
+        let mut failed = !blocked.is_empty();
         // the ledger is drained on every flush, whatever is parked
         let chunks = cut(self.take_owed());
         let mut stopped_at = chunks.len();

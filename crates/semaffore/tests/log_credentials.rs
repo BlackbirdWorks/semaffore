@@ -25,6 +25,8 @@ const KEY_ID: &str = "enFrZXlwcm9iZTA=";
 const SECRET: &str = "enFzZWNwcm9iZTE=";
 const PASSWORD: &str = "enFwYXNzcHJvYmUy";
 const USER: &str = "enF1c3Jwcm9iZTQ=";
+// the text a collector puts in `partial_success.error_message`
+const COLLECTOR_TEXT: &str = "Y29sbGVjdG9ycHJvYmU1";
 const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
 
 fn decode(text: &str) -> String {
@@ -98,6 +100,17 @@ fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
         }
     });
     address
+}
+
+/// An OTLP/HTTP answer of a collector: 200, JSON, one rejected span with `text` as the message.
+fn partial_success_reply(text: &str) -> &'static [u8] {
+    let body =
+        format!("{{\"partialSuccess\":{{\"rejectedSpans\":1,\"errorMessage\":\"{text}\"}}}}");
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    Box::leak(reply.into_bytes().into_boxed_slice())
 }
 
 /// Copy what a pipe of the child says into `sink` until it closes.
@@ -225,4 +238,34 @@ fn an_otlp_export_logs_no_header_value() {
     let request = request.unwrap_or_else(|_| panic!("no export arrived; output:\n{}", out.text()));
     assert!(String::from_utf8_lossy(&request).contains(&decode(HEADER_VALUE)));
     assert_clean(&out.text(), &[&decode(HEADER_VALUE)]);
+}
+
+/// A collector that answers an export with a partial success: the exporter library logs the text of
+/// `partial_success.error_message` at `warn` under a target of its own, and a collector can put anything in it. The
+/// filter keeps that target below `warn`, so no line holds the collector text. The tracer is shut down, which flushes
+/// the export and waits for the answer: nothing is waited for by time.
+#[test]
+fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
+    let log = captured();
+    let (tx, rx) = mpsc::channel();
+    let address = listener(partial_success_reply(&decode(COLLECTOR_TEXT)), tx);
+    let settings = semaffore_otel::Settings {
+        endpoint: Some(format!("http://{address}")),
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+    };
+    let tracer = semaffore_otel::OtelTracer::otlp(&settings).unwrap();
+    drop(semaffore_core::trace::Tracer::background(
+        &tracer,
+        semaffore_core::trace::Component::FlagSource,
+        "poll",
+    ));
+    tracer.shutdown(Duration::from_secs(10)).unwrap();
+    let request = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!request.is_empty(), "the collector got the export");
+    assert_clean(&log.text(), &[&decode(COLLECTOR_TEXT)]);
 }

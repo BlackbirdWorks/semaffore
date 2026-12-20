@@ -124,7 +124,8 @@ impl RuntimeMetrics {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built, [`OtelError::Metrics`] for an instrument.
     pub fn otlp(settings: &Settings, runtime: &tokio::runtime::Handle) -> Result<Self, OtelError> {
-        let (client, observed) = crate::http_client(settings.ca_pem.as_deref())?;
+        let (client, observed) =
+            crate::http_client(settings.ca_pem.as_deref(), crate::timeout_of("METRICS"))?;
         let mut builder = MetricExporter::builder()
             .with_http()
             .with_http_client(client);

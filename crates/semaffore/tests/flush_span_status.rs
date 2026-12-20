@@ -11,7 +11,9 @@ use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
-use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_core::usage::{
+    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 use semaffore_otel::{OtelTracer, Settings};
 
 struct NoWait;
@@ -28,6 +30,8 @@ enum Sink {
     ReadOnly,
     Refuses,
     Panics,
+    /// The answer of every write is lost and the store cannot say whether it was applied.
+    Unsettled,
 }
 
 impl UsageSink for Sink {
@@ -43,8 +47,13 @@ impl UsageSink for Sink {
                 Self::ReadOnly => Err(UsageError::ReadOnly),
                 Self::Refuses => Err(UsageError::Refused),
                 Self::Panics => panic!("the sink double panics"),
+                Self::Unsettled => Err(UsageError::Lost(AttemptId(1))),
             }
         })
+    }
+
+    fn settle(&self, _: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async { Settlement::Unknown })
     }
 }
 
@@ -101,4 +110,34 @@ async fn the_flush_span_status_follows_the_flush() {
         let (name, want_error, status) = task.await.unwrap();
         assert_eq!(matches!(status, Status::Error { .. }), want_error, "{name}");
     }
+}
+
+/// A flush whose only work is a flag set that the store cannot settle sends nothing and is an error, as the flush that
+/// parked it was.
+#[tokio::test]
+async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(),
+        exporter.clone(),
+    ));
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(Sink::Unsettled),
+        FlushSettings::default(),
+    );
+    flusher.set_tracer(tracer);
+    ledger.count("s", "a", 100);
+    flusher.flush(&NoWait).await;
+    // nothing new is owed: the second flush only asks the store about the parked chunk
+    flusher.flush(&NoWait).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 2);
+    assert!(
+        matches!(spans[1].status, Status::Error { .. }),
+        "the second flush: {:?}",
+        spans[1].status
+    );
 }

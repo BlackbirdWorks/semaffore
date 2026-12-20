@@ -94,7 +94,7 @@ impl Clock for WallClock {
 /// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
 ///
 /// The other crates are the AWS SDK, the Valkey client, the OTLP exporter, `hyper`, `h2` and `rustls`, whatever the
-/// file asks for. The client
+/// file asks for; the OpenTelemetry libraries are held at `error`. The client
 /// libraries log what they send at `debug` and `trace`: the signed request of the AWS SDK holds the access key id, a
 /// Valkey `AUTH` the password, an OTLP request its headers. Go parity: semaphore never turns the request logging of
 /// its clients on, so no wire log of a client appears at any level. One place, so no level can open the door.
@@ -116,8 +116,26 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     ] {
         filter = filter.with_target(krate, level);
     }
+    // the OpenTelemetry libraries log under targets of their own (`opentelemetry-otlp` with a hyphen: the library sets
+    // it by hand). The exporter quotes the text a collector puts in `partial_success.error_message` at `warn`, inside
+    // the library, where the wrapper of the exporter cannot redact it: only `error` passes, and the relay tells the
+    // state of the export itself with its own static lines (`export is failing`).
+    for krate in OTEL_TARGETS {
+        filter = filter.with_target(krate, tracing::Level::ERROR);
+    }
     filter
 }
+
+/// The log targets of the OpenTelemetry libraries.
+const OTEL_TARGETS: [&str; 7] = [
+    "opentelemetry",
+    "opentelemetry-otlp",
+    "opentelemetry_otlp",
+    "opentelemetry-http",
+    "opentelemetry_http",
+    "opentelemetry_sdk",
+    "opentelemetry_proto",
+];
 
 fn logging(bootstrap: &Bootstrap) {
     let level = match bootstrap
@@ -190,9 +208,22 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    let listener = bind("main", &parts.address).await?;
-    tracing::info!(address = %parts.address, "listening");
-    let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
+    let bound = async {
+        let listener = bind("main", &parts.address).await?;
+        tracing::info!(address = %parts.address, "listening");
+        let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
+        Ok::<_, RunError>((listener, ops_listener))
+    }
+    .await;
+    let (listener, ops_listener) = match bound {
+        Ok(listeners) => listeners,
+        Err(error) => {
+            // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
+            // the provider would block it
+            telemetry.shutdown(parts.shutdown_timeout).await;
+            return Err(error);
+        }
+    };
     let (stop, stopped) = watch::channel(false);
     let watchers = spawn_meta_watchers(connections, &registry, &stopped);
     let holder_registry = Arc::clone(&registry);
