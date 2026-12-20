@@ -12,6 +12,7 @@ members = [
     "crates/semaffore-testhelpers",
     "crates/semaffore",
     "bench/compare/loadgen",
+    "bench/criterion",
 ]
 
 [workspace.package]
