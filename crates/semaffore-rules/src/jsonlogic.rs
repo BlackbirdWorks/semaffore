@@ -1529,7 +1529,7 @@ fn eval_reduce<'a>(
     let (Some(rule), Some(init)) = (rule, init) else {
         return Ok(Val::Num(0.0));
     };
-    let mut accumulator = init.eval(&env.unbound())?;
+    let mut accumulator = init.eval(env)?;
     let kind = match &accumulator {
         Val::Bool(_) => "bool",
         Val::Num(_) => "number",

@@ -594,5 +594,535 @@
   "query": "{\"==\":5}",
   "context": {},
   "want": "error"
+ },
+ {
+  "name": "TestFilterParseTheSubjectFromFirstPosition",
+  "query": "{\"===\":[{\"reduce\":[{\"filter\":[[1,2,3,4,5],{\"%\":[{\"var\":\"\"},2]}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|1|3|5\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestFilterParseTheSubjectFromNullValue",
+  "query": "{\"filter\":[null,{\"%\":[{\"var\":\"\"},2]}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "TestReduceSkipNullValues",
+  "query": "{\"===\":[{\"reduce\":[[1,2,null,4,5],{\"+\":[{\"var\":\"current\"},{\"var\":\"accumulator\"}]},0]},12]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestReduceBoolValues",
+  "query": "{\"===\":[{\"reduce\":[[true,false,true,null],{\"or\":[{\"var\":\"current\"},{\"var\":\"accumulator\"}]},false]},true]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestReduceStringValues",
+  "query": "{\"===\":[{\"reduce\":[[\"a\",null,\"b\"],{\"cat\":[{\"var\":\"current\"},{\"var\":\"accumulator\"}]},\"\"]},\"ba\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestFilterWithMissingLogicArgument",
+  "query": "{\"filter\":[[1,2,3]]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "TestMapWithMissingLogicArgument",
+  "query": "{\"map\":[[1,2,3]]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "TestReduceWithMissingInitialValue",
+  "query": "{\"reduce\":[[1,2,3],{\"+\":[{\"var\":\"current\"},{\"var\":\"accumulator\"}]}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "TestAllSeesOuterDataVar",
+  "query": "{\"all\":[{\"var\":\"items\"},{\"==\":[{\"var\":\"\"},{\"var\":\"expected\"}]}]}",
+  "context": {
+   "items": [
+    5,
+    5,
+    5
+   ],
+   "expected": 5
+  },
+  "want": true
+ },
+ {
+  "name": "TestAllSeesOuterDataVarWithRelativeElementVar",
+  "query": "{\"all\":[{\"var\":\"A\"},{\"!=\":[{\"var\":\".B\"},{\"var\":\"B\"}]}]}",
+  "context": {
+   "A": [
+    {
+     "B": 1
+    },
+    {
+     "B": 1
+    }
+   ],
+   "B": 2
+  },
+  "want": true
+ },
+ {
+  "name": "TestArrayOperatorsCompareItemsWithOuterValues: filter equals object",
+  "query": "{\"filter\":[{\"var\":\"items\"},{\"==\":[{\"var\":\"\"},{\"var\":\"target\"}]}]}",
+  "context": {
+   "items": [
+    "ab",
+    "c"
+   ],
+   "target": {
+    "cat": [
+     "a",
+     "b"
+    ]
+   },
+   "list": [
+    {
+     "cat": [
+      "a",
+      "b"
+     ]
+    },
+    "c"
+   ]
+  },
+  "want": false
+ },
+ {
+  "name": "TestArrayOperatorsCompareItemsWithOuterValues: filter in array",
+  "query": "{\"===\":[{\"reduce\":[{\"filter\":[{\"var\":\"items\"},{\"in\":[{\"var\":\"\"},{\"var\":\"list\"}]}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|c\"]}",
+  "context": {
+   "items": [
+    "ab",
+    "c"
+   ],
+   "target": {
+    "cat": [
+     "a",
+     "b"
+    ]
+   },
+   "list": [
+    {
+     "cat": [
+      "a",
+      "b"
+     ]
+    },
+    "c"
+   ]
+  },
+  "want": true
+ },
+ {
+  "name": "TestArrayOperatorsCompareItemsWithOuterValues: some in array",
+  "query": "{\"some\":[[\"ab\"],{\"in\":[{\"var\":\"\"},{\"var\":\"list\"}]}]}",
+  "context": {
+   "items": [
+    "ab",
+    "c"
+   ],
+   "target": {
+    "cat": [
+     "a",
+     "b"
+    ]
+   },
+   "list": [
+    {
+     "cat": [
+      "a",
+      "b"
+     ]
+    },
+    "c"
+   ]
+  },
+  "want": false
+ },
+ {
+  "name": "TestArrayOperatorsCompareItemsWithOuterValues: all in array",
+  "query": "{\"all\":[{\"var\":\"items\"},{\"in\":[{\"var\":\"\"},{\"var\":\"list\"}]}]}",
+  "context": {
+   "items": [
+    "ab",
+    "c"
+   ],
+   "target": {
+    "cat": [
+     "a",
+     "b"
+    ]
+   },
+   "list": [
+    {
+     "cat": [
+      "a",
+      "b"
+     ]
+    },
+    "c"
+   ]
+  },
+  "want": false
+ },
+ {
+  "name": "TestArrayOperatorsCompareItemsWithOuterValues: none in array",
+  "query": "{\"none\":[[\"ab\"],{\"in\":[{\"var\":\"\"},{\"var\":\"list\"}]}]}",
+  "context": {
+   "items": [
+    "ab",
+    "c"
+   ],
+   "target": {
+    "cat": [
+     "a",
+     "b"
+    ]
+   },
+   "list": [
+    {
+     "cat": [
+      "a",
+      "b"
+     ]
+    },
+    "c"
+   ]
+  },
+  "want": true
+ },
+ {
+  "name": "TestReduceInitialValueFromOuterData",
+  "query": "{\"===\":[{\"reduce\":[{\"filter\":[[1,2,3],{\">\":[{\"reduce\":[[1,2],{\"+\":[{\"var\":\"current\"},{\"var\":\"accumulator\"}]},{\"var\":\"base\"}]},{\"var\":\"\"}]}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|1|2\"]}",
+  "context": {
+   "base": 0
+  },
+  "want": true
+ },
+ {
+  "name": "TestReduceRejectsNonScalarInitialValueFromData: reduce",
+  "query": "{\"reduce\":[[1],{\"var\":\"current\"},{\"var\":\"init\"}]}",
+  "context": {
+   "init": {
+    "+": [
+     1,
+     2
+    ]
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "TestReduceRejectsNonScalarInitialValueFromData: filter",
+  "query": "{\"filter\":[[1],{\"reduce\":[[1],{\"var\":\"current\"},{\"var\":\"init\"}]}]}",
+  "context": {
+   "init": {
+    "+": [
+     1,
+     2
+    ]
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "TestReduceRejectsNonScalarInitialValueFromData: some",
+  "query": "{\"some\":[[1],{\"reduce\":[[1],{\"var\":\"current\"},{\"var\":\"init\"}]}]}",
+  "context": {
+   "init": {
+    "+": [
+     1,
+     2
+    ]
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "TestReduceRejectsNonScalarInitialValueFromData: all",
+  "query": "{\"all\":[[1],{\"reduce\":[[1],{\"var\":\"current\"},{\"var\":\"init\"}]}]}",
+  "context": {
+   "init": {
+    "+": [
+     1,
+     2
+    ]
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "TestReduceRejectsNonScalarInitialValueFromData: none",
+  "query": "{\"none\":[[1],{\"reduce\":[[1],{\"var\":\"current\"},{\"var\":\"init\"}]}]}",
+  "context": {
+   "init": {
+    "+": [
+     1,
+     2
+    ]
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "all: empty list is false (IsTrue of the subject)",
+  "query": "{\"all\":[[],{\"var\":\"\"}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "some: empty list is false",
+  "query": "{\"some\":[[],{\"var\":\"\"}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "none: empty list is true",
+  "query": "{\"none\":[[],{\"var\":\"\"}]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "all: null subject is false",
+  "query": "{\"all\":[null,{\"var\":\"\"}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "none: null subject is true",
+  "query": "{\"none\":[null,{\"var\":\"\"}]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "all: a rule that is not an object fails once the list has items",
+  "query": "{\"all\":[[1],true]}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "all: a text subject fails (type assertion)",
+  "query": "{\"all\":[{\"var\":\"s\"},{\"var\":\"\"}]}",
+  "context": {
+   "s": "abc"
+  },
+  "want": "error"
+ },
+ {
+  "name": "map: a number subject is an empty list",
+  "query": "{\"map\":[5,{\"var\":\"\"}]}",
+  "context": {},
+  "want": false
+ },
+ {
+  "name": "map: an object subject fails (type assertion)",
+  "query": "{\"map\":[{\"var\":\"o\"},{\"var\":\"\"}]}",
+  "context": {
+   "o": {
+    "a": 1
+   }
+  },
+  "want": "error"
+ },
+ {
+  "name": "merge: a scalar is a list of it",
+  "query": "{\"merge\":1}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "merge: null fails",
+  "query": "{\"merge\":null}",
+  "context": {},
+  "want": "error"
+ },
+ {
+  "name": "merge: flattens one level",
+  "query": "{\"===\":[{\"reduce\":[{\"merge\":[[1,2],3,[4]]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|1|2|3|4\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 4]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 4]},\"logic\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", -5]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", -5]},\"logic\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 1, 3]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 1, 3]},\"son\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 4, -2]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 4, -2]},\"log\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 9]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 9]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 10]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 10]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 10, 2]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 10, 2]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", -10]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", -10]},\"jsonlogic\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", -10, 2]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", -10, 2]},\"js\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 0, 0]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 0, 0]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 0, 20]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 0, 20]},\"jsonlogic\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 5, -5]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 5, -5]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 0, -10]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 0, -10]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"\", 0, -1]",
+  "query": "{\"===\":[{\"substr\":[\"\", 0, -1]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"héllo\", 1, -1]",
+  "query": "{\"===\":[{\"substr\":[\"héllo\", 1, -1]},\"éll\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 1e20]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 1e20]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", -1e20, 2]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", -1e20, 2]},\"js\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 4, 1e20]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 4, 1e20]},\"logic\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 4, -1e20]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 4, -1e20]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", \"not a number\", 2]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", \"not a number\", 2]},\"js\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSubstr: substr [\"jsonlogic\", 4, \"not a number\"]",
+  "query": "{\"===\":[{\"substr\":[\"jsonlogic\", 4, \"not a number\"]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "substr counts runes, not bytes",
+  "query": "{\"===\":[{\"substr\":[\"日本語テキスト\",2,3]},\"語テキ\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSetProperty: the new property",
+  "query": "{\"===\":[{\"reduce\":[{\"map\":[{\"merge\":[{\"set\":[{\"a\":1,\"b\":2},\"c\",3]}]},{\"var\":\"c\"}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|3\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSetPropertyWithNonMapInput",
+  "query": "{\"===\":[{\"set\":[\"not_a_map\",\"property\",\"value\"]},\"not_a_map\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSetPropertyWithMissingValueArgument: no new property",
+  "query": "{\"===\":[{\"reduce\":[{\"map\":[{\"merge\":[{\"set\":[{\"a\":1,\"b\":2},\"c\"]}]},{\"var\":\"c\"}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "TestSetPropertyWithValueFromData: a rule as the value",
+  "query": "{\"===\":[{\"reduce\":[{\"map\":[{\"merge\":[{\"set\":[{\"a\":1,\"b\":2},\"k\",{\"cat\":[\"a\",\"b\"]}]}]},{\"var\":\"k\"}]},{\"cat\":[{\"var\":\"accumulator\"},\"|\",{\"var\":\"current\"}]},\"\"]},\"|ab\"]}",
+  "context": {},
+  "want": true
+ },
+ {
+  "name": "lookupVar: a null first item in a list var fails (values.(string) on nil)",
+  "query": "{\"var\":[null,1]}",
+  "context": {
+   "a": 1
+  },
+  "want": "error"
+ },
+ {
+  "name": "lookupVar: a null name alone is the data only when the data is a scalar",
+  "query": "{\"var\":null}",
+  "context": {
+   "a": 1
+  },
+  "want": false
  }
 ]

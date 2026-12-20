@@ -476,3 +476,27 @@ fn segment_term_errors() {
     }
     assert!(Query::parse(&many(32)).is_ok());
 }
+
+#[test]
+fn work_is_bounded_with_a_typed_error() {
+    // the Go library has no limit: 100 000 steps of array operators per evaluation here
+    let attrs = attributes(&json!({"n": 1}));
+    let ctx = EvalContext::new(&attrs, "k", false);
+    let big = vec!["1"; 60_000].join(",");
+    let one = format!(r#"{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}"#);
+    let two = format!(
+        r#"{{"and":[{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}},{{"all":[[{big}],{{">":[{{"var":""}},0]}}]}}]}}"#
+    );
+    assert_eq!(Query::parse(&one).unwrap().matches(&ctx), Ok(true));
+    assert_eq!(
+        Query::parse(&two).unwrap().matches(&ctx),
+        Err(semaffore_rules::EvalError::JsonLogicLimit)
+    );
+    // a text that doubles on every step stops at the byte cap
+    let doubling = r#"{"reduce":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25],
+        {"cat":[{"var":"accumulator"},{"var":"accumulator"}]},"x"]}"#;
+    assert_eq!(
+        Query::parse(doubling).unwrap().matches(&ctx),
+        Err(semaffore_rules::EvalError::JsonLogicLimit)
+    );
+}
