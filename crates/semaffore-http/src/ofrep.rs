@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
@@ -15,6 +15,7 @@ use serde_json::{Map, Number, Value};
 use sha1::{Digest, Sha1};
 
 use crate::auth::{Refusal, authenticate};
+use crate::configsync;
 use crate::server::AppState;
 use semaffore_core::evaluation;
 use semaffore_core::state::FlagSetState;
@@ -443,10 +444,11 @@ fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
 /// `POST /ofrep/v1/evaluate/flags`.
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let set = match flag_set_of(&state, &headers) {
+    let mut set = match flag_set_of(&state, &headers) {
         Ok(set) => set,
         Err(response) => return response,
     };
@@ -461,6 +463,22 @@ pub async fn evaluate_bulk(
         );
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
+    // Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the
+    // relay look at its sources, once, bounded. A request without the parameters never gets here.
+    if let (Some(raw), Some(check)) = (query.as_deref(), state.settings.config_check.as_deref())
+        && let Some(target) = configsync::Target::from_query(raw)
+        && configsync::behind(&state.registry.load(), set.as_ref(), &target)
+    {
+        if !check.check_now().await {
+            tracing::debug!("the check that a request asked for did not finish in time");
+        }
+        // the flag set is read again: whatever the check found, the answer is what the relay serves now (a key that
+        // the new generation removed gets the answer a new request would get)
+        set = match flag_set_of(&state, &headers) {
+            Ok(set) => set,
+            Err(response) => return response,
+        };
+    }
     let wanted = flag_list(&context);
     let ctx = eval_context(context);
     let legacy_only = state.settings.disable_semaphore_metadata;

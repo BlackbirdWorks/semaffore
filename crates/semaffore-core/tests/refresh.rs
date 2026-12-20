@@ -191,3 +191,18 @@ async fn stopping_ends_the_waiting_calls() {
     assert_eq!(call.await.unwrap(), Err(RefreshError::Stopped));
     assert_eq!(rig.refresher.refresh().await, Err(RefreshError::Stopped));
 }
+
+/// `lane.resultOf`: a call gets the result of the pass that answers it, not of the last pass that ended. The pass of the
+/// call fails while a later pass (the schedule's) succeeds before the call looks.
+#[tokio::test]
+async fn a_call_gets_the_result_of_its_own_pass() {
+    let rig = rig(SECOND);
+    let call = rig.call();
+    rig.refresher.asked().await;
+    // the pass that answers the call fails; the next pass of the schedule succeeds at once
+    rig.refresher.begin();
+    rig.refresher.end(false);
+    rig.refresher.begin();
+    rig.refresher.end(true);
+    assert_eq!(call.await.unwrap(), Err(RefreshError::Pass));
+}

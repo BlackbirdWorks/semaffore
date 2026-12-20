@@ -13,7 +13,7 @@ use semaffore_core::poll::{
     Spread, StartGate, TimerWaiter, Waiter, run_after_connections_refreshable, run_holder,
 };
 use semaffore_core::ratelimit::Monotonic;
-use semaffore_core::refresh::Refresher;
+use semaffore_core::refresh::{BoundedCheck, Refresher, WAIT};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, ops_router, router, serve};
@@ -104,8 +104,8 @@ fn logging(bootstrap: &Bootstrap) {
     };
 }
 
-/// The gate of the checks that clients ask for, on the real clock and timer; the HTTP surface takes a clone of it when
-/// it serves them.
+/// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
+/// surface asks it through [`BoundedCheck`].
 fn timed_refresher(interval: Duration) -> Refresher {
     Refresher::new(
         interval,
@@ -151,6 +151,13 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         limit: parts.start_timeout,
         status: Arc::clone(&status),
     };
+    let refresher = timed_refresher(parts.config_sync_interval);
+    let mut settings = parts.settings;
+    settings.config_check = Some(Arc::new(BoundedCheck::new(
+        refresher.clone(),
+        WAIT,
+        Arc::new(TimerWaiter),
+    )));
     let poller = tokio::spawn(async move {
         let started = run_after_connections_refreshable(
             start_gate,
@@ -159,7 +166,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             &TimerWaiter,
             Spread::new(seed()),
             stopped,
-            Some(&timed_refresher(parts.config_sync_interval)),
+            Some(&refresher),
         )
         .await;
         if let Err(name) = started {
@@ -173,7 +180,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         registry,
         status: Arc::clone(&status),
         clock: Arc::new(WallClock),
-        settings: Arc::new(parts.settings),
+        settings: Arc::new(settings),
     };
     let (signalled, signal_rx) = watch::channel(false);
     let (drained, drain_rx) = watch::channel(false);

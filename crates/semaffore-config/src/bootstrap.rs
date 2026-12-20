@@ -1082,7 +1082,6 @@ impl Bootstrap {
         for (set, key) in [
             (server.unix_socket_path.is_some(), "server.unixSocketPath"),
             (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
-            (server.config_sync.is_some(), "server.configSync"),
         ] {
             if set {
                 return Err(ConfigError::not_supported(key));

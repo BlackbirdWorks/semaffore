@@ -10,6 +10,7 @@
 //! semaphore keeps one slot for each place (a lane); this relay reads all its sources in one pass, so there is one
 //! slot for the relay.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
+use crate::source::BoxFuture;
 
 /// Why a requested check gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +30,9 @@ pub enum RefreshError {
     #[error("refresh: stopped")]
     Stopped,
 }
+
+/// How many finished passes the gate remembers the result of (`resultsKept`).
+const RESULTS_KEPT: u64 = 64;
 
 #[derive(Debug, Default)]
 struct State {
@@ -41,6 +46,8 @@ struct State {
     finished: u64,
     /// Whether the last pass ended without a failure.
     last_ok: bool,
+    /// Whether each of the last [`RESULTS_KEPT`] passes ended without a failure, by number (semaphore `lane.results`).
+    results: BTreeMap<u64, bool>,
     stopped: bool,
 }
 
@@ -96,11 +103,10 @@ impl Refresher {
             {
                 let state = self.state();
                 if state.finished >= need {
-                    return if state.last_ok {
-                        Ok(())
-                    } else {
-                        Err(RefreshError::Pass)
-                    };
+                    // the result of the pass that answers this call; one too old to be kept answers with the last
+                    // one (`lane.resultOf`)
+                    let ok = state.results.get(&need).copied().unwrap_or(state.last_ok);
+                    return if ok { Ok(()) } else { Err(RefreshError::Pass) };
                 }
                 if state.stopped {
                     return Err(RefreshError::Stopped);
@@ -175,6 +181,11 @@ impl Refresher {
             let mut state = self.state();
             state.finished = state.finished.saturating_add(1);
             state.last_ok = ok;
+            let finished = state.finished;
+            state.results.insert(finished, ok);
+            state
+                .results
+                .retain(|number, _| number.saturating_add(RESULTS_KEPT) > finished);
         }
         self.0.progress.send_replace(());
     }
@@ -183,5 +194,55 @@ impl Refresher {
     pub fn stop(&self) {
         self.state().stopped = true;
         self.0.progress.send_replace(());
+    }
+}
+
+/// The longest a request waits for a check it asked for (`configsync.Wait`).
+pub const WAIT: Duration = Duration::from_secs(2);
+
+/// What a request that is behind asks of the relay: look at the flag sources now, and wait for it, but only so long
+/// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
+pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
+    /// Ask for a check that starts after this call and wait for it, at most the bound. True when a check that started
+    /// after the call ended without a failure; false when the wait ended first or the check failed. The caller answers
+    /// with what the relay holds then, whatever this says (semaphore never answers an error for it).
+    fn check_now(&self) -> BoxFuture<'_, bool>;
+}
+
+/// The [`Refresher`] with the bound of the wait, on a timer that tests drive.
+pub struct BoundedCheck {
+    refresher: Refresher,
+    bound: Duration,
+    timer: Arc<dyn Waiter>,
+}
+
+impl BoundedCheck {
+    /// A check through `refresher` that stops waiting after `bound`, measured by `timer`.
+    #[must_use]
+    pub fn new(refresher: Refresher, bound: Duration, timer: Arc<dyn Waiter>) -> Self {
+        Self {
+            refresher,
+            bound,
+            timer,
+        }
+    }
+}
+
+impl std::fmt::Debug for BoundedCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedCheck")
+            .field("bound", &self.bound)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConfigCheck for BoundedCheck {
+    fn check_now(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            tokio::select! {
+                result = self.refresher.refresh() => result.is_ok(),
+                () = self.timer.wait(self.bound) => false,
+            }
+        })
     }
 }
