@@ -123,5 +123,7 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
 
 ## Rules
 
-The twelve Rust rules (invalid states unrepresentable, errors as values, borrowing, async discipline, dependencies,
-visibility, tests, tools) are in [AGENTS.md](AGENTS.md), section "Rust rules".
+The working rules are in [AGENTS.md](AGENTS.md): the repository's own rules ("Rust rules": invalid states
+unrepresentable, errors as values, borrowing, async discipline, dependencies, visibility, tests, tools; tracing; the
+differential test; benchmarks), the "Testing" section (injectable time and I/O, table tests, fuzzing, community
+defaults) and the Rust guidelines copied from the minimaxir gist, under which the repository's rules win.
