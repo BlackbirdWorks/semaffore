@@ -31,6 +31,10 @@ impl Target {
         let mut etag: Option<String> = None;
         let mut modified: Option<String> = None;
         for pair in raw.split('&') {
+            // `url.ParseQuery` refuses a pair with a semicolon
+            if pair.contains(';') {
+                continue;
+            }
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             // as `url.ParseQuery`: a pair that does not decode is dropped, the first value of a name is the one read
             let (Some(name), Some(value)) = (decode(name), decode(value)) else {
@@ -68,6 +72,10 @@ fn parse_last_modified(value: &str) -> Option<i64> {
     }
     if let Ok(seconds) = value.parse::<i64>() {
         return (seconds >= 0).then_some(seconds);
+    }
+    // `time.RFC3339`: a `T` between the date and the time, nothing looser
+    if value.as_bytes().get(10) != Some(&b'T') {
+        return None;
     }
     value.parse::<Timestamp>().ok().map(Timestamp::as_second)
 }

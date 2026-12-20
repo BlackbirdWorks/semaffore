@@ -255,6 +255,18 @@ async fn a_client_that_is_ahead_gets_the_new_config() {
             want: 1,
         },
         Row {
+            name: "a pair with a semicolon (`url.ParseQuery` drops it)",
+            query: "?flagConfigEtag=a;b",
+            passes: 1,
+            want: 1,
+        },
+        Row {
+            name: "a date with a space instead of the T",
+            query: "?flagConfigLastModified=2999-01-01%2000:00:00Z",
+            passes: 1,
+            want: 1,
+        },
+        Row {
             name: "an empty tag",
             query: "?flagConfigEtag=",
             passes: 1,

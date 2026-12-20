@@ -472,9 +472,8 @@ pub async fn evaluate_bulk(
     {
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
         let names = configsync::names_of(&snapshot, set.as_ref());
-        if !check.check_now(&names).await {
-            tracing::debug!("the check that a request asked for did not finish in time");
-        }
+        // semaphore logs nothing here, whether the check finished or not
+        let _finished = check.check_now(&names).await;
         // the flag set is read again: whatever the check found, the answer is what the relay serves now (a key that
         // the new generation removed gets the answer a new request would get)
         set = match flag_set_of(&state, &headers) {
