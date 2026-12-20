@@ -1502,3 +1502,73 @@ async fn a_failing_file_of_a_held_flag_set_stays_failing_until_the_set_file_is_u
     assert_eq!(sink.count(NOT_FAILING), 1);
     assert_eq!(value(&rig, "fb").await, Some(2));
 }
+
+const DENIED_WARNING: &str = "may not read the metadata";
+const DYNAMIC_SEGMENTS: &str = "segments:\n  - {name: sa, connection: c, mode: snapshot}\n";
+
+/// A rig whose segments file names one snapshot segment on the connection `c`, whose store denies the metadata read.
+fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(
+        &semaffore_core::segments::meta_key("", "sa"),
+        semaffore_core::segments::MetaRead::Denied,
+    );
+    let mut rig = rig_over(mem);
+    let shared: Arc<dyn Store> = store.clone();
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    (rig, store)
+}
+
+/// The state of a denied metadata read belongs to the connection (semaphore keeps it on the provider, which outlives a
+/// reload, `valkeysegment.disableMeta`): a reload that rebuilds the segments neither warns again nor reads again
+/// before the one minute is up.
+#[tokio::test]
+async fn a_reload_keeps_the_denial_of_the_metadata_of_a_connection() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    let (mut rig, store) = denied_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(DENIED_WARNING), 1);
+    assert_eq!(store.meta_calls(), 1);
+    // another definition: the segments are built again
+    mem.put(
+        "segs.yaml",
+        &format!("{DYNAMIC_SEGMENTS}  - {{name: other, members: [alice]}}\n"),
+    );
+    rig.loader.pass().await;
+    assert!(
+        rig.registry
+            .load()
+            .resolve(KEY)
+            .and_then(|s| s.segments.clone())
+            .is_some_and(|h| h.0.defines("other")),
+        "the segments were rebuilt"
+    );
+    assert_eq!(sink.count(DENIED_WARNING), 1, "told once");
+    assert_eq!(store.meta_calls(), 1, "not read before the retry is due");
+}
+
+/// A connection that no segment follows any more has no denial to keep: when a segment of it comes back, the state is
+/// new (one warning again).
+#[tokio::test]
+async fn a_reload_drops_the_denial_of_a_connection_that_disappeared() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    let (mut rig, store) = denied_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(DENIED_WARNING), 1);
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    rig.loader.pass().await;
+    mem.put("segs.yaml", DYNAMIC_SEGMENTS);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(DENIED_WARNING), 2, "a new state warns again");
+    assert_eq!(store.meta_calls(), 2);
+}

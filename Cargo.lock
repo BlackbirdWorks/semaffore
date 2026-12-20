@@ -2931,6 +2931,8 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

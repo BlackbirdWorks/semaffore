@@ -1342,40 +1342,48 @@ async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
     assert!(!store.transaction_enabled());
 }
 
-/// A TCP proxy to `target` that holds the first connection it gets for `delay` before it connects: the look for a
-/// primary of a client behind it takes longer than the bound.
-struct SlowFirst {
+/// A TCP proxy to `target` that holds the first connection it gets until the test releases it: the look for a
+/// primary of a client behind it cannot finish before the test says so, whatever the clock does.
+struct GatedFirst {
     port: u16,
+    gate: Arc<tokio::sync::Notify>,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl SlowFirst {
-    async fn start(target: u16, delay: Duration) -> Self {
+impl GatedFirst {
+    async fn start(target: u16) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let task = tokio::spawn(async move {
-            let mut first = true;
-            while let Ok((mut client, _)) = listener.accept().await {
-                let wait = if std::mem::take(&mut first) {
-                    delay
-                } else {
-                    Duration::ZERO
-                };
-                tokio::spawn(async move {
-                    tokio::time::sleep(wait).await;
-                    if let Ok(mut server) =
-                        tokio::net::TcpStream::connect(("127.0.0.1", target)).await
-                    {
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-                    }
-                });
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move {
+                let mut first = true;
+                while let Ok((mut client, _)) = listener.accept().await {
+                    let held = std::mem::take(&mut first).then(|| Arc::clone(&gate));
+                    tokio::spawn(async move {
+                        if let Some(gate) = held {
+                            gate.notified().await;
+                        }
+                        if let Ok(mut server) =
+                            tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                        {
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                        }
+                    });
+                }
             }
         });
-        Self { port, task }
+        Self { port, gate, task }
+    }
+
+    /// Let the held connection through (a release before the connection arrives is kept).
+    fn release(&self) {
+        self.gate.notify_one();
     }
 }
 
-impl Drop for SlowFirst {
+impl Drop for GatedFirst {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -1390,26 +1398,18 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
         "alice",
     ]);
     replicated(&primary);
-    let slow = SlowFirst::start(
-        replica.port,
-        semaffore_valkey::DISCOVERY_BOUND + Duration::from_secs(2),
-    )
-    .await;
-    let began = Instant::now();
+    let gated = GatedFirst::start(replica.port).await;
+    // the proxy holds the look until `release`: the start ends at the bound without it (a start that waited for the
+    // look would never return), and the endpoint is not known to be read-only while the look is held
     let store = connect(
-        &[format!("127.0.0.1:{}", slow.port)],
+        &[format!("127.0.0.1:{}", gated.port)],
         "",
         &GlideOptions::default(),
     )
     .await;
-    // the start is not held for the look: it ends at the bound, and the endpoint is not known to be read-only yet
-    let held = began.elapsed();
-    assert!(
-        held < semaffore_valkey::DISCOVERY_BOUND + Duration::from_secs(2),
-        "the start waited for the look: {held:?}"
-    );
     assert!(!store.read_only_endpoint());
-    // the look goes on and reports no primary: the endpoint becomes read-only with no request at all
+    // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
+    gated.release();
     let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     while !store.read_only_endpoint() {
         assert!(Instant::now() < deadline, "never became read-only");

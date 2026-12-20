@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageLedger};
-use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
+use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 
 fn flusher(
@@ -448,41 +448,11 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
     assert_eq!(flusher.owed_count(), 0);
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    fn lines_with(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
 /// again after the owed records were strictly under the bound.
 #[tokio::test]
 async fn the_bound_warning_is_told_once_for_each_episode() {
-    let log = Log::default();
-    let writer = log.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish(),
-    );
+    let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();

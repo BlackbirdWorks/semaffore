@@ -14,7 +14,7 @@ use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
 use tokio::sync::Notify;
 
 const TWO: &str = "segments:
@@ -22,39 +22,6 @@ const TWO: &str = "segments:
   - {name: sb, connection: b, mode: snapshot}
 ";
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
-
-#[derive(Clone, Default)]
-struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    fn lines_with(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
-fn logging(log: &Log) -> tracing::subscriber::DefaultGuard {
-    let writer = log.clone();
-    tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish(),
-    )
-}
 
 fn shared<S: Store + 'static>(store: &Arc<S>) -> Arc<dyn Store> {
     store.clone()
@@ -102,8 +69,7 @@ fn store_with(name: &str, read: MetaRead) -> Arc<MemoryStore> {
 
 #[tokio::test]
 async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
-    let log = Log::default();
-    let _guard = logging(&log);
+    let log = capture_logs();
     let (a, b) = (
         store_with("sa", MetaRead::Denied),
         store_with("sb", announced(1)),
@@ -127,8 +93,7 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
 
 #[tokio::test]
 async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
-    let log = Log::default();
-    let _guard = logging(&log);
+    let log = capture_logs();
     let a = store_with("sa", MetaRead::Denied);
     let (segments, clock) = rig(ONE, &[("a", shared(&a))]);
     segments.refresh().await;
@@ -168,8 +133,7 @@ async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
 
 #[tokio::test]
 async fn a_malformed_hash_is_told_once_across_a_failed_read() {
-    let log = Log::default();
-    let _guard = logging(&log);
+    let log = capture_logs();
     let a = store_with("sa", MetaRead::Bad);
     let (segments, _) = rig(ONE, &[("a", shared(&a))]);
     segments.refresh().await;

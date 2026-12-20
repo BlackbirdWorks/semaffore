@@ -1125,7 +1125,11 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let handle = SegmentsHandle(Arc::new(setup.build(&definitions)));
+        let built = setup.build(&definitions);
+        if let Some((_, previous)) = self.built_segments.get(&def.name) {
+            built.inherit_meta(&previous.0);
+        }
+        let handle = SegmentsHandle(Arc::new(built));
         self.built_segments
             .insert(def.name.clone(), (key, handle.clone()));
         Some(handle)

@@ -589,6 +589,31 @@ impl Segments {
         unread
     }
 
+    /// Carry the denial state of the previous segments of a flag set over to these, per connection name: the state
+    /// belongs to the connection (semaphore keeps it on the provider, which outlives a reload), so a rebuild does not
+    /// warn again or restart the wait. A connection that no segment of these follows is dropped.
+    pub(crate) fn inherit_meta(&self, previous: &Self) {
+        let followed: HashSet<&str> = self
+            .snapshots
+            .values()
+            .filter(|s| s.spec.meta_key.is_some())
+            .map(|s| s.spec.connection.as_str())
+            .chain(
+                self.lookups
+                    .values()
+                    .filter(|s| s.spec.meta_key.is_some())
+                    .map(|s| s.spec.connection.as_str()),
+            )
+            .collect();
+        let carried: Vec<(String, (Duration, Duration))> = lock(&previous.meta)
+            .off
+            .iter()
+            .filter(|(connection, _)| followed.contains(connection.as_str()))
+            .map(|(connection, state)| (connection.clone(), *state))
+            .collect();
+        lock(&self.meta).off.extend(carried);
+    }
+
     /// ONE call for the metadata keys of the segments of a connection.
     async fn read_meta(&self, connection: &str, segs: &[(&str, &str)]) -> MetaPass {
         let mut pass = MetaPass::default();

@@ -475,8 +475,18 @@ pub fn reply_code(err: &GlideError) -> Option<String> {
     is_code_word(word).then(|| word.to_owned())
 }
 
-/// The command a `NOPERM` text names: `... to run the 'set' command` gives `set`.
+/// The command a reply text names. A `NOPERM` text is `User <name> has no permissions to run the '<command>' command`
+/// in Valkey 9 (`'<command>|<subcommand>'` for a subcommand): the command is the token after the last `to run the '`
+/// up to the next quote, and the text must go on with `' command`. The user name comes before it, and the server
+/// forbids spaces in a name, so no name can carry that text. Another text (`wrong number of arguments for 'x'
+/// command`) has no user name: the quoted word before `' command`.
 fn named_command(message: &str) -> Option<String> {
+    if let Some((_, after)) = message.rsplit_once("to run the '") {
+        let (name, rest) = after.split_once('\'')?;
+        return rest
+            .starts_with(" command")
+            .then(|| name.to_ascii_lowercase());
+    }
     let (before, _) = message.split_once("' command")?;
     let (_, name) = before.rsplit_once('\'')?;
     Some(name.to_ascii_lowercase())
