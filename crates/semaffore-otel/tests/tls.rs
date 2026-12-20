@@ -155,6 +155,7 @@ fn one_span(tracer: &OtelTracer) {
     span.finish(SpanEnd {
         status: Some(200),
         failed: false,
+        ..SpanEnd::default()
     });
 }
 

@@ -292,6 +292,14 @@ impl Span for OtelSpan {
         }
         self.ended = true;
         let span = self.cx.span();
+        for (key, bytes) in [
+            ("http.request.body.size", end.request_body),
+            ("http.response.body.size", end.response_body),
+        ] {
+            if bytes > 0 {
+                span.set_attribute(KeyValue::new(key, i64::try_from(bytes).unwrap_or(i64::MAX)));
+            }
+        }
         if let Some(status) = end.status {
             span.set_attribute(KeyValue::new(
                 "http.response.status_code",

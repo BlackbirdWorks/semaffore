@@ -59,6 +59,10 @@ pub struct SpanEnd {
     pub status: Option<u16>,
     /// The work failed (a panic, or a pass with failures); a server span derives it from the status.
     pub failed: bool,
+    /// The bytes read from the request body, for a server span (recorded when more than 0).
+    pub request_body: u64,
+    /// The bytes written as the response body, for a server span (recorded when more than 0).
+    pub response_body: u64,
 }
 
 /// The kind of a child span.
@@ -229,6 +233,7 @@ where
         span.finish(SpanEnd {
             status: None,
             failed: failed(&outcome),
+            ..SpanEnd::default()
         });
     }
     outcome

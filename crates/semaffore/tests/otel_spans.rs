@@ -40,6 +40,7 @@ fn app(trusted: bool, skip: &[&str]) -> (Traced<Router>, InMemorySpanExporter, A
             "/ofrep/v1/evaluate/flags/{flagKey}",
             post(|| async { StatusCode::OK }),
         )
+        .route("/echo", post(|body: String| async move { body }))
         .route("/boom", any(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
         .route("/health", any(|| async { StatusCode::OK }))
         .route("/internal/x", any(|| async { StatusCode::OK }))
@@ -231,6 +232,7 @@ async fn background_span_is_a_new_root_with_its_component() {
     span.finish(SpanEnd {
         status: None,
         failed: true,
+        ..SpanEnd::default()
     });
     let spans = exporter.get_finished_spans().unwrap();
     let span = &spans[0];
@@ -412,4 +414,58 @@ async fn query_is_never_exported_as_the_go_relay_does() {
     for kv in &spans[0].attributes {
         assert!(!kv.value.to_string().contains("plain"));
     }
+}
+
+#[tokio::test]
+async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records() {
+    let (app, exporter, _tracer) = app(false, &[]);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/echo")
+        .version(axum::http::Version::HTTP_2)
+        .header("host", "relay.local")
+        .body(Body::from("twelve bytes"))
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap();
+    // no body at all: neither size is recorded
+    call(&app, "GET", "/boom", &[]).await;
+    let long = format!("/{}", "a".repeat(5000));
+    call(&app, "GET", &long, &[]).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 3);
+    let echo = &spans[0];
+    assert_eq!(attr(echo, "http.request.body.size").as_deref(), Some("12"));
+    assert_eq!(attr(echo, "http.response.body.size").as_deref(), Some("12"));
+    assert_eq!(
+        attr(echo, "network.protocol.version").as_deref(),
+        Some("2.0")
+    );
+    let empty = &spans[1];
+    assert_eq!(attr(empty, "http.request.body.size"), None);
+    assert_eq!(attr(empty, "http.response.body.size"), None);
+    assert_eq!(
+        attr(empty, "network.protocol.version").as_deref(),
+        Some("1.1")
+    );
+    let path = attr(&spans[2], "url.path").unwrap();
+    assert!(path.ends_with("...[cut: 5001 bytes]"), "{}", path.len());
+    assert_eq!(path.len(), 2048 + "...[cut: 5001 bytes]".len());
+}
+
+#[tokio::test]
+async fn health_and_skip_decisions_use_the_cleaned_path() {
+    let (app, exporter, _tracer) = app(false, &["/internal/*"]);
+    for uri in [
+        "//health",
+        "/%68ealth",
+        "/a/../health",
+        "/internal/./x",
+        "//internal//x",
+    ] {
+        call(&app, "GET", uri, &[]).await;
+    }
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
+    // a trailing slash is another path: traced
+    call(&app, "GET", "/health/", &[]).await;
+    assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
 }
