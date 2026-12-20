@@ -18,7 +18,7 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
         FindingKind::SegmentInDefaultRule => "segment terms are not allowed in the defaultRule",
         FindingKind::MissingQuery => "each targeting should have a query",
         FindingKind::InvalidQuery(_) => "invalid query",
-        FindingKind::JsonLogicNotSupported => "invalid jsonlogic query",
+        FindingKind::InvalidJsonLogic => "invalid jsonlogic query",
         FindingKind::PercentagesEmpty => "invalid percentages: should not be empty",
         FindingKind::InvalidPercentage(_) => "invalid percentage:",
         FindingKind::PercentageVariationUnknown(_) => "invalid percentage: variation",

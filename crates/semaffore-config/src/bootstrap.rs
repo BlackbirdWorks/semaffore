@@ -966,6 +966,7 @@ impl Bootstrap {
         if let Some(tracing) = &self.observability.tracing {
             tracing.validate()?;
         }
+        self.refuse_unserved_server_keys()?;
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(text) if text.is_empty() => {
@@ -976,6 +977,37 @@ impl Bootstrap {
                 }
                 AdminKey::Secret(secret) => secret.check(&format!("auth.adminKeys[{index}]"))?,
                 AdminKey::Plain(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Bootstrap {
+    /// A `server` key that semaphore serves and semaffore does not is refused by its path, never ignored: an operator who
+    /// asked for TLS or a unix socket must not get a plain TCP listener. The text holds the path, never a value.
+    fn refuse_unserved_server_keys(&self) -> Result<(), ConfigError> {
+        let server = &self.server;
+        for (set, key) in [
+            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
+            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
+            (server.config_sync.is_some(), "server.configSync"),
+        ] {
+            if set {
+                return Err(ConfigError::not_supported(key));
+            }
+        }
+        for (index, listener) in server.listeners.iter().enumerate() {
+            if listener.tls.is_some() {
+                return Err(ConfigError::not_supported(format!(
+                    "server.listeners[{index}].tls"
+                )));
+            }
+            // `h2` is HTTP/2 over TLS, with a generated certificate when the listener gives none
+            if let Some(at) = listener.protocols.iter().position(|p| *p == Protocol::H2) {
+                return Err(ConfigError::not_supported(format!(
+                    "server.listeners[{index}].protocols[{at}]"
+                )));
             }
         }
         Ok(())

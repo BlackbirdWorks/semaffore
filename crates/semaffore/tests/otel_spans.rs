@@ -243,3 +243,58 @@ async fn background_span_is_a_new_root_with_its_component() {
     );
     assert!(matches!(span.status, Status::Error { .. }));
 }
+
+#[tokio::test]
+async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
+    use semaffore_core::state::{Registry, Status as Readiness};
+    use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let state = AppState {
+        registry: Arc::new(Registry::new()),
+        status: Arc::new(Readiness::new()),
+        clock: Arc::new(semaffore_testhelpers::FixedClock(
+            jiff::Timestamp::UNIX_EPOCH,
+        )),
+        settings: Arc::new(HttpSettings::default()),
+    };
+    let routes = Router::new().route(
+        "/ofrep/v1/evaluate/flags/{key}",
+        post(|| async {
+            if true {
+                std::panic::resume_unwind(Box::new("panic text"));
+            }
+            StatusCode::OK
+        }),
+    );
+    // the order of the wiring: the span outside the headers and the panic catch, so it sees the 500
+    // kept alive: dropping the tracer shuts the exporter down and clears it
+    let shared: SharedTracer = tracer.clone();
+    let app = Traced::new(MainService::new(routes, &state), shared);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ofrep/v1/evaluate/flags/abc")
+                .header("host", "relay.local")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response.headers().contains_key("x-content-type-options"));
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    let span = &spans[0];
+    assert_eq!(span.name, "POST /ofrep/v1/evaluate/flags/{key}");
+    assert_eq!(
+        attr(span, "http.response.status_code").as_deref(),
+        Some("500")
+    );
+    assert!(matches!(span.status, Status::Error { .. }));
+}

@@ -446,6 +446,13 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
             "server.ops.pprof.enabled",
         ),
         (
+            "two api listeners",
+            format!(
+                "{base}    - {{name: a, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: api, address: \"127.0.0.1:0\"}}\n"
+            ),
+            "more than one api listener",
+        ),
+        (
             "two ops listeners",
             format!(
                 "{base}    - {{name: a, role: ops, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: ops, address: \"127.0.0.1:0\"}}\n"

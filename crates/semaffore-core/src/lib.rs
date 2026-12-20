@@ -13,6 +13,7 @@ pub mod flush;
 pub mod loader;
 pub mod poll;
 pub mod ratelimit;
+pub mod rulefail;
 pub mod secret;
 pub mod segments;
 pub mod source;

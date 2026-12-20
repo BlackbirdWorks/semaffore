@@ -15,6 +15,8 @@ mod replay;
 #[cfg(test)]
 mod segments;
 #[cfg(test)]
+mod segments_jsonlogic;
+#[cfg(test)]
 mod status;
 #[cfg(test)]
 mod usage;
