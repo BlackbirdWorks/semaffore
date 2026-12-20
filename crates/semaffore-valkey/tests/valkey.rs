@@ -32,10 +32,7 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn free_port() -> u16 {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    probe.local_addr().unwrap().port()
-}
+use semaffore_testhelpers::free_port;
 
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {

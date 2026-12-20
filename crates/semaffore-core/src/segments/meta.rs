@@ -431,10 +431,22 @@ impl Segments {
         self.read(connection, due, true).await
     }
 
+    /// The turn on a connection: the watcher waits for its turn; the build (no versions) never waits behind a read
+    /// that hangs, a connection that is being read is read by the watcher, which carries the metadata too.
+    async fn turn(state: &ConnState, versions: bool) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        if versions {
+            Some(state.gate.lock().await)
+        } else {
+            state.gate.try_lock().ok()
+        }
+    }
+
     async fn read(&self, connection: &str, due: Due, versions: bool) -> usize {
         let wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
-        let _gate = state.gate.lock().await;
+        let Some(_gate) = Self::turn(&state, versions).await else {
+            return 0;
+        };
         let now = self.clock.elapsed();
         if !wants.meta.is_empty()
             && !state.is_off()
@@ -447,11 +459,7 @@ impl Segments {
             state.observe(connection, true, false, now);
         }
         let meta_on = state.due(now);
-        let meta_wanted: Keys = if meta_on {
-            wants.meta.clone()
-        } else {
-            Keys::new()
-        };
+        let meta_wanted: Keys = wants.meta.iter().filter(|_| meta_on).cloned().collect();
         let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
         let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
         let mut failure: Option<StoreError> = None;

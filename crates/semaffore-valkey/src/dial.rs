@@ -31,7 +31,7 @@ pub struct Dial {
     port: u16,
     tls: bool,
     ca: Option<Vec<u8>>,
-    /// The bound of each step.
+    /// The bound of the whole dial.
     bound: Duration,
 }
 
@@ -55,9 +55,11 @@ impl Dial {
 
     /// The class of the failure to make the connection, `None` when every step passes.
     pub async fn class(&self) -> Option<Class> {
-        let bound = self.bound;
-        let Ok(resolved) = tokio::time::timeout(
-            bound,
+        // one deadline for the three steps: the whole dial is bounded by the connect timeout
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(self.bound).unwrap_or(now);
+        let Ok(resolved) = tokio::time::timeout_at(
+            deadline,
             tokio::net::lookup_host((self.host.as_str(), self.port)),
         )
         .await
@@ -67,7 +69,7 @@ impl Dial {
         let Some(address) = resolved.ok().and_then(|mut found| found.next()) else {
             return Some(Class::Dns);
         };
-        let stream = match tokio::time::timeout(bound, TcpStream::connect(address)).await {
+        let stream = match tokio::time::timeout_at(deadline, TcpStream::connect(address)).await {
             Err(_) => return Some(Class::Timeout),
             Ok(Err(err)) => {
                 return Some(match err.kind() {
@@ -83,7 +85,7 @@ impl Dial {
         }
         let name = ServerName::try_from(self.host.clone()).ok()?;
         let connector = tokio_rustls::TlsConnector::from(Arc::new(self.config()?));
-        match tokio::time::timeout(bound, connector.connect(name, stream)).await {
+        match tokio::time::timeout_at(deadline, connector.connect(name, stream)).await {
             Err(_) => Some(Class::Timeout),
             Ok(Ok(_)) => None,
             Ok(Err(err)) => Some(Self::handshake_class(&err)),

@@ -601,6 +601,11 @@ pub async fn run_meta_watch(
                 connection = %connection,
                 "a segment pass is hung: a store call does not return, its sets go stale"
             );
+            // a hung pass makes the connection down (semaphore `report`): its state line, once for the pass
+            tracing::warn!(
+                connection = %connection,
+                "a segment store fails: its segments are STORE_ERROR or STALE"
+            );
         }
     }
 }

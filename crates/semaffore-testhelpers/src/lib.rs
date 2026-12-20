@@ -1,8 +1,10 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
 mod logs;
+mod port;
 
 pub use logs::{LogCapture, capture_logs};
+pub use port::free_port;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

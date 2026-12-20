@@ -283,6 +283,11 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
         log.lines_with("a segment pass is hung: a store call does not return, its sets go stale"),
         1
     );
+    // the connection counts as down: its state line follows the hung line, once (semaphore `TestSegmentPassThatHangsIsReported`)
+    assert_eq!(
+        log.lines_with("a segment store fails: its segments are STORE_ERROR or STALE"),
+        1
+    );
     // a flag pass of the set that follows the hanging connection is not held by the watcher
     assert_eq!(handles.first().unwrap().0.refresh().await, 0);
     let _ = stop.send(true);
@@ -342,4 +347,31 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
     );
     let _ = stop.send(true);
     task.await.unwrap();
+}
+
+/// A build reads the metadata of the segment writer once (`probeMeta`), but never waits behind a read of the watcher
+/// that hangs: the connection is being read, and the watcher carries the metadata too.
+#[tokio::test]
+async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
+    let hung: Arc<dyn Store> = Arc::new(Hangs);
+    let setup = setup(&[("a", hung)], ConnStates::default());
+    let (_, handles) = registry(&setup, &[ONE, ONE]);
+    let (watcher, builder) = (
+        Arc::clone(&handles.first().unwrap().0),
+        Arc::clone(&handles.get(1).unwrap().0),
+    );
+    let read = tokio::spawn(async move {
+        watcher
+            .watch_pass("a", semaffore_core::segments::Due::ALL)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let unread = tokio::time::timeout(Duration::from_secs(5), builder.follow_meta())
+        .await
+        .expect("the build must not wait for the gate of a hanging read");
+    assert_eq!(
+        unread, 0,
+        "a connection that is being read is the watcher's"
+    );
+    read.abort();
 }
