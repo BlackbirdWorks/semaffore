@@ -708,12 +708,12 @@ impl Segments {
         // an unknown answer of a set that is missing (missingKey unknown) is healthy; one of a set that was never
         // loaded is a store error
         let failed = state == SegmentState::Unknown && !*lock(&snap.loaded);
-        let stale = !failed
+        let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
             state: resolve(snap.spec.on_error, state),
             failed,
-            stale,
+            stale: old,
         }
     }
 

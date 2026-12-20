@@ -76,6 +76,7 @@ pub fn capture_logs() -> LogCapture {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(ToSink)
             .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
             .finish();
         // another subscriber already set in this binary only makes the rows below fail loudly, never silently
         drop(tracing::subscriber::set_global_default(subscriber));

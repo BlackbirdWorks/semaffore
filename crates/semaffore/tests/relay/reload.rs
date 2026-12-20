@@ -830,6 +830,26 @@ impl Awaited for Switch {
             }
         })
     }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        store_target()
+    }
+}
+
+fn store_target() -> semaffore_core::poll::Target {
+    semaffore_core::poll::Target {
+        kind: "valkey",
+        endpoint: "db:6379".to_owned(),
+        dial_bound: Duration::from_secs(5),
+    }
+}
+
+fn store_failed(name: &str, class: Class) -> semaffore_core::poll::StartFailed {
+    semaffore_core::poll::StartFailed {
+        name: name.to_owned(),
+        target: store_target(),
+        class,
+    }
 }
 
 /// A waiter that the test drives: the pause between two tries of the check returns at once, the bound of the check
@@ -1044,9 +1064,7 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
     let wired = wire(loader, &registry, &status, true);
     assert_eq!(
         wired.task.await.unwrap(),
-        Err(semaffore_core::poll::StartFailed::TimedOut(
-            "store".to_owned()
-        ))
+        Err(store_failed("store", Class::Timeout))
     );
     assert!(!matches!(status.readiness(), Readiness::Ready(_)));
     // a store that is still awaited when the stop comes: the task ends at once with no error
@@ -1225,9 +1243,7 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
             signal_tx.send(true).unwrap();
         }
         failed_tx
-            .send(semaffore_core::poll::StartFailed::TimedOut(
-                "store".to_owned(),
-            ))
+            .send(store_failed("store", Class::Timeout))
             .unwrap();
         let gate = tokio::spawn(semaffore::app::start_failure(failed_rx, signal_rx));
         // the task runs on this thread: a few turns are enough for it to resolve when it does
@@ -1239,7 +1255,8 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
             assert!(
                 matches!(
                     gate.await.unwrap(),
-                    Err(semaffore::app::RunError::StartTimeout)
+                    Err(semaffore::app::RunError::ConnectionFailed(text))
+                        if text == store_failed("store", Class::Timeout).text()
                 ),
                 "{}",
                 row.name
@@ -1257,14 +1274,15 @@ async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);
     failed_tx
-        .send(semaffore_core::poll::StartFailed::TimedOut(
-            "store-one".to_owned(),
-        ))
+        .send(store_failed("store-one", Class::Timeout))
         .unwrap();
     let gate = semaffore::app::start_failure(failed_rx, signal_rx);
     let watchdog = std::future::ready(Err(semaffore::app::RunError::StartTimeout));
     let ended = semaffore::app::first_start_end(gate, watchdog).await;
-    assert!(matches!(ended, Err(semaffore::app::RunError::StartTimeout)));
+    assert!(
+        matches!(&ended, Err(semaffore::app::RunError::ConnectionFailed(text)) if text.contains("\"store-one\" (valkey at db:6379) did not connect, error=timeout")),
+        "{ended:?}"
+    );
     assert_eq!(sink.count("store-one"), 1);
 }
 

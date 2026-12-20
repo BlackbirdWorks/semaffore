@@ -13,7 +13,7 @@ use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, TimerWaiter, Waiter,
     run_after_connections, run_check, run_holder, run_meta_watch,
 };
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, ops_router, router, serve};
 use thiserror::Error;
@@ -47,9 +47,10 @@ pub enum RunError {
     /// The flag sources were not all read inside `startTimeout`.
     #[error("the flag sources were not read within the start timeout")]
     StartTimeout,
-    /// A segment store answered and refused what the lookups need; the text names the connection and what to change.
-    #[error("connection {0:?}: segment store check: {1}")]
-    StoreRefused(String, String),
+    /// A connection that the start waits for did not connect (`connectcheck.Gate.Record`): the text names the
+    /// connection, its kind and endpoint, the class and what to check.
+    #[error("{0}")]
+    ConnectionFailed(String),
 }
 
 impl RunError {
@@ -140,7 +141,6 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
-    let backstop = backstop(parts.start_timeout, !parts.waits.is_empty());
     let start_gate = StartGate {
         waits: parts.waits,
         limit: parts.start_timeout,
@@ -160,7 +160,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             let _ = failed_tx.send(failure);
         }
     });
-    let checkers = spawn_checkers(parts.checks, CHECK_BOUND, &stop);
+    let checkers = spawn_checkers(parts.checks, &stop);
     let flusher = parts
         .flusher
         .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
@@ -182,7 +182,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         tokio::time::sleep(drain_delay).await;
         let _ = drained.send(true);
     });
-    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), backstop);
+    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
     let gate = start_failure(failed_rx, signal_rx);
     let both = serve_listeners(
         Listeners {
@@ -246,13 +246,15 @@ fn spawn_meta_watchers(
 /// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
 fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
-    bound: Duration,
     stop: &watch::Sender<bool>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {
             let stopped = stop.subscribe();
+            // the bound of a check that does not wait: the dial bound of the connection and the default bound
+            // (`storecheck.go`: `Bound: conn.dialBound + connectcheck.DefaultBound`)
+            let bound = store.target().dial_bound.saturating_add(CHECK_BOUND);
             tokio::spawn(async move {
                 run_check(&name, store.as_ref(), bound, &TimerWaiter, stopped).await;
             })
@@ -260,34 +262,32 @@ fn spawn_checkers(
         .collect()
 }
 
-/// How long the start watchdog gives the wait for the connections to end the start with its own, more precise error.
-const GATE_GRACE: Duration = Duration::from_millis(500);
-
-/// The deadline of the start watchdog. The wait for the connections ends the start by itself at `startTimeout` and names
-/// the store; the backstop for the flag sources comes a moment after it, so the refusal is never hidden by the plain
-/// timeout.
-const fn backstop(start_timeout: Duration, gated: bool) -> Duration {
-    if gated {
-        start_timeout.saturating_add(GATE_GRACE)
-    } else {
-        start_timeout
-    }
-}
-
 /// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
+///
+/// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
+/// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
+/// ends the start at its own bound with its own text, so this deadline does not fall before it.
 async fn start_watchdog(
     status: Arc<Status>,
     mut signal_rx: watch::Receiver<bool>,
     deadline: Duration,
 ) -> Result<(), RunError> {
-    let ready = async {
-        while !matches!(status.readiness(), Readiness::Ready(_)) {
+    let read = async {
+        while !status.flag_sources_read() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
+    let gate_done = async {
+        while status.is_waiting() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     tokio::select! {
-        () = ready => std::future::pending::<Result<(), RunError>>().await,
-        () = tokio::time::sleep(deadline) => Err(RunError::StartTimeout),
+        () = read => std::future::pending::<Result<(), RunError>>().await,
+        () = async {
+            tokio::time::sleep(deadline).await;
+            gate_done.await;
+        } => Err(RunError::StartTimeout),
         _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
     }
 }
@@ -449,23 +449,8 @@ pub async fn start_failure(
     if let Ok(failure) = failed.await
         && !*signal.borrow()
     {
-        return Err(match failure {
-            StartFailed::TimedOut(name) => {
-                tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-                RunError::StartTimeout
-            }
-            StartFailed::Failed(name, class, detail) => {
-                tracing::error!(connection = %name, error = class.word(), cause = class.cause(), detail, "segment store check failed");
-                RunError::StoreRefused(
-                    name,
-                    if detail.is_empty() {
-                        class.cause().to_owned()
-                    } else {
-                        format!("{} ({detail})", class.cause())
-                    },
-                )
-            }
-        });
+        tracing::error!(connection = %failure.name, error = failure.class.word(), "connection did not connect: the start fails");
+        return Err(RunError::ConnectionFailed(failure.text()));
     }
     std::future::pending::<Result<(), RunError>>().await
 }

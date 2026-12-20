@@ -126,9 +126,12 @@ async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_startup_ti
         .await
         .expect("the start did not fail within 30 s");
     match ended {
-        Err(RunError::StoreRefused(name, what)) => {
-            assert_eq!(name, "v");
-            assert!(what.contains("MULTI"), "{what}");
+        Err(RunError::ConnectionFailed(text)) => {
+            assert!(
+                text.starts_with("connection \"v\" (valkey at 127.0.0.1:"),
+                "{text}"
+            );
+            assert!(text.contains("did not connect, error=other: the start-up check did not pass: the check failed"), "{text}");
         }
         other => panic!("expected the refusal of the start, got {other:?}"),
     }

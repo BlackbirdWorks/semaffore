@@ -405,6 +405,12 @@ impl Status {
         }
     }
 
+    /// Has the first pass read every flag source (the start deadline of the flag sources concerns only this)?
+    #[must_use]
+    pub fn flag_sources_read(&self) -> bool {
+        self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
+    }
+
     /// `/startupz`: the first pass has ended.
     #[must_use]
     pub fn started(&self) -> bool {

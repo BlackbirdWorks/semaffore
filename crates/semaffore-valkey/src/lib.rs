@@ -253,6 +253,8 @@ pub struct ValkeyStore {
     attempts: u32,
     lookup_timeout: Duration,
     io_timeout: Duration,
+    /// What the connection is, for the text of a failed start.
+    target: semaffore_core::poll::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
@@ -525,6 +527,15 @@ pub fn classify_write(err: &GlideError) -> WriteError {
     }
 }
 
+/// What the connection is, for the text of a failed start: the addresses as the bootstrap file gives them.
+fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::poll::Target {
+    semaffore_core::poll::Target {
+        kind: "valkey",
+        endpoint: conn.addresses.join(","),
+        dial_bound,
+    }
+}
+
 /// What a client is made from.
 #[derive(Clone)]
 struct Link {
@@ -706,6 +717,7 @@ impl ValkeyStore {
                 .lookup_timeout
                 .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
             io_timeout,
+            target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
@@ -1326,6 +1338,10 @@ impl ValkeyStore {
 impl semaffore_core::poll::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
         Box::pin(self.probe())
+    }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        self.target.clone()
     }
 }
 

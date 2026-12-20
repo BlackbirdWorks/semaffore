@@ -349,6 +349,7 @@ impl Segments {
                 snap.overdue.store(true, Ordering::Release);
             }
         }
+        drop(watches);
     }
 
     /// The outcome of a refresh of one snapshot set (semaphore `segBinding.refreshed`): one that worked clears the
@@ -365,6 +366,7 @@ impl Segments {
         } else {
             watch.last_ok.entry(name.to_owned()).or_insert(now);
         }
+        drop(watches);
     }
 
     /// The segments of a connection that are due and follow a version, with their keys, sorted. `versions` false leaves

@@ -45,6 +45,14 @@ impl Awaited for Scripted {
             .unwrap_or(Check::Passed);
         Box::pin(async move { answer })
     }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        semaffore_core::poll::Target {
+            kind: "valkey",
+            endpoint: "db:6379".to_owned(),
+            dial_bound: Duration::from_secs(5),
+        }
+    }
 }
 
 /// A timer that the test owns: the pause between two tries moves the clock, any longer wait (the bound) ends when the
@@ -94,7 +102,8 @@ async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() 
             verdict,
             Verdict {
                 check: Check::Failed(class, "SSCAN"),
-                attempts: 1
+                attempts: 1,
+                skipped: false,
             },
             "{name}"
         );
@@ -137,7 +146,8 @@ async fn a_wait_check_that_recovers_passes() {
         verdict,
         Verdict {
             check: Check::Passed,
-            attempts: 3
+            attempts: 3,
+            skipped: false,
         }
     );
     assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY * 2);
@@ -211,4 +221,43 @@ async fn a_stop_ends_a_check_with_no_line() {
     )
     .await;
     assert_eq!(log.lines_with("connection check"), 0);
+}
+
+/// Port of semaphore `TestGate` (`gate_test.go`): the error of the start names the connection, its kind and endpoint, the
+/// class, and what to check; a bound with no failure reads as a timeout.
+#[test]
+fn the_error_of_the_start_is_the_text_of_gate_record() {
+    let target = Scripted::new(vec![]).target();
+    for (class, want) in [
+        (
+            Class::Timeout,
+            "connection \"store\" (valkey at db:6379) did not connect, error=timeout: the start-up check did not pass: no answer within the bound: check the route to the address, the firewall and the connect timeout",
+        ),
+        (
+            Class::Auth,
+            "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key",
+        ),
+    ] {
+        let failed = semaffore_core::poll::StartFailed {
+            name: "store".to_owned(),
+            target: target.clone(),
+            class,
+        };
+        assert_eq!(failed.text(), want);
+    }
+}
+
+/// Port of the skipped target of semaphore `connectcheck` (`run.go`: "connection check skipped: nothing uses the
+/// connection", at debug): a `startup: skip` connection that no segment or exporter uses is not reported as passed.
+#[tokio::test]
+async fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
+    let log = capture_logs();
+    let (_stop, stopped) = watch::channel(false);
+    let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
+    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    assert_eq!(
+        log.lines_with("connection check skipped: nothing uses the connection"),
+        1
+    );
+    assert_eq!(log.lines_with("connection check passed"), 0);
 }

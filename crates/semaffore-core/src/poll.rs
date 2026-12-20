@@ -221,6 +221,23 @@ pub const CHECK_BOUND: Duration = Duration::from_secs(5);
 pub trait Awaited: Send + Sync {
     /// One try of the check: the store is asked once, bounded by its own timeouts.
     fn check(&self) -> BoxFuture<'_, Check>;
+
+    /// What the connection is, for the text of a failed start (`connectcheck.Target`).
+    fn target(&self) -> Target;
+}
+
+/// What a connection is (semaphore `connectcheck.Target`).
+///
+/// The kind, the addresses as the bootstrap file gives them (never a credential), and how long a dial may take (the dial
+/// bound that `Bound` adds the default to).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The kind of the connection (`valkey`).
+    pub kind: &'static str,
+    /// The addresses, joined by a comma (`connectcheck.Join`).
+    pub endpoint: String,
+    /// The connect timeout of the connection (`dialBound`).
+    pub dial_bound: Duration,
 }
 
 /// How a check ended (`connectcheck.retry` and `await`).
@@ -231,6 +248,8 @@ pub struct Verdict {
     pub check: Check,
     /// The tries that started.
     pub attempts: u32,
+    /// The bound ended it and nothing uses the connection (`connectcheck`: the check is skipped, not passed).
+    pub skipped: bool,
 }
 
 /// Tries the check until it passes, fails for good, or `bound` ends.
@@ -268,10 +287,14 @@ pub async fn run_bounded(
             waiter.wait(CHECK_RETRY_EVERY).await;
         }
     };
+    let mut skipped = false;
     let check = tokio::select! {
         done = retry => done,
         () = waiter.wait(bound) => match *last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            Some((Class::NotUsed, _)) => Check::Passed,
+            Some((Class::NotUsed, _)) => {
+                skipped = true;
+                Check::Passed
+            }
             Some((class, detail)) => Check::Failed(class, detail),
             None => Check::Failed(Class::Timeout, ""),
         },
@@ -279,16 +302,35 @@ pub async fn run_bounded(
     Verdict {
         check,
         attempts: tries.load(std::sync::atomic::Ordering::Relaxed).max(1),
+        skipped,
     }
 }
 
-/// Why the start failed.
+/// Why the start failed: a connection that the start waits for did not pass (`connectcheck.Gate.Record`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StartFailed {
-    /// The connection did not answer within `startTimeout` (the name).
-    TimedOut(String),
-    /// The check failed with another class (the name, the class and what names the command or the setting).
-    Failed(String, Class, &'static str),
+pub struct StartFailed {
+    /// The name of the connection.
+    pub name: String,
+    /// What the connection is.
+    pub target: Target,
+    /// How the last try failed (a bound with no failure is a timeout).
+    pub class: Class,
+}
+
+impl StartFailed {
+    /// The error of the start, as `Gate.Record` words it: `connection "x" (kind at endpoint) did not connect,
+    /// error=<class>: the start-up check did not pass: <cause>`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "connection {:?} ({} at {}) did not connect, error={}: the start-up check did not pass: {}",
+            self.name,
+            self.target.kind,
+            self.target.endpoint,
+            self.class.word(),
+            self.class.cause(),
+        )
+    }
 }
 
 /// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
@@ -340,6 +382,17 @@ pub async fn run_after_connections(
     }
 }
 
+fn target_of(waits: &[(String, Arc<dyn Awaited>)], name: &str) -> Target {
+    waits.iter().find(|(waited, _)| waited == name).map_or_else(
+        || Target {
+            kind: "",
+            endpoint: String::new(),
+            dial_bound: Duration::ZERO,
+        },
+        |(_, store)| store.target(),
+    )
+}
+
 /// Wait for every connection at the same time, each at most `limit` (`connectcheck.Run`); the first one that fails ends
 /// the start at once (`Gate.Record`), the ones still waiting are dropped. A stop ends the wait at once.
 async fn wait_for_connections(
@@ -363,9 +416,12 @@ async fn wait_for_connections(
                     Check::Passed => {
                         tracing::info!(connection = %name, connected = true, attempts = verdict.attempts, "segment store");
                     }
-                    Check::Failed(Class::Timeout, _) => return Err(StartFailed::TimedOut(name.clone())),
-                    Check::Failed(class, detail) => {
-                        return Err(StartFailed::Failed(name.clone(), class, detail));
+                    Check::Failed(class, _) => {
+                        return Err(StartFailed {
+                            name: name.clone(),
+                            target: target_of(waits, name),
+                            class,
+                        });
                     }
                 }
             }
@@ -567,6 +623,9 @@ pub async fn run_check(
         _ = stop.changed() => return,
     };
     match verdict.check {
+        Check::Passed if verdict.skipped => {
+            tracing::debug!(connection = %name, "connection check skipped: nothing uses the connection");
+        }
         Check::Passed => {
             tracing::info!(connection = %name, attempts = verdict.attempts, "connection check passed");
         }
