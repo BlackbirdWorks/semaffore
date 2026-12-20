@@ -229,6 +229,55 @@ jobs:
       - name: Audit the workflows
         run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
 
+  # Proves the release configuration on every pull request, without publishing anything: GoReleaser builds both
+  # architectures, the archives, the checksums, the SBOMs and the multi-arch image (buildx, QEMU), all as a snapshot.
+  # Signing is skipped (it needs the OIDC identity of the release workflow). The tool pins live in
+  # .github/ci-scripts/install-release-tools.sh; the GoReleaser pin must equal GORELEASER_VERSION in release.yaml.
+  release-config:
+    name: release-config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      GORELEASER_VERSION: "v2.20.6"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the release tools
+        run: .github/ci-scripts/install-release-tools.sh
+      - name: Install syft (SBOMs)
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-config
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check the configuration
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: check
+      - name: Build the snapshot release (nothing is published)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --snapshot --clean --skip=publish,sign
+      - name: List the artifacts
+        run: |
+          ls -lh dist/
+          cat dist/checksums.txt
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
   # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
   bench:
     name: bench
@@ -265,7 +314,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, emulator, deny, secrets, build, actionlint, zizmor]
+    needs: [fmt, clippy, test, emulator, deny, secrets, build, release-config, actionlint, zizmor]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

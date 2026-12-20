@@ -48,6 +48,14 @@ tasks:
     desc: Criterion benchmarks of the evaluation path (CI job bench, a report only)
     cmds:
       - cargo bench --locked -p semaffore-bench --bench evaluation
+  release-check:
+    desc: Check .goreleaser.yaml (needs goreleaser on PATH)
+    cmds:
+      - goreleaser check
+  release-snapshot:
+    desc: Snapshot release into dist/, nothing published (CI job release-config; needs goreleaser, zig, cargo-zigbuild, cargo-about, syft, Docker buildx)
+    cmds:
+      - goreleaser release --snapshot --clean --skip=publish,sign
   ci:
     desc: Every required check of CI, in order
     cmds:

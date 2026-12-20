@@ -46,10 +46,26 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
 | `task workflows-check` | actionlint, zizmor |
+| `task release-check` | release-config (config check) |
+| `task release-snapshot` | release-config (snapshot build, needs the release tools) |
 | `task bench` | bench (a report, never a gate) |
 | `task ci` | all the required ones |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
+
+## Releases
+
+- Image: `ghcr.io/blackbirdworks/semaffore` for `linux/amd64` and `linux/arm64` (distroless `cc` base, glibc, runs as
+  the non-root user, listens on port 1031). Tags: `vX.Y.Z`, and for a stable release also `vX.Y`, `vX` and `latest`.
+- Archives (`tar.gz`, both architectures) with `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, SBOMs
+  and a keyless cosign signature of the checksums are attached to the GitHub Release. The image and the archives carry
+  build provenance attestations.
+- A release is cut by running the `Release` workflow by hand on `main` and choosing `minor` or `major` (the first one is
+  `v0.1.0`). `dry_run` is on by default: it builds everything and publishes nothing. The GitHub Release is a draft
+  until the signatures and attestations are verified, then the last job publishes it. An owner may push a pre-release
+  tag (`v0.2.0-rc.1`), which the same workflow publishes.
+- Every pull request builds the release as a snapshot (CI job `release-config`), so a broken release set-up cannot merge.
+  `task release-check` checks the configuration, `task release-snapshot` builds a snapshot into `dist/`.
 
 ## Rules
 
