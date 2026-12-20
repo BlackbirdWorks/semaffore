@@ -343,19 +343,43 @@ async fn fallback(method: Method) -> Response {
     ofrep::not_found()
 }
 
+/// The route templates of the main port, the ones the router is built from: the span of a request names its route from
+/// this table (`http.route`).
+pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{key}";
+/// The route template of the bulk evaluation.
+pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
+
+/// The route template that answers a method and a path (none: the fallback answers).
+#[must_use]
+pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
+    let matches = |template: &str| {
+        let mut want = template.split('/');
+        let mut have = path.split('/');
+        loop {
+            match (want.next(), have.next()) {
+                (None, None) => return true,
+                (Some(w), Some(h)) if w.starts_with('{') => {
+                    if h.is_empty() {
+                        return false;
+                    }
+                }
+                (Some(w), Some(h)) if w == h => {}
+                _ => return false,
+            }
+        }
+    };
+    [EVALUATE_ONE, EVALUATE_BULK]
+        .into_iter()
+        .find(|template| method == Method::POST && matches(template))
+}
+
 /// The service of the main port.
 pub fn router(state: AppState) -> MainService<Timeout<Router>> {
     let request_timeout = state.settings.request_timeout;
     let shared = Arc::new(Shared::of(&state));
     let routes = Router::new()
-        .route(
-            "/ofrep/v1/evaluate/flags/{key}",
-            post(ofrep::evaluate_one).fallback(fallback),
-        )
-        .route(
-            "/ofrep/v1/evaluate/flags",
-            post(ofrep::evaluate_bulk).fallback(fallback),
-        )
+        .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
+        .route(EVALUATE_BULK, post(ofrep::evaluate_bulk).fallback(fallback))
         .route("/health", get(health).fallback(fallback))
         .route("/livez", get(livez).fallback(fallback))
         .route("/readyz", get(readyz).fallback(fallback))

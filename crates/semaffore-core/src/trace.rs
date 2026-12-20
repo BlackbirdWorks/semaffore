@@ -61,10 +61,135 @@ pub struct SpanEnd {
     pub failed: bool,
 }
 
+/// The kind of a child span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    /// Work inside the relay (Go `SpanKindInternal`, the default).
+    Internal,
+    /// A call to another service (Go `SpanKindClient`).
+    Client,
+}
+
+/// The value of a span attribute. Only plain values: no context, key or identifier of a request goes here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attr {
+    /// Text.
+    Str(String),
+    /// A whole number.
+    Int(i64),
+    /// A flag.
+    Bool(bool),
+    /// A list of texts.
+    Strs(Vec<String>),
+}
+
 /// One open span. Dropping it ends the span; [`Span::finish`] ends it with an outcome.
 pub trait Span: Send {
     /// End the span with this outcome; a second call is ignored.
     fn finish(&mut self, end: SpanEnd);
+
+    /// The handle that starts children of this span.
+    fn trace(&self) -> Trace;
+
+    /// Set an attribute.
+    fn set(&mut self, key: &'static str, value: Attr);
+
+    /// Set the status to error with this description (a fixed text: no key, id or credential).
+    fn fail(&mut self, description: &str);
+
+    /// Set the status to ok (Go `codes.Ok`).
+    fn ok(&mut self);
+}
+
+/// What starts a child span: the open span of a request or of another child.
+pub trait Parent: Send + Sync {
+    /// Start a child of the span, ended when the child is dropped.
+    fn child(&self, name: &str, kind: SpanKind) -> Box<dyn Span>;
+}
+
+/// The handle that a call path carries to start child spans.
+///
+/// It is passed explicitly: no thread-local, no `tracing` span. With tracing off it holds nothing, and [`Trace::child`]
+/// creates and allocates nothing.
+#[derive(Clone, Default)]
+pub struct Trace(Option<Arc<dyn Parent>>);
+
+impl std::fmt::Debug for Trace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Trace").field(&self.0.is_some()).finish()
+    }
+}
+
+impl Trace {
+    /// The handle of no tracing.
+    #[must_use]
+    pub const fn off() -> Self {
+        Self(None)
+    }
+
+    /// The handle on a parent (the adapter makes it).
+    #[must_use]
+    pub fn on(parent: Arc<dyn Parent>) -> Self {
+        Self(Some(parent))
+    }
+
+    /// Whether a child would be recorded; guard the building of a name or an attribute with it.
+    #[must_use]
+    pub const fn is_on(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Start a child span; a no-op value when tracing is off.
+    #[must_use]
+    pub fn child(&self, name: &str, kind: SpanKind) -> Child {
+        Child(self.0.as_ref().map(|parent| parent.child(name, kind)))
+    }
+}
+
+/// A child span, or nothing. Dropping it ends the span.
+#[derive(Default)]
+pub struct Child(Option<Box<dyn Span>>);
+
+impl Child {
+    /// Whether the span records.
+    #[must_use]
+    pub const fn is_on(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The handle for the children of this span.
+    #[must_use]
+    pub fn trace(&self) -> Trace {
+        self.0.as_ref().map_or_else(Trace::off, |span| span.trace())
+    }
+
+    /// Set an attribute.
+    pub fn set(&mut self, key: &'static str, value: Attr) {
+        if let Some(span) = self.0.as_mut() {
+            span.set(key, value);
+        }
+    }
+
+    /// Set an attribute whose value is built only when the span records.
+    pub fn set_with(&mut self, key: &'static str, value: impl FnOnce() -> Attr) {
+        if let Some(span) = self.0.as_mut() {
+            span.set(key, value());
+        }
+    }
+
+    /// Set the status to error.
+    pub fn fail(&mut self, description: &str) {
+        if let Some(span) = self.0.as_mut() {
+            span.fail(description);
+        }
+    }
+
+    /// Set the status to ok.
+    pub fn ok(&mut self) {
+        if let Some(span) = self.0.as_mut() {
+            span.ok();
+        }
+    }
 }
 
 /// The tracer the relay starts spans on.

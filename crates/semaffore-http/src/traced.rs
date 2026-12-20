@@ -10,29 +10,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use crate::server::route_template;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{Method, Version, header};
+use axum::http::{Version, header};
 use axum::response::Response;
 use semaffore_core::trace::{ServerStart, SharedTracer, SpanEnd};
 use tower_service::Service;
 
 const HEALTH_PATHS: [&str; 4] = ["/health", "/livez", "/readyz", "/startupz"];
-const ONE: &str = "/ofrep/v1/evaluate/flags/{key}";
-const BULK: &str = "/ofrep/v1/evaluate/flags";
-
-/// The route template of a request, as the router matches it (none for a path no route answers).
-fn route(method: &Method, path: &str) -> Option<&'static str> {
-    if method != Method::POST {
-        return None;
-    }
-    if path == BULK {
-        return Some(BULK);
-    }
-    path.strip_prefix("/ofrep/v1/evaluate/flags/")
-        .filter(|key| !key.is_empty() && !key.contains('/'))
-        .map(|_| ONE)
-}
-
 /// The right-most `X-Forwarded-For` entry of the last line, when it is an address (Go `forwardedClient`).
 fn forwarded_client(request: &Request) -> Option<String> {
     let line = request
@@ -91,7 +76,7 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, request: Request) -> Self::Future {
+    fn call(&mut self, mut request: Request) -> Self::Future {
         let path = request.uri().path();
         if HEALTH_PATHS.contains(&path) || self.tracer.skips(path) {
             return Box::pin(self.inner.call(request));
@@ -119,7 +104,7 @@ where
             .flatten();
         let start = ServerStart {
             method: request.method().as_str(),
-            route: route(request.method(), path),
+            route: route_template(request.method(), path),
             path,
             host,
             peer,
@@ -130,6 +115,8 @@ where
             tracestate: text("tracestate"),
         };
         let mut span = self.tracer.server(&start);
+        // the handlers start their child spans from this handle
+        request.extensions_mut().insert(span.trace());
         let future = self.inner.call(request);
         Box::pin(async move {
             match future.await {

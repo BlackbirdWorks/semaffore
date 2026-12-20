@@ -896,6 +896,10 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 }
 
 impl Store for ValkeyStore {
+    fn system(&self) -> Option<&'static str> {
+        Some("valkey")
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],

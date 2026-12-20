@@ -1,4 +1,6 @@
-//! The state lines of the export (Go `withExportState` and `stateExporter`): the first batch that was delivered, the
+//! The state lines of the export (Go `withExportState` and `stateExporter`).
+//!
+//! They tell the first batch that was delivered, the
 //! export starting to fail (one warning however many batches fail, a reminder every fifteen minutes) and its recovery.
 //! A line carries a class and a fixed cause, never the text of the client: that text can hold the URL.
 
@@ -126,11 +128,7 @@ impl Class {
 
 /// What the HTTP client saw of the last failed request: its class and the status of the answer (0 when none).
 #[derive(Debug, Default)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids pub on an item that no other crate can name"
-)]
-pub(crate) struct Observed {
+pub struct Observed {
     class: AtomicU8,
     status: AtomicU16,
 }
@@ -138,17 +136,15 @@ pub(crate) struct Observed {
 /// The HTTP client of the exporters: it sends through `reqwest` and notes what a failure was, because the SDK
 /// reduces the error to "network error".
 #[derive(Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids pub on an item that no other crate can name"
-)]
-pub(crate) struct ObservingClient {
+pub struct ObservingClient {
     inner: reqwest::blocking::Client,
     observed: Arc<Observed>,
 }
 
 impl ObservingClient {
-    pub(crate) const fn new(inner: reqwest::blocking::Client, observed: Arc<Observed>) -> Self {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: reqwest::blocking::Client, observed: Arc<Observed>) -> Self {
         Self { inner, observed }
     }
 }
@@ -250,17 +246,15 @@ impl State {
 /// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so the
 /// SDK does not log it again for every batch with the text of the client.
 #[derive(Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids pub on an item that no other crate can name"
-)]
-pub(crate) struct StateSpanExporter<E> {
+pub struct StateSpanExporter<E> {
     inner: E,
     state: State,
 }
 
 impl<E> StateSpanExporter<E> {
-    pub(crate) const fn new(inner: E, observed: Arc<Observed>) -> Self {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
         Self {
             inner,
             state: State::new("traces", observed),
@@ -292,17 +286,15 @@ impl<E: SpanExporter> SpanExporter for StateSpanExporter<E> {
 
 /// The same for the metric exporter.
 #[derive(Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids pub on an item that no other crate can name"
-)]
-pub(crate) struct StateMetricExporter<E> {
+pub struct StateMetricExporter<E> {
     inner: E,
     state: State,
 }
 
 impl<E> StateMetricExporter<E> {
-    pub(crate) const fn new(inner: E, observed: Arc<Observed>) -> Self {
+    /// Wrap the exporter or the client; the state lines go to the log.
+    #[must_use]
+    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
         Self {
             inner,
             state: State::new("metrics", observed),

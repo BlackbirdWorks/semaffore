@@ -4,12 +4,12 @@
 //! `pkgs/tracing` (`Background`, `RequestSpanOptions`) and the server span of `huma-middleware/middleware/tracing`
 //! (`server.serve`, `startAttrs`, `spanStatus`).
 
-mod export_state;
+pub mod export_state;
 mod metrics;
 mod tracer;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled};
-pub use tracer::{OtelTracer, Settings, enabled};
+pub use tracer::{OtelTracer, Settings, enabled, signal_on};
 
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::Resource;

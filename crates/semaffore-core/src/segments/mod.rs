@@ -23,6 +23,8 @@ pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use store::{Command, Reply, Store, StoreError};
 
+use crate::trace::{Attr, Child, SpanKind, Trace};
+
 /// The key prefix of a segment that names no key.
 pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
 /// Most ids in one `SMISMEMBER`; more ids of a segment are several commands in the same round trip.
@@ -148,6 +150,47 @@ impl Stats {
     }
 }
 
+fn count(n: impl TryInto<i64>) -> i64 {
+    n.try_into().unwrap_or(i64::MAX)
+}
+
+fn count_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// The client span of one call to a store (what the Valkey client library records in Go: a client span named after the
+/// commands, `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens and never the statement).
+fn client_span(trace: &Trace, system: Option<&'static str>, commands: &[Command]) -> Child {
+    let Some(system) = system.filter(|_| trace.is_on()) else {
+        return Child::default();
+    };
+    let names: Vec<&str> = commands
+        .iter()
+        .map(|command| match command {
+            Command::Members { .. } => "SMISMEMBER",
+            Command::Exists { .. } => "EXISTS",
+        })
+        .collect();
+    let operation = names.join(" ");
+    let size: usize = commands
+        .iter()
+        .zip(&names)
+        .map(|(command, name)| {
+            name.len().saturating_add(match command {
+                Command::Members { key, ids } => ids
+                    .iter()
+                    .fold(key.len(), |sum, id| sum.saturating_add(id.len())),
+                Command::Exists { key } => key.len(),
+            })
+        })
+        .fold(0, usize::saturating_add);
+    let mut span = trace.child(&operation, SpanKind::Client);
+    span.set("db.system", Attr::Str(system.to_owned()));
+    span.set("db.operation", Attr::Str(operation));
+    span.set("db.stmt_size", Attr::Int(count(size)));
+    span
+}
+
 fn bump(counter: &AtomicU64, by: usize) {
     counter.fetch_add(u64::try_from(by).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
@@ -227,6 +270,41 @@ pub struct Segments {
 #[derive(Debug, Default)]
 pub struct Prefetched {
     answers: HashMap<(String, String), Answer>,
+    tally: Tally,
+}
+
+/// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Lookups answered from the cache.
+    pub hits: u64,
+    /// Lookups the cache could not answer: asked of the store.
+    pub misses: u64,
+    /// Calls made to the store.
+    pub store_calls: u64,
+    /// Lookups left without an answer.
+    pub unanswered: u64,
+    /// Whether a call to the store failed as a whole.
+    pub failed: bool,
+}
+
+impl Tally {
+    /// Add the tally of another prefetch.
+    pub const fn add(&mut self, other: Self) {
+        self.hits = self.hits.saturating_add(other.hits);
+        self.misses = self.misses.saturating_add(other.misses);
+        self.store_calls = self.store_calls.saturating_add(other.store_calls);
+        self.unanswered = self.unanswered.saturating_add(other.unanswered);
+        self.failed |= other.failed;
+    }
+}
+
+impl Prefetched {
+    /// What the prefetch did.
+    #[must_use]
+    pub const fn tally(&self) -> Tally {
+        self.tally
+    }
 }
 
 /// One answer: the state, and whether it comes from a store that could not answer (semaphore `StatusStoreError`).
@@ -407,6 +485,16 @@ impl Segments {
         terms: impl IntoIterator<Item = &'a SegmentTerm>,
         ctx: &EvalContext<'_>,
     ) -> Prefetched {
+        self.prefetch_terms_traced(terms, ctx, &Trace::off()).await
+    }
+
+    /// [`Segments::prefetch_terms`] with the spans of the lookups as children of `trace`.
+    pub async fn prefetch_terms_traced<'a>(
+        &self,
+        terms: impl IntoIterator<Item = &'a SegmentTerm>,
+        ctx: &EvalContext<'_>,
+        trace: &Trace,
+    ) -> Prefetched {
         let mut pairs: Vec<(&str, String)> = Vec::new();
         for term in terms {
             if !self.defines(&term.name) {
@@ -420,7 +508,7 @@ impl Segments {
             }
         }
         let wanted: Vec<(&str, &str)> = pairs.iter().map(|(n, i)| (*n, i.as_str())).collect();
-        self.prefetch(&wanted).await
+        self.prefetch_traced(&wanted, trace).await
     }
 
     /// Is every snapshot loaded at least once?
@@ -475,6 +563,44 @@ impl Segments {
     /// Answer every wanted `(segment, id)` pair. All cache misses of all lookup segments of one connection go out as
     /// ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
     pub async fn prefetch(&self, wanted: &[(&str, &str)]) -> Prefetched {
+        self.prefetch_traced(wanted, &Trace::off()).await
+    }
+
+    /// [`Segments::prefetch`] inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client
+    /// span for each call to a store below it. No span when nothing is asked.
+    pub async fn prefetch_traced(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
+        if wanted.is_empty() || !trace.is_on() {
+            return self.prefetch_in(wanted, &Trace::off()).await;
+        }
+        let mut span = trace.child("segmentLookups", SpanKind::Internal);
+        let out = self.prefetch_in(wanted, &span.trace()).await;
+        self.describe(&mut span, &out.tally, wanted.len());
+        out
+    }
+
+    // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
+    // the text of an error.
+    fn describe(&self, span: &mut Child, tally: &Tally, lookups: usize) {
+        let result = if tally.failed {
+            span.fail("segment lookups failed");
+            "failed"
+        } else if tally.unanswered > 0 {
+            "unanswered"
+        } else {
+            "answered"
+        };
+        let mut connections: Vec<String> = self.stores.keys().cloned().collect();
+        connections.sort();
+        span.set("semaphore.segment.connections", Attr::Strs(connections));
+        span.set("semaphore.segment.lookups", Attr::Int(count(lookups)));
+        span.set(
+            "semaphore.segment.unanswered",
+            Attr::Int(count(tally.unanswered)),
+        );
+        span.set("semaphore.segment.result", Attr::Str(result.to_owned()));
+    }
+
+    async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         let mut out = Prefetched::default();
         let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
         let now = self.clock.elapsed();
@@ -495,18 +621,28 @@ impl Segments {
             } else if let Some(seg) = self.lookups.get(name) {
                 match self.cached_or_miss(name, seg, raw, now) {
                     Ok(state) => {
+                        out.tally.hits = out.tally.hits.saturating_add(1);
                         out.answers.insert(key, Answer::healthy(state));
                     }
-                    Err(miss) => by_connection
-                        .entry(seg.spec.connection.as_str())
-                        .or_default()
-                        .push(miss),
+                    Err(miss) => {
+                        out.tally.misses = out.tally.misses.saturating_add(1);
+                        by_connection
+                            .entry(seg.spec.connection.as_str())
+                            .or_default()
+                            .push(miss);
+                    }
                 }
             }
         }
         for (connection, misses) in by_connection {
-            self.fetch(connection, &misses, now, &mut out).await;
+            self.fetch(connection, &misses, now, &mut out, trace).await;
         }
+        out.tally.unanswered = count_u64(
+            out.answers
+                .values()
+                .filter(|answer| answer.state == SegmentState::Unknown)
+                .count(),
+        );
         out
     }
 
@@ -640,12 +776,30 @@ impl Segments {
         Ok((set.len() <= seg.spec.max_entries).then_some(set))
     }
 
-    async fn fetch(&self, connection: &str, misses: &[Miss], now: Duration, out: &mut Prefetched) {
+    async fn fetch(
+        &self,
+        connection: &str,
+        misses: &[Miss],
+        now: Duration,
+        out: &mut Prefetched,
+        trace: &Trace,
+    ) {
         let (commands, slots) = self.plan(misses);
         let replies = match self.stores.get(connection) {
             Some(store) if !commands.is_empty() => {
                 bump(&self.stats.round_trips, 1);
-                store.round_trip(&commands).await.ok()
+                out.tally.store_calls = out.tally.store_calls.saturating_add(1);
+                let mut client = client_span(trace, store.system(), &commands);
+                let reply = store.round_trip(&commands).await;
+                match &reply {
+                    Ok(_) => client.ok(),
+                    Err(error) => client.fail(&error.to_string()),
+                }
+                drop(client);
+                if reply.is_err() {
+                    out.tally.failed = true;
+                }
+                reply.ok()
             }
             _ => None,
         };

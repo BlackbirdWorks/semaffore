@@ -48,6 +48,11 @@ pub enum StoreError {
 
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// The `db.system` of the client spans of a call to this store (`valkey`); `None`: no client span.
+    fn system(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

@@ -1,13 +1,14 @@
 //! The tracer: Go `OtelService.InitTracing` and the server span of the tracing middleware.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opentelemetry::propagation::{Extractor, TextMapPropagator};
 use opentelemetry::trace::{
-    Link, Span as _, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
+    Link, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
 };
-use opentelemetry::{Context, KeyValue};
+use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{
@@ -15,7 +16,9 @@ use opentelemetry_sdk::trace::{
     SpanExporter,
 };
 use semaffore_config::{Sampler, Tracing};
-use semaffore_core::trace::{Component, ServerStart, Span, SpanEnd, Tracer};
+use semaffore_core::trace::{
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as CoreKind, Trace, Tracer,
+};
 
 use crate::export_state::StateSpanExporter;
 use crate::{OtelError, env, http_client, resource, signal_url};
@@ -71,13 +74,12 @@ impl Settings {
     }
 }
 
-/// Whether a signal is on (Go `signalOn`): `OTEL_SDK_DISABLED` not `true`, the exporter variable of the signal not
+/// Whether a signal is on (Go `signalOn`).
+///
+/// `OTEL_SDK_DISABLED` not `true`, the exporter variable of the signal not
 /// `none`, and an endpoint (the file, the general variable or the one of the signal) or an exporter variable set.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "unreachable_pub forbids pub on an item that no other crate can name"
-)]
-pub(crate) fn signal_on(tracing: Option<&Tracing>, endpoint_var: &str, exporter_var: &str) -> bool {
+#[must_use]
+pub fn signal_on(tracing: Option<&Tracing>, endpoint_var: &str, exporter_var: &str) -> bool {
     if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
         return false;
     }
@@ -248,14 +250,48 @@ impl OtelTracer {
 }
 
 struct OtelSpan {
-    span: Option<SdkSpan>,
+    tracer: SdkTracer,
+    cx: Context,
+    ended: bool,
+}
+
+impl OtelSpan {
+    fn boxed(tracer: &SdkTracer, span: SdkSpan) -> Box<dyn Span> {
+        Box::new(Self {
+            tracer: tracer.clone(),
+            cx: Context::new().with_span(span),
+            ended: false,
+        })
+    }
+}
+
+/// The context that children start from.
+struct OtelParent {
+    tracer: SdkTracer,
+    cx: Context,
+}
+
+impl Parent for OtelParent {
+    fn child(&self, name: &str, kind: CoreKind) -> Box<dyn Span> {
+        let builder = self
+            .tracer
+            .span_builder(name.to_owned())
+            .with_kind(match kind {
+                CoreKind::Internal => SpanKind::Internal,
+                CoreKind::Client => SpanKind::Client,
+            });
+        let span = self.tracer.build_with_context(builder, &self.cx);
+        OtelSpan::boxed(&self.tracer, span)
+    }
 }
 
 impl Span for OtelSpan {
     fn finish(&mut self, end: SpanEnd) {
-        let Some(mut span) = self.span.take() else {
+        if self.ended {
             return;
-        };
+        }
+        self.ended = true;
+        let span = self.cx.span();
         if let Some(status) = end.status {
             span.set_attribute(KeyValue::new(
                 "http.response.status_code",
@@ -273,6 +309,35 @@ impl Span for OtelSpan {
             span.set_status(Status::error(String::new()));
         }
         span.end();
+    }
+
+    fn trace(&self) -> Trace {
+        Trace::on(Arc::new(OtelParent {
+            tracer: self.tracer.clone(),
+            cx: self.cx.clone(),
+        }))
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        let value = match value {
+            Attr::Str(text) => Value::from(text),
+            Attr::Int(number) => Value::from(number),
+            Attr::Bool(flag) => Value::from(flag),
+            Attr::Strs(list) => Value::Array(Array::String(
+                list.into_iter().map(StringValue::from).collect(),
+            )),
+        };
+        self.cx.span().set_attribute(KeyValue::new(key, value));
+    }
+
+    fn fail(&mut self, description: &str) {
+        self.cx
+            .span()
+            .set_status(Status::error(description.to_owned()));
+    }
+
+    fn ok(&mut self) {
+        self.cx.span().set_status(Status::Ok);
     }
 }
 
@@ -398,7 +463,7 @@ impl Tracer for OtelTracer {
             Context::new()
         };
         let span = self.tracer.build_with_context(builder, &parent);
-        Box::new(OtelSpan { span: Some(span) })
+        OtelSpan::boxed(&self.tracer, span)
     }
 
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
@@ -412,6 +477,6 @@ impl Tracer for OtelTracer {
             ]);
         // a new root: the empty context carries no span, whatever request is running
         let span = self.tracer.build_with_context(builder, &Context::new());
-        Box::new(OtelSpan { span: Some(span) })
+        OtelSpan::boxed(&self.tracer, span)
     }
 }

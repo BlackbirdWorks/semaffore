@@ -1,0 +1,258 @@
+//! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
+//! the store call, and the privacy scan of everything that was exported.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::Request;
+use opentelemetry::trace::SpanKind;
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_core::trace::SharedTracer;
+use semaffore_http::server::router;
+use semaffore_http::traced::Traced;
+use semaffore_otel::{OtelTracer, Settings};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use serde_json::json;
+use tower::ServiceExt;
+
+use crate::{Rig, TENANT, decode};
+
+const SET: &str =
+    "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENTS: &str = "segments:\n  - {name: beta, connection: mem, mode: lookup}\n";
+const FLAGS: &str = "
+gated:
+  variations: {a: A, b: B}
+  targeting:
+    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}
+  defaultRule: {name: default, variation: b}
+";
+// base64 of the two ids that must never reach a span
+const TARGETING: &str = "dGFyZ2V0LTQy";
+const MEMBER: &str = "bWVtYmVyLTQy";
+
+struct Tree {
+    spans: Vec<SpanData>,
+}
+
+impl Tree {
+    fn named(&self, name: &str) -> Option<&SpanData> {
+        self.spans.iter().find(|span| span.name == name)
+    }
+
+    fn parent_of(&self, span: &SpanData) -> Option<&SpanData> {
+        self.spans
+            .iter()
+            .find(|candidate| candidate.span_context.span_id() == span.parent_span_id)
+    }
+}
+
+fn attr(span: &SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.to_string())
+}
+
+async fn run(
+    path: &str,
+    body: &serde_json::Value,
+    warm: bool,
+    traced: bool,
+) -> (Tree, Arc<MemoryStore>) {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "beta", semaffore_config::Layout::Set),
+        &[&decode(MEMBER)],
+    );
+    let files = [
+        ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+        ("flags.yaml", FLAGS.to_owned()),
+        ("segs.yaml", SEGMENTS.to_owned()),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+    stores.insert("mem".to_owned(), store.clone());
+    prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::default(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    prepared.loader.pass().await;
+    let exporter = InMemorySpanExporter::default();
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+    };
+    let otel = Arc::new(OtelTracer::with_simple_exporter(
+        &settings,
+        exporter.clone(),
+    ));
+    let shared: SharedTracer = otel.clone();
+    let app = Traced::new(router(prepared.state.clone()), shared);
+    let send = |app: Traced<_>| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    if warm {
+        assert!(send(app.clone()).await.is_success());
+        exporter.reset();
+    }
+    let status = if traced {
+        send(app).await
+    } else {
+        // the relay served bare: no tracer, no wrapper
+        let bare = router(prepared.state);
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        bare.oneshot(request).await.unwrap().status()
+    };
+    assert!(status.is_success());
+    let spans = exporter.get_finished_spans().unwrap();
+    // the provider shuts down when the last handle drops, and an in-memory exporter forgets its spans then
+    drop(otel);
+    (Tree { spans }, store)
+}
+
+fn context() -> serde_json::Value {
+    json!({"context": {"targetingKey": decode(TARGETING), "userId": decode(MEMBER)}})
+}
+
+fn assert_private(tree: &Tree) {
+    let secrets = [decode(TARGETING), decode(MEMBER), decode(TENANT)];
+    for span in &tree.spans {
+        let mut texts = vec![span.name.to_string(), format!("{:?}", span.status)];
+        texts.extend(span.attributes.iter().map(|kv| kv.value.to_string()));
+        texts.extend(span.events.iter().map(|event| format!("{event:?}")));
+        for text in texts {
+            for secret in &secrets {
+                assert!(!text.contains(secret.as_str()), "{} leaks", span.name);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn single_evaluation_tree_with_lru_miss_and_hit() {
+    let path = "/ofrep/v1/evaluate/flags/gated";
+    for (warm, calls) in [(false, 1), (true, 0)] {
+        let (tree, store) = Box::pin(run(path, &context(), warm, true)).await;
+        let names: Vec<_> = tree.spans.iter().map(|s| s.name.to_string()).collect();
+        let server = tree
+            .named("POST /ofrep/v1/evaluate/flags/{key}")
+            .unwrap_or_else(|| panic!("{names:?}"));
+        assert_eq!(server.span_kind, SpanKind::Server);
+        let evaluation = tree.named("flagEvaluation").unwrap();
+        assert_eq!(evaluation.span_kind, SpanKind::Internal);
+        assert_eq!(tree.parent_of(evaluation).unwrap().name, server.name);
+        assert_eq!(
+            attr(evaluation, "flagEvaluation.flagName").as_deref(),
+            Some("gated")
+        );
+        assert_eq!(
+            attr(evaluation, "flagEvaluation.variant").as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            attr(evaluation, "flagEvaluation.reason").as_deref(),
+            Some("TARGETING_MATCH")
+        );
+        let lookups = tree.named("segmentLookups").unwrap();
+        assert_eq!(tree.parent_of(lookups).unwrap().name, "flagEvaluation");
+        assert_eq!(
+            attr(lookups, "semaphore.segment.result").as_deref(),
+            Some("answered")
+        );
+        assert_eq!(
+            attr(lookups, "semaphore.segment.connections").as_deref(),
+            Some("[\"mem\"]")
+        );
+        let (hits, misses) = if warm { ("1", "0") } else { ("0", "1") };
+        assert_eq!(
+            attr(evaluation, "semaphore.segment.cache_hits").as_deref(),
+            Some(hits)
+        );
+        assert_eq!(
+            attr(evaluation, "semaphore.segment.store_lookups").as_deref(),
+            Some(misses)
+        );
+        assert_eq!(
+            attr(evaluation, "semaphore.segment.store_calls"),
+            Some(calls.to_string())
+        );
+        let client = tree
+            .named("SMISMEMBER EXISTS")
+            .or_else(|| tree.named("SMISMEMBER"));
+        if warm {
+            assert!(client.is_none(), "an LRU hit calls no store");
+            assert_eq!(tree.spans.len(), 3);
+        } else {
+            let client = client.unwrap();
+            assert_eq!(client.span_kind, SpanKind::Client);
+            assert_eq!(tree.parent_of(client).unwrap().name, "segmentLookups");
+            assert_eq!(attr(client, "db.system").as_deref(), Some("valkey"));
+            assert_eq!(
+                attr(client, "db.operation").as_deref(),
+                Some(client.name.as_ref())
+            );
+            assert_eq!(tree.spans.len(), 4);
+        }
+        // the warm-up request of the hit row made the one call
+        assert_eq!(store.calls(), 1);
+        assert_private(&tree);
+    }
+}
+
+#[tokio::test]
+async fn bulk_evaluation_tree_and_tracing_off() {
+    let (tree, _) = Box::pin(run("/ofrep/v1/evaluate/flags", &context(), false, true)).await;
+    let bulk = tree.named("AllFlagsState").unwrap();
+    assert_eq!(
+        tree.parent_of(bulk).unwrap().name,
+        "POST /ofrep/v1/evaluate/flags"
+    );
+    assert_eq!(
+        attr(bulk, "AllFlagsState.numberEvaluation").as_deref(),
+        Some("1")
+    );
+    let lookups = tree.named("segmentLookups").unwrap();
+    assert_eq!(tree.parent_of(lookups).unwrap().name, "AllFlagsState");
+    let client = tree
+        .spans
+        .iter()
+        .find(|s| s.span_kind == SpanKind::Client)
+        .unwrap();
+    assert_eq!(tree.parent_of(client).unwrap().name, "segmentLookups");
+    assert_private(&tree);
+
+    // tracing off: nothing is exported
+    let (off, _) = Box::pin(run(
+        "/ofrep/v1/evaluate/flags/gated",
+        &context(),
+        false,
+        false,
+    ))
+    .await;
+    assert_eq!(off.spans.len(), 0);
+}
