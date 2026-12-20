@@ -182,11 +182,11 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     let (stop, stopped) = watch::channel(false);
     let mut passes = status.subscribe();
     let task = tokio::spawn(async move {
-        let waiter = Ticks(Mutex::new(ticks));
+        let waiter: Arc<dyn Waiter> = Arc::new(Ticks(Mutex::new(ticks)));
         run(
             prepared.loader,
             PollSettings::default(),
-            &waiter,
+            waiter,
             Spread::new(7),
             stopped,
         )

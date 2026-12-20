@@ -904,15 +904,15 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
         tally: Arc::new(semaffore_core::poll::Tally::new(1)),
     };
     let task = tokio::spawn(async move {
-        let waiter = Release {
+        let waiter: Arc<dyn Waiter> = Arc::new(Release {
             ticks: tokio::sync::Mutex::new(ticks),
             limit_ends: never,
-        };
+        });
         run_after_connections(
             gate,
             loader,
             PollSettings::default(),
-            &waiter,
+            waiter,
             Spread::new(7),
             stopped,
         )

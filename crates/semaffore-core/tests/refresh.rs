@@ -425,8 +425,17 @@ impl Gate {
     fn ask(&self, name: &str) -> JoinHandle<bool> {
         use semaffore_core::refresh::ConfigCheck;
         let check = Arc::clone(&self.check);
-        let names = vec![name.to_owned()];
-        tokio::spawn(async move { check.check_now(&names).await })
+        let name = name.to_owned();
+        tokio::spawn(async move { check.check_now(&name, std::slice::from_ref(&name)).await })
+    }
+
+    /// A check under `slot` that looks at the flag sets `names` (the merged public flag set: slot `""`).
+    fn ask_slot(&self, slot: &str, names: &[&str]) -> JoinHandle<bool> {
+        use semaffore_core::refresh::ConfigCheck;
+        let check = Arc::clone(&self.check);
+        let slot = slot.to_owned();
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        tokio::spawn(async move { check.check_now(&slot, &names).await })
     }
 
     /// The poll loop takes the asks of the places and ends the passes: the places whose pass ran, in order.
@@ -443,6 +452,26 @@ impl Gate {
             tokio::task::yield_now().await;
         }
     }
+}
+
+// The merged public flag set has one slot (Go `""`) whatever flag sets it merges: a check after its members changed
+// still waits for the rest of the interval of the check before.
+#[tokio::test]
+async fn the_public_slot_survives_a_change_of_its_members() {
+    let gate = gate(SECOND);
+    let first = gate.ask_slot("", &["a"]);
+    gate.pass(0).await;
+    assert!(first.await.unwrap());
+
+    gate.clock.advance(Duration::from_millis(100));
+    let second = gate.ask_slot("", &["a", "c"]);
+    gate.slots.armed(1).await;
+    assert_eq!(gate.slots.delays(), vec![Duration::from_millis(900)]);
+
+    gate.clock.advance(Duration::from_millis(900));
+    gate.slots.tick();
+    gate.pass(0).await;
+    assert!(second.await.unwrap());
 }
 
 // Port of `TestGateWaitsForTheNextSlot`: the first check starts at once, the second waits the rest of the interval.

@@ -249,22 +249,25 @@ pub fn behind(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>, target: &Tar
     set.is_some_and(|set| target.behind(&set.version, modified_of(snapshot, set)))
 }
 
-/// The names of the flag sets whose places a check looks at: the flag set itself, and for the merged public flag set
-/// every keyless flag set it merges (semaphore `RefreshFlagSet("")`).
+/// The slot of a check and the flag sets it looks at.
+///
+/// The flag set itself (slot: its name), and for the merged public flag set every keyless flag set it merges (slot
+/// `""`, which does not change with the members; semaphore `RefreshFlagSet("")`).
 #[must_use]
-pub fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> Vec<String> {
+pub fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Vec<String>) {
     let Some(set) = set else {
-        return Vec::new();
+        return (String::new(), Vec::new());
     };
     if snapshot
         .public()
         .is_some_and(|public| Arc::ptr_eq(&public, set))
     {
-        return snapshot
+        let keyless = snapshot
             .sets()
             .filter(|keyless| keyless.api_keys.is_empty())
             .map(|keyless| keyless.name.clone())
             .collect();
+        return (String::new(), keyless);
     }
-    vec![set.name.clone()]
+    (set.name.clone(), vec![set.name.clone()])
 }

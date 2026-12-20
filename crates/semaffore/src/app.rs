@@ -524,10 +524,10 @@ fn spawn_poller(
             pass.gate,
             pass.loader,
             pass.poll,
-            &TimerWaiter,
+            Arc::new(TimerWaiter),
             Spread::new(seed()),
             stopped,
-            Some(&*pass.places),
+            Some(pass.places),
         )
         .await;
         if let Err(failure) = started {

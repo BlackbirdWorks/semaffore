@@ -51,6 +51,8 @@ struct State {
     /// Whether each of the last [`RESULTS_KEPT`] passes ended without a failure, by number (semaphore `lane.results`).
     results: BTreeMap<u64, bool>,
     stopped: bool,
+    /// No lane looks at the place: a call finds nothing to wait for.
+    idle: bool,
 }
 
 struct Inner {
@@ -110,6 +112,9 @@ impl Refresher {
     /// # Errors
     /// [`RefreshError::Pass`] when the pass had failures, [`RefreshError::Stopped`] when the poll loop stopped.
     pub async fn refresh(&self) -> Result<(), RefreshError> {
+        if self.state().idle {
+            return Ok(());
+        }
         let need = self.ask_in_turn().await?;
         let mut progress = self.0.progress.subscribe();
         loop {
@@ -221,6 +226,22 @@ impl Refresher {
         self.0.progress.send_replace(());
     }
 
+    /// A pass that began did not end (its lane panicked): it ends as a failed pass.
+    pub fn abandon(&self) {
+        let running = {
+            let state = self.state();
+            state.started > state.finished
+        };
+        if running {
+            self.end(false);
+        }
+    }
+
+    /// No lane looks at this place: a call for it ends at once, without a pass.
+    pub fn retire(&self) {
+        self.state().idle = true;
+    }
+
     /// The poll loop stopped: waiting calls end with [`RefreshError::Stopped`].
     pub fn stop(&self) {
         self.state().stopped = true;
@@ -256,7 +277,6 @@ impl PlaceMap {
 /// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
 pub struct Places {
     refreshers: Vec<Refresher>,
-    wake: Arc<Notify>,
     map: Arc<PlaceMap>,
 }
 
@@ -277,20 +297,12 @@ impl Places {
         clock: &Arc<dyn Elapsed>,
         waiter: &Arc<dyn Waiter>,
     ) -> Self {
-        let wake = Arc::new(Notify::new());
+        // each place has its own wake: an ask for one place wakes the task of that place and no other
         let refreshers = (0..count)
-            .map(|_| {
-                Refresher::sharing(
-                    interval,
-                    Arc::clone(clock),
-                    Arc::clone(waiter),
-                    Arc::clone(&wake),
-                )
-            })
+            .map(|_| Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter)))
             .collect();
         Self {
             refreshers,
-            wake,
             map: Arc::new(PlaceMap::default()),
         }
     }
@@ -305,11 +317,6 @@ impl Places {
     #[must_use]
     pub fn get(&self, place: usize) -> Option<&Refresher> {
         self.refreshers.get(place)
-    }
-
-    /// Resolves when a call asked for a pass of some place.
-    pub async fn asked(&self) {
-        self.wake.notified().await;
     }
 
     /// The places with a pass that a call asked for and the poll loop has not begun.
@@ -386,10 +393,11 @@ impl Places {
 /// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
 pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
     /// Ask for a check of the places of the named flag sets that starts after this call and wait for it, at most the
-    /// bound. True when a check that started after the call ended without a failure; false when the wait ended first
+    /// bound. `slot` is the stable identity of what is asked (the flag set name, and `""` for the merged public flag
+    /// set, whose members change): the checks of one slot keep the minimum interval between them whatever the names. True when a check that started after the call ended without a failure; false when the wait ended first
     /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
     /// answers an error for it).
-    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool>;
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool>;
 }
 
 /// The slot of one flag set in the gate: the end of its last check's interval and the check that waits for it
@@ -512,13 +520,12 @@ impl BoundedCheck {
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
     /// the slot, claim the round, and wait for its check.
-    async fn check_flag_set(&self, names: &[String]) -> bool {
-        let slot = names.join("\0");
-        let (round, delay) = self.join(&slot);
+    async fn check_flag_set(&self, slot: &str, names: &[String]) -> bool {
+        let (round, delay) = self.join(slot);
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
         }
-        self.claim(&slot, &round);
+        self.claim(slot, &round);
         *round
             .result
             .get_or_init(|| async { self.places.refresh(names).await.is_ok() })
@@ -536,11 +543,12 @@ impl std::fmt::Debug for BoundedCheck {
 }
 
 impl ConfigCheck for BoundedCheck {
-    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+        let slot = slot.to_owned();
         let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
             tokio::select! {
-                ok = self.check_flag_set(&flag_sets) => ok,
+                ok = self.check_flag_set(&slot, &flag_sets) => ok,
                 () = self.timer.wait(self.bound) => false,
             }
         })
