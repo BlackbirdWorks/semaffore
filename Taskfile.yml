@@ -3,26 +3,58 @@ version: "3"
 env:
   CARGO_TARGET_DIR: '{{.CARGO_TARGET_DIR | default "target"}}'
 
+# Each task mirrors one job of .github/workflows/ci.yaml; `task ci` runs the required ones.
 tasks:
   build:
     desc: Build the workspace
     cmds:
-      - cargo build --workspace -j 3
-  test:
-    desc: Run the tests
+      - cargo build --locked --workspace -j 3
+  build-release:
+    desc: Release build of the binary (CI job build)
     cmds:
-      - cargo test --workspace -j 3
-  lint:
-    desc: Format check and clippy
+      - cargo build --locked --release -p semaffore
+  fmt-check:
+    desc: Format check (CI job fmt)
     cmds:
       - cargo fmt --all --check
-      - cargo clippy --workspace --all-targets --all-features -- -D warnings
-  deny:
-    desc: cargo-deny (needs cargo-deny installed)
+  lint:
+    desc: Clippy with warnings denied (CI job clippy)
     cmds:
-      - cargo deny check
+      - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+  test:
+    desc: Run the tests, golden and replay included (CI job test)
+    cmds:
+      - cargo test --locked --workspace -j 3
   test-emulator:
-    desc: Tests against the gopherstack emulator (needs Docker)
+    desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
-      - cargo test -p semaffore --features emulator --test emulator -j 3
-      - cargo test -p semaffore-valkey --features emulator --test valkey -j 3
+      - cargo test --locked -p semaffore --features emulator --test emulator -j 3
+      - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
+  deny:
+    desc: cargo-deny (CI job deny; needs cargo-deny installed)
+    cmds:
+      - cargo deny --locked check
+  secrets-check:
+    desc: gitleaks over the tree (CI job secrets; needs gitleaks on PATH)
+    cmds:
+      - gitleaks dir . --no-banner --redact
+  workflows-check:
+    desc: actionlint and zizmor over the workflows (CI jobs actionlint, zizmor; need both on PATH)
+    cmds:
+      - actionlint
+      - zizmor --offline --no-progress .github
+  bench:
+    desc: Criterion benchmarks of the evaluation path (CI job bench, a report only)
+    cmds:
+      - cargo bench --locked -p semaffore-bench --bench evaluation
+  ci:
+    desc: Every required check of CI, in order
+    cmds:
+      - task: fmt-check
+      - task: lint
+      - task: test
+      - task: test-emulator
+      - task: deny
+      - task: secrets-check
+      - task: build-release
+      - task: workflows-check

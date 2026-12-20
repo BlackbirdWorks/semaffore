@@ -1,0 +1,58 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Miri on the pure crates: the golden and corpus tests read a bounded sample (SEMAFFORE_SAMPLE rows).
+  miri:
+    name: miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SEMAFFORE_SAMPLE: "300"
+      # cargo-miri hands every dependency to every target, which trips the workspace `unused_crate_dependencies` deny
+      RUSTFLAGS: "--cap-lints warn"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with Miri
+        run: rustup toolchain install nightly --profile minimal --component miri --component rust-src
+      - name: Run Miri
+        run: cargo +nightly miri test --locked -p semaffore-config -p semaffore-rules -p semaffore-eval --test '*'
+
+  # AddressSanitizer with leak detection over the whole workspace.
+  asan:
+    name: asan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: "-Zsanitizer=address"
+      RUSTDOCFLAGS: "-Zsanitizer=address"
+      ASAN_OPTIONS: "detect_leaks=1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with the standard library source
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Test under AddressSanitizer
+        run: cargo +nightly test --locked --workspace -Zbuild-std --target x86_64-unknown-linux-gnu
