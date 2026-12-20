@@ -106,10 +106,10 @@ fn logging(bootstrap: &Bootstrap) {
 
 /// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
 /// surface asks it through [`BoundedCheck`].
-fn timed_places(count: usize, interval: Duration) -> Places {
+fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) {
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
-    Places::new(count, interval, &clock, &waiter)
+    (Places::new(count, interval, &clock, &waiter), clock)
 }
 
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
@@ -132,7 +132,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
-    let places = Arc::new(timed_places(loader.places(), parts.config_sync_interval));
+    let (places, clock) = timed_places(loader.places(), parts.config_sync_interval);
+    let places = Arc::new(places);
     let loader = loader.with_place_map(places.map());
     let listener = bind("main", &parts.address).await?;
     tracing::info!(address = %parts.address, "listening");
@@ -156,6 +157,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&places),
         WAIT,
         Arc::new(TimerWaiter),
+        Arc::new(TimerWaiter),
+        clock,
+        parts.config_sync_interval,
     )));
     let poller = tokio::spawn(async move {
         let started = run_after_connections_refreshable(

@@ -322,3 +322,247 @@ async fn a_flag_set_that_no_place_holds_asks_every_place() {
     places.end_all(&[0, 0]);
     assert_eq!(call.await.unwrap(), Ok(()));
 }
+
+/// A waiter that notes the delay of each wait and resolves it when the test ticks.
+struct Recording {
+    delays: std::sync::Mutex<Vec<Duration>>,
+    permits: tokio::sync::Semaphore,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            delays: std::sync::Mutex::default(),
+            permits: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+impl Recording {
+    fn tick(&self) {
+        self.permits.add_permits(1);
+    }
+
+    fn delays(&self) -> Vec<Duration> {
+        self.delays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn armed(&self, count: usize) {
+        while self.delays().len() < count {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+impl Waiter for Recording {
+    fn wait(&self, delay: Duration) -> semaffore_core::source::BoxFuture<'_, ()> {
+        self.delays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(delay);
+        Box::pin(async move {
+            if let Ok(permit) = self.permits.acquire().await {
+                permit.forget();
+            }
+        })
+    }
+}
+
+/// The gate of the flag sets over two places: "a" and "c" on place 0, "b" on place 1.
+struct Gate {
+    places: Arc<semaffore_core::refresh::Places>,
+    check: Arc<semaffore_core::refresh::BoundedCheck>,
+    clock: Arc<TestClock>,
+    slots: Arc<Recording>,
+    place_waits: Arc<Recording>,
+    bound: Arc<Recording>,
+}
+
+fn gate(interval: Duration) -> Gate {
+    let clock = Arc::new(TestClock::default());
+    let place_waits = Arc::new(Recording::default());
+    let slots = Arc::new(Recording::default());
+    let bound = Arc::new(Recording::default());
+    let clock_port: Arc<dyn Elapsed> = clock.clone();
+    let place_port: Arc<dyn Waiter> = place_waits.clone();
+    let places = Arc::new(semaffore_core::refresh::Places::new(
+        2,
+        SECOND,
+        &clock_port,
+        &place_port,
+    ));
+    places.map().replace(
+        [
+            ("a".to_owned(), 0),
+            ("c".to_owned(), 0),
+            ("b".to_owned(), 1),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let check = Arc::new(semaffore_core::refresh::BoundedCheck::new(
+        Arc::clone(&places),
+        Duration::from_secs(2),
+        bound.clone(),
+        slots.clone(),
+        clock_port,
+        interval,
+    ));
+    Gate {
+        places,
+        check,
+        clock,
+        slots,
+        place_waits,
+        bound,
+    }
+}
+
+impl Gate {
+    fn ask(&self, name: &str) -> JoinHandle<bool> {
+        use semaffore_core::refresh::ConfigCheck;
+        let check = Arc::clone(&self.check);
+        let names = vec![name.to_owned()];
+        tokio::spawn(async move { check.check_now(&names).await })
+    }
+
+    /// The poll loop takes the asks of the places and ends the passes: the places whose pass ran, in order.
+    async fn pass(&self, place: usize) {
+        while !self.places.asked_places().contains(&place) {
+            tokio::task::yield_now().await;
+        }
+        self.places.begin(place);
+        self.places.end(place, &[0, 0]);
+    }
+
+    async fn settle(&self) {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+// Port of `TestGateWaitsForTheNextSlot`: the first check starts at once, the second waits the rest of the interval.
+#[tokio::test]
+async fn the_gate_waits_for_the_rest_of_the_interval() {
+    let gate = gate(SECOND);
+    let first = gate.ask("a");
+    gate.pass(0).await;
+    assert!(first.await.unwrap());
+    assert!(gate.slots.delays().is_empty(), "a free slot asks at once");
+
+    gate.clock.advance(Duration::from_millis(100));
+    let second = gate.ask("a");
+    gate.slots.armed(1).await;
+    assert_eq!(gate.slots.delays(), vec![Duration::from_millis(900)]);
+    assert!(
+        gate.places.asked_places().is_empty(),
+        "no check before the slot"
+    );
+
+    gate.clock.advance(Duration::from_millis(900));
+    gate.slots.tick();
+    gate.pass(0).await;
+    assert!(second.await.unwrap());
+    assert!(gate.bound.delays().len() <= 2);
+}
+
+// Port of `TestGateWithMinInterval`: the interval is the one the gate was given.
+#[tokio::test]
+async fn the_gate_interval_is_the_one_it_was_given() {
+    for interval in [SECOND, Duration::from_secs(30)] {
+        let gate = gate(interval);
+        let first = gate.ask("a");
+        gate.pass(0).await;
+        assert!(first.await.unwrap());
+        let second = gate.ask("a");
+        gate.slots.armed(1).await;
+        assert_eq!(gate.slots.delays(), vec![interval]);
+        second.abort();
+    }
+}
+
+// Port of `TestGate_CheckNow_FlagSets`, rows "each flag set has its own slot" and "many requests of one flag set share
+// one check".
+#[tokio::test]
+async fn each_flag_set_has_its_slot_and_requests_of_one_share_a_check() {
+    let gate = gate(SECOND);
+    let a = gate.ask("a");
+    gate.pass(0).await;
+    assert!(a.await.unwrap());
+    let b = gate.ask("b");
+    gate.pass(1).await;
+    assert!(b.await.unwrap());
+    assert!(
+        gate.slots.delays().is_empty(),
+        "no flag set waited for another"
+    );
+
+    let callers: Vec<_> = (0..5).map(|_| gate.ask("a")).collect();
+    gate.slots.armed(5).await;
+    assert_eq!(
+        gate.slots.delays(),
+        vec![SECOND; 5],
+        "a timer each, all to the one slot"
+    );
+    gate.clock.advance(SECOND);
+    for _ in 0..5 {
+        gate.slots.tick();
+    }
+    gate.pass(0).await;
+    for call in callers {
+        assert!(call.await.unwrap());
+    }
+    gate.settle().await;
+    assert!(
+        gate.places.asked_places().is_empty(),
+        "one pass answered the five"
+    );
+    assert_eq!(gate.place_waits.delays().len(), 0);
+}
+
+// The flag sets "a" and "c" share place 0 (a lane). Go (`configsync.Gate` over `Source.RefreshFiles`): ask a at 0, c at
+// 0.1, a again at 0.5: passes at 0, 1.0 and 2.0, because the slot of a ends at 1.0, and the interval of the place that
+// c asked at 1.0 runs to 2.0.
+#[tokio::test]
+async fn two_flag_sets_of_one_place_pass_at_0_1_and_2() {
+    let gate = gate(SECOND);
+    let first = gate.ask("a");
+    gate.pass(0).await;
+    assert!(first.await.unwrap(), "pass at 0");
+
+    gate.clock.advance(Duration::from_millis(100));
+    let c = gate.ask("c");
+    gate.place_waits.armed(1).await;
+    assert_eq!(gate.place_waits.delays(), vec![Duration::from_millis(900)]);
+
+    gate.clock.advance(Duration::from_millis(400));
+    let again = gate.ask("a");
+    gate.slots.armed(1).await;
+    assert_eq!(
+        gate.slots.delays(),
+        vec![Duration::from_millis(500)],
+        "the slot of a ends at 1.0"
+    );
+
+    gate.clock.advance(Duration::from_millis(500));
+    gate.place_waits.tick();
+    gate.pass(0).await;
+    assert!(c.await.unwrap(), "pass at 1.0");
+
+    gate.slots.tick();
+    gate.place_waits.armed(2).await;
+    assert_eq!(
+        gate.place_waits.delays()[1],
+        SECOND,
+        "the interval of the place began at 1.0"
+    );
+    assert!(gate.places.asked_places().is_empty(), "no pass before 2.0");
+    gate.clock.advance(SECOND);
+    gate.place_waits.tick();
+    gate.pass(0).await;
+    assert!(again.await.unwrap(), "pass at 2.0");
+}

@@ -55,8 +55,10 @@ struct Sync {
     dir: tempfile::TempDir,
     /// The schedule of the poll loop: one wait for each pass that ended.
     schedule: Arc<ManualWaiter>,
-    /// The interval of the gate.
+    /// The interval of a place.
     interval: Arc<ManualWaiter>,
+    /// The slots of the flag sets in the gate.
+    slots: Arc<ManualWaiter>,
     /// The bound of the wait of a request.
     bound: Arc<ManualWaiter>,
     clock: Arc<TestClock>,
@@ -78,11 +80,13 @@ impl Sync {
         } = Rig::prepare(&files, "").await;
         let schedule = Arc::new(ManualWaiter::new());
         let interval = Arc::new(ManualWaiter::new());
+        let slots = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
         let clock = Arc::new(TestClock::default());
         let clock_port: Arc<dyn Elapsed> = clock.clone();
         let interval_port: Arc<dyn Waiter> = interval.clone();
         let bound_port: Arc<dyn Waiter> = bound.clone();
+        let slots_port: Arc<dyn Waiter> = slots.clone();
         let places = Arc::new(Places::new(
             loader.places(),
             SECOND,
@@ -95,6 +99,9 @@ impl Sync {
             Arc::clone(&places),
             WAIT,
             bound_port,
+            slots_port,
+            clock_port.clone(),
+            SECOND,
         )));
         let state = AppState {
             settings: Arc::new(settings),
@@ -133,6 +140,7 @@ impl Sync {
             dir,
             schedule,
             interval,
+            slots,
             bound,
             clock,
             stop,
@@ -152,9 +160,16 @@ impl Sync {
         }
     }
 
-    /// Let the calls get as far as their wait for the interval.
+    /// Let the calls get as far as their wait for the interval of a place.
     async fn waiting(&self, n: u64) {
         while self.interval.waits() < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Let the calls get as far as their wait for the slot of their flag set.
+    async fn slotted(&self, n: u64) {
+        while self.slots.waits() < n {
             tokio::task::yield_now().await;
         }
     }
@@ -355,11 +370,13 @@ async fn many_clients_ahead_at_once_cost_one_look() {
             relay.bulk(&format!("?flagConfigEtag=made-up-{i}")).await
         }));
     }
-    relay.waiting(CLIENTS).await;
+    relay.slotted(CLIENTS).await;
     assert_eq!(relay.schedule.waits(), 2, "no pass while the interval runs");
     for _ in 0..CLIENTS {
-        relay.interval.tick();
+        relay.slots.tick();
     }
+    relay.waiting(1).await;
+    relay.interval.tick();
     for call in calls {
         assert_eq!(call.await.unwrap(), (200, Some(333)));
     }
@@ -380,12 +397,14 @@ async fn the_interval_holds_between_two_asks() {
         let relay = Arc::clone(&relay);
         tokio::spawn(async move { relay.bulk("?flagConfigEtag=b").await })
     };
-    relay.waiting(1).await;
+    relay.slotted(1).await;
     assert_eq!(
         relay.schedule.waits(),
         2,
         "the second ask waits for the end of the interval"
     );
+    relay.slots.tick();
+    relay.waiting(1).await;
     relay.interval.tick();
     assert_eq!(second.await.unwrap(), (200, Some(333)));
     relay.passes(3).await;

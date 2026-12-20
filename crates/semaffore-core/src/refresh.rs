@@ -12,10 +12,11 @@
 //! place, and the map from a flag set to its place that the loader keeps up to date.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
@@ -380,22 +381,137 @@ pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
     fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool>;
 }
 
-/// The [`Places`] with the bound of the wait, on a timer that tests drive.
+/// The slot of one flag set in the gate: the end of its last check's interval and the check that waits for it
+/// (`configsync.slot`).
+#[derive(Debug, Default)]
+struct Slot {
+    next: Option<Arc<Round>>,
+    last: Option<Duration>,
+}
+
+/// One check that waits for its slot, or runs (`configsync.round`). Whoever claims it first runs the check; the others
+/// wait for its result, and when the one that runs is dropped another takes the check over.
+#[derive(Debug)]
+struct Round {
+    at: Duration,
+    claimed: AtomicBool,
+    result: OnceCell<bool>,
+}
+
+/// The [`Places`] behind the gate of the flag sets (`configsync.Gate`).
+///
+/// Each flag set has its own slot, at least `interval` between two checks of one flag set, and requests of a flag set
+/// that arrive before its next check starts share it; the places keep their own interval below it (`RefreshFiles`).
+/// The wait is bounded.
 pub struct BoundedCheck {
     places: Arc<Places>,
     bound: Duration,
     timer: Arc<dyn Waiter>,
+    slot_timer: Arc<dyn Waiter>,
+    clock: Arc<dyn Elapsed>,
+    interval: Duration,
+    slots: Mutex<BTreeMap<String, Slot>>,
 }
 
 impl BoundedCheck {
-    /// A check through `places` that stops waiting after `bound`, measured by `timer`.
+    /// A check through `places` that stops waiting after `bound`, measured by `timer`; the checks of one flag set are
+    /// `interval` apart, measured by `clock`, and a request waits for its slot on `slot_timer`.
     #[must_use]
-    pub fn new(places: Arc<Places>, bound: Duration, timer: Arc<dyn Waiter>) -> Self {
+    pub fn new(
+        places: Arc<Places>,
+        bound: Duration,
+        timer: Arc<dyn Waiter>,
+        slot_timer: Arc<dyn Waiter>,
+        clock: Arc<dyn Elapsed>,
+        interval: Duration,
+    ) -> Self {
         Self {
             places,
             bound,
             timer,
+            slot_timer,
+            clock,
+            interval,
+            slots: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Slot>> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `join`: the check the request waits for, and how long until its slot. A check that has not started is shared.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the idle slots are dropped and the round is found or made in one step under the lock, so two callers cannot make two rounds"
+    )]
+    fn join(&self, flag_set: &str) -> (Arc<Round>, Duration) {
+        let now = self.clock.elapsed();
+        let round = {
+            let mut slots = self.slots();
+            // `forgetIdle`: a slot with no check waiting and its interval over holds nothing
+            slots.retain(|_, slot| {
+                slot.next.is_some()
+                    || slot
+                        .last
+                        .is_some_and(|last| last.saturating_add(self.interval) > now)
+            });
+            let slot = slots.entry(flag_set.to_owned()).or_default();
+            let at = slot
+                .last
+                .map(|last| last.saturating_add(self.interval))
+                .filter(|end| *end > now)
+                .unwrap_or(now);
+            Arc::clone(slot.next.get_or_insert_with(|| {
+                Arc::new(Round {
+                    at,
+                    claimed: AtomicBool::new(false),
+                    result: OnceCell::new(),
+                })
+            }))
+        };
+        let delay = round.at.saturating_sub(now);
+        (round, delay)
+    }
+
+    /// `claim`: the first request to claim the round ends the wait of the slot and starts the interval of the next
+    /// check, in one step.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "ending the wait of the slot and starting its interval are one step under the lock"
+    )]
+    fn claim(&self, flag_set: &str, round: &Arc<Round>) {
+        if round.claimed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let now = self.clock.elapsed();
+        {
+            let mut slots = self.slots();
+            let slot = slots.entry(flag_set.to_owned()).or_default();
+            if slot
+                .next
+                .as_ref()
+                .is_some_and(|next| Arc::ptr_eq(next, round))
+            {
+                slot.next = None;
+            }
+            slot.last = Some(now);
+        }
+    }
+
+    /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
+    /// the slot, claim the round, and wait for its check.
+    async fn check_flag_set(&self, names: &[String]) -> bool {
+        let slot = names.join("\0");
+        let (round, delay) = self.join(&slot);
+        if !delay.is_zero() {
+            self.slot_timer.wait(delay).await;
+        }
+        self.claim(&slot, &round);
+        *round
+            .result
+            .get_or_init(|| async { self.places.refresh(names).await.is_ok() })
+            .await
     }
 }
 
@@ -403,6 +519,7 @@ impl std::fmt::Debug for BoundedCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BoundedCheck")
             .field("bound", &self.bound)
+            .field("interval", &self.interval)
             .finish_non_exhaustive()
     }
 }
@@ -412,7 +529,7 @@ impl ConfigCheck for BoundedCheck {
         let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
             tokio::select! {
-                result = self.places.refresh(&flag_sets) => result.is_ok(),
+                ok = self.check_flag_set(&flag_sets) => ok,
                 () = self.timer.wait(self.bound) => false,
             }
         })
