@@ -405,6 +405,7 @@ impl Source for S3Source {
                     found.push(ObjectInfo {
                         key: key.to_owned(),
                         version: etag_of(etag.unwrap_or_default()),
+                        size: content.size().and_then(|size| u64::try_from(size).ok()),
                     });
                 }
                 match page.next_continuation_token() {

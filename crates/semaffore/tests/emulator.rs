@@ -159,8 +159,25 @@ fn bootstrap_for(
     credentials: &str,
     connection_extra: &str,
 ) -> Bootstrap {
+    bootstrap_with_sources(
+        endpoint,
+        bucket,
+        credentials,
+        connection_extra,
+        "{connection: s3, prefix: sets/}",
+    )
+}
+
+/// The same with the flag set sources written out (`prefix` or `key` form, several allowed, comma separated).
+fn bootstrap_with_sources(
+    endpoint: &str,
+    bucket: &str,
+    credentials: &str,
+    connection_extra: &str,
+    sources: &str,
+) -> Bootstrap {
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: s3, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n"
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n"
     );
     Bootstrap::from_yaml(&yaml).unwrap()
 }
@@ -191,8 +208,25 @@ async fn rig(endpoint: &str, bucket: &str, page: usize) -> Rig {
 }
 
 async fn rig_with(endpoint: &str, bucket: &str, page: usize, extra: &str) -> Rig {
+    Box::pin(rig_sources(
+        endpoint,
+        bucket,
+        page,
+        extra,
+        "{connection: s3, prefix: sets/}",
+    ))
+    .await
+}
+
+async fn rig_sources(endpoint: &str, bucket: &str, page: usize, extra: &str, sources: &str) -> Rig {
     let file = credentials_file();
-    let bootstrap = bootstrap_for(endpoint, bucket, &file.path().display().to_string(), extra);
+    let bootstrap = bootstrap_with_sources(
+        endpoint,
+        bucket,
+        &file.path().display().to_string(),
+        extra,
+        sources,
+    );
     let parts = from_bootstrap(&bootstrap).await.unwrap();
     let source = source_for(endpoint, bucket, extra)
         .await
@@ -339,8 +373,14 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     let mut big = flags(1);
     big.extend(std::iter::repeat_n(b'#', 9 * 1024 * 1024));
     emulator.put(&bucket, "flags/f0.yaml", big).await;
+    let gets = rig.stats.gets();
     let report = rig.loader.pass().await;
     assert_eq!(report.failures, 1);
+    assert_eq!(
+        rig.stats.gets(),
+        gets,
+        "the listing says the object is over the limit: it is never requested"
+    );
     assert_eq!(served_flags(&rig, 0), Some(good));
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
@@ -695,4 +735,102 @@ async fn denied_credentials_are_not_ready_until_they_are_accepted() {
     assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
     assert_eq!(denied.status.readiness(), Readiness::Ready("serving"));
     assert!(served(&denied, 1).is_some());
+}
+
+fn flag_named(name: &str, value: i64) -> Vec<u8> {
+    format!(
+        "{name}:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n"
+    )
+    .into_bytes()
+}
+
+fn names(rig: &Rig, i: usize) -> Vec<String> {
+    served_flags(rig, i).map_or_else(Vec::new, |f| f.keys().cloned().collect())
+}
+
+/// Flag files named by one key, by several keys and by a prefix; a deleted file of a prefix leaves the set, a deleted
+/// file named by its key keeps the last good flag set as a whole (`TestConsumer_Handle_UnreadableFileOfOneFlagSet`).
+#[tokio::test]
+async fn key_forms_and_a_deleted_flag_file() {
+    let emulator = Emulator::start("forms").await;
+    let bucket = "bucket-forms";
+    emulator.create_bucket(bucket).await;
+    let set = format!(
+        "name: s0\napiKeys: [{TENANT_KEY}-0]\nflags:\n  - key: one/a.yaml\n  - key: one/b.yaml\n  - prefix: dir/\n"
+    );
+    emulator.put(bucket, "sets/s0.yaml", set.into_bytes()).await;
+    emulator
+        .put(bucket, "one/a.yaml", flag_named("fa", 1))
+        .await;
+    emulator
+        .put(bucket, "one/b.yaml", flag_named("fb", 1))
+        .await;
+    emulator
+        .put(bucket, "dir/c.yaml", flag_named("fc", 1))
+        .await;
+    emulator
+        .put(bucket, "dir/d.yaml", flag_named("fd", 1))
+        .await;
+    emulator
+        .put(bucket, "dir/ignored.txt", b"not yaml".to_vec())
+        .await;
+    // the set file itself is named by its key
+    let mut rig = Box::pin(rig_sources(
+        &emulator.endpoint,
+        bucket,
+        2,
+        "",
+        "{connection: s3, key: sets/s0.yaml}",
+    ))
+    .await;
+    rig.loader.pass().await;
+    assert_eq!(names(&rig, 0), ["fa", "fb", "fc", "fd"]);
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    // a file below the prefix goes: its flags go, nothing is wrong
+    emulator.delete(bucket, "dir/d.yaml").await;
+    rig.loader.pass().await;
+    assert_eq!(names(&rig, 0), ["fa", "fb", "fc"]);
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    // a file named by its key goes: the last good flag set stays as it was
+    emulator.delete(bucket, "one/b.yaml").await;
+    emulator
+        .put(bucket, "dir/c.yaml", flag_named("fc2", 2))
+        .await;
+    rig.loader.pass().await;
+    assert_eq!(names(&rig, 0), ["fa", "fb", "fc"], "held as a whole");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    // it comes back: the set is built again from every file
+    emulator
+        .put(bucket, "one/b.yaml", flag_named("fb", 3))
+        .await;
+    rig.loader.pass().await;
+    assert_eq!(names(&rig, 0), ["fa", "fb", "fc2"]);
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// A place whose flag set files the store cannot give is not read yet: not ready with `flag-source-unread`; a bad
+/// flag set file among good ones leaves the relay ready (`TestConsumer_Run_UnreadSources`, `TestReadiness`).
+#[tokio::test]
+async fn readiness_after_a_first_read_that_failed() {
+    let emulator = Emulator::start("first").await;
+    let bucket = "bucket-first";
+    emulator.create_bucket(bucket).await;
+    emulator
+        .put(bucket, "sets/only.yaml", b"not: [a set".to_vec())
+        .await;
+    let mut rig = rig(&emulator.endpoint, bucket, 2).await;
+    rig.loader.pass().await;
+    // the content is bad but it was read: ready and empty, told by the log
+    assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
+    emulator
+        .put(
+            bucket,
+            "sets/s1.yaml",
+            set_file("s1", &format!("{TENANT_KEY}-1"), "flags/f1.yaml").into_bytes(),
+        )
+        .await;
+    emulator.put(bucket, "flags/f1.yaml", flags(1)).await;
+    rig.loader.pass().await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert!(served(&rig, 1).is_some());
 }

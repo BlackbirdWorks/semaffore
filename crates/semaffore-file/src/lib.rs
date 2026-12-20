@@ -88,6 +88,7 @@ impl Source for FileSource {
                         found.push(ObjectInfo {
                             key,
                             version: stamp(&meta),
+                            size: Some(meta.len()),
                         });
                     }
                 }
