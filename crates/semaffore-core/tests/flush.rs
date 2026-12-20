@@ -396,8 +396,8 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
     assert_eq!(total(&sink, "a", "x"), 1, "applied, answer lost");
     assert_eq!(
         total(&sink, "b", "y"),
-        0,
-        "the flush stopped at the lost chunk"
+        1,
+        "set b is sent in the same flush in which set a is parked"
     );
     // set a still cannot be settled: set b is written, the new counts of both arrive in the flush, the ledger is empty
     ledger.count("a", "x", 200);
@@ -472,7 +472,7 @@ impl Log {
 }
 
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
-/// again after the bound has held once.
+/// again after the owed records were strictly under the bound.
 #[tokio::test]
 async fn the_bound_warning_is_told_once_for_each_episode() {
     let log = Log::default();
@@ -502,6 +502,8 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     // the store takes the one record that is owed: the bound holds again
     flusher.flush(&waiter).await;
     assert_eq!(log.lines_with("maxEventInMemory"), 1);
+    // an idle flush leaves the owed records strictly under the bound: the warning is armed again
+    flusher.flush(&waiter).await;
     // a new episode is told again
     sink.script([Err(UsageError::ReadOnly)]);
     ledger.count("s", "a", 300);
@@ -509,4 +511,34 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 3);
     assert_eq!(log.lines_with("maxEventInMemory"), 2, "told again");
+    // an episode that ends at exactly the bound is not over: going over again is the same episode, told once
+    // (one test, as the subscriber of a thread and the cached interest of the callsite must not be set twice)
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let settings = FlushSettings {
+        max_in_memory: 1,
+        ..FlushSettings::default()
+    };
+    let edge = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), settings);
+    sink.script([Err(UsageError::ReadOnly); 2]);
+    ledger.count("s", "a", 100);
+    ledger.count("s", "b", 100);
+    edge.flush(&waiter).await;
+    assert_eq!(
+        log.lines_with("maxEventInMemory"),
+        3,
+        "its own episode: told once"
+    );
+    // the ledger is empty and one record is owed: exactly the bound
+    edge.flush(&waiter).await;
+    // over the bound again
+    ledger.count("s", "c", 100);
+    ledger.count("s", "d", 100);
+    edge.flush(&waiter).await;
+    assert_eq!(edge.stats().dropped(), 3);
+    assert_eq!(
+        log.lines_with("maxEventInMemory"),
+        3,
+        "still told once: the episode did not end"
+    );
 }

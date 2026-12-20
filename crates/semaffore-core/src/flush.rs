@@ -167,6 +167,16 @@ fn cut(records: Vec<UsageRecord>) -> Vec<Chunk> {
     chunks
 }
 
+/// What a send of one chunk asks of the flush.
+enum Sent {
+    /// The chunk is settled (written, dropped or counted); the flush goes on.
+    Done,
+    /// The answer was lost and the chunk is parked: its flag set waits, the others go on.
+    Parked,
+    /// The store cannot take more now: the flush stops.
+    Stop,
+}
+
 /// Hands the counts of the ledger to a sink.
 pub struct Flusher {
     name: String,
@@ -267,7 +277,9 @@ impl Flusher {
             if !self.over_bound.swap(true, Ordering::Relaxed) {
                 tracing::warn!(exporter = %self.name, "usage counts dropped: more records are owed than maxEventInMemory; the oldest go first");
             }
-        } else {
+        } else if owed.len() < self.settings.max_in_memory {
+            // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the
+            // bound and goes over again is the same episode
             self.over_bound.store(false, Ordering::Relaxed);
         }
         std::mem::take(&mut *owed)
@@ -324,22 +336,26 @@ impl Flusher {
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
-        let blocked = self.settle_parked().await;
+        let mut blocked = self.settle_parked().await;
         // the ledger is drained on every flush, whatever is parked
         let chunks = cut(self.take_owed());
         let mut stopped_at = chunks.len();
         for (position, chunk) in chunks.iter().enumerate() {
-            if chunk
-                .records
-                .first()
-                .is_some_and(|r| blocked.contains(&r.flag_set))
-            {
+            let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
+            if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {
                 self.keep(&chunk.records);
                 continue;
             }
-            if !self.send(&chunk.records, chunk.index, waiter).await {
-                stopped_at = position.saturating_add(1);
-                break;
+            match self.send(&chunk.records, chunk.index, waiter).await {
+                Sent::Done => {}
+                // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
+                Sent::Parked => {
+                    blocked.extend(flag_set);
+                }
+                Sent::Stop => {
+                    stopped_at = position.saturating_add(1);
+                    break;
+                }
             }
         }
         for rest in chunks.iter().skip(stopped_at) {
@@ -348,8 +364,8 @@ impl Flusher {
     }
 
     /// The retries of a chunk are over: keep it owed (a chunk whose answer was lost is parked, never resent before the
-    /// store is asked) or drop it, as `onExhausted` says. Always false for keep: the flush stops.
-    fn give_up(&self, chunk: &[UsageRecord], total: i64, lost: Option<AttemptId>) -> bool {
+    /// store is asked) or drop it, as `onExhausted` says. A parked chunk lets the flush go on with the other flag sets; any other keep stops it.
+    fn give_up(&self, chunk: &[UsageRecord], total: i64, lost: Option<AttemptId>) -> Sent {
         match self.settings.retry.on_exhausted {
             OnExhausted::Keep => {
                 if let Some(attempt) = lost {
@@ -362,10 +378,10 @@ impl Flusher {
                             flag_set: flag_set.unwrap_or_default(),
                             records: chunk.to_vec(),
                         });
-                } else {
-                    self.keep(chunk);
+                    return Sent::Parked;
                 }
-                false
+                self.keep(chunk);
+                Sent::Stop
             }
             OnExhausted::Drop => {
                 if let Some(attempt) = lost {
@@ -373,16 +389,16 @@ impl Flusher {
                     self.sink.abandon(attempt);
                 }
                 self.stats.dropped.fetch_add(total, Ordering::Relaxed);
-                true
+                Sent::Done
             }
         }
     }
 
-    /// Send one chunk with the retry. Returns false when the flush must stop (the chunk and the rest stay owed).
+    /// Send one chunk with the retry. Says whether the flush goes on (`Done`), goes on without this flag set (`Parked`) or stops (`Stop`: the chunk and the rest stay owed).
     ///
     /// A chunk whose answer was lost is never sent again before the store is asked whether it was applied
     /// ([`UsageSink::settle`], Go `resolve`).
-    async fn send(&self, chunk: &[UsageRecord], index: usize, waiter: &dyn Waiter) -> bool {
+    async fn send(&self, chunk: &[UsageRecord], index: usize, waiter: &dyn Waiter) -> Sent {
         let retry = self.settings.retry;
         let total: i64 = chunk.iter().map(|r| r.count).fold(0, i64::saturating_add);
         let mut backoff = retry.initial_backoff;
@@ -395,11 +411,11 @@ impl Flusher {
                 match self.sink.settle(id).await {
                     Settlement::Applied => {
                         self.accepted(chunk);
-                        return true;
+                        return Sent::Done;
                     }
                     Settlement::Expired => {
                         self.unconfirmed(chunk);
-                        return true;
+                        return Sent::Done;
                     }
                     Settlement::NotApplied => lost = None,
                     Settlement::Unknown => failed = UsageError::Lost(id),
@@ -409,7 +425,7 @@ impl Flusher {
                 match self.sink.export(chunk, index).await {
                     Ok(()) => {
                         self.accepted(chunk);
-                        return true;
+                        return Sent::Done;
                     }
                     Err(err) => failed = err,
                 }
@@ -424,7 +440,7 @@ impl Flusher {
                         );
                     }
                     self.keep(chunk);
-                    return false;
+                    return Sent::Stop;
                 }
                 UsageError::PartlyRefused(lost) => {
                     // applied: never sent again; only the refused uses are lost
@@ -435,12 +451,12 @@ impl Flusher {
                         .written
                         .fetch_add(total.saturating_sub(lost), Ordering::Relaxed);
                     tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
-                    return true;
+                    return Sent::Done;
                 }
                 UsageError::Refused => {
                     self.stats.dropped.fetch_add(total, Ordering::Relaxed);
                     tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
-                    return true;
+                    return Sent::Done;
                 }
                 UsageError::Unavailable | UsageError::Lost(_) => {
                     if let UsageError::Lost(id) = failed {
