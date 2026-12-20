@@ -99,6 +99,12 @@ pub enum StoreError {
 
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// The commands that the segments served from this store need: the start check probes them (semaphore
+    /// `Provider.Init`). A store with no start check ignores it.
+    fn declare(&self, plan: &super::ProbePlan) {
+        let _ = plan;
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

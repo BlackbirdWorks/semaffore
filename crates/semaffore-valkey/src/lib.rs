@@ -25,7 +25,7 @@ use glide::{
 };
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
-use semaffore_core::poll::Check;
+use semaffore_core::poll::{Check, Class};
 use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 use semaffore_core::source::BoxFuture;
 use thiserror::Error;
@@ -242,6 +242,8 @@ pub struct ValkeyStore {
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
     tx: Arc<Transaction>,
+    /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
+    plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The look for a primary that did not end within [`DISCOVERY_BOUND`] and goes on; ended with the store.
@@ -690,6 +692,7 @@ impl ValkeyStore {
                 probing: AtomicBool::new(false),
                 tries: AtomicU64::new(0),
             }),
+            plan: arc_swap::ArcSwapOption::empty(),
             retry: Mutex::new(None),
             attempts: conn
                 .retry
@@ -902,9 +905,12 @@ impl ValkeyStore {
     }
 
     /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
-    /// it), then, when the lookups run in a transaction, one lookup command in `MULTI`/`EXEC`. A user that may not run
-    /// them is refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check
-    /// passes (`probeTransaction`). A store that does not answer is [`Check::Down`], never a refusal.
+    /// it), then the commands the declared segments of the connection need, each alone: `SMISMEMBER` (and `EXISTS` of a
+    /// checked key) of the set namespaces, `EXISTS` of the keys namespaces, `SSCAN` and `GET` of the snapshots. A
+    /// command the user may not run is [`Class::Permission`]. When the lookups run in a transaction and there is a
+    /// lookup command, the same commands run in `MULTI`/`EXEC` (`probeTransaction`): a user that may not run them is
+    /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
+    /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
     pub async fn probe(&self) -> Check {
         let mut ping = pipe();
         ping.cmd("PING");
@@ -912,22 +918,43 @@ impl ValkeyStore {
         match tokio::time::timeout(limit, self.run(&ping)).await {
             Ok(Ok(_)) => self.note(true),
             Ok(Err(err)) if is_denied(&err) => self.note(true),
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(err)) => {
                 self.note(false);
-                return Check::Down;
+                return Check::Failed(classify_check(&err), "");
+            }
+            Err(_) => {
+                self.note(false);
+                return Check::Failed(Class::Timeout, "");
             }
         }
-        if !self.tx.on.load(Ordering::Relaxed) {
+        let Some(plan) = self.plan.load_full() else {
+            return Check::Failed(Class::NotUsed, "");
+        };
+        for (name, words) in probe_commands(&plan, false) {
+            let pipeline = pipeline_of(&[words]);
+            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
+                Ok(Err(err)) => return Check::Failed(classify_check(&err), ""),
+                Err(_) => return Check::Failed(Class::Timeout, ""),
+            }
+        }
+        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
             return Check::Passed;
         }
-        let mut pipeline = pipe();
+        let commands: Vec<Vec<String>> = probe_commands(&plan, true)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        let mut pipeline = pipeline_of(&commands);
         pipeline.atomic();
-        pipeline.cmd("EXISTS").arg(TX_PROBE_KEY);
         match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
             Ok(Ok(_)) => Check::Passed,
             Ok(Err(err)) if is_transaction_denied(&err) => {
                 if self.tx.explicit {
-                    Check::Refused(
+                    // semaphore: an `ErrInit` that wraps `ErrServer` with no reply code is `ClassOther`
+                    Check::Failed(
+                        Class::Other,
                         "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
                     )
                 } else {
@@ -935,23 +962,9 @@ impl ValkeyStore {
                     Check::Passed
                 }
             }
-            Ok(Err(_)) | Err(_) => Check::Down,
+            Ok(Err(err)) => Check::Failed(classify_check(&err), ""),
+            Err(_) => Check::Failed(Class::Timeout, ""),
         }
-    }
-
-    /// Tries [`Self::probe`] again until it passes or is refused, for at most `limit`; `Down` is the end of the limit.
-    pub async fn wait_check(&self, limit: Duration) -> Check {
-        let wait = async {
-            loop {
-                match self.probe().await {
-                    Check::Down => tokio::time::sleep(Duration::from_millis(100)).await,
-                    done => return done,
-                }
-            }
-        };
-        tokio::time::timeout(limit, wait)
-            .await
-            .unwrap_or(Check::Down)
     }
 
     /// Runs one command and returns its error classified: for writes against a replica this is
@@ -1268,13 +1281,13 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
         Box::pin(self.probe())
     }
-
-    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, Check> {
-        Box::pin(self.wait_check(limit))
-    }
 }
 
 impl Store for ValkeyStore {
+    fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
+        self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],
@@ -1567,4 +1580,97 @@ fn decode_meta(value: &ValkeyValue) -> MetaRead {
         members,
         pending,
     })
+}
+
+/// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a
+/// transaction (`lookups_only`) the snapshot reads are left out: they never run in one.
+fn probe_commands(
+    plan: &semaffore_core::segments::ProbePlan,
+    lookups_only: bool,
+) -> Vec<(&'static str, Vec<String>)> {
+    use semaffore_core::segments::{PROBE_ID, SnapshotProbe};
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (key, checked) in &plan.sets {
+        out.push(("SMISMEMBER", words(&["SMISMEMBER", key, PROBE_ID])));
+        if *checked {
+            out.push(("EXISTS", words(&["EXISTS", key])));
+        }
+    }
+    for key in &plan.keys {
+        out.push(("EXISTS", words(&["EXISTS", key])));
+    }
+    if !lookups_only {
+        for snapshot in &plan.snapshots {
+            out.push(match snapshot {
+                SnapshotProbe::Scan(key) => ("SSCAN", words(&["SSCAN", key, "0", "COUNT", "1"])),
+                SnapshotProbe::Get(key) => ("GET", words(&["GET", key])),
+            });
+        }
+    }
+    out
+}
+
+/// A pipeline of commands given as words.
+fn pipeline_of(commands: &[Vec<String>]) -> glide::pipeline::Pipeline {
+    let mut pipeline = pipe();
+    for words in commands {
+        if let Some((name, rest)) = words.split_first() {
+            pipeline.cmd(name);
+            for word in rest {
+                pipeline.arg(word.as_str());
+            }
+        }
+    }
+    pipeline
+}
+
+/// The class of a client error for the start check (semaphore `connectcheck.Classify` and `OfReplyCode`).
+///
+/// A refused
+/// login (`NOAUTH`, `WRONGPASS`), a TLS failure, a refused command, then what waiting cures (a refused connection, the
+/// name that does not resolve, a timeout). The text of the error is read here and never leaves it.
+#[must_use]
+pub fn classify_check(err: &GlideError) -> Class {
+    let (GlideError::Request(message)
+    | GlideError::ExecAbort(message)
+    | GlideError::Connection(message)
+    | GlideError::Closing(message)
+    | GlideError::Configuration(message)
+    | GlideError::CircuitBreaker(message)) = err
+    else {
+        return Class::Timeout;
+    };
+    let lower = message.to_ascii_lowercase();
+    match reply_code(err).as_deref() {
+        Some("NOPERM") => return Class::Permission,
+        Some("WRONGPASS" | "NOAUTH") => return Class::Auth,
+        _ => {}
+    }
+    if lower.contains("wrongpass")
+        || lower.contains("noauth")
+        || lower.contains("authenticationfailed")
+        || lower.contains("authentication failed")
+        || lower.contains("authentication required")
+        || lower.contains("invalid username-password")
+    {
+        Class::Auth
+    } else if lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+    {
+        Class::Tls
+    } else if lower.contains("connection refused") {
+        Class::Refused
+    } else if lower.contains("failed to lookup")
+        || lower.contains("name or service not known")
+        || lower.contains("dns")
+    {
+        Class::Dns
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        Class::Timeout
+    } else {
+        Class::Other
+    }
 }

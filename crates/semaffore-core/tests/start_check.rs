@@ -1,13 +1,16 @@
-//! The start check of a connection (semaphore `connectcheck`): `startup: wait` fails the start when the store refuses at
-//! once and at `startTimeout` when it is down; `startup: skip` only reports.
+//! The start check of a connection (semaphore `connectcheck`): `startup: wait` ends the start at once for a refused
+//! login, a TLS failure and a refused command, and retries every other failure (spaced as semaphore's
+//! `DefaultRetryEvery`) until `startTimeout`; `startup: skip` runs one bounded check and tells one line.
 
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::poll::{Awaited, Check, Waiter, run_check};
+use semaffore_core::poll::{
+    Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, Class, Verdict, Waiter, run_bounded, run_check,
+};
 use semaffore_core::source::BoxFuture;
 use semaffore_testhelpers::capture_logs;
 use tokio::sync::watch;
@@ -18,6 +21,19 @@ struct Scripted {
     at: AtomicUsize,
 }
 
+impl Scripted {
+    fn new(answers: Vec<Check>) -> Self {
+        Self {
+            answers,
+            at: AtomicUsize::new(0),
+        }
+    }
+
+    fn tries(&self) -> usize {
+        self.at.load(Ordering::Relaxed)
+    }
+}
+
 impl Awaited for Scripted {
     fn check(&self) -> BoxFuture<'_, Check> {
         let at = self.at.fetch_add(1, Ordering::Relaxed);
@@ -26,64 +42,173 @@ impl Awaited for Scripted {
             .get(at)
             .or_else(|| self.answers.last())
             .copied()
-            .unwrap_or(Check::Down);
+            .unwrap_or(Check::Passed);
         Box::pin(async move { answer })
     }
+}
 
-    fn wait_up(&self, _: Duration) -> BoxFuture<'_, Check> {
-        self.check()
+/// A timer that the test owns: the pause between two tries moves the clock, any longer wait (the bound) ends when the
+/// clock reaches it.
+#[derive(Default)]
+struct Virtual {
+    millis: AtomicU64,
+}
+
+impl Virtual {
+    fn elapsed(&self) -> Duration {
+        Duration::from_millis(self.millis.load(Ordering::Relaxed))
     }
 }
 
-/// A waiter that returns at once.
-struct Now;
-
-impl Waiter for Now {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::task::yield_now())
+impl Waiter for Virtual {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        Box::pin(async move {
+            if delay == CHECK_RETRY_EVERY {
+                self.millis.fetch_add(ms, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+                return;
+            }
+            let deadline = self.millis.load(Ordering::Relaxed).saturating_add(ms);
+            while self.millis.load(Ordering::Relaxed) < deadline {
+                tokio::task::yield_now().await;
+            }
+        })
     }
 }
 
-const WHAT: &str = "the transaction commands MULTI and EXEC are not available";
+const REFUSED: Check = Check::Failed(Class::Refused, "");
+const AUTH: Check = Check::Failed(Class::Auth, "");
 
 #[tokio::test]
-async fn a_skip_check_reports_a_refusal_once_and_ends() {
+async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() {
+    for (name, class) in [
+        ("auth", Class::Auth),
+        ("tls", Class::Tls),
+        ("permission", Class::Permission),
+    ] {
+        let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);
+        let timer = Virtual::default();
+        let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+        assert_eq!(
+            verdict,
+            Verdict {
+                check: Check::Failed(class, "SSCAN"),
+                attempts: 1
+            },
+            "{name}"
+        );
+        assert_eq!(timer.elapsed(), Duration::ZERO, "{name}: no wait");
+    }
+}
+
+#[tokio::test]
+async fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected_timer() {
+    for (name, class) in [
+        ("refused", Class::Refused),
+        ("timeout", Class::Timeout),
+        ("dns", Class::Dns),
+        ("other", Class::Other),
+    ] {
+        let store = Scripted::new(vec![Check::Failed(class, "")]);
+        let timer = Virtual::default();
+        let verdict = run_bounded(&store, Duration::from_secs(3), true, &timer).await;
+        assert_eq!(verdict.check, Check::Failed(class, ""), "{name}");
+        assert!(
+            timer.elapsed() >= Duration::from_secs(3),
+            "{name}: the bound ended it"
+        );
+        // tries are 250 ms apart: 3 s allow 12 to 14 of them
+        assert!(
+            (12..=14).contains(&store.tries()),
+            "{name}: {}",
+            store.tries()
+        );
+        assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
+    }
+}
+
+#[tokio::test]
+async fn a_wait_check_that_recovers_passes() {
+    let store = Scripted::new(vec![REFUSED, REFUSED, Check::Passed]);
+    let timer = Virtual::default();
+    let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+    assert_eq!(
+        verdict,
+        Verdict {
+            check: Check::Passed,
+            attempts: 3
+        }
+    );
+    assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY * 2);
+}
+
+#[tokio::test]
+async fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
+    let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
+    let timer = Virtual::default();
+    let verdict = run_bounded(&store, Duration::from_secs(2), true, &timer).await;
+    assert_eq!(verdict.check, Check::Passed);
+}
+
+#[tokio::test]
+async fn a_skip_check_stops_at_once_for_a_class_that_only_the_wait_rule_cures() {
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
-    let store = Arc::new(Scripted {
-        answers: vec![Check::Down, Check::Down, Check::Refused(WHAT)],
-        at: AtomicUsize::new(0),
-    });
-    run_check("v", store.as_ref(), Duration::from_secs(1), &Now, stopped).await;
-    assert_eq!(store.at.load(Ordering::Relaxed), 3);
-    assert_eq!(
-        log.lines_with("the store did not answer"),
-        1,
-        "once, not at each try"
-    );
-    assert_eq!(log.lines_with("segment store check failed"), 1);
+    let store = Scripted::new(vec![Check::Failed(Class::Other, "")]);
+    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    assert_eq!(store.tries(), 1);
+    assert_eq!(log.lines_with("connection check failed"), 1);
+}
+
+#[tokio::test]
+async fn a_skip_check_tells_one_line_when_its_bound_ends_and_nothing_after() {
+    let log = capture_logs();
+    let (_stop, stopped) = watch::channel(false);
+    let store = Scripted::new(vec![REFUSED]);
+    let timer = Virtual::default();
+    run_check("v", &store, CHECK_BOUND, &timer, stopped).await;
+    assert!(timer.elapsed() >= CHECK_BOUND);
+    assert!(store.tries() > 1, "retried within the bound");
+    assert_eq!(log.lines_with("connection check failed"), 1);
+    assert_eq!(log.lines_with("nothing listens at the address"), 1);
+    assert_eq!(log.lines_with("connection check passed"), 0);
 }
 
 #[tokio::test]
 async fn a_skip_check_ends_when_the_store_passes() {
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
-    let store = Scripted {
-        answers: vec![Check::Down, Check::Passed],
-        at: AtomicUsize::new(0),
-    };
-    run_check("v", &store, Duration::from_secs(1), &Now, stopped).await;
-    assert_eq!(log.lines_with("segment store check passed"), 1);
+    let store = Scripted::new(vec![REFUSED, Check::Passed]);
+    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    assert_eq!(log.lines_with("connection check passed"), 1);
+    assert_eq!(log.lines_with("connection check failed"), 0);
 }
 
 #[tokio::test]
-async fn a_stop_ends_a_check_of_a_store_that_stays_down() {
+async fn a_skip_check_tells_a_refused_login_once_and_ends() {
+    let log = capture_logs();
+    let (_stop, stopped) = watch::channel(false);
+    let store = Scripted::new(vec![REFUSED, AUTH]);
+    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    assert_eq!(store.tries(), 2);
+    assert_eq!(log.lines_with("connection check failed"), 1);
+    assert_eq!(log.lines_with("the credentials were refused"), 1);
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_check_with_no_line() {
+    let log = capture_logs();
     let (stop, stopped) = watch::channel(false);
-    let store = Scripted {
-        answers: vec![Check::Down],
-        at: AtomicUsize::new(0),
-    };
+    let store = Arc::new(Scripted::new(vec![REFUSED]));
     stop.send(true).unwrap();
-    run_check("v", &store, Duration::from_secs(1), &Now, stopped).await;
-    assert_eq!(store.at.load(Ordering::Relaxed), 1);
+    run_check(
+        "v",
+        store.as_ref(),
+        CHECK_BOUND,
+        &Virtual::default(),
+        stopped,
+    )
+    .await;
+    assert_eq!(log.lines_with("connection check"), 0);
 }

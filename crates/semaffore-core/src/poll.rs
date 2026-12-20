@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use semaffore_config::FlagSets;
 use tokio::sync::watch;
 
@@ -122,34 +124,170 @@ impl Spread {
     }
 }
 
-/// The outcome of the start-up check of a connection (semaphore `connectcheck`: a pass, a failure that waiting may cure,
-/// or one that it does not).
+/// The class of a failed start-up check (semaphore `connectcheck.Class`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Nothing listens at the address.
+    Refused,
+    /// No answer within the bound.
+    Timeout,
+    /// The name does not resolve.
+    Dns,
+    /// The TLS handshake failed.
+    Tls,
+    /// The credentials were refused.
+    Auth,
+    /// The identity may not run a command of the check.
+    Permission,
+    /// Any other failure.
+    Other,
+    /// No segment uses the connection (yet): the check waits for a use, and ends as passed when its bound ends
+    /// (`ErrNotUsed`: the result is skipped).
+    NotUsed,
+}
+
+impl Class {
+    /// The text that tells what to check (`connectcheck.Cause`); it holds no value of the connection.
+    #[must_use]
+    pub const fn cause(self) -> &'static str {
+        match self {
+            Self::Refused => {
+                "nothing listens at the address: check the host, the port and the firewall"
+            }
+            Self::Timeout => {
+                "no answer within the bound: check the route to the address, the firewall and the connect timeout"
+            }
+            Self::Dns => "the name does not resolve: check the host name and the DNS of the relay",
+            Self::Tls => {
+                "the TLS handshake failed: check tls.enable, the CA bundle and the server name"
+            }
+            Self::Auth => "the credentials were refused: check the user, the password or the key",
+            Self::Permission => "the identity may not run the check: check the ACL or the policy",
+            Self::Other => "the check failed",
+            Self::NotUsed => "nothing uses the connection",
+        }
+    }
+
+    /// The word of the class in a log line (`error=`).
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Timeout => "timeout",
+            Self::Dns => "dns",
+            Self::Tls => "tls",
+            Self::Auth => "auth",
+            Self::Permission => "permission",
+            Self::Other => "other",
+            Self::NotUsed => "not_used",
+        }
+    }
+
+    /// `connectcheck.WaitCures`: the classes of a store that is not routeable yet (the rule of `startup: skip`).
+    #[must_use]
+    pub const fn cured_by_waiting(self) -> bool {
+        matches!(
+            self,
+            Self::Refused | Self::Dns | Self::Timeout | Self::NotUsed
+        )
+    }
+
+    /// `connectcheck.WaitCuresGated`: every class but a refused login, a failed TLS verification and a refused
+    /// command (the rule of `startup: wait`).
+    #[must_use]
+    pub const fn cured_by_waiting_gated(self) -> bool {
+        !matches!(self, Self::Auth | Self::Tls | Self::Permission)
+    }
+}
+
+/// The outcome of one try of the start-up check of a connection (semaphore `connectcheck`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
     /// The store answers and the user may run what the lookups need.
     Passed,
-    /// The store did not answer (down, slow, a failure that waiting may cure).
-    Down,
-    /// The store answered and refused: waiting does not cure it. The text names what to change and holds no value.
-    Refused(&'static str),
+    /// The try failed with a class; the second text names the command or the setting when there is one (never a value
+    /// of the connection).
+    Failed(Class, &'static str),
 }
+
+/// The pause before a new try of a check that failed with a class that waiting can cure (`DefaultRetryEvery`).
+pub const CHECK_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// The longest a check of a connection that does not wait takes (`DefaultBound`).
+pub const CHECK_BOUND: Duration = Duration::from_secs(5);
 
 /// A connection with a start-up check (`startup: wait` holds the start for it, `startup: skip` only reports it).
 pub trait Awaited: Send + Sync {
     /// One try of the check: the store is asked once, bounded by its own timeouts.
     fn check(&self) -> BoxFuture<'_, Check>;
+}
 
-    /// Tries again until the check passes or is refused, or until `limit`: `Down` then means the limit ended.
-    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, Check>;
+/// How a check ended (`connectcheck.retry` and `await`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verdict {
+    /// What ended it: `Passed`, or the failure (when the bound ended it, the last failure; a bound with no class
+    /// reads as a timeout).
+    pub check: Check,
+    /// The tries that started.
+    pub attempts: u32,
+}
+
+/// Tries the check until it passes, fails for good, or `bound` ends.
+///
+/// Fails for good: a class that waiting does not cure (`gated` picks the rule). The bound is on `waiter`'s timer, the
+/// tries are `CHECK_RETRY_EVERY` apart. Port of `connectcheck.retry` with `await`: the last failure tells more than
+/// the bound (a refused address stays refused).
+pub async fn run_bounded(
+    store: &dyn Awaited,
+    bound: Duration,
+    gated: bool,
+    waiter: &dyn Waiter,
+) -> Verdict {
+    let last = std::sync::Mutex::new(None::<(Class, &'static str)>);
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let retry = async {
+        loop {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match store.check().await {
+                Check::Passed => return Check::Passed,
+                Check::Failed(class, detail) => {
+                    let cures = if gated {
+                        class.cured_by_waiting_gated()
+                    } else {
+                        class.cured_by_waiting()
+                    };
+                    if !cures {
+                        return Check::Failed(class, detail);
+                    }
+                    *last
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((class, detail));
+                }
+            }
+            waiter.wait(CHECK_RETRY_EVERY).await;
+        }
+    };
+    let check = tokio::select! {
+        done = retry => done,
+        () = waiter.wait(bound) => match *last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            Some((Class::NotUsed, _)) => Check::Passed,
+            Some((class, detail)) => Check::Failed(class, detail),
+            None => Check::Failed(Class::Timeout, ""),
+        },
+    };
+    Verdict {
+        check,
+        attempts: tries.load(std::sync::atomic::Ordering::Relaxed).max(1),
+    }
 }
 
 /// Why the start failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartFailed {
-    /// The connection did not pass within `startTimeout` (the name).
+    /// The connection did not answer within `startTimeout` (the name).
     TimedOut(String),
-    /// The connection answered and refused (the name and what to change).
-    Refused(String, &'static str),
+    /// The check failed with another class (the name, the class and what names the command or the setting).
+    Failed(String, Class, &'static str),
 }
 
 /// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
@@ -187,7 +325,7 @@ pub async fn run_after_connections(
         status,
     } = gate;
     let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
-    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, stop));
+    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, waiter, stop));
     let mut waiting = true;
     loop {
         tokio::select! {
@@ -201,25 +339,37 @@ pub async fn run_after_connections(
     }
 }
 
-/// Wait for each connection in turn, at most `limit` for one; a stop ends the wait at once.
+/// Wait for every connection at the same time, each at most `limit` (`connectcheck.Run`); the first one that fails ends
+/// the start at once (`Gate.Record`), the ones still waiting are dropped. A stop ends the wait at once.
 async fn wait_for_connections(
     waits: &[(String, Arc<dyn Awaited>)],
     limit: Duration,
+    waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), StartFailed> {
+    let mut running = FuturesUnordered::new();
     for (name, store) in waits {
+        running.push(async move { (name, run_bounded(store.as_ref(), limit, true, waiter).await) });
+    }
+    while !running.is_empty() {
         if *stop.borrow() {
             return Ok(());
         }
         tokio::select! {
-            outcome = store.wait_up(limit) => match outcome {
-                Check::Passed => {}
-                Check::Down => return Err(StartFailed::TimedOut(name.clone())),
-                Check::Refused(what) => return Err(StartFailed::Refused(name.clone(), what)),
-            },
+            ended = running.next() => {
+                let Some((name, verdict)) = ended else { break };
+                match verdict.check {
+                    Check::Passed => {
+                        tracing::info!(connection = %name, connected = true, attempts = verdict.attempts, "segment store");
+                    }
+                    Check::Failed(Class::Timeout, _) => return Err(StartFailed::TimedOut(name.clone())),
+                    Check::Failed(class, detail) => {
+                        return Err(StartFailed::Failed(name.clone(), class, detail));
+                    }
+                }
+            }
             _ = stop.changed() => return Ok(()),
         }
-        tracing::info!(connection = %name, connected = true, "segment store");
     }
     Ok(())
 }
@@ -336,39 +486,34 @@ pub async fn run_meta_watch(
 
 /// The check of a `startup: skip` connection: it never holds the start, it only reports.
 ///
-/// Semaphore: the check of a connection without `startup: wait` only logs. The store is tried again at `every` until it passes or refuses, and each
-/// change of the outcome is told once; a refusal ends the tries. Returns when `stop` turns true.
+/// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
+/// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
+/// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
+/// the check with no line.
 pub async fn run_check(
     name: &str,
     store: &dyn Awaited,
-    every: Duration,
+    bound: Duration,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut down = false;
-    loop {
-        match store.check().await {
-            Check::Passed => {
-                tracing::info!(connection = %name, "segment store check passed");
-                return;
-            }
-            Check::Refused(what) => {
-                tracing::error!(connection = %name, "segment store check failed: {what}");
-                return;
-            }
-            Check::Down => {
-                if !down {
-                    tracing::warn!(connection = %name, "segment store check: the store did not answer, it is tried again");
-                }
-                down = true;
-            }
+    let verdict = tokio::select! {
+        verdict = run_bounded(store, bound, false, waiter) => verdict,
+        _ = stop.changed() => return,
+    };
+    match verdict.check {
+        Check::Passed => {
+            tracing::info!(connection = %name, attempts = verdict.attempts, "connection check passed");
         }
-        tokio::select! {
-            () = waiter.wait(every) => {}
-            _ = stop.changed() => {}
-        }
-        if *stop.borrow() {
-            return;
+        Check::Failed(class, detail) => {
+            tracing::warn!(
+                connection = %name,
+                attempts = verdict.attempts,
+                error = class.word(),
+                cause = class.cause(),
+                detail,
+                "connection check failed"
+            );
         }
     }
 }

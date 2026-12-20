@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, Once};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
-    Awaited, Check, PollSettings, Spread, StartGate, Waiter, run_after_connections,
+    Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Spread, StartGate, Waiter,
+    run_after_connections,
 };
 use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
@@ -812,10 +813,11 @@ async fn an_unusable_flag_set_file_holds_its_flag_set_whole() {
     }
 }
 
+const START_LIMIT: Duration = Duration::from_secs(30);
+
 /// A `startup: wait` store that the test brings up (`up`), or that never answers (`never`).
 struct Switch {
     up: watch::Receiver<bool>,
-    never: bool,
 }
 
 impl Awaited for Switch {
@@ -824,32 +826,33 @@ impl Awaited for Switch {
             if *self.up.borrow() {
                 Check::Passed
             } else {
-                Check::Down
-            }
-        })
-    }
-
-    fn wait_up(&self, _: Duration) -> BoxFuture<'_, Check> {
-        Box::pin(async move {
-            if self.never {
-                return Check::Down;
-            }
-            let mut up = self.up.clone();
-            match up.wait_for(|up| *up).await {
-                Ok(_) => Check::Passed,
-                Err(_) => Check::Down,
+                Check::Failed(Class::Timeout, "")
             }
         })
     }
 }
 
-/// A waiter that the test drives: each tick releases one wait.
-struct Release(tokio::sync::Mutex<mpsc::Receiver<()>>);
+/// A waiter that the test drives: the pause between two tries of the check returns at once, the bound of the check
+/// ends at once when `limit_ends` and never otherwise, and each other wait (the pause of the poll loop) takes one tick.
+struct Release {
+    ticks: tokio::sync::Mutex<mpsc::Receiver<()>>,
+    limit_ends: bool,
+}
 
 impl Waiter for Release {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let _ = self.0.lock().await.recv().await;
+            if delay == CHECK_RETRY_EVERY {
+                tokio::task::yield_now().await;
+            } else if delay == START_LIMIT {
+                if self.limit_ends {
+                    tokio::task::yield_now().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } else {
+                let _ = self.ticks.lock().await.recv().await;
+            }
         })
     }
 }
@@ -872,14 +875,17 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
     let (tick, ticks) = mpsc::channel(4);
     let (stop, stopped) = watch::channel(false);
     status.waiting_for_connections(true);
-    let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx, never });
+    let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx });
     let gate = StartGate {
         waits: vec![("store".to_owned(), awaited)],
-        limit: Duration::from_secs(30),
+        limit: START_LIMIT,
         status: Arc::clone(status),
     };
     let task = tokio::spawn(async move {
-        let waiter = Release(tokio::sync::Mutex::new(ticks));
+        let waiter = Release {
+            ticks: tokio::sync::Mutex::new(ticks),
+            limit_ends: never,
+        };
         run_after_connections(
             gate,
             loader,

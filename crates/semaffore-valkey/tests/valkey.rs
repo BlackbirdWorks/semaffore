@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::poll::{Check, Waiter};
-use semaffore_core::segments::StoreError;
+use semaffore_core::poll::{Check, Class, Waiter};
+use semaffore_core::segments::{ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
@@ -208,13 +208,13 @@ async fn snapshot_loads_and_a_version_bump_reloads() {
     );
     server.cli(&["SADD", &key, "bob"]);
     // same version: not reloaded
-    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(tick(&segments, 6).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::NotMember
     );
     server.cli(&["SET", "snap-version", "2"]);
-    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(tick(&segments, 12).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
@@ -260,7 +260,7 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
         SegmentState::Member
     );
     server.cli(&["SET", "look-version", "2"]);
-    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(tick(&segments, 6).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
@@ -277,7 +277,7 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
     // the version key is deleted: a change, once
     server.cli(&["SADD", &look, "alice"]);
     server.cli(&["DEL", "look-version"]);
-    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(tick(&segments, 12).await, 0);
     assert_eq!(
         state(&segments, "look", "alice").await.0,
         SegmentState::Member
@@ -706,7 +706,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
     replicated(&primary);
-    segments.follow_meta().await;
+    tick_next(&segments).await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
         SegmentState::Member
@@ -1532,31 +1532,160 @@ async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
     }
 }
 
-/// Go `Provider.Init` / `probeTransaction`: an explicit `atomic: true` for a user that may not run `MULTI` is refused at the
-/// start check, naming what to change.
+fn seg(name: &str, key: &str, snapshot: bool, version_key: Option<&str>) -> ProbeSegment {
+    ProbeSegment {
+        name: name.to_owned(),
+        layout: semaffore_config::Layout::Set,
+        key: key.to_owned(),
+        missing: semaffore_config::MissingKey::NotMember,
+        snapshot,
+        version_key: version_key.map(str::to_owned),
+    }
+}
+
+/// A password built at run time, never a literal.
+fn runtime_password(tag: &str) -> String {
+    format!("{tag}-{}-{}", std::process::id(), free_port())
+}
+
+async fn probe_with(
+    tag: &str,
+    denied: &[&str],
+    extra: &str,
+    segments: &[ProbeSegment],
+) -> (Check, Arc<ValkeyStore>) {
+    let server = Server::start(tag).await;
+    for command in denied {
+        server.cli(&["ACL", "SETUSER", "default", command]);
+    }
+    let store = server.store_with(extra).await;
+    store.declare(&ProbePlan::of(segments));
+    (store.probe().await, store)
+}
+
+/// Go `Provider.Init`: each probed command has its own consequence. A command the user may not run is
+/// `ClassPermission` (final under `wait`), and the one `MULTI` probe runs only when a lookup command exists.
 #[tokio::test]
-async fn the_start_check_refuses_an_explicit_atomic_without_multi() {
-    let server = Server::start("probe-refused").await;
+async fn the_start_check_probes_the_commands_the_declared_segments_need() {
+    struct Row {
+        name: &'static str,
+        denied: &'static [&'static str],
+        extra: &'static str,
+        segments: Vec<ProbeSegment>,
+        want: Check,
+    }
+    let lookup = seg("lookup", "k:lookup", false, None);
+    let snapshot = seg("snap", "k:snap", true, Some("k:snap:version"));
+    let rows = [
+        Row {
+            name: "all allowed",
+            denied: &[],
+            extra: "",
+            segments: vec![lookup.clone(), snapshot.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "no SMISMEMBER with a set lookup",
+            denied: &["-smismember"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Failed(Class::Permission, "SMISMEMBER"),
+        },
+        Row {
+            name: "no SSCAN with a snapshot",
+            denied: &["-sscan"],
+            extra: "",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(Class::Permission, "SSCAN"),
+        },
+        Row {
+            name: "no SSCAN with no snapshot",
+            denied: &["-sscan"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "no GET with a declared version key",
+            denied: &["-get"],
+            extra: "",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(Class::Permission, "GET"),
+        },
+        Row {
+            name: "no GET with no declared version key",
+            denied: &["-get"],
+            extra: "",
+            segments: vec![seg("snap", "k:snap", true, None)],
+            want: Check::Passed,
+        },
+        Row {
+            name: "explicit atomic, no MULTI, a lookup",
+            denied: &["-multi", "-exec"],
+            extra: ", atomic: true",
+            segments: vec![lookup.clone()],
+            want: Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            ),
+        },
+        Row {
+            name: "unset atomic, no MULTI, a lookup: the mode goes off and the check passes",
+            denied: &["-multi", "-exec"],
+            extra: "",
+            segments: vec![lookup.clone()],
+            want: Check::Passed,
+        },
+        Row {
+            name: "explicit atomic, no MULTI, a snapshot (Go probes its set key as a lookup too)",
+            denied: &["-multi", "-exec"],
+            extra: ", atomic: true",
+            segments: vec![snapshot.clone()],
+            want: Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            ),
+        },
+    ];
+    for row in rows {
+        let (got, _) = probe_with("probe-table", row.denied, row.extra, &row.segments).await;
+        assert_eq!(got, row.want, "{}", row.name);
+    }
+}
+
+/// No lookup command in the plan: no `MULTI` probe (`probeTransaction`: `len(cmds) == 0`).
+#[tokio::test]
+async fn the_transaction_probe_runs_only_with_a_lookup_command() {
+    let server = Server::start("probe-no-lookup").await;
     server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
     let store = server.store_with(", atomic: true").await;
-    let outcome = store.probe().await;
-    let Check::Refused(what) = outcome else {
-        panic!("expected a refusal, got {outcome:?}");
-    };
-    assert!(what.contains("MULTI") && what.contains("atomic"), "{what}");
+    store.declare(&ProbePlan {
+        snapshots: vec![SnapshotProbe::Scan("k:snap".to_owned())],
+        ..ProbePlan::default()
+    });
+    assert_eq!(store.probe().await, Check::Passed);
+    store.declare(&ProbePlan {
+        sets: vec![("k:set".to_owned(), false)],
+        ..ProbePlan::default()
+    });
+    assert!(matches!(
+        store.probe().await,
+        Check::Failed(Class::Other, _)
+    ));
     assert!(
         store.transaction_enabled(),
         "an explicit atomic never falls back"
     );
 }
 
-/// `atomic` unset: the probe result only selects the mode, with one warning, and the check passes.
+/// `atomic` unset: the probe only selects the mode, with one warning, and the check passes.
 #[tokio::test]
 async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_is_unset() {
     let server = Server::start("probe-plain").await;
     let log = capture_logs();
     server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
     let store = server.store().await;
+    store.declare(&ProbePlan::of(&[seg("lookup", "k:lookup", false, None)]));
     assert_eq!(store.probe().await, Check::Passed);
     assert_eq!(store.probe().await, Check::Passed);
     assert!(!store.transaction_enabled());
@@ -1568,9 +1697,90 @@ async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_
     );
 }
 
-/// A store that is down is not a store that refuses `MULTI`: the check is `Down` (waiting may cure it), never a refusal.
+/// A connection no segment uses is not checked past `PING`: `NotUsed`, which waiting cures.
 #[tokio::test]
-async fn the_start_check_of_a_store_that_is_down_is_down_not_refused() {
+async fn a_connection_that_no_segment_uses_is_not_used() {
+    let server = Server::start("probe-unused").await;
+    let store = server.store().await;
+    assert_eq!(store.probe().await, Check::Failed(Class::NotUsed, ""));
+}
+
+/// A refused login ends `startup: wait` at once (`ErrCredentials`): the wrong password and no password at all.
+#[tokio::test]
+async fn the_start_check_classifies_a_refused_login_as_auth() {
+    let password = runtime_password("auth");
+    let port = free_port();
+    let server = Server::start_with("probe-auth", port, &[], &[]).await;
+    server.cli(&["CONFIG", "SET", "requirepass", &password]);
+    let dir = tempfile::tempdir().unwrap();
+    let wrong = dir.path().join("wrong");
+    std::fs::write(&wrong, format!("{password}-wrong")).unwrap();
+    let wrong_pw = server
+        .store_with(&format!(
+            ", password: {{fromFile: \"{}\"}}",
+            wrong.display()
+        ))
+        .await;
+    let none = server.store().await;
+    let right = dir.path().join("right");
+    std::fs::write(&right, &password).unwrap();
+    let right_pw = server
+        .store_with(&format!(
+            ", password: {{fromFile: \"{}\"}}",
+            right.display()
+        ))
+        .await;
+    for (name, store, want) in [
+        ("wrong password", &wrong_pw, Check::Failed(Class::Auth, "")),
+        ("no password", &none, Check::Failed(Class::Auth, "")),
+        (
+            "right password",
+            &right_pw,
+            Check::Failed(Class::NotUsed, ""),
+        ),
+    ] {
+        assert_eq!(store.probe().await, want, "{name}");
+    }
+}
+
+/// The classifier on texts of the client: a refused login, a TLS failure and a refused command end `startup: wait`;
+/// a refused connection, a name that does not resolve and a timeout are cured by waiting. The emulator cannot give a
+/// TLS failure: GLIDE does not answer a plaintext server within the bound of one try (it hangs), so these are the
+/// texts of the client's error kinds, not a capture of a run.
+#[test]
+fn the_classifier_names_the_class_of_a_client_error() {
+    for (text, want) in [
+        ("WRONGPASS invalid username-password pair", Class::Auth),
+        ("NOAUTH Authentication required.", Class::Auth),
+        ("AuthenticationFailed: wrong", Class::Auth),
+        ("invalid peer certificate: UnknownIssuer", Class::Tls),
+        (
+            "received corrupt message of type InvalidContentType (tls handshake)",
+            Class::Tls,
+        ),
+        ("Connection refused (os error 111)", Class::Refused),
+        (
+            "failed to lookup address information: Name or service not known",
+            Class::Dns,
+        ),
+        ("operation timed out", Class::Timeout),
+        ("something else", Class::Other),
+    ] {
+        assert_eq!(
+            semaffore_valkey::classify_check(&GlideError::Connection(text.to_owned())),
+            want,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        semaffore_valkey::classify_check(&GlideError::Timeout("x".to_owned())),
+        Class::Timeout
+    );
+}
+
+/// A store that is down is not a store that refuses: `Refused`, which waiting cures.
+#[tokio::test]
+async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting() {
     let port = free_port();
     let store = connect(
         &[format!("127.0.0.1:{port}")],
@@ -1578,17 +1788,39 @@ async fn the_start_check_of_a_store_that_is_down_is_down_not_refused() {
         &GlideOptions::default(),
     )
     .await;
-    assert_eq!(store.probe().await, Check::Down);
-    assert_eq!(
-        store.wait_check(Duration::from_millis(300)).await,
-        Check::Down
-    );
+    let got = store.probe().await;
+    let Check::Failed(class, _) = got else {
+        panic!("expected a failure, got {got:?}");
+    };
+    assert!(class.cured_by_waiting_gated(), "{class:?}");
+    assert_ne!(class, Class::Auth);
 }
 
-/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+/// One tick of the watcher of the connection `v` at `at` seconds of its own time (a step of more than the default
+/// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
+async fn tick(segments: &semaffore_core::segments::Segments, at: u64) -> usize {
+    let due = segments.watch_due("v", Duration::from_secs(at));
+    segments.watch_pass("v", due).await
+}
+
+thread_local! {
+    /// The time of the watcher of the current test (each test runs on its own thread).
+    static WATCH_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One tick of the watcher, six seconds after the last one of this test.
+async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
+    let at = WATCH_AT.get().saturating_add(6);
+    WATCH_AT.set(at);
+    tick(segments, at).await
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the watcher pulls what is due, the flag pass loads what
+/// never loaded).
 async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
     segments
         .follow_meta()
         .await
+        .saturating_add(tick_next(segments).await)
         .saturating_add(segments.refresh().await)
 }

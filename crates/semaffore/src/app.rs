@@ -10,8 +10,8 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Awaited, Spread, StartFailed, StartGate, TimerWaiter, Waiter, run_after_connections, run_check,
-    run_holder, run_meta_watch,
+    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, TimerWaiter, Waiter,
+    run_after_connections, run_check, run_holder, run_meta_watch,
 };
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
@@ -49,7 +49,7 @@ pub enum RunError {
     StartTimeout,
     /// A segment store answered and refused what the lookups need; the text names the connection and what to change.
     #[error("connection {0:?}: segment store check: {1}")]
-    StoreRefused(String, &'static str),
+    StoreRefused(String, String),
 }
 
 impl RunError {
@@ -159,7 +159,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             let _ = failed_tx.send(failure);
         }
     });
-    let checkers = spawn_checkers(parts.checks, parts.poll.interval, &stop);
+    let checkers = spawn_checkers(parts.checks, CHECK_BOUND, &stop);
     let flusher = parts
         .flusher
         .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
@@ -235,7 +235,7 @@ fn spawn_meta_watchers(
 /// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
 fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
-    every: Duration,
+    bound: Duration,
     stop: &watch::Sender<bool>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     checks
@@ -243,7 +243,7 @@ fn spawn_checkers(
         .map(|(name, store)| {
             let stopped = stop.subscribe();
             tokio::spawn(async move {
-                run_check(&name, store.as_ref(), every, &TimerWaiter, stopped).await;
+                run_check(&name, store.as_ref(), bound, &TimerWaiter, stopped).await;
             })
         })
         .collect()
@@ -429,9 +429,16 @@ pub async fn start_failure(
                 tracing::error!(connection = %name, "segment store did not answer within startTimeout");
                 RunError::StartTimeout
             }
-            StartFailed::Refused(name, what) => {
-                tracing::error!(connection = %name, "segment store check failed: {what}");
-                RunError::StoreRefused(name, what)
+            StartFailed::Failed(name, class, detail) => {
+                tracing::error!(connection = %name, error = class.word(), cause = class.cause(), detail, "segment store check failed");
+                RunError::StoreRefused(
+                    name,
+                    if detail.is_empty() {
+                        class.cause().to_owned()
+                    } else {
+                        format!("{} ({detail})", class.cause())
+                    },
+                )
             }
         });
     }

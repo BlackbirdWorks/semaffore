@@ -1122,6 +1122,7 @@ impl Loader {
             return Some(handle.clone());
         }
         let built = setup.build(&definitions);
+        built.declare_uses();
         // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
         // from then on, off the pass
         Box::pin(built.follow_meta()).await;

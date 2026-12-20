@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use semaffore::app::{RunError, run};
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
-use semaffore_core::poll::Check;
+use semaffore_core::poll::{Check, Class};
 use semaffore_testhelpers::capture_logs;
 
 // valkey 9.1
@@ -83,20 +83,42 @@ impl Drop for Server {
     }
 }
 
+const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}\n  defaultRule: {name: default, variation: b}\n";
+
+/// A flag set whose segments use the connection `v`: the check probes what its segments need.
+fn write_flag_set(dir: &Path) {
+    for (path, text) in [
+        (
+            "flagsets/s.yaml",
+            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+        ),
+        ("flags.yaml", FLAGS),
+        (
+            "segs.yaml",
+            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+        ),
+    ] {
+        let target = dir.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+}
+
 fn bootstrap(dir: &Path, port: u16, startup: &str) -> String {
     format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], atomic: true{startup}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], atomic: true{startup}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
         dir.display()
     )
 }
 
 #[tokio::test]
-async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_once_naming_the_connection() {
+async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_startup_timeout_naming_the_connection()
+ {
     // the capture installs the one global subscriber before `run` can install its own
     let _log = capture_logs();
     let server = Server::start().await;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("flagsets")).unwrap();
+    write_flag_set(dir.path());
     let file = dir.path().join("relay.yaml");
     std::fs::write(&file, bootstrap(dir.path(), server.port, ", startup: wait")).unwrap();
     let started = Instant::now();
@@ -110,9 +132,11 @@ async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_once_namin
         }
         other => panic!("expected the refusal of the start, got {other:?}"),
     }
+    // semaphore: a transaction refused under `atomic: true` is a class that waiting may cure (`ClassOther`), so the
+    // start fails at `startTimeout`, not at once
     assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "a refusal is not waited on"
+        started.elapsed() >= Duration::from_secs(3),
+        "the check retried until startTimeout"
     );
 }
 
@@ -120,7 +144,7 @@ async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_once_namin
 async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let server = Server::start().await;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("flagsets")).unwrap();
+    write_flag_set(dir.path());
     let log = capture_logs();
     let yaml = bootstrap(dir.path(), server.port, "");
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
@@ -128,15 +152,15 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     assert!(parts.waits.is_empty(), "skip waits for nothing");
     let (name, store) = parts.checks.first().unwrap();
     assert_eq!(name, "v");
-    let refused = matches!(store.check().await, Check::Refused(_));
-    assert!(refused, "the check reports the refusal");
+    // the segments of the flag set are not loaded yet: nothing uses the connection
+    assert_eq!(store.check().await, Check::Failed(Class::NotUsed, ""));
     // the relay itself runs on: the whole run does not end while the check only reports
     let file = dir.path().join("relay.yaml");
     std::fs::write(&file, &yaml).unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), Box::pin(run(&file))).await;
     assert!(ended.is_err(), "the relay started and keeps running");
     assert_eq!(
-        log.lines_with("segment store check failed"),
+        log.lines_with("connection check failed"),
         1,
         "{}",
         log.text()

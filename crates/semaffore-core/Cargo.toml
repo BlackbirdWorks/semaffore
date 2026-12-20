@@ -18,6 +18,7 @@ sha1 = "0.11"
 thiserror.workspace = true
 # only the channel and timer primitives (`sync`, `time`, `macros` for `select!`); no runtime is chosen here
 tokio = { version = "1", features = ["fs", "macros", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 
 [dev-dependencies]

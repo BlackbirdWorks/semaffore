@@ -8,6 +8,7 @@
 mod build;
 mod lru;
 mod meta;
+mod probe;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,7 @@ use serde_json::Value;
 pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
+pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
 /// The key prefix of a segment that names no key.
@@ -424,6 +426,46 @@ impl Segments {
     /// Give a connection its store.
     pub fn add_store(&mut self, connection: &str, store: Arc<dyn Store>) {
         self.stores.insert(connection.to_owned(), store);
+    }
+
+    /// Tell each connection's store which commands the segments here need, for its start check (`Provider.Init` probes
+    /// what the segments of its connection use). A connection that no segment here uses is told nothing.
+    pub fn declare_uses(&self) {
+        let mut by_connection: HashMap<&str, Vec<ProbeSegment>> = HashMap::new();
+        for (name, lookup) in &self.lookups {
+            by_connection
+                .entry(lookup.spec.connection.as_str())
+                .or_default()
+                .push(ProbeSegment {
+                    name: name.clone(),
+                    layout: lookup.spec.layout,
+                    key: lookup.spec.key.clone(),
+                    missing: lookup.spec.missing,
+                    snapshot: false,
+                    version_key: None,
+                });
+        }
+        for (name, snap) in &self.snapshots {
+            by_connection
+                .entry(snap.spec.connection.as_str())
+                .or_default()
+                .push(ProbeSegment {
+                    name: name.clone(),
+                    layout: Layout::Set,
+                    key: snap.spec.key.clone(),
+                    missing: snap.spec.missing,
+                    snapshot: true,
+                    version_key: match &snap.spec.version {
+                        SnapshotVersion::Key(key) => Some(key.clone()),
+                        _ => None,
+                    },
+                });
+        }
+        for (connection, segments) in by_connection {
+            if let Some(store) = self.stores.get(connection) {
+                store.declare(&ProbePlan::of(&segments));
+            }
+        }
     }
 
     /// Define a lookup segment.
