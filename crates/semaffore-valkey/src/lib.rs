@@ -917,7 +917,7 @@ impl ValkeyStore {
     pub async fn probe(&self) -> Check {
         match self.probe_commands_check().await {
             Check::Passed => self.probe_meta().await,
-            other => other,
+            other @ Check::Failed(..) => other,
         }
     }
 

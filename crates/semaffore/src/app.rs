@@ -140,6 +140,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
+    let backstop = backstop(parts.start_timeout, !parts.waits.is_empty());
     let start_gate = StartGate {
         waits: parts.waits,
         limit: parts.start_timeout,
@@ -181,7 +182,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         tokio::time::sleep(drain_delay).await;
         let _ = drained.send(true);
     });
-    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
+    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), backstop);
     let gate = start_failure(failed_rx, signal_rx);
     let both = serve_listeners(
         Listeners {
@@ -247,6 +248,20 @@ fn spawn_checkers(
             })
         })
         .collect()
+}
+
+/// How long the start watchdog gives the wait for the connections to end the start with its own, more precise error.
+const GATE_GRACE: Duration = Duration::from_millis(500);
+
+/// The deadline of the start watchdog. The wait for the connections ends the start by itself at `startTimeout` and names
+/// the store; the backstop for the flag sources comes a moment after it, so the refusal is never hidden by the plain
+/// timeout.
+const fn backstop(start_timeout: Duration, gated: bool) -> Duration {
+    if gated {
+        start_timeout.saturating_add(GATE_GRACE)
+    } else {
+        start_timeout
+    }
 }
 
 /// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
