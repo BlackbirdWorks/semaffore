@@ -17,6 +17,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::auth::carries_credential;
 use crate::ofrep;
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::usage::UsageLedger;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
@@ -38,6 +39,8 @@ pub struct Settings {
     pub disable_semaphore_metadata: bool,
     /// Bound of one request.
     pub request_timeout: Duration,
+    /// Where the answers are counted for the usage exporters; none when no exporter is configured.
+    pub usage: Option<Arc<UsageLedger>>,
 }
 
 impl Default for Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             version: format!("v{}", env!("CARGO_PKG_VERSION")),
             disable_semaphore_metadata: false,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            usage: None,
         }
     }
 }

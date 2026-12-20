@@ -1,0 +1,480 @@
+//! The usage flusher: on every tick it folds the ledger into the counts it owes, cuts them into chunks of
+//! [`FLAGS_PER_CHUNK`] flags of one flag set and hands each chunk to the [`UsageSink`].
+//!
+//! Mirrors semaphore `exporter/kvusage`: `FlagsPerTransaction` (the cut), `judge.go` `readOnlyVerdict` and
+//! `engine.go` `noteReadOnly` (a refusal with `READONLY` stops the flush, is told once, and the counts stay owed: they
+//! wait until the endpoint accepts writes), the retry settings of the exporter entry (`retry`, `onExhausted`: keep or
+//! drop) and the drain at shutdown (one last flush inside `drainTimeout`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::watch;
+
+use crate::poll::Waiter;
+use crate::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+
+/// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
+pub const FLAGS_PER_CHUNK: usize = 500;
+
+/// What to do with the counts of a chunk when its retries are over (Go `onExhausted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnExhausted {
+    /// Keep them owed for the next flush (default).
+    #[default]
+    Keep,
+    /// Drop them.
+    Drop,
+}
+
+/// The retry of one chunk (Go `bootstrap.ExporterRetry`, defaults of `bootstrap/defaults.go`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetrySettings {
+    /// Attempts, the first included.
+    pub max_attempts: u32,
+    /// Wait before the first retry.
+    pub initial_backoff: Duration,
+    /// Longest wait between two attempts.
+    pub max_backoff: Duration,
+    /// Longest total wait of the retries of one chunk.
+    pub max_elapsed: Duration,
+    /// What to do when the attempts are used up.
+    pub on_exhausted: OnExhausted,
+}
+
+impl Default for RetrySettings {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            initial_backoff: Duration::from_millis(200),
+            max_backoff: Duration::from_secs(5),
+            max_elapsed: Duration::from_secs(30),
+            on_exhausted: OnExhausted::Keep,
+        }
+    }
+}
+
+/// The settings of a flusher (Go exporter entry: `flushInterval`, `maxEventInMemory`, `retry`, `drainTimeout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlushSettings {
+    /// Time between two flushes.
+    pub interval: Duration,
+    /// Most records kept owed, one for each flag and each drain (Go `maxEventInMemory` counts events); the oldest over
+    /// it are dropped and counted.
+    pub max_in_memory: usize,
+    /// Retry of a chunk.
+    pub retry: RetrySettings,
+    /// Bound of the last flush at shutdown.
+    pub drain_timeout: Duration,
+}
+
+impl Default for FlushSettings {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(60),
+            max_in_memory: 100_000,
+            retry: RetrySettings::default(),
+            drain_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Counters of a flusher, for tests and the operator.
+#[derive(Debug, Default)]
+pub struct FlushStats {
+    flushes: AtomicU64,
+    chunks: AtomicU64,
+    written: AtomicI64,
+    dropped: AtomicI64,
+    read_only: AtomicU64,
+}
+
+impl FlushStats {
+    /// Flushes made.
+    #[must_use]
+    pub fn flushes(&self) -> u64 {
+        self.flushes.load(Ordering::Relaxed)
+    }
+
+    /// Chunks the sink took.
+    #[must_use]
+    pub fn chunks(&self) -> u64 {
+        self.chunks.load(Ordering::Relaxed)
+    }
+
+    /// Uses the sink took.
+    #[must_use]
+    pub fn written(&self) -> i64 {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    /// Uses lost for good (refused, retries over with `drop`, memory bound).
+    #[must_use]
+    pub fn dropped(&self) -> i64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Flushes the endpoint refused as read-only.
+    #[must_use]
+    pub fn read_only(&self) -> u64 {
+        self.read_only.load(Ordering::Relaxed)
+    }
+}
+
+/// The counts owed, one record for each flag and each drain: each keeps the time of its own drain, so that an outage of
+/// hours is written to the hours it happened in (Go queues one event for each drain).
+type Owed = Vec<UsageRecord>;
+
+/// The records of one chunk and its number in its flag set.
+struct Chunk {
+    index: usize,
+    records: Vec<UsageRecord>,
+}
+
+/// Cut the records into chunks of [`FLAGS_PER_CHUNK`] flags of one flag set, by the position of the flag in the sorted
+/// flags of the set (Go `chunksOf`), so the same flags always make the same chunk.
+fn cut(records: Vec<UsageRecord>) -> Vec<Chunk> {
+    let mut sets: BTreeMap<String, Vec<UsageRecord>> = BTreeMap::new();
+    for record in records {
+        sets.entry(record.flag_set.clone())
+            .or_default()
+            .push(record);
+    }
+    let mut chunks = Vec::new();
+    for (_, set) in sets {
+        let flags: BTreeSet<&str> = set.iter().map(|r| r.flag.as_str()).collect();
+        let position: HashMap<String, usize> = flags
+            .into_iter()
+            .enumerate()
+            .map(|(at, flag)| (flag.to_owned(), at))
+            .collect();
+        let mut groups: BTreeMap<usize, Vec<UsageRecord>> = BTreeMap::new();
+        for record in set {
+            let at = position.get(&record.flag).copied().unwrap_or(0);
+            groups
+                .entry(at.checked_div(FLAGS_PER_CHUNK).unwrap_or(0))
+                .or_default()
+                .push(record);
+        }
+        chunks.extend(
+            groups
+                .into_iter()
+                .map(|(index, records)| Chunk { index, records }),
+        );
+    }
+    chunks
+}
+
+/// What a send of one chunk asks of the flush.
+enum Sent {
+    /// The chunk is settled (written, dropped or counted); the flush goes on.
+    Done,
+    /// The answer was lost and the chunk is parked: its flag set waits, the others go on.
+    Parked,
+    /// The store cannot take more now: the flush stops.
+    Stop,
+}
+
+/// Hands the counts of the ledger to a sink.
+pub struct Flusher {
+    name: String,
+    ledger: Arc<UsageLedger>,
+    sink: Arc<dyn UsageSink>,
+    settings: FlushSettings,
+    owed: Mutex<Owed>,
+    /// Chunks whose answer was lost and could not be settled yet; settled at the start of the next flush. While one is
+    /// open its flag set sends nothing (Go `settleEarlier` blocks that flag set only).
+    parked: Mutex<Vec<Parked>>,
+    stats: Arc<FlushStats>,
+    read_only: AtomicBool,
+    /// True while the owed records are over `max_in_memory`: the warning is told once for each such episode.
+    over_bound: AtomicBool,
+}
+
+/// A chunk of one flag set whose answer was lost.
+struct Parked {
+    attempt: AttemptId,
+    flag_set: String,
+    records: Vec<UsageRecord>,
+}
+
+impl std::fmt::Debug for Flusher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Flusher")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Flusher {
+    /// A flusher of the exporter `name` (used in log lines only).
+    #[must_use]
+    pub fn new(
+        name: &str,
+        ledger: Arc<UsageLedger>,
+        sink: Arc<dyn UsageSink>,
+        settings: FlushSettings,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            ledger,
+            sink,
+            settings,
+            owed: Mutex::new(Owed::new()),
+            parked: Mutex::new(Vec::new()),
+            stats: Arc::new(FlushStats::default()),
+            read_only: AtomicBool::new(false),
+            over_bound: AtomicBool::new(false),
+        }
+    }
+
+    /// The counters.
+    #[must_use]
+    pub fn stats(&self) -> Arc<FlushStats> {
+        Arc::clone(&self.stats)
+    }
+
+    /// The uses that are owed: taken from the ledger and not yet written.
+    #[must_use]
+    pub fn owed_count(&self) -> i64 {
+        let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        owed.iter()
+            .chain(parked.iter().flat_map(|p| p.records.iter()))
+            .map(|r| r.count)
+            .fold(0, i64::saturating_add)
+    }
+
+    /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
+    pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
+        loop {
+            tokio::select! {
+                () = waiter.wait(self.settings.interval) => { self.flush(waiter).await; }
+                _ = stop.changed() => break,
+            }
+            if *stop.borrow() {
+                break;
+            }
+        }
+        let _ = tokio::time::timeout(self.settings.drain_timeout, self.flush(waiter)).await;
+    }
+
+    /// The owed counts and the drain of the ledger, the oldest dropped over `max_in_memory` (Go drops the oldest events
+    /// of the queue).
+    fn take_owed(&self) -> Vec<UsageRecord> {
+        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        owed.extend(self.ledger.drain());
+        if owed.len() > self.settings.max_in_memory {
+            owed.sort_by_key(|r| r.last_used);
+            let excess = owed.len().saturating_sub(self.settings.max_in_memory);
+            let dropped = owed
+                .drain(..excess)
+                .map(|r| r.count)
+                .fold(0_i64, i64::saturating_add);
+            self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
+            if !self.over_bound.swap(true, Ordering::Relaxed) {
+                tracing::warn!(exporter = %self.name, "usage counts dropped: more records are owed than maxEventInMemory; the oldest go first");
+            }
+        } else if owed.len() < self.settings.max_in_memory {
+            // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the
+            // bound and goes over again is the same episode
+            self.over_bound.store(false, Ordering::Relaxed);
+        }
+        std::mem::take(&mut *owed)
+    }
+
+    fn keep(&self, records: &[UsageRecord]) {
+        self.owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(records);
+    }
+
+    /// The chunks whose answer was lost in an earlier flush: ask the store before anything of their flag set is sent.
+    /// Returns the flag sets that still cannot be settled: those send nothing in this flush, the others do.
+    async fn settle_parked(&self) -> BTreeSet<String> {
+        let parked =
+            std::mem::take(&mut *self.parked.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut open = Vec::new();
+        let mut blocked = BTreeSet::new();
+        for chunk in parked {
+            match self.sink.settle(chunk.attempt).await {
+                Settlement::Applied => self.accepted(&chunk.records),
+                Settlement::Expired => self.unconfirmed(&chunk.records),
+                Settlement::NotApplied => self.keep(&chunk.records),
+                Settlement::Unknown => {
+                    blocked.insert(chunk.flag_set.clone());
+                    open.push(chunk);
+                }
+            }
+        }
+        self.parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(open);
+        blocked
+    }
+
+    fn accepted(&self, records: &[UsageRecord]) {
+        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        self.stats.chunks.fetch_add(1, Ordering::Relaxed);
+        self.stats.written.fetch_add(total, Ordering::Relaxed);
+        if self.read_only.swap(false, Ordering::Relaxed) {
+            tracing::info!(exporter = %self.name, "the usage exporter's store accepts writes again");
+        }
+    }
+
+    /// The marker of a lost answer is gone and old: not sent again, counted as dropped (Go `settleEarlier`).
+    fn unconfirmed(&self, records: &[UsageRecord]) {
+        let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+        tracing::warn!(exporter = %self.name, "the outcome of a usage batch is unknown and its delivery marker is gone: not sent again, counted as dropped");
+    }
+
+    /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
+    pub async fn flush(&self, waiter: &dyn Waiter) {
+        self.stats.flushes.fetch_add(1, Ordering::Relaxed);
+        let mut blocked = self.settle_parked().await;
+        // the ledger is drained on every flush, whatever is parked
+        let chunks = cut(self.take_owed());
+        let mut stopped_at = chunks.len();
+        for (position, chunk) in chunks.iter().enumerate() {
+            let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
+            if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {
+                self.keep(&chunk.records);
+                continue;
+            }
+            match self.send(&chunk.records, chunk.index, waiter).await {
+                Sent::Done => {}
+                // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
+                Sent::Parked => {
+                    blocked.extend(flag_set);
+                }
+                Sent::Stop => {
+                    stopped_at = position.saturating_add(1);
+                    break;
+                }
+            }
+        }
+        for rest in chunks.iter().skip(stopped_at) {
+            self.keep(&rest.records);
+        }
+    }
+
+    /// The retries of a chunk are over: keep it owed (a chunk whose answer was lost is parked, never resent before the
+    /// store is asked) or drop it, as `onExhausted` says. A parked chunk lets the flush go on with the other flag sets; any other keep stops it.
+    fn give_up(&self, chunk: &[UsageRecord], total: i64, lost: Option<AttemptId>) -> Sent {
+        match self.settings.retry.on_exhausted {
+            OnExhausted::Keep => {
+                if let Some(attempt) = lost {
+                    let flag_set = chunk.first().map(|r| r.flag_set.clone());
+                    self.parked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(Parked {
+                            attempt,
+                            flag_set: flag_set.unwrap_or_default(),
+                            records: chunk.to_vec(),
+                        });
+                    return Sent::Parked;
+                }
+                self.keep(chunk);
+                Sent::Stop
+            }
+            OnExhausted::Drop => {
+                if let Some(attempt) = lost {
+                    // the counts are given up: the sink forgets the attempt
+                    self.sink.abandon(attempt);
+                }
+                self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+                Sent::Done
+            }
+        }
+    }
+
+    /// Send one chunk with the retry. Says whether the flush goes on (`Done`), goes on without this flag set (`Parked`) or stops (`Stop`: the chunk and the rest stay owed).
+    ///
+    /// A chunk whose answer was lost is never sent again before the store is asked whether it was applied
+    /// ([`UsageSink::settle`], Go `resolve`).
+    async fn send(&self, chunk: &[UsageRecord], index: usize, waiter: &dyn Waiter) -> Sent {
+        let retry = self.settings.retry;
+        let total: i64 = chunk.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        let mut backoff = retry.initial_backoff;
+        let mut slept = Duration::ZERO;
+        let mut attempt: u32 = 1;
+        let mut lost: Option<AttemptId> = None;
+        loop {
+            let mut failed = UsageError::Unavailable;
+            if let Some(id) = lost {
+                match self.sink.settle(id).await {
+                    Settlement::Applied => {
+                        self.accepted(chunk);
+                        return Sent::Done;
+                    }
+                    Settlement::Expired => {
+                        self.unconfirmed(chunk);
+                        return Sent::Done;
+                    }
+                    Settlement::NotApplied => lost = None,
+                    Settlement::Unknown => failed = UsageError::Lost(id),
+                }
+            }
+            if lost.is_none() {
+                match self.sink.export(chunk, index).await {
+                    Ok(()) => {
+                        self.accepted(chunk);
+                        return Sent::Done;
+                    }
+                    Err(err) => failed = err,
+                }
+            }
+            match failed {
+                UsageError::ReadOnly => {
+                    self.stats.read_only.fetch_add(1, Ordering::Relaxed);
+                    if !self.read_only.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            exporter = %self.name,
+                            "the usage exporter's connection points at a read-only endpoint (a replica): nothing is written; point the exporter's connection at a writable endpoint; counts stay owed until then"
+                        );
+                    }
+                    self.keep(chunk);
+                    return Sent::Stop;
+                }
+                UsageError::PartlyRefused(lost) => {
+                    // applied: never sent again; only the refused uses are lost
+                    let lost = lost.clamp(0, total);
+                    self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
+                    self.stats.chunks.fetch_add(1, Ordering::Relaxed);
+                    self.stats
+                        .written
+                        .fetch_add(total.saturating_sub(lost), Ordering::Relaxed);
+                    tracing::warn!(exporter = %self.name, lost, "the usage store refused some counts of an applied batch for good: those are dropped");
+                    return Sent::Done;
+                }
+                UsageError::Refused => {
+                    self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+                    tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
+                    return Sent::Done;
+                }
+                UsageError::Unavailable | UsageError::Lost(_) => {
+                    if let UsageError::Lost(id) = failed {
+                        lost = Some(id);
+                    }
+                    let spent = attempt >= retry.max_attempts
+                        || slept.saturating_add(backoff) > retry.max_elapsed;
+                    if !spent {
+                        waiter.wait(backoff).await;
+                        slept = slept.saturating_add(backoff);
+                        backoff = backoff.saturating_mul(2).min(retry.max_backoff);
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
+                    tracing::warn!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
+                    return self.give_up(chunk, total, lost);
+                }
+            }
+        }
+    }
+}
