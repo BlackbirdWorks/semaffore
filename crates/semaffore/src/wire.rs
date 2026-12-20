@@ -224,6 +224,11 @@ async fn usage_exporter(
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
     }
+    if exporter.read_connection.is_some() {
+        return Err(fail(
+            "readConnection is not supported: semaffore has no usage read route",
+        ));
+    }
     if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() || exporter.roll_up {
         return Err(fail(
             "maxBytes, blockTimeout and rollUp are not supported yet",

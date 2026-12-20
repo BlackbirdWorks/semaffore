@@ -32,6 +32,11 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
             "overflowPolicy",
         ),
         (
+            "a read connection",
+            "  a: {kind: valkey, connection: v, readConnection: v, eventType: usage}\n",
+            "readConnection",
+        ),
+        (
             "a brace in the prefix",
             "  a: {kind: valkey, connection: v, eventType: usage, keyPrefix: \"a{b\"}\n",
             "keyPrefix",
@@ -45,4 +50,25 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
         assert!(matches!(err, WireError::Exporter(..)), "{row}: {err}");
         assert!(err.to_string().contains(text), "{row}: {err}");
     }
+}
+
+/// `meta` is a key of every exporter in semaphore and only its webhook exporter uses it: a Valkey usage exporter takes
+/// the key and starts, as semaphore does.
+#[tokio::test]
+async fn meta_is_a_known_key_of_the_exporter_and_the_start_goes_on() {
+    let yaml = format!(
+        "{BASE}  a: {{kind: valkey, connection: v, eventType: usage, meta: {{team: a}}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    assert_eq!(
+        bootstrap
+            .exporters
+            .get("a")
+            .unwrap()
+            .meta
+            .get("team")
+            .map(String::as_str),
+        Some("a")
+    );
+    assert!(from_bootstrap(&bootstrap).await.is_ok());
 }
