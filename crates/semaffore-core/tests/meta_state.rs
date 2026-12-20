@@ -2,6 +2,8 @@
 //! `metaOff`, `metaCheck`), a failed read never ends a denial, a failed read keeps the last good fields and the
 //! malformed mark (`keepMeta`), and a read in flight leaves the last good fields readable.
 
+#![cfg(test)]
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +56,10 @@ fn logging(log: &Log) -> tracing::subscriber::DefaultGuard {
     )
 }
 
+fn shared<S: Store + 'static>(store: &Arc<S>) -> Arc<dyn Store> {
+    store.clone()
+}
+
 fn key_of(name: &str) -> String {
     semaffore_core::segments::meta_key("", name)
 }
@@ -102,13 +108,7 @@ async fn a_denied_read_on_one_connection_leaves_the_other_followed() {
         store_with("sa", MetaRead::Denied),
         store_with("sb", announced(1)),
     );
-    let (segments, _) = rig(
-        TWO,
-        &[
-            ("a", a.clone() as Arc<dyn Store>),
-            ("b", b.clone() as Arc<dyn Store>),
-        ],
-    );
+    let (segments, _) = rig(TWO, &[("a", shared(&a)), ("b", shared(&b))]);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(segments.refresh().await, 0);
     // `a` is off after its first read (one warning, naming the connection); `b` is read at every refresh
@@ -130,7 +130,7 @@ async fn a_failed_read_never_ends_a_denial_and_the_wait_keeps_doubling() {
     let log = Log::default();
     let _guard = logging(&log);
     let a = store_with("sa", MetaRead::Denied);
-    let (segments, clock) = rig(ONE, &[("a", a.clone() as Arc<dyn Store>)]);
+    let (segments, clock) = rig(ONE, &[("a", shared(&a))]);
     segments.refresh().await;
     assert_eq!(a.meta_calls(), 1);
     // the first try, after one minute, fails (a timeout, not an answer): still off, the wait is now two minutes
@@ -171,7 +171,7 @@ async fn a_malformed_hash_is_told_once_across_a_failed_read() {
     let log = Log::default();
     let _guard = logging(&log);
     let a = store_with("sa", MetaRead::Bad);
-    let (segments, _) = rig(ONE, &[("a", a.clone() as Arc<dyn Store>)]);
+    let (segments, _) = rig(ONE, &[("a", shared(&a))]);
     segments.refresh().await;
     assert_eq!(log.lines_with("malformed"), 1);
     a.put_meta(&key_of("sa"), MetaRead::Failed);
@@ -239,7 +239,7 @@ async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
         entered: Notify::new(),
         release: Notify::new(),
     });
-    let (segments, _) = rig(ONE, &[("a", slow.clone() as Arc<dyn Store>)]);
+    let (segments, _) = rig(ONE, &[("a", shared(&slow))]);
     let segments = Arc::new(segments);
     segments.refresh().await;
     slow.armed.store(true, Ordering::SeqCst);
