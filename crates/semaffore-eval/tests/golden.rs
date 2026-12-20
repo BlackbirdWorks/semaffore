@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_eval::{Clock, Context, Queries, evaluate};
 use serde_json::{Map, Value};
 
 struct Fixed;
 impl Clock for Fixed {
-    fn now(&self) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 }
 

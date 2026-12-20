@@ -1,12 +1,12 @@
 //! Scheduled rollout steps (port of `applyScheduledRolloutSteps`, `MergeSetOfRules` and `Rule.MergeRules`).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::{
     Experimentation, Flag, ProgressiveRollout, ProgressiveRolloutStep, Rule, ScheduledStep,
 };
 
 /// A step is due when its date is not after the evaluation date.
-fn is_due(step: &ScheduledStep, now: DateTime<Utc>) -> bool {
+fn is_due(step: &ScheduledStep, now: Timestamp) -> bool {
     step.date.is_some_and(|d| d.get() <= now)
 }
 
@@ -149,7 +149,7 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
 /// The flag with the steps that are due at `now` applied, oldest first (stable for equal dates); `None` when no step is
 /// due and the flag serves as it is.
 #[must_use]
-pub fn with_due_steps(flag: &Flag, now: DateTime<Utc>) -> Option<Flag> {
+pub fn with_due_steps(flag: &Flag, now: Timestamp) -> Option<Flag> {
     let steps = flag.scheduled_rollout.as_deref()?;
     let mut due: Vec<&ScheduledStep> = steps.iter().filter(|s| is_due(s, now)).collect();
     if due.is_empty() {

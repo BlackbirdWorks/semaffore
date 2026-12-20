@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use jiff::{Timestamp, civil, tz::TimeZone};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// Why a scalar text is refused.
@@ -248,12 +248,12 @@ impl<'de> Deserialize<'de> for ByteSize {
 
 /// A date or date-time. A text without a zone is UTC; the machine zone is never read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UtcTime(DateTime<Utc>);
+pub struct UtcTime(Timestamp);
 
 impl UtcTime {
     /// The instant, in UTC.
     #[must_use]
-    pub const fn get(self) -> DateTime<Utc> {
+    pub const fn get(self) -> Timestamp {
         self.0
     }
 }
@@ -261,18 +261,16 @@ impl UtcTime {
 impl FromStr for UtcTime {
     type Err = ScalarError;
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let instant = if let Ok(with_zone) = DateTime::parse_from_rfc3339(text) {
-            with_zone.with_timezone(&Utc)
-        } else if let Ok(naive) = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-            .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
-        {
-            naive.and_utc()
-        } else if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-            day.and_time(chrono::NaiveTime::MIN).and_utc()
+        let instant = if let Ok(with_zone) = text.parse::<Timestamp>() {
+            with_zone
+        } else if let Ok(civil_time) = text.parse::<civil::DateTime>() {
+            TimeZone::UTC
+                .to_timestamp(civil_time)
+                .map_err(|_| ScalarError::Date)?
         } else {
             return Err(ScalarError::Date);
         };
-        let year = chrono::Datelike::year(&instant);
+        let year = TimeZone::UTC.to_datetime(instant).year();
         if (0..=9999).contains(&year) {
             Ok(Self(instant))
         } else {

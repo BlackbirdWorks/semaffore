@@ -10,7 +10,7 @@ side. Pass 1: relay limited to 0.5 CPU / 250 MB. Pass 2: 2 CPUs / 500 MB (same l
 Usage export, tracing and metrics are off on the Go side and absent in semaffore. Go runs with in-process evaluation
 and streams off. Equality: 263 of 263 requests equal in status, body (byte-identical), ETag, Cache-Control, Vary in both passes.
 
-Cautions: at 2 CPUs the load generator shares the host and may limit the highest numbers (read ratios, not absolutes);
+Cautions: at 2 CPUs the load generator shares the machine and may limit the highest numbers (read ratios, not absolutes);
 the load average in pass 2 rose to 2.7 to 4.9 because of the generator itself. The Go side makes `hmget` calls that
 semaffore does not (the listed `hmget` counts); both list `scard` and `sscan` for held segments; neither sends
 `smismember` in the measured windows. At 0.5 CPU the bulk p99 of semaffore (50 ms) is CPU-quota throttling.

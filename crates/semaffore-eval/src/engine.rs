@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState};
 use std::cell::Cell;
@@ -19,7 +19,7 @@ pub const SDK_DEFAULT: &str = "SdkDefault";
 /// The source of time: the engine never reads the wall clock.
 pub trait Clock {
     /// The current instant, UTC.
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 /// The evaluation context.
@@ -202,12 +202,10 @@ fn requires_bucketing(flag: &Flag) -> bool {
         })
 }
 
-fn current_date(ctx: &Context, clock: &dyn Clock) -> DateTime<Utc> {
-    let read = |name: &str| -> Option<DateTime<Utc>> {
+fn current_date(ctx: &Context, clock: &dyn Clock) -> Timestamp {
+    let read = |name: &str| -> Option<Timestamp> {
         let text = ctx.attributes.get(name)?.get("currentDateTime")?.as_str()?;
-        DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|d| d.with_timezone(&Utc))
+        text.parse::<Timestamp>().ok()
     };
     read("semaphore")
         .or_else(|| read("gofeatureflag"))
@@ -245,7 +243,7 @@ fn is_dynamic(rule: &Rule) -> bool {
         .is_some_and(|p| !p.is_empty() && !p.values().any(|v| v.to_bits() == 100.0_f64.to_bits()))
 }
 
-fn progressive(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Option<String> {
+fn progressive(rule: &Rule, flag_key: &str, key: &str, now: Timestamp) -> Option<String> {
     let rollout = rule.progressive_rollout.as_ref()?;
     let (initial, end) = (rollout.initial.as_ref()?, rollout.end.as_ref()?);
     let (initial_date, end_date) = (initial.date?.get(), end.date?.get());
@@ -262,11 +260,8 @@ fn progressive(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Op
         end_pct = 100.0;
     }
     end_pct *= MULTIPLIER;
-    let seconds = |from: DateTime<Utc>, to: DateTime<Utc>| -> f64 {
-        let micros = to
-            .signed_duration_since(from)
-            .num_microseconds()
-            .unwrap_or(i64::MAX);
+    let seconds = |from: Timestamp, to: Timestamp| -> f64 {
+        let micros = to.as_microsecond().saturating_sub(from.as_microsecond());
         f64_of(micros) / 1_000_000.0
     };
     let current = if now >= end_date {
@@ -369,7 +364,7 @@ fn rule_matches(
     }
 }
 
-fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: DateTime<Utc>) -> Option<String> {
+fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: Timestamp) -> Option<String> {
     if rule.progressive_rollout.is_some() {
         return progressive(rule, flag_key, key, now);
     }

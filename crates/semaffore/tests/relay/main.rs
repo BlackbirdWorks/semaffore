@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{TimeZone, Utc};
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
@@ -47,7 +46,7 @@ fn decode(text: &str) -> String {
 #[cfg(test)]
 /// The clock of the fixtures of semaphore: 2025-06-15T12:00:00Z.
 fn fixture_clock() -> FixedClock {
-    FixedClock(Utc.with_ymd_and_hms(2025, 6, 15, 12, 0, 0).unwrap())
+    FixedClock("2025-06-15T12:00:00Z".parse().unwrap())
 }
 
 #[cfg(test)]

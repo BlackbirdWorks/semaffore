@@ -1,13 +1,13 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_eval::{Clock, Context, Queries, evaluate};
 
 struct Fixed;
 impl Clock for Fixed {
-    fn now(&self) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 }
 

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
-use chrono::{TimeZone, Utc};
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
@@ -372,9 +371,7 @@ impl Served {
         let state = AppState {
             registry,
             status,
-            clock: Arc::new(FixedClock(
-                Utc.with_ymd_and_hms(2025, 6, 15, 12, 0, 0).unwrap(),
-            )),
+            clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
             settings: Arc::new(parts.settings),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

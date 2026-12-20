@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use semaffore_core::segments::{Command, Reply, Store, StoreError, Ticker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_eval::Clock;
@@ -143,18 +143,18 @@ impl Ticker for ManualTicker {
 }
 
 /// A clock that always answers the same instant.
-pub struct FixedClock(pub DateTime<Utc>);
+pub struct FixedClock(pub Timestamp);
 
 impl FixedClock {
     /// The Unix epoch.
     #[must_use]
     pub const fn epoch() -> Self {
-        Self(DateTime::UNIX_EPOCH)
+        Self(Timestamp::UNIX_EPOCH)
     }
 }
 
 impl Clock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         self.0
     }
 }

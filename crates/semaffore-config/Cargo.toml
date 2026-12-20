@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true

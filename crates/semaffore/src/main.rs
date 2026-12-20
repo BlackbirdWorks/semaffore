@@ -7,7 +7,7 @@ use clap::{Arg, Command, value_parser};
 use semaffore::app;
 
 // used by the library of this package
-use chrono as _;
+use jiff as _;
 use semaffore_config as _;
 use semaffore_eval as _;
 use thiserror as _;

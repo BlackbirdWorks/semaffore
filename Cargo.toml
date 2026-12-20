@@ -21,7 +21,7 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 thiserror = "2"
