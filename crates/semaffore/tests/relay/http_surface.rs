@@ -230,7 +230,7 @@ fn vary_rows() -> Vec<CorsRow> {
 
 #[tokio::test]
 async fn vary_origin_is_on_every_answer_of_the_policy() {
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     for row in vary_rows() {
         let mut request = rig.client.request(row.method, rig.url(row.path));
         for (name, value) in row.headers {
@@ -286,7 +286,7 @@ async fn vary_origin_is_on_every_answer_of_the_policy() {
 
 #[tokio::test]
 async fn a_head_404_has_no_content_type_and_no_body_length() {
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     for path in ["/ofrep/v1/evaluate/flags", "/nope"] {
         let response = rig.client.head(rig.url(path)).send().await.unwrap();
         assert_eq!(response.status().as_u16(), 404, "{path}");
@@ -306,7 +306,7 @@ async fn a_head_404_has_no_content_type_and_no_body_length() {
 #[tokio::test]
 async fn cors_follows_the_go_policy() {
     let rows = preflight_rows().into_iter().chain(simple_rows());
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     for row in rows {
         let mut request = rig.client.request(row.method, rig.url(row.path));
         for (name, value) in row.headers {
@@ -343,7 +343,7 @@ async fn a_wrong_method_is_a_404_without_allow() {
         (Method::PUT, "/readyz"),
         (Method::POST, "/nope"),
     ];
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     for (method, path) in rows {
         let response = rig
             .client

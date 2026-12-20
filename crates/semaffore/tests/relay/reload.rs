@@ -81,6 +81,7 @@ impl Source for Mem {
                     key: key.clone(),
                     version: Version::new(stamp.to_string()),
                     size: u64::try_from(body.len()).ok(),
+                    modified: None,
                 })
                 .collect())
         })

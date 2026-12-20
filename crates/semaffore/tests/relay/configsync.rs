@@ -432,3 +432,54 @@ async fn the_single_evaluation_ignores_the_parameters() {
     assert_eq!(relay.schedule.waits(), 1, "no check");
     relay.finish().await;
 }
+
+/// The date of a flag set is the newest modification time the store reports among its files (semaphore
+/// `stage.dateOf`, whole seconds), not the time this relay saw them: two relays over the same files, one started later,
+/// count the same requests as behind, and a date inside the same second is not behind.
+#[tokio::test]
+async fn the_date_is_the_modification_time_of_the_files() {
+    // the newest file 1700000000.6 s, the other older
+    let newest = std::time::UNIX_EPOCH + Duration::from_millis(1_700_000_000_600);
+    let older = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    // (query, behind)
+    let rows = [
+        ("?flagConfigLastModified=1700000000", false),
+        ("?flagConfigLastModified=1700000001", true),
+        ("?flagConfigLastModified=1700000000.6", false),
+        ("?flagConfigLastModified=2023-11-14T22:13:20Z", false),
+        ("?flagConfigLastModified=2023-11-14T22:13:21Z", true),
+        ("?flagConfigLastModified=1600000001", false),
+    ];
+    for later_start in [false, true] {
+        let relay = Box::pin(Sync::start(true)).await;
+        for (name, when) in [("f.yaml", newest), ("flagsets/s.yaml", older)] {
+            std::fs::File::options()
+                .write(true)
+                .open(relay.dir.path().join(name))
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        // one pass that reads the files again, asked by a client that is far ahead
+        assert_eq!(
+            relay.bulk("?flagConfigLastModified=99999999999").await.0,
+            200
+        );
+        relay.passes(2).await;
+        let mut looked = relay.schedule.waits();
+        for (query, behind) in rows {
+            if later_start {
+                relay.clock.advance(SECOND * 3600);
+            }
+            relay.clock.advance(SECOND * 2);
+            assert_eq!(relay.bulk(query).await.0, 200, "{query}");
+            if behind {
+                relay.passes(looked.saturating_add(1)).await;
+            }
+            let now = relay.schedule.waits();
+            assert_eq!(now > looked, behind, "{query}");
+            looked = now;
+        }
+        relay.finish().await;
+    }
+}

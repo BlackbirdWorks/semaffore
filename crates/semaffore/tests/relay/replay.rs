@@ -395,7 +395,7 @@ async fn send(
 
 #[tokio::test]
 async fn fixtures_of_semaphore_are_replayed() {
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     let (mut replayed, mut equal) = (0_usize, 0_usize);
     let mut different = Vec::new();
     for case in cases() {

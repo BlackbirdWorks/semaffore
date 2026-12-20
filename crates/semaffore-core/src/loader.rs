@@ -271,6 +271,8 @@ struct SetDef {
     entries: Vec<Entry>,
     segment_entries: Vec<Entry>,
     object_version: Version,
+    /// The modification time of the flag set file that the store reports.
+    modified: Option<jiff::Timestamp>,
     /// The name of the flag set file in a log.
     label: String,
     /// The flag set file itself is not usable now (invalid, refused or unreadable): the definition is its last good one,
@@ -351,6 +353,8 @@ pub struct Loader {
     served: HashMap<String, FlagSetState>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
+    // the newest modification time that the store reported among the files of the flag set being built
+    build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
 }
@@ -361,6 +365,12 @@ impl std::fmt::Debug for Loader {
             .field("cfg", &self.cfg)
             .finish_non_exhaustive()
     }
+}
+
+/// The modification time of a listed object, none when the store does not say.
+fn modified_of(info: &ObjectInfo) -> Option<jiff::Timestamp> {
+    info.modified
+        .and_then(|at| jiff::Timestamp::try_from(at).ok())
 }
 
 fn is_yaml(key: &str) -> bool {
@@ -417,6 +427,7 @@ impl Loader {
             set_read: SetRead::Fine,
             served: HashMap::new(),
             place_failures: Vec::new(),
+            build_modified: None,
             place_map: None,
         }
     }
@@ -854,6 +865,7 @@ impl Loader {
                 entries: default.sources,
                 segment_entries: Vec::new(),
                 object_version: Version::new("default"),
+                modified: None,
                 label: "default".to_owned(),
                 held: false,
                 place: self.cfg.set_sources.len(),
@@ -899,6 +911,7 @@ impl Loader {
                                 entries: file.flags.clone(),
                                 segment_entries: file.segments.clone(),
                                 object_version: info.version.clone(),
+                                modified: modified_of(info),
                                 label: label(&(spec.connection.clone(), info.key.clone())),
                                 held: matches!(
                                     self.set_read,
@@ -979,6 +992,9 @@ impl Loader {
         let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
         let mut queries = Queries::default();
         let mut versions = vec![def.object_version.as_str().to_owned()];
+        // the date of a flag set: the newest modification time among its flag set file and the files it names, none
+        // when the store reported none, never the clock of this process (`stage.dateOf`)
+        self.build_modified = def.modified;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -1021,6 +1037,7 @@ impl Loader {
                 }
             }
             for info in &objects {
+                self.build_modified = self.build_modified.max(modified_of(info));
                 if let Some(((file, file_queries), fresh, content)) = self
                     .flag_file(&owner, &connection, info, failures, rejected)
                     .await
@@ -1149,6 +1166,7 @@ impl Loader {
                 definitions.extend(doc.segments.iter().cloned());
             }
             for info in &objects {
+                self.build_modified = self.build_modified.max(modified_of(info));
                 used.insert((connection.clone(), info.key.clone()));
                 if let Some((doc, content)) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
@@ -1315,12 +1333,22 @@ impl Loader {
         }
     }
 
+    /// The date of the flag set that was just built: what the store reported, none when it said nothing.
+    fn note_date(&mut self, name: &str) {
+        match self.build_modified.take() {
+            Some(date) => {
+                self.modified.insert(name.to_owned(), date);
+            }
+            None => {
+                self.modified.remove(name);
+            }
+        }
+    }
+
     /// Remember that a flag set changed, and when (`/info`).
     fn note_change(&mut self, state: &FlagSetState) {
         self.announced
             .insert(state.name.clone(), state.version.clone());
-        self.modified
-            .insert(state.name.clone(), jiff::Timestamp::now());
     }
 
     /// Tell the readiness how the pass went.
@@ -1478,6 +1506,7 @@ impl Loader {
                 }
             } else {
                 self.served.insert(def.name.clone(), state.clone());
+                self.note_date(&def.name);
             }
             let before = state.api_keys.len();
             state.api_keys.retain(|k| !claimed.contains(k));

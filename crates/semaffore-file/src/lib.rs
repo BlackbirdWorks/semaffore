@@ -89,6 +89,7 @@ impl Source for FileSource {
                             key,
                             version: stamp(&meta),
                             size: Some(meta.len()),
+                            modified: meta.modified().ok(),
                         });
                     }
                 }
