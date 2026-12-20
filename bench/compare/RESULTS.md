@@ -2,7 +2,7 @@
 
 Relays: semaffore at commit `3e3a739` (release build), semaphore (Go) at commit `481520ae` (built
 `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" ./cmd/relayproxy`, default PGO applied by the toolchain).
-Setup: a quiet 24-core test machine (load average 0.3 to 1.1 during the 0.5 CPU pass), Docker, one relay at a time in a
+Setup: a quiet test machine (load average 0.3 to 1.1 during the 0.5 CPU pass), Docker, one relay at a time in a
 `debian:stable-slim` container, S3 in gopherstack 1.10.3, segments in `valkey/valkey:9.1`, 100 flag sets of 20 flags,
 1000 members per segment set, HTTP-only OFREP, `loadgen` (32 keep-alive connections, 100 keys and 2000 contexts
 rotated) running in a container on the same machine, 5 s warm-up then 20 s per case, one run per pass, no tuning of either

@@ -24,7 +24,8 @@ use semaffore_testhelpers::FixedClock;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
-const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack:1.10.3";
+// gopherstack 1.10.3
+const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:9cd6b3321aa64dad172f08b6b18263f234ee23ed92da0e064e4be8d57331447a";
 const TENANT_KEY: &str = "tenant-key-word";
 const SECRET_WORD: &str = "dGVzdA==";
 

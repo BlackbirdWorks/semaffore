@@ -15,7 +15,8 @@ use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use serde_json::Value;
 
-const IMAGE: &str = "docker.io/valkey/valkey:9.1";
+// valkey 9.1
+const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
 fn docker(args: &[&str]) -> String {
     let out = Process::new("docker").args(args).output().unwrap();
