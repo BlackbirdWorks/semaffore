@@ -70,6 +70,10 @@ fn json_depth(value: &Value) -> usize {
 #[must_use]
 pub fn is_json_logic(text: &str) -> bool {
     let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r']);
+    // a native query never starts with `{`: past the document limit, `compile` refuses it, so the text is not read twice
+    if trimmed.starts_with('{') && text.len() > MAX_JSONLOGIC_BYTES {
+        return true;
+    }
     (trimmed.starts_with('{') || trimmed.starts_with("null"))
         && match serde_json::from_str::<Option<Map<String, Value>>>(text) {
             Ok(_) => true,
@@ -194,7 +198,7 @@ impl Skel {
         term: &mut dyn FnMut(usize) -> Result<Match, EvalError>,
     ) -> Result<Match, EvalError> {
         match self {
-            Self::Leaf(expr) => Ok(if truthy_result(&expr.eval(env)?) {
+            Self::Leaf(expr) => Ok(if truthy_result(&expr.eval(env)?, env.budget)? {
                 Match::Yes
             } else {
                 Match::No
@@ -238,6 +242,9 @@ enum Expr {
     Var {
         path: Vec<String>,
         default: Option<Box<Self>>,
+        /// The other operands after the name: the library evaluates every operand before the lookup (`getVar`:
+        /// `parseValues`), so a failure in one fails the rule, though only the default is read.
+        extra: Vec<Self>,
         /// Read from the data around an array operator first (`bindVars`): not for `""` and `".x"`.
         bindable: bool,
     },
@@ -606,21 +613,26 @@ impl Compiler {
                 return Ok(Expr::Var {
                     path: split_path(text),
                     default: None,
+                    extra: Vec::new(),
                     bindable: self.binding && !(text.is_empty() || text.starts_with('.')),
                 });
             }
             Value::Array(list) => match list.first().and_then(name) {
                 Some(first) => {
                     let mut default = None;
+                    let mut extra = Vec::new();
                     for (index, item) in list.iter().enumerate().skip(1) {
                         let compiled = self.expr(item, depth)?;
                         if index == 1 && list.len() == 2 {
                             default = Some(Box::new(compiled));
+                        } else {
+                            extra.push(compiled);
                         }
                     }
                     return Ok(Expr::Var {
                         path: split_path(&first),
                         default,
+                        extra,
                         bindable: self.binding,
                     });
                 }
@@ -628,6 +640,7 @@ impl Compiler {
                     return Ok(Expr::Var {
                         path: Vec::new(),
                         default: None,
+                        extra: Vec::new(),
                         bindable: self.binding,
                     });
                 }
@@ -638,6 +651,7 @@ impl Compiler {
                     return Ok(Expr::Var {
                         path: split_path(&text),
                         default: None,
+                        extra: Vec::new(),
                         bindable: self.binding,
                     });
                 }
@@ -967,23 +981,39 @@ impl Budget {
 
 /// What a copy of `value` costs, in bytes; the sum stops growing once it is past `cap`.
 fn json_weight(value: &Value, cap: usize) -> usize {
+    /// The children of a node still to visit: one iterator per level, so a wide node is never queued whole.
+    enum Kids<'v> {
+        List(std::slice::Iter<'v, Value>),
+        Map(serde_json::map::Iter<'v>),
+    }
     let mut total = 0_usize;
-    let mut todo = vec![value];
-    while let Some(node) = todo.pop() {
+    let mut levels: Vec<Kids<'_>> = Vec::new();
+    let mut next = Some(value);
+    while let Some(node) = next {
         total = total.saturating_add(SLOT_BYTES);
         match node {
             Value::String(text) => total = total.saturating_add(text.len()),
-            Value::Array(list) => todo.extend(list.iter()),
-            Value::Object(map) => {
-                for (name, member) in map {
-                    total = total.saturating_add(name.len());
-                    todo.push(member);
-                }
-            }
+            Value::Array(list) => levels.push(Kids::List(list.iter())),
+            Value::Object(map) => levels.push(Kids::Map(map.iter())),
             _ => {}
         }
         if total > cap {
             break;
+        }
+        next = None;
+        while let Some(level) = levels.last_mut() {
+            let child = match level {
+                Kids::List(items) => items.next(),
+                Kids::Map(members) => members.next().map(|(name, member)| {
+                    total = total.saturating_add(name.len());
+                    member
+                }),
+            };
+            if child.is_some() {
+                next = child;
+                break;
+            }
+            levels.pop();
         }
     }
     total
@@ -1391,6 +1421,14 @@ impl<'a> Val<'a> {
     }
 }
 
+/// The bytes of a text value, 0 for the others.
+fn text_len(value: &Val<'_>) -> usize {
+    match value {
+        Val::Str(text) => text.len(),
+        _ => 0,
+    }
+}
+
 /// `equals` of the library.
 fn equals(a: &Val<'_>, b: &Val<'_>) -> bool {
     match (a, b) {
@@ -1446,6 +1484,7 @@ fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalErro
     };
     budget.touch(list.len())?;
     for element in list.iter() {
+        budget.work(text_len(&element).saturating_add(text_len(a)))?;
         if let Some(range) = element.elems() {
             let (Some(low), Some(high)) = (range.get(0), range.get(1)) else {
                 return Err(EvalError::JsonLogic);
@@ -1467,8 +1506,8 @@ fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalErro
 
 /// The result of the whole document as semaphore reads it (`isJSONLogicTruthy`): false, null, "", 0 and [] are false,
 /// and so is a number that is not finite.
-fn truthy_result(value: &Val<'_>) -> bool {
-    match value {
+fn truthy_result(value: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
+    Ok(match value {
         Val::Null => false,
         Val::Bool(b) => *b,
         Val::Str(s) => !s.is_empty(),
@@ -1478,20 +1517,40 @@ fn truthy_result(value: &Val<'_>) -> bool {
             _ => true,
         },
         Val::Data => true,
-        Val::List(list) => !list.is_empty() && list.iter().all(encodable),
-    }
+        Val::List(list) => {
+            if list.is_empty() {
+                return Ok(false);
+            }
+            for item in list.iter() {
+                if !encodable(item, budget)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+    })
 }
 
 /// Can the value be written as JSON (a number that is not finite cannot).
-fn encodable(value: &Val<'_>) -> bool {
-    match value {
+fn encodable(value: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
+    budget.touch(1)?;
+    Ok(match value {
         Val::Num(n) => n.is_finite(),
-        Val::List(list) => list.iter().all(encodable),
+        Val::List(list) => {
+            for item in list.iter() {
+                if !encodable(item, budget)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
         _ => true,
-    }
+    })
 }
 
 fn compare(op: Cmp, left: &Val<'_>, right: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
+    // both texts are read (compared, or parsed as numbers): charged before the work
+    budget.work(text_len(left).saturating_add(text_len(right)))?;
     Ok(match op {
         Cmp::Eq => equals(left, right),
         Cmp::Ne => !equals(left, right),
@@ -1512,6 +1571,16 @@ enum Evaluated<'a> {
 }
 
 impl<'a> Evaluated<'a> {
+    /// The bytes of text among the arguments: an operator may scan or parse each of them.
+    fn text_bytes(&self) -> usize {
+        match self {
+            Self::List(list) => list
+                .iter()
+                .fold(0_usize, |sum, item| sum.saturating_add(text_len(item))),
+            Self::One(value) => text_len(value),
+        }
+    }
+
     /// The list of the arguments, or `None` for one value that is not a list.
     fn list(self, budget: &Budget) -> Result<Option<Vec<Val<'a>>>, EvalError> {
         match self {
@@ -1703,8 +1772,12 @@ impl Expr {
             Self::Var {
                 path,
                 default,
+                extra,
                 bindable,
             } => {
+                for operand in extra {
+                    operand.eval(&env.unbound())?;
+                }
                 // the library evaluates the whole argument list first, so a default that fails fails always
                 let fallback = default
                     .as_ref()
@@ -1977,6 +2050,10 @@ fn numbers(list: &[Val<'_>]) -> impl Iterator<Item = f64> {
 
 impl Op {
     fn apply<'a>(self, args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
+        // parsing as a number reads every text once: charged before the work (a comparison charges in `compare`)
+        if !matches!(self, Self::Cmp(_)) {
+            env.budget.work(args.text_bytes())?;
+        }
         match self {
             Self::Cmp(cmp) => Self::compare_many(cmp, args, env.budget),
             Self::Not | Self::NotNot => {
@@ -2260,6 +2337,7 @@ impl Op {
         budget.touch(search.len().saturating_mul(check.len()))?;
         let holds = |item: &Val<'_>| -> Result<bool, EvalError> {
             for have in search.iter() {
+                budget.work(text_len(&have).saturating_add(text_len(item)))?;
                 if same_value(&have, item)? {
                     return Ok(true);
                 }

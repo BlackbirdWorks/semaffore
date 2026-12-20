@@ -586,10 +586,44 @@ fn many(item: &str, count: usize) -> String {
 }
 
 #[test]
+fn a_trailing_var_operand_is_evaluated_before_the_lookup() {
+    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): the cat of `true` fails
+    let attrs = json!({"x": 1});
+    assert!(run(r#"{"var":["x",{"cat":[true]},0]}"#, &attrs, "k").is_err());
+    assert_eq!(run(r#"{"var":["x",null,0]}"#, &attrs, "k"), Ok(true));
+}
+
+#[test]
+fn a_text_over_the_document_limit_is_refused_before_it_is_read() {
+    let text = format!("{{{}", "x".repeat(MAX_JSONLOGIC_BYTES));
+    let error = Query::parse(&text).err().map(|e| e.to_string());
+    assert!(
+        error.is_some_and(|e| e.contains("bytes") || e.contains("limit") || e.contains("exceed")),
+        "a limit error"
+    );
+}
+
+#[test]
 fn hostile_shapes_end_in_the_limit_after_bounded_work() {
     let ones = |n: usize| many("1", n);
     let big_text = "x".repeat(600_000);
+    let text_300k = "x".repeat(300_000);
+    let mut shared = r#"{"map":[[0],[{"var":""},{"var":""}]]}"#.to_owned();
+    for _ in 0..22 {
+        shared = format!(r#"{{"map":[{shared},[{{"var":""}},{{"var":""}}]]}}"#);
+    }
     let rows: Vec<(&str, String)> = vec![
+        (
+            "== of two long texts inside a filter (the scan is charged)",
+            format!(
+                r#"{{"filter":[[{}],{{"==":["{text_300k}","{text_300k}"]}}]}}"#,
+                ones(2000)
+            ),
+        ),
+        (
+            "the final truthiness check of a result that shares lists at every level",
+            shared,
+        ),
         (
             "in over a long list inside a filter",
             format!(
