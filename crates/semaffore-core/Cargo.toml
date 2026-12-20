@@ -16,8 +16,8 @@ semaffore-rules = { path = "../semaffore-rules" }
 serde_json.workspace = true
 sha1 = "0.11"
 thiserror.workspace = true
-# only the channel and timer primitives (`sync`, `time`, `macros` for `select!`); no runtime is chosen here
-tokio = { version = "1", features = ["fs", "macros", "sync", "time"] }
+# the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet`; no runtime is chosen here
+tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 

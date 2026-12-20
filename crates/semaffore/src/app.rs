@@ -10,9 +10,11 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
-    run_after_connections, run_check_counted, run_holder, run_meta_watch,
+    Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
+    run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
 };
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
+use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
@@ -92,7 +94,7 @@ impl Clock for WallClock {
 /// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
 ///
 /// The other crates are the AWS SDK, the Valkey client, the OTLP exporter, `hyper`, `h2` and `rustls`, whatever the
-/// file asks for. The client
+/// file asks for; the OpenTelemetry libraries are held at `error`. The client
 /// libraries log what they send at `debug` and `trace`: the signed request of the AWS SDK holds the access key id, a
 /// Valkey `AUTH` the password, an OTLP request its headers. Go parity: semaphore never turns the request logging of
 /// its clients on, so no wire log of a client appears at any level. One place, so no level can open the door.
@@ -114,8 +116,26 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     ] {
         filter = filter.with_target(krate, level);
     }
+    // the OpenTelemetry libraries log under targets of their own (`opentelemetry-otlp` with a hyphen: the library sets
+    // it by hand). The exporter quotes the text a collector puts in `partial_success.error_message` at `warn`, inside
+    // the library, where the wrapper of the exporter cannot redact it: only `error` passes, and the relay tells the
+    // state of the export itself with its own static lines (`export is failing`).
+    for krate in OTEL_TARGETS {
+        filter = filter.with_target(krate, tracing::Level::ERROR);
+    }
     filter
 }
+
+/// The log targets of the OpenTelemetry libraries.
+const OTEL_TARGETS: [&str; 7] = [
+    "opentelemetry",
+    "opentelemetry-otlp",
+    "opentelemetry_otlp",
+    "opentelemetry-http",
+    "opentelemetry_http",
+    "opentelemetry_sdk",
+    "opentelemetry_proto",
+];
 
 fn logging(bootstrap: &Bootstrap) {
     let level = match bootstrap
@@ -146,6 +166,14 @@ fn logging(bootstrap: &Bootstrap) {
     };
 }
 
+/// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
+/// surface asks it through [`BoundedCheck`].
+fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) {
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    (Places::new(count, interval, &clock, &waiter), clock)
+}
+
 /// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
 ///
 /// # Errors
@@ -173,46 +201,47 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
+    let (places, clock) = timed_places(loader.places(), parts.config_sync_interval);
+    let places = Arc::new(places);
+    let loader = loader.with_place_map(places.map());
     let loader = match &telemetry.tracer {
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    let listener = bind("main", &parts.address).await?;
-    tracing::info!(address = %parts.address, "listening");
-    let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
+    let bound = bind_all(&parts.address, parts.ops_address.as_deref()).await;
+    let (listener, ops_listener) = match bound {
+        Ok(listeners) => listeners,
+        Err(error) => {
+            // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
+            // the provider would block it
+            telemetry.shutdown(parts.shutdown_timeout).await;
+            return Err(error);
+        }
+    };
     let (stop, stopped) = watch::channel(false);
     let watchers = spawn_meta_watchers(connections, &registry, &stopped);
-    let holder_registry = Arc::clone(&registry);
-    let holder_stop = stopped.clone();
-    let holder = tokio::spawn(async move {
-        run_holder(holder_registry, &TimerWaiter, holder_stop).await;
-    });
+    let holder = spawn_holder(&registry, &stopped);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
-    let tally = Arc::new(Tally::new(
-        u32::try_from(parts.waits.len().saturating_add(parts.checks.len())).unwrap_or(u32::MAX),
-    ));
-    let start_gate = StartGate {
-        tally: Arc::clone(&tally),
-        waits: parts.waits,
-        limit: parts.start_timeout,
-        status: Arc::clone(&status),
-    };
-    let poller = tokio::spawn(async move {
-        let started = run_after_connections(
-            start_gate,
+    let (start_gate, tally) = start_gate(
+        parts.waits,
+        parts.checks.len(),
+        parts.start_timeout,
+        Arc::clone(&status),
+    );
+    let mut settings = parts.settings;
+    settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
+    let poller = spawn_poller(
+        Pass {
+            gate: start_gate,
             loader,
-            parts.poll,
-            &TimerWaiter,
-            Spread::new(seed()),
-            stopped,
-        )
-        .await;
-        if let Err(failure) = started {
-            let _ = failed_tx.send(failure);
-        }
-    });
+            poll: parts.poll,
+            places,
+        },
+        stopped,
+        failed_tx,
+    );
     let checkers = spawn_checkers(parts.checks, &stop, &tally);
     let flusher = parts
         .flusher
@@ -221,7 +250,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         registry,
         status: Arc::clone(&status),
         clock: Arc::new(WallClock),
-        settings: Arc::new(parts.settings),
+        settings: Arc::new(settings),
     };
     let (signal_task, signal_rx, drain_rx) = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
@@ -398,6 +427,92 @@ async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError
             address: address.to_owned(),
             source,
         })
+}
+
+/// Bind the main listener and, when the file defines one, the ops listener.
+async fn bind_all(
+    address: &str,
+    ops_address: Option<&str>,
+) -> Result<(TcpListener, Option<TcpListener>), RunError> {
+    let listener = bind("main", address).await?;
+    tracing::info!(address = %address, "listening");
+    let ops_listener = bind_ops(ops_address).await?;
+    Ok((listener, ops_listener))
+}
+
+/// The check that a client's newer configuration asks for, on the real timer.
+fn config_check(
+    places: &Arc<Places>,
+    clock: Arc<dyn Elapsed>,
+    interval: Duration,
+) -> Arc<BoundedCheck> {
+    Arc::new(BoundedCheck::new(
+        Arc::clone(places),
+        WAIT,
+        Arc::new(TimerWaiter),
+        Arc::new(TimerWaiter),
+        clock,
+        interval,
+    ))
+}
+
+/// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).
+fn start_gate(
+    waits: Vec<(String, Arc<dyn Awaited>)>,
+    checks: usize,
+    limit: Duration,
+    status: Arc<Status>,
+) -> (StartGate, Arc<Tally>) {
+    let tally = Arc::new(Tally::new(
+        u32::try_from(waits.len().saturating_add(checks)).unwrap_or(u32::MAX),
+    ));
+    let gate = StartGate {
+        tally: Arc::clone(&tally),
+        waits,
+        limit,
+        status,
+    };
+    (gate, tally)
+}
+
+/// The task that keeps the published snapshot fresh.
+fn spawn_holder(registry: &Arc<Registry>, stopped: &watch::Receiver<bool>) -> JoinHandle<()> {
+    let registry = Arc::clone(registry);
+    let stopped = stopped.clone();
+    tokio::spawn(async move {
+        run_holder(registry, &TimerWaiter, stopped).await;
+    })
+}
+
+/// What the poll loop runs.
+struct Pass {
+    gate: StartGate,
+    loader: Loader,
+    poll: PollSettings,
+    places: Arc<Places>,
+}
+
+/// The poll loop with the start wait; a connection that fails the start is told on `failed`.
+fn spawn_poller(
+    pass: Pass,
+    stopped: watch::Receiver<bool>,
+    failed: tokio::sync::oneshot::Sender<StartFailed>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let started = run_after_connections_refreshable(
+            pass.gate,
+            pass.loader,
+            pass.poll,
+            &TimerWaiter,
+            Spread::new(seed()),
+            stopped,
+            Some(&*pass.places),
+        )
+        .await;
+        if let Err(failure) = started {
+            let _ = failed.send(failure);
+        }
+    })
 }
 
 /// Bind the ops listener when the bootstrap file defines one.

@@ -67,7 +67,7 @@ async fn run(rig: &Rig, rows: Vec<Row>) {
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one table of the status rows")]
 async fn evaluation_and_authentication_status_paths() {
-    let rig = standard().await;
+    let rig = Box::pin(standard()).await;
     let one = "/ofrep/v1/evaluate/flags/bool-flag";
     let all = "/ofrep/v1/evaluate/flags";
     let ctx = r#"{"context":{"targetingKey":"u"}}"#;
@@ -393,7 +393,7 @@ async fn keyless_flag_sets_are_public() {
 
 #[tokio::test]
 async fn version_headers_follow_the_setting() {
-    let on = standard().await;
+    let on = Box::pin(standard()).await;
     let response = on.client.get(on.url("/health")).send().await.unwrap();
     assert!(response.headers().get("x-semaphore-version").is_some());
     assert!(response.headers().get("x-gofeatureflag-version").is_some());

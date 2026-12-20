@@ -3,6 +3,8 @@
 //! The rig lives in the root module, private, so that the test modules below see it without any `pub`.
 
 #[cfg(test)]
+mod configsync;
+#[cfg(test)]
 mod golden;
 #[cfg(test)]
 mod http_surface;
@@ -76,8 +78,8 @@ struct Rig {
 impl Rig {
     /// Start a relay over `files` (path below the root, text); `extra` is added to the bootstrap file.
     async fn start(files: &[(&str, String)], extra: &str) -> Self {
-        let mut prepared = Self::prepare(files, extra).await;
-        prepared.loader.pass().await;
+        let mut prepared = Box::pin(Self::prepare(files, extra)).await;
+        Box::pin(prepared.loader.pass()).await;
         prepared.serve().await
     }
 

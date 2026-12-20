@@ -406,6 +406,12 @@ impl Source for S3Source {
                         key: key.to_owned(),
                         version: etag_of(etag.unwrap_or_default()),
                         size: content.size().and_then(|size| u64::try_from(size).ok()),
+                        modified: content.last_modified().and_then(|at| {
+                            // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
+                            let seconds = u64::try_from(at.secs()).ok()?;
+                            std::time::UNIX_EPOCH
+                                .checked_add(std::time::Duration::from_secs(seconds))
+                        }),
                     });
                 }
                 match page.next_continuation_token() {

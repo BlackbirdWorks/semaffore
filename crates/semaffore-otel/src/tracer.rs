@@ -21,7 +21,7 @@ use semaffore_core::trace::{
 };
 
 use crate::export_state::StateSpanExporter;
-use crate::{BUILD_FAILED, OtelError, env, http_client, resource, signal_url};
+use crate::{BUILD_FAILED, OtelError, env, http_client, resource, signal_url, timeout_of};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -178,7 +178,7 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
-        let (client, observed) = http_client(settings.ca_pem.as_deref())?;
+        let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout_of("TRACES"))?;
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
             .with_http_client(client);
@@ -324,6 +324,10 @@ impl Span for OtelSpan {
             tracer: self.tracer.clone(),
             cx: self.cx.clone(),
         }))
+    }
+
+    fn is_recording(&self) -> bool {
+        self.cx.span().is_recording()
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {

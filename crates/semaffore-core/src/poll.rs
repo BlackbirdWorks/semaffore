@@ -10,6 +10,7 @@ use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
+use crate::refresh::Places;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -364,20 +365,48 @@ pub async fn run_after_connections(
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) -> Result<(), StartFailed> {
+    run_after_connections_refreshable(gate, loader, settings, waiter, spread, stop, None).await
+}
+
+/// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
+///
+/// # Errors
+/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
+pub async fn run_after_connections_refreshable(
+    gate: StartGate,
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+    places: Option<&Places>,
+) -> Result<(), StartFailed> {
     let StartGate {
         waits,
         limit,
         status,
         tally,
     } = gate;
-    let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
+    let mut passes = std::pin::pin!(run_refreshable(
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop.clone(),
+        places
+    ));
     let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, waiter, stop, &tally));
     let mut waiting = true;
     loop {
         tokio::select! {
             () = &mut passes => return Ok(()),
             outcome = &mut connections, if waiting => {
-                outcome?;
+                if let Err(name) = outcome {
+                    if let Some(places) = places {
+                        places.stop();
+                    }
+                    return Err(name);
+                }
                 status.waiting_for_connections(false);
                 waiting = false;
             }
@@ -438,26 +467,76 @@ async fn wait_for_connections(
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
 pub async fn run(
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+) {
+    run_refreshable(loader, settings, waiter, spread, stop, None).await;
+}
+
+/// [`run`] with the checks that clients ask for (`server.configSync`).
+///
+/// A pass of a place runs at once when a call of `places` asks for one. The first pass and the passes of the schedule never wait for the interval of a place, and cover every place; an asked
+/// pass covers its own place and does not move the next scheduled pass, which stays counted from the end of the last full pass.
+pub async fn run_refreshable(
     mut loader: Loader,
     settings: PollSettings,
     waiter: &dyn Waiter,
     mut spread: Spread,
     mut stop: watch::Receiver<bool>,
+    places: Option<&Places>,
 ) {
     let mut failures: u32 = 0;
     loop {
-        let report = loader.pass().await;
+        if let Some(places) = places {
+            places.begin_all();
+        }
+        let report = Box::pin(loader.pass()).await;
+        if let Some(places) = places {
+            places.end_all(loader.place_failures());
+        }
         failures = if report.failures > 0 {
             failures.saturating_add(1)
         } else {
             0
         };
         let delay = settings.delay(failures, spread.next_unit());
-        tokio::select! {
-            () = waiter.wait(delay) => {}
-            _ = stop.changed() => {}
+        // The interval is counted from the end of the full pass: an asked pass never pushes the scheduled deadline later,
+        // so steady asks for one place cannot starve the scheduled reads of the others.
+        let due = tokio::time::Instant::now()
+            .checked_add(delay)
+            .unwrap_or_else(tokio::time::Instant::now);
+        let mut wait = delay;
+        loop {
+            tokio::select! {
+                () = waiter.wait(wait) => break,
+                () = async {
+                    match places {
+                        Some(places) => places.asked().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(places) = places {
+                        for place in places.asked_places() {
+                            places.begin(place);
+                            Box::pin(loader.pass_place(Some(place))).await;
+                            places.end(place, loader.place_failures());
+                        }
+                    }
+                    wait = due.saturating_duration_since(tokio::time::Instant::now());
+                }
+                _ = stop.changed() => break,
+            }
+            if *stop.borrow() {
+                break;
+            }
         }
         if *stop.borrow() {
+            if let Some(places) = places {
+                places.stop();
+            }
             return;
         }
     }

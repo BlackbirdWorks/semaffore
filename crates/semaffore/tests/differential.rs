@@ -508,6 +508,69 @@ fn corpus() -> Vec<Case> {
         case("bulk/etag-differs-by-context", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"zed","tier":"basic"}}"#),
+        case(
+            "bulk/sync-etag-behind",
+            "POST",
+            &format!("{bulk}?flagConfigEtag=stale"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-date-behind",
+            "POST",
+            &format!("{bulk}?flagConfigLastModified=4102444800"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-date-up-to-date",
+            "POST",
+            &format!("{bulk}?flagConfigLastModified=1"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-date-malformed",
+            "POST",
+            &format!("{bulk}?flagConfigLastModified=not-a-date"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-unknown-parameter",
+            "POST",
+            &format!("{bulk}?other=1"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-both-parameters",
+            "POST",
+            &format!("{bulk}?flagConfigEtag=stale&flagConfigLastModified=4102444800"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-escaped-name",
+            "POST",
+            &format!("{bulk}?%66lagConfigEtag=stale"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-single-digit-hour",
+            "POST",
+            &format!("{bulk}?flagConfigLastModified=2100-01-01T1:20:01Z"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        case(
+            "bulk/sync-etag-empty",
+            "POST",
+            &format!("{bulk}?flagConfigEtag="),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#),
         case("route/unknown", "GET", "/nope").key(&k),
         case("route/unknown-no-key", "GET", "/nope"),
         case(

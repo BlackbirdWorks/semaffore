@@ -12,13 +12,13 @@ use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 use super::{Rig, TENANT, decode, standard_files};
 
 async fn rig_with(ledger: &Arc<UsageLedger>) -> Rig {
-    let mut prepared = Rig::prepare(&standard_files(), "").await;
+    let mut prepared = Box::pin(Rig::prepare(&standard_files(), "")).await;
     let settings = Settings {
         usage: Some(Arc::clone(ledger)),
         ..(*prepared.state.settings).clone()
     };
     prepared.state.settings = Arc::new(settings);
-    prepared.loader.pass().await;
+    Box::pin(prepared.loader.pass()).await;
     prepared.serve().await
 }
 

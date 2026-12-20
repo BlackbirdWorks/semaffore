@@ -494,6 +494,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What a lookup of one id found without asking the connection.
+enum Settled {
+    /// The held set or the cache knew the answer: a hit.
+    Cached(SegmentState),
+    /// The id is over the limit: it can never be stored, so it is not a member and nothing is asked or cached.
+    TooLong,
+}
+
 /// A miss that goes to the store.
 struct Miss {
     segment: String,
@@ -843,9 +851,14 @@ impl Segments {
                 out.answers.insert(key, self.snapshot_state(snap, raw));
             } else if let Some(seg) = self.lookups.get(name) {
                 match self.cached_or_miss(name, seg, raw, now) {
-                    Ok(state) => {
+                    Ok(Settled::Cached(state)) => {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         out.answers.insert(key, Answer::healthy(state));
+                    }
+                    // an id over the limit is answered, not looked up and not cached: neither a hit nor a miss
+                    Ok(Settled::TooLong) => {
+                        out.answers
+                            .insert(key, Answer::healthy(SegmentState::NotMember));
                     }
                     Err(miss) => {
                         out.tally.misses = out.tally.misses.saturating_add(1);
@@ -897,18 +910,18 @@ impl Segments {
         seg: &LookupSegment,
         raw: &str,
         now: Duration,
-    ) -> Result<SegmentState, Miss> {
+    ) -> Result<Settled, Miss> {
         let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
-            return Ok(SegmentState::NotMember); // too long: never sent
+            return Ok(Settled::TooLong); // never sent
         };
         if let Some(state) = Self::held_answer(seg, &id, now) {
             bump(&self.stats.hits, 1);
-            return Ok(state);
+            return Ok(Settled::Cached(state));
         }
         let hit = lock(&seg.cache).get(&id, now);
         if let Some(state) = hit {
             bump(&self.stats.hits, 1);
-            return Ok(state);
+            return Ok(Settled::Cached(state));
         }
         bump(&self.stats.misses, 1);
         Err(Miss {

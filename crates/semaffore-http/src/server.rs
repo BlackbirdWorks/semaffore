@@ -25,6 +25,7 @@ use tower_service::Service;
 use crate::auth::carries_credential;
 use crate::cors;
 use crate::ofrep;
+use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
 
@@ -50,6 +51,8 @@ pub struct Settings {
     pub request_timeout: Duration,
     /// Where the answers are counted for the usage exporters; none when no exporter is configured.
     pub usage: Option<Arc<UsageLedger>>,
+    /// The check that a bulk evaluation behind the relay asks for (`server.configSync`); none: no request waits.
+    pub config_check: Option<Arc<dyn ConfigCheck>>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -69,6 +72,7 @@ impl Default for Settings {
             disable_semaphore_metadata: false,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             usage: None,
+            config_check: None,
         }
     }
 }

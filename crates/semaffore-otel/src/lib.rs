@@ -37,6 +37,31 @@ pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// How long an export may take when no variable says: ten seconds (OpenTelemetry specification).
+pub const DEFAULT_EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The timeout of an export from the values of the two standard variables.
+///
+/// `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` and `OTEL_EXPORTER_OTLP_TIMEOUT` hold whole milliseconds; the one of the signal
+/// wins, as in the Go exporters. A value that is not a positive integer is ignored, as Go ignores one it cannot read, and the next one or the default of [`DEFAULT_EXPORT_TIMEOUT`] stands.
+#[must_use]
+pub fn export_timeout(signal: Option<&str>, general: Option<&str>) -> std::time::Duration {
+    [signal, general]
+        .into_iter()
+        .flatten()
+        .filter_map(|text| text.trim().parse::<u64>().ok())
+        .find(|millis| *millis > 0)
+        .map_or(DEFAULT_EXPORT_TIMEOUT, std::time::Duration::from_millis)
+}
+
+/// The timeout of the exports of one signal (`TRACES`, `METRICS`) from the environment.
+pub(crate) fn timeout_of(signal: &str) -> std::time::Duration {
+    export_timeout(
+        env(&format!("OTEL_EXPORTER_OTLP_{signal}_TIMEOUT")).as_deref(),
+        env("OTEL_EXPORTER_OTLP_TIMEOUT").as_deref(),
+    )
+}
+
 /// The resource of the relay: the service name (file, then `OTEL_SERVICE_NAME`, then the default) and version.
 pub(crate) fn resource(service_name: Option<&str>, version: &str) -> Resource {
     let name = service_name
@@ -74,6 +99,7 @@ pub(crate) fn signal_url(base: &str, path: &str) -> String {
 /// failed request was, for the state lines of the export.
 pub(crate) fn http_client(
     ca_pem: Option<&[u8]>,
+    timeout: std::time::Duration,
 ) -> Result<
     (
         export_state::ObservingClient,
@@ -81,8 +107,7 @@ pub(crate) fn http_client(
     ),
     OtelError,
 > {
-    let mut builder =
-        reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(10));
+    let mut builder = reqwest::blocking::Client::builder().timeout(timeout);
     if let Some(pem) = ca_pem {
         let certificate = reqwest::Certificate::from_pem(pem)
             .map_err(|_| OtelError::Exporter("the CA certificate is not valid PEM".to_owned()))?;

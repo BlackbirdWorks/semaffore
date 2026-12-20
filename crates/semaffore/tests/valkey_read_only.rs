@@ -299,10 +299,10 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
         );
         assert!(attribute("db.stmt_size").is_some());
         assert_eq!(client.status, opentelemetry::trace::Status::Ok, "{path}");
-        // the id of the member is in no name, attribute or event
+        // the id of the row is in no name, attribute or event
         for span in &spans {
             let text = format!("{span:?}");
-            assert!(!text.contains("alice"), "{path}: {} leaks", span.name);
+            assert!(!text.contains(user), "{path}: {} leaks {user}", span.name);
         }
     }
     drop(tracer);

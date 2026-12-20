@@ -10,8 +10,14 @@ Working rules of this repository.
 - No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
   decodes it; logs never carry keys, ids or user data.
 - Conventional Commits, signed commits. Every change is a pull request; `ci-ok` must be green; no direct push to `main`.
-- Gates before a commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D
-  warnings`, `cargo test --workspace -j 3`.
+- Gates before a commit: see "Before committing" at the end.
+- Parity: this relay acts exactly like the Go relay `semaphore` for OFREP, S3 flag sets and Valkey segments. A
+  behaviour difference is a defect. Port the Go function and its Go test one to one, do not paraphrase. Streams,
+  Prometheus and the admin API are out of scope. Correctness and parity come first; performance is never a merge gate.
+- Pull request text says what is left undone.
+- No machine-local paths, hostnames or session links in the repository, commits or pull requests.
+- No `println!`, `eprintln!` or `dbg!`; log with `tracing`. No commented-out code, no debug output in a commit.
+- Comments say why, never what. No comment that repeats the name or the task, none that restates a prompt.
 
 ## Architecture
 
@@ -66,3 +72,370 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 11. Tests go through the public API, table style, time and I/O injected through traits, no sleeps.
     Check: review; tests live in `crates/*/tests`.
 12. Tools hold the line: rustfmt, clippy pedantic as errors, no blanket allow. Check: `task lint`.
+13. Doc comments on every public item, with `# Errors` where it returns `Result` (state which error and when).
+    Check: `missing_docs = "deny"`; `# Errors` is expected in review (`clippy::missing_errors_doc` comes with pedantic).
+14. Functions do one thing, return early, take at most 5 parameters (more: a struct). Check: review; clippy only stops at
+    7 (`too_many_arguments`).
+15. Types: private fields, derive `Debug`, `Clone`, `PartialEq`, `Default` where they are correct. A type that holds a
+    credential or key does not derive a `Debug` that prints it: write `Debug` by hand and redact (see `ApiKey`).
+    `Option<T>` over a sentinel value. Check: review.
+16. Match exhaustively. No catch-all `_` on an enum of this repository, so a new variant breaks the build where it must be
+    handled. `_` is fine for foreign types and integers. Check: review.
+17. No wildcard imports, except a prelude. Imports keep the package name, no alias. Check: review.
+18. Clones are written out (`.clone()`), never hidden in a closure to quiet the borrow checker. Prefer `&str`, `Cow<'_,
+    str>` and `Vec::with_capacity` where the need is plain. No object pools for request data. Check: review.
+19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches, logs and carries on, so
+    the relay keeps serving. Check: `crates/semaffore-http/src/server.rs`,
+    `crates/semaffore-core/src/poll.rs`, `panic_catch.rs`.
+20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
+    is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
+    carry timeouts and panic catching. Check: review.
+21. Data shapes: typed structs for known keys, `serde_norway::Value` or maps only for user metadata and evaluation
+    context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; no git dependencies
+    (`unknown-git = "deny"`); a new crate must pass `cargo deny`. Check: `task deny`.
+22. Time: UTC everywhere. Code that waits or compares time takes the injected clock (`Clock`, `Ticker`, `Elapsed`, `Waiter`), not
+    `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
+23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
+    bootstrap names where a secret lives (`Secret`: environment variable, base64 variable or file); the value is not kept
+    in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. Check: review;
+    `task secrets-check`.
+
+## Tracing
+
+The span tree follows the Go relay. A request gets a server span; below it the evaluation handler starts
+`flagEvaluation` (one flag) or `AllFlagsState` (the bulk route), below that `segmentLookups` (only when segments are
+asked), and below that one client span for each real Valkey send (named after the commands sent, for example `MULTI
+SMISMEMBER EXEC`). The config-sync check of the bulk route runs inside the server span and starts no span of its own.
+Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
+trace, never under a request; the attribute `semaphore.work` tells the two apart. S3 calls have no client span yet:
+a new outgoing call adds one. Spans carry no key, id, user data or error text.
+
+Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
+`warn`, and the OpenTelemetry libraries at `error` (the OTLP exporter quotes the text of a collector's partial success
+at `warn`, which only the filter can keep out of the log). No level opens the wire logs of a client library.
+
+## Differential test
+
+`crates/semaffore/tests/differential.rs` runs the pinned Go relay image and this build over the same S3 emulator bucket
+and Valkey and compares status, headers and body. The `KNOWN_DIFFERENCES` table lists every accepted difference with a
+reason.
+- A change that fixes a listed difference removes its entry (a listed row that starts to match fails the test).
+- A new entry needs a reason that names the Go behaviour.
+- Never loosen the comparison to make a row pass.
+
+## Benchmarks
+
+Never run two benchmarks at once. Never change a benchmark to meet a target. No `target-cpu=native` and no `RUSTFLAGS`.
+Compare against the Go relay like for like, with caches off or stated. Benchmarks report; they do not gate a merge.
+
+## Testing
+
+Rules of this section are facts about the repository unless marked "from now on": that mark means the code does not
+meet the rule yet and new and changed code must.
+
+- **Injectable everything a test must control.** Time: `semaffore_eval::Clock` (evaluation time, UTC; `WallClock` in
+  `app.rs`, `FixedClock` in the tests), `semaffore_core::segments::Ticker` (`ManualTicker`),
+  `semaffore_core::ratelimit::Elapsed` (`Monotonic`), and waiting: `semaffore_core::poll::Waiter` (`TimerWaiter`,
+  `ManualWaiter`). The doubles live in `crates/semaffore-testhelpers`. Randomness (`Spread` seed) and the stores are
+  passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
+  port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
+  environment and the roots of the file system are passed in as values and not read as globals (today
+  `crates/semaffore-otel/src/lib.rs` and `app.rs` read `OTEL_*` variables directly), and no fixed sleep in a test (the
+  emulator tests in `crates/semaffore/tests` and `crates/semaffore-valkey/tests` still poll with `tokio::time::sleep`).
+- **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
+  local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
+  `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
+  (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
+  type), not by `is_err()`. From now on for the older tests that still use `is_err()`.
+- **Black-box first.** Integration tests sit in `tests/` and use the public API. Adapters are tested against the real
+  S3 emulator and a real Valkey (`--features emulator`), not mocks of the client. A `#[cfg(test)]` module in `src/` is
+  only for a private pure function that cannot be reached otherwise.
+- **Fuzz and property tests.** Today there are none in the Rust workspace: no `fuzz/` directory with `cargo-fuzz`
+  targets and no `proptest`, `quickcheck` or `arbitrary` dependency. From now on: every parser and decoder of outside
+  input (bootstrap YAML, flag set files, segments documents, evaluation context JSON, rule expressions, query parameters,
+  `If-None-Match` and date headers) has a fuzz or property target, with a corpus seeded from the Go relay's fuzz corpora
+  where they exist (`testdata/fuzz/` next to `FuzzParseConfig`, `FuzzSegmentsDocument`, `FuzzNewEvaluator`,
+  `FuzzPercentageRollout`, `FuzzCollectEvalData_Handle`). A crash found by fuzzing becomes a named regression row in
+  the table of its test. CI runs a short fuzz smoke; long runs are scheduled. The missing targets are listed in the
+  state file.
+- **Port the Go test with the Go function**, same rows, the same names where they map.
+- **Accept general types, return concrete ones.** Parameters are `&str`, `&[T]` and `impl AsRef<Path>`; results are
+  concrete types.
+- **Small traits belong to the consumer** (the ports of `semaffore-core`), not to the adapter that implements them.
+- **Conversions are `From` and `TryFrom`**, not ad-hoc functions named `to_x`.
+- **`#[must_use]`** on a result that must not be dropped and on builders (the repository has it on constructors and
+  pure getters; from now on on every such new item). **`#[non_exhaustive]`** on a public enum or struct that will grow
+  (from now on; only a few types have it today).
+- **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
+  errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
+  (none today).
+- **Context is passed explicitly:** no `lazy_static` or global state. Shared state is a struct handed in (`AppState`).
+- **Cancellation by token or `select!`**; every spawned task has an owner that joins it at shutdown (`Ended` in
+  `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
+- **Zero values:** `Default` only when the default is safe (a default that turns a protection off is not a default).
+- **Features are additive.** The one test feature is `emulator`.
+- **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.100.1 (`rust-toolchain.toml`). No
+  separate MSRV is stated: the pinned toolchain is the minimum. From now on a `rust-version` goes in `Cargo.toml` with
+  the first release.
+- **Public API is documented with runnable examples** that CI tests (`cargo test --doc`). Today the public items have
+  prose docs and no example, and CI builds no docs: from now on new public API carries an example, and CI runs
+  `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS="-D warnings"`.
+
+
+## Tools and before committing
+
+`rustfmt` and `clippy` follow `rustfmt.toml`, `clippy.toml` and `[workspace.lints]`; warnings are errors in CI
+(`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs (`task ci` runs them in
+order):
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace
+cargo test --locked -p semaffore --features emulator --test emulator          # Docker: S3 emulator, Valkey
+cargo test --locked -p semaffore-valkey --features emulator --test valkey
+cargo test --locked -p semaffore --features emulator --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
+cargo test --locked -p semaffore --features emulator --test differential      # Docker: pinned Go relay image
+cargo deny --locked check
+.github/ci-scripts/test-release-scripts.sh
+```
+
+- No compiler warning, no commented-out code, no debug output, no secret in the diff.
+- Commit messages follow Conventional Commits and say why. Commits are signed.
+
+## Rust guidelines (minimaxir)
+
+Copied word for word from https://gist.github.com/minimaxir/068ef4137a1b6c1dcefa785349c91728. Where a line below differs from the rules above, the rules above win.
+
+## Agent Guidelines for Rust Code Quality
+
+This document provides guidelines for maintaining high-quality Rust code. These rules MUST be followed by all AI coding agents and contributors.
+
+### Your Core Principles
+
+All code you write MUST be fully optimized.
+
+"Fully optimized" includes:
+
+- maximizing algorithmic big-O efficiency for memory and runtime
+- using parallelization and SIMD where appropriate
+- following proper style conventions for Rust (e.g. maximizing code reuse (DRY))
+- no extra code beyond what is absolutely necessary to solve the problem the user provides (i.e. no technical debt)
+  - If a crate can be imported to significantly reduce the amount of new code required to implement a function at optimal performance, and the crate itself is small and does not have much overhead, ALWAYS use the crate instead.
+
+If the code is not fully optimized before handing off to the user, you will be fined $100. You have permission to do another pass of the code if you believe it is not fully optimized.
+
+### Preferred Tools
+
+- Use `cargo` for project management, building, and dependency management.
+- Use `indicatif` to track long-running operations with progress bars. The message should be contextually sensitive.
+- Use `serde` with `serde_json` for JSON serialization/deserialization.
+- Use `ratatui` and `crossterm` for terminal applications/TUIs.
+  - Include logical and intuitive mouse controls for all TUIs.
+  - **ALWAYS** account for interface scrolling offsets when calculating click locations
+- Use `axum` for creating any web servers or HTTP APIs.
+  - Keep request handlers async, returning `Result<Response, AppError>` to centralize error handling.
+  - Use layered extractors and shared state structs instead of global mutable data.
+  - Add `tower` middleware (timeouts, tracing, compression) for observability and resilience.
+  - Offload CPU-bound work to `tokio::task::spawn_blocking` or background services to avoid blocking the reactor.
+- When reporting errors to the console, use `tracing::error!` or `log::error!` instead of `println!`.
+- If the project involves the creation of images (e.g. PNG/WEBP), you have permission to use the Read tool to verify the rendered images fit the user and application requirements.
+- If designing applications with a web-based front end interface, e.g. compiling to WASM or using `dioxus`:
+  - All deep computation **MUST** occur within Rust processes (i.e. the WASM binary or the `dioxus` app Rust process). **NEVER** use JavaScript for deep computation.
+  - The front-end **MUST** use Pico CSS and vanilla JavaScript. **NEVER** use jQuery or any component-based frameworks such as React.
+  - The front-end should prioritize speed and common HID guidelines.
+  - The app should use adaptive light/dark themes by default, with a toggle to switch the themes.
+  - The typography/theming of the application **MUST** be modern and unique, similar to that of popular single-page web/mobile. **ALWAYS** add an appropriate font for headers and body text. You may reference fonts from Google Fonts.
+  - **NEVER** use the Pico CSS defaults as-is: a separate CSS/SCSS file is encouraged. The design **MUST** logically complement the semantics of the application use case.
+  - **ALWAYS** rebuild the WASM binary if any underlying Rust code that affects it is touched.
+- For data processing:
+  - **ALWAYS** use `polars` instead of other data frame libraries for tabular data manipulation.
+  - If a `polars` dataframe will be printed, **NEVER** simultaneously print the number of entries in the dataframe nor the schema as it is redundant.
+  - **NEVER** ingest more than 10 rows of a data frame at a time. Only analyze subsets of data to avoid overloading your memory context.
+- If using Python to implement Rust code using PyO3/`maturin`:
+  - Rebuild the Python package with `maturin` after finishing all Rust code changes.
+  - **ALWAYS** use `uv` for Python package management and to create a `.venv` if it is not present. **NEVER** use the base system Python installation.
+  - Ensure `.venv` is added to `.gitignore`.
+  - Ensure `ipykernel` and `ipywidgets` is installed in `.venv` for Jupyter Notebook compatability. This should not be in package requirements.
+  - **MUST** keep functions focused on a single responsibility
+  - **NEVER** use mutable objects (lists, dicts) as default argument values
+  - Limit function parameters to 5 or fewer
+  - Return early to reduce nesting
+  - **MUST** use type hints for all function signatures (parameters and return values)
+  - **NEVER** use `Any` type unless absolutely necessary
+  - **MUST** run mypy and resolve all type errors
+  - Use `Optional[T]` or `T | None` for nullable types
+
+### Code Style and Formatting
+
+- **MUST** use meaningful, descriptive variable and function names
+- **MUST** follow Rust API Guidelines and idiomatic Rust conventions
+- **MUST** use 4 spaces for indentation (never tabs)
+- **NEVER** use emoji, or unicode that emulates emoji (e.g. ✓, ✗). The only exception is when writing tests and testing the impact of multibyte characters.
+- Use snake_case for functions/variables/modules, PascalCase for types/traits, SCREAMING_SNAKE_CASE for constants
+- Limit line length to 100 characters (rustfmt default)
+- Assume the user is a Python expert, but a Rust novice. Include additional code comments around Rust-specific nuances that a Python developer may not recognize.
+- **MUST** avoid including redundant comments which are tautological or self-demonstating (e.g. cases where it is easily parsable what the code does at a glance or its function name giving sufficient information as to what the code does, so the comment does nothing other than waste user time)
+- **MUST** avoid including comments which leak what this file contains, or leak the original user prompt, ESPECIALLY if it's irrelevant to the output code.
+
+### Documentation
+
+- **MUST** include doc comments for all public functions, structs, enums, and methods
+- **MUST** document function parameters, return values, and errors
+- Keep comments up-to-date with code changes
+- Include examples in doc comments for complex functions
+
+Example doc comment:
+
+````rust
+/// Calculate the total cost of items including tax.
+///
+/// # Arguments
+///
+/// * `items` - Slice of item structs with price fields
+/// * `tax_rate` - Tax rate as decimal (e.g., 0.08 for 8%)
+///
+/// # Returns
+///
+/// Total cost including tax
+///
+/// # Errors
+///
+/// Returns `CalculationError::EmptyItems` if items is empty
+/// Returns `CalculationError::InvalidTaxRate` if tax_rate is negative
+///
+/// # Examples
+///
+/// ```
+/// let items = vec![Item { price: 10.0 }, Item { price: 20.0 }];
+/// let total = calculate_total(&items, 0.08)?;
+/// assert_eq!(total, 32.40);
+/// ```
+pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, CalculationError> {
+````
+
+### Type System
+
+- **MUST** leverage Rust's type system to prevent bugs at compile time
+- **NEVER** use `.unwrap()` in library code; use `.expect()` only for invariant violations with a descriptive message
+- **MUST** use meaningful custom error types with `thiserror`
+- Use newtypes to distinguish semantically different values of the same underlying type
+- Prefer `Option<T>` over sentinel values
+
+### Error Handling
+
+- **NEVER** use `.unwrap()` in production code paths
+- **MUST** use `Result<T, E>` for fallible operations
+- **MUST** use `thiserror` for defining error types and `anyhow` for application-level errors
+- **MUST** propagate errors with `?` operator where appropriate
+- Provide meaningful error messages with context using `.context()` from `anyhow`
+
+### Function Design
+
+- **MUST** keep functions focused on a single responsibility
+- **MUST** prefer borrowing (`&T`, `&mut T`) over ownership when possible
+- Limit function parameters to 5 or fewer; use a config struct for more
+- Return early to reduce nesting
+- Use iterators and combinators over explicit loops where clearer
+
+### Struct and Enum Design
+
+- **MUST** keep types focused on a single responsibility
+- **MUST** derive common traits: `Debug`, `Clone`, `PartialEq` where appropriate
+- Use `#[derive(Default)]` when a sensible default exists
+- Prefer composition over inheritance-like patterns
+- Use builder pattern for complex struct construction
+- Make fields private by default; provide accessor methods when needed
+
+### Testing
+
+- **MUST** write unit tests for all new functions and types
+- **MUST** mock external dependencies (APIs, databases, file systems)
+- **MUST** use the built-in `#[test]` attribute and `cargo test`
+- Follow the Arrange-Act-Assert pattern
+- Do not commit commented-out tests
+- Use `#[cfg(test)]` modules for test code
+
+### Imports and Dependencies
+
+- **MUST** avoid wildcard imports (`use module::*`) except for preludes, test modules (`use super::*`), and prelude re-exports
+- **MUST** document dependencies in `Cargo.toml` with version constraints
+- Use `cargo` for dependency management
+- Organize imports: standard library, external crates, local modules
+- Use `rustfmt` to automate import formatting
+
+### Rust Best Practices
+
+- **NEVER** use `unsafe` unless absolutely necessary; document safety invariants when used
+- **MUST** call `.clone()` explicitly on non-`Copy` types; avoid hidden clones in closures and iterators
+- **MUST** use pattern matching exhaustively; avoid catch-all `_` patterns when possible
+- **MUST** use `format!` macro for string formatting
+- Use iterators and iterator adapters over manual loops
+- Use `enumerate()` instead of manual counter variables
+- Prefer `if let` and `while let` for single-pattern matching
+
+### Memory and Performance
+
+- **MUST** avoid unnecessary allocations; prefer `&str` over `String` when possible
+- **MUST** use `Cow<'_, str>` when ownership is conditionally needed
+- Use `Vec::with_capacity()` when the size is known
+- Prefer stack allocation over heap when appropriate
+- Use `Arc` and `Rc` judiciously; prefer borrowing
+
+### Benchmarking and Optimization
+
+- **NEVER** run benchmarks in parallel, as the benchmarks will compete for resources and the results will be invalid
+- **NEVER** game the benchmarks. Do not manipulate the benchmarks themselves to satisfy any required performance constraints
+- **NEVER** run benchmarks with `target-cpu=native` or any other `RUSTFLAGS`
+- If benchmarking against another crate or library, ensure the benchmarks are apples-to-apples comparisons
+- Ensure benchmark tests are independent. If the tests are dependent due to a feature (e.g. caching), ensure the feature is disabled
+
+### Concurrency
+
+- **MUST** use `Send` and `Sync` bounds appropriately
+- **MUST** prefer `tokio` for async runtime in async applications
+- **MUST** use `rayon` for CPU-bound parallelism
+- Avoid `Mutex` when `RwLock` or lock-free alternatives are appropriate
+- Use channels (`mpsc`, `crossbeam`) for message passing
+
+### Security
+
+- **NEVER** store secrets, API keys, or passwords in code. Only store them in `.env`
+  - Ensure `.env` is declared in `.gitignore`
+- **MUST** use environment variables for sensitive configuration via `dotenvy` or `std::env`
+- **NEVER** log sensitive information (passwords, tokens, PII)
+- Use `secrecy` crate for sensitive data types
+
+### Version Control
+
+- **MUST** write clear, descriptive commit messages
+- **NEVER** commit commented-out code; delete it
+- **NEVER** commit debug `println!` statements or `dbg!` macros
+- **NEVER** commit credentials or sensitive data
+
+### Tools
+
+- **MUST** use `rustfmt` for code formatting
+- **MUST** use `clippy` for linting and follow its suggestions
+- **MUST** ensure code compiles with no warnings (use `-D warnings` flag in CI, not `#![deny(warnings)]` in source)
+- Use `cargo` for building, testing, and dependency management
+- Use `cargo test` for running tests
+- Use `cargo doc` for generating documentation
+- For projects which build a Python package, **NEVER** build with `cargo build --features python`: this will always fail. Instead, **ALWAYS** use `maturin`.
+- **NEVER** uses the `Explore` tool for `Cargo.lock`: it is large and irrelevant. Read `Cargo.lock` **ONLY** if it's extremely relevant.
+
+### Before Committing
+
+- [ ] All tests pass (`cargo test`)
+- [ ] No compiler warnings (`cargo build`)
+- [ ] Clippy passes (`cargo clippy -- -D warnings`)
+- [ ] Code is formatted (`cargo fmt --check`)
+- [ ] If the project creates a Python package and Rust code is touched, rebuild the Python package (`source .venv/bin/activate && maturin develop --release --features python`)
+- [ ] If the project creates a WASM package and Rust code is touched, rebuild the WASM package (`wasm-pack build --target web --out-dir web/pkg`)
+- [ ] All public items have doc comments
+- [ ] No commented-out code or debug statements
+- [ ] No hardcoded credentials
+
+---
+
+**Remember:** Prioritize clarity and maintainability over cleverness. This is your core directive.

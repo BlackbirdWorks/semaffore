@@ -95,6 +95,12 @@ pub trait Span: Send {
     /// The handle that starts children of this span.
     fn trace(&self) -> Trace;
 
+    /// Whether the span records (Go `Span.IsRecording`): a sampler that dropped the trace leaves a span that does not.
+    /// A span that cannot tell records.
+    fn is_recording(&self) -> bool {
+        true
+    }
+
     /// Set an attribute.
     fn set(&mut self, key: &'static str, value: Attr);
 
@@ -155,10 +161,10 @@ impl Trace {
 pub struct Child(Option<Box<dyn Span>>);
 
 impl Child {
-    /// Whether the span records.
+    /// Whether the span records: there is one, and the sampler did not drop it.
     #[must_use]
-    pub const fn is_on(&self) -> bool {
-        self.0.is_some()
+    pub fn is_on(&self) -> bool {
+        self.0.as_ref().is_some_and(|span| span.is_recording())
     }
 
     /// The handle for the children of this span.
@@ -176,7 +182,7 @@ impl Child {
 
     /// Set an attribute whose value is built only when the span records.
     pub fn set_with(&mut self, key: &'static str, value: impl FnOnce() -> Attr) {
-        if let Some(span) = self.0.as_mut() {
+        if let Some(span) = self.0.as_mut().filter(|span| span.is_recording()) {
             span.set(key, value());
         }
     }

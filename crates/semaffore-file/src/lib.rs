@@ -89,6 +89,7 @@ impl Source for FileSource {
                             key,
                             version: stamp(&meta),
                             size: Some(meta.len()),
+                            modified: meta.modified().ok().and_then(whole_seconds),
                         });
                     }
                 }
@@ -116,4 +117,10 @@ impl Source for FileSource {
             })
         })
     }
+}
+
+/// A modification time in whole seconds, as the contract of `ObjectInfo.modified` says; a time before the epoch is none.
+fn whole_seconds(time: std::time::SystemTime) -> Option<std::time::SystemTime> {
+    let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since.as_secs()))
 }

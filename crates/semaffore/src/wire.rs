@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection, Entry, OverflowPolicy, Role, Startup};
+use semaffore_config::{
+    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, OverflowPolicy, Role, Startup,
+};
 use thiserror::Error;
 
 use semaffore_core::flush::{
@@ -64,6 +66,8 @@ pub struct Parts {
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The poll schedule.
     pub poll: PollSettings,
+    /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
+    pub config_sync_interval: Duration,
     /// The settings of the server.
     pub settings: Settings,
     /// The address of the client API listener.
@@ -94,6 +98,18 @@ fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Ent
         key: key.cloned(),
         prefix: prefix.cloned(),
     }
+}
+
+/// `server.configSync.minInterval`, default 1s (the validation bounds it).
+fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .server
+        .config_sync
+        .and_then(|sync| sync.min_interval)
+        .map_or(
+            DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
+            semaffore_config::Duration::get,
+        )
 }
 
 /// Make the parts of a relay from a bootstrap file.
@@ -162,18 +178,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     });
     let server = &bootstrap.server;
     let address = api_address(bootstrap)?;
-    let defaults = Settings::default();
-    let settings = Settings {
-        max_body_bytes: server
-            .evaluation
-            .and_then(|e| e.max_body_size)
-            .map_or(defaults.max_body_bytes, semaffore_config::ByteSize::bytes),
-        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
-        version_header: server.version_header.unwrap_or(true),
-        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
-        usage: usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
-        ..defaults
-    };
+    let settings = settings_of(
+        bootstrap,
+        usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
+    );
     Ok(Parts {
         loader: LoaderConfig {
             set_sources,
@@ -181,6 +189,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         },
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,
         ops_address: ops_address(bootstrap)?,
@@ -201,6 +210,23 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
     })
+}
+
+/// The settings of the HTTP surface from the bootstrap file.
+fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settings {
+    let server = &bootstrap.server;
+    let defaults = Settings::default();
+    Settings {
+        max_body_bytes: server
+            .evaluation
+            .and_then(|e| e.max_body_size)
+            .map_or(defaults.max_body_bytes, semaffore_config::ByteSize::bytes),
+        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
+        version_header: server.version_header.unwrap_or(true),
+        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        usage,
+        ..defaults
+    }
 }
 
 /// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the

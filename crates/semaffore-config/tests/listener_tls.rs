@@ -94,11 +94,6 @@ fn server_keys_this_relay_does_not_serve_are_refused() {
             "unixSocketMode: \"0660\"",
             "server.unixSocketMode",
         ),
-        (
-            "config sync",
-            "configSync: {minInterval: 5s}",
-            "server.configSync",
-        ),
     ];
     for (name, yaml, key) in rows {
         let result = Bootstrap::from_yaml(&format!("version: 2\nserver:\n  {yaml}\n"));
