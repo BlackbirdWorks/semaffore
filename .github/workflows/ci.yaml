@@ -96,14 +96,44 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Pull the images
         run: |
-          # gopherstack 1.10.3 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:9cd6b3321aa64dad172f08b6b18263f234ee23ed92da0e064e4be8d57331447a
+          # gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test against the emulators
         run: |
           cargo test --locked -p semaffore --features emulator --test emulator
           cargo test --locked -p semaffore-valkey --features emulator --test valkey
           cargo test --locked -p semaffore --features emulator --test valkey_read_only --test valkey_usage
+
+  # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
+  # requests, and their answers are compared (crates/semaffore/tests/differential.rs). The image is pulled here, so a
+  # missing image fails the job instead of skipping the test.
+  differential:
+    name: differential
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Pull the images
+        run: |
+          # semaphore v1.11.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:833e5fafbbff0e470da401bb8570e7eec3120aeb70c05331633d2f30f35e86b7
+          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
+          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+      - name: Compare the two relays
+        run: cargo test --locked -p semaffore --features emulator --test differential -- --nocapture
 
   deny:
     name: deny
@@ -261,6 +291,9 @@ jobs:
       - name: Check the configuration
         run: goreleaser check
       - name: Build the snapshot release (nothing is published)
+        env:
+          # The release workflow passes the planned tag the same way; the smoke test below proves it reaches the binary.
+          SEMAFFORE_VERSION: "0.0.0-ci"
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
@@ -277,8 +310,7 @@ jobs:
           docker image inspect "$image" > /dev/null || { echo "::error::$image is not in the local daemon"; exit 1; }
           out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
-          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          [[ "$out" == *"$want"* ]] || { echo "::error::--version does not print $want"; exit 1; }
+          [[ "$out" == "semaffore 0.0.0-ci" ]] || { echo "::error::--version prints '$out', want 'semaffore 0.0.0-ci'"; exit 1; }
 
   # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
   bench:
@@ -316,7 +348,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, emulator, deny, secrets, build, release-config, actionlint, zizmor]
+    needs: [fmt, clippy, test, emulator, differential, deny, secrets, build, release-config, actionlint, zizmor]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

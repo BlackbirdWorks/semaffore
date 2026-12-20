@@ -1,11 +1,12 @@
 name: Release
 
-# One version: `[workspace.package] version` in Cargo.toml (Cargo.lock follows). The tag of a release is `v` plus that
-# version, the binary reports it (`semaffore --version`, the version header of the server), and the plan job refuses a
-# run that is not on main. `main` is protected, so this workflow never pushes to a branch: a release is
-#   1. a pull request that sets the version in Cargo.toml and Cargo.lock (merged like any other),
-#   2. a run of this workflow by hand (workflow_dispatch) on main with dry_run=false. This is the ONLY entry point: a
-#      pushed tag starts nothing. The run builds, then creates the tag `vX.Y.Z` on the commit it built, then publishes.
+# A release is cut by running this workflow by hand (workflow_dispatch) on main and choosing a bump (major, minor or
+# patch). The plan job reads the highest stable vMAJOR.MINOR.PATCH tag, computes the next version
+# (.github/ci-scripts/release-plan.sh, tested by test-release-scripts.sh; no stable tag yet: v0.1.0), `build` compiles,
+# then the run creates the tag `vX.Y.Z` on the commit it built and publishes. The version reaches the binary at build
+# time (SEMAFFORE_VERSION is the tag without the `v`; `semaffore --version` and the version header of the server
+# report it); `Cargo.toml` keeps a placeholder version and the workflow never commits. `main` is protected, so this
+# workflow never pushes to a branch. A pushed tag starts nothing.
 # Why no tag trigger: a pushed tag runs the copy of this file that the tagged commit holds, so an edited copy on a side
 # branch could remove any guard written in the file. A workflow_dispatch run on a branch also runs that branch's copy,
 # so the jobs that can publish or sign declare `environment: release`, whose deployment branch rule (main only,
@@ -22,8 +23,11 @@ name: Release
 #   - a keyless cosign signature and a build provenance attestation (keyless, GitHub OIDC) of every distinct image digest,
 #   - build provenance attestations for every file listed in checksums.txt,
 #   - a final check (job `verify`): the archives match checksums.txt, the signature of the checksums, the attestation of
-#     every archive and of every image digest, and both architectures in the image index: the run fails when any is
-#     missing.
+#     every archive and of every image digest, the image index lists exactly linux/amd64 and linux/arm64, and the image
+#     of each platform (by digest) and the binary of each archive print the version of the tag (arm64 under QEMU;
+#     .github/ci-scripts/verify-image.sh, verify-archives.sh, check-version.sh): the run fails when any is missing or wrong.
+#   - the order of `publish`: the version tag of the image, then the moving tags (vX.Y, vX, latest), and the GitHub
+#     Release is made public LAST, so a public release never points at image tags that do not exist yet.
 # Trust split: `build` compiles the third-party code with `contents: read` only and uploads the binaries; `release`
 # signs and publishes, runs no cargo and no build script, and downloads what `build` uploaded.
 # Only the GITHUB_TOKEN is used: no other secret, no other registry, nothing is pushed to a branch.
@@ -31,15 +35,30 @@ name: Release
 # dry_run=true (the default) prints the tag it would create, builds the same artifacts (snapshot archives, the image for
 # both architectures, not pushed) and creates no tag and publishes NOTHING. It may run on any branch.
 #
-# A run that failed is repeated by starting the workflow again on main (the tag, if it exists on the same commit, is
-# kept; on another commit the plan refuses), or, when only the late jobs failed, by re-running the failed jobs of the
-# same run. The README lists what each failure leaves behind.
+# A run that failed is repeated by starting the workflow again on main. When the highest stable tag already points at
+# the commit being released (the failed run had created it), the new run uses that tag and creates nothing; a tag on
+# another commit only sets the base of the next version. A version whose release is public is refused. When `verify`,
+# `images`, `release` or a cancel stopped the run before `publish` ran, the failed run deletes its own staging image (job `cleanup-staging`, which never deletes
+# a package version that carries a version tag), so a failed run is repeated by a new run, not by re-running its jobs.
+# Only when `publish` failed (the version tag is set by then), re-running the failed job finishes the release.
+# The tag is annotated and created by github-actions[bot] with `git tag -a`, pushed with the workflow token, the same way
+# semaphore's release does it; it carries no signature, so GitHub does not show it as verified.
+# gh: the runner's preinstalled gh is used; `verify` refuses a gh older than GH_MIN_VERSION (the oldest one whose
+# attestation verify flags were checked).
 #
 # GitHub keeps one pending run per concurrency group: a third release queued behind a running one replaces the second.
 
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Version part to increment from the highest stable tag (no stable tag yet: the first release is v0.1.0 whatever is chosen)"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
       dry_run:
         description: "Print the tag and build everything, but create no tag and publish nothing"
         type: boolean
@@ -61,13 +80,14 @@ env:
   # made by a run on any other ref has another identity and fails every verification below.
   IDENTITY: "https://github.com/BlackbirdWorks/semaffore/.github/workflows/release.yaml@refs/heads/main"
   ISSUER: "https://token.actions.githubusercontent.com"
+  GH_MIN_VERSION: "2.86.0"
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  # Decides what the run does and computes the version (the one of Cargo.toml). Refuses a release that is not on main,
+  # Decides what the run does and computes the version (from the latest stable tag and the bump). Refuses a release that is not on main,
   # a tag that exists on another commit, a version whose release is already public, and a commit whose CI was not
   # green. Every later job needs this one.
   plan:
@@ -80,6 +100,7 @@ jobs:
     outputs:
       dry-run: ${{ steps.plan.outputs.dry-run }}
       tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
       create-tag: ${{ steps.plan.outputs.create-tag }}
     steps:
@@ -93,6 +114,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          INPUT_BUMP: ${{ inputs.bump }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: .github/ci-scripts/release-plan.sh
       - name: Refuse a version whose release is already public
@@ -105,7 +127,7 @@ jobs:
           set -euo pipefail
           # The tag endpoint answers for a published release only (a draft is not found): 404 means "not published".
           if out=$(gh api "repos/$REPO/releases/tags/$TAG" 2>&1 < /dev/null); then
-            echo "::error::$TAG is already published: a published release is never replaced; bump the version"; exit 1
+            echo "::error::$TAG is already published: a published release is never replaced; merge a change to main and run again"; exit 1
           fi
           case "$out" in
             *"Not Found"*|*"HTTP 404"*) echo "$TAG has no published release" ;;
@@ -125,9 +147,10 @@ jobs:
           conclusion="${out%%$'\n'*}"
           [[ "$conclusion" == success ]] || { echo "::error::ci-ok is '${conclusion:-missing}' on $COMMIT: release a commit whose CI passed"; exit 1; }
 
-  # Creates the tag on the commit this run built (main), through the API so the token never appears in a command line,
-  # and only after `build` succeeded: a build that fails leaves no tag. The tag is lightweight and not signed (the
-  # project has no signing key). Skipped when the tag already exists on this commit (a rerun).
+  # Creates the ANNOTATED tag on the commit this run built (main), and only after `build` succeeded: a build that fails
+  # leaves no tag. Same as semaphore's release: `git tag -a` by github-actions[bot], pushed with the workflow token (so
+  # it starts no other workflow). It is not signed (the project has no signing key), so GitHub does not mark it verified.
+  # Skipped when the plan reused the tag that already exists on this commit (a repeated run).
   create-tag:
     name: create tag
     needs: [plan, build]
@@ -136,18 +159,34 @@ jobs:
     timeout-minutes: 5
     environment: release # deployment branch rule: main only
     permissions:
-      contents: write # create the tag
+      contents: write # push the tag
     steps:
-      - name: Create the tag
+      - name: Checkout the commit that was built
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false # the token is passed to the push below, through the environment
+      - name: Create and push the annotated tag
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # The API refuses a tag that already exists (422), which is what the plan job checked earlier too.
-          gh api -X POST "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq '.ref'
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit"; exit 1; }
+          # Re-check right before pushing: the plan job ran earlier.
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
+            echo "::error::tag $TAG already exists"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG" "$COMMIT"
+          header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$header"
+          # The credential goes through git's environment configuration, not through a command line.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header" \
+            git push origin "refs/tags/$TAG"
 
   # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
@@ -174,6 +213,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run GoReleaser (snapshot, nothing is published)
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
@@ -215,9 +256,12 @@ jobs:
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
       - name: Build the binaries (nothing is archived, signed or published here)
+        env:
+          # The version the binaries report: the planned tag without the `v`.
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           # No tag exists yet (it is created after this job succeeded), so this is a snapshot build: only the binaries
-          # are taken from it and Cargo.toml decides what they report.
+          # are taken from it.
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
@@ -238,8 +282,9 @@ jobs:
   release:
     name: release
     needs: [plan, build, create-tag]
-    # create-tag is skipped when the tag already exists on this commit (a rerun); when it ran it must have succeeded.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.create-tag.result == 'success' || needs.create-tag.result == 'skipped') }}
+    # create-tag is skipped only when the plan reused the tag that already exists on this commit (a repeated run);
+    # otherwise it must have succeeded.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.create-tag.result == 'success' || (needs.create-tag.result == 'skipped' && needs.plan.outputs.create-tag == 'false')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release # deployment branch rule: main only
@@ -374,9 +419,9 @@ jobs:
   verify:
     name: verify the published release
     needs: [plan, release, images]
-    # Runs whenever `release` succeeded, even if a leg of `images` failed, so the run names every image that lacks a
-    # signature; it still fails the run. Never on a dry run (`release` is skipped then).
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
+    # Only when `images` succeeded: a failed signing leg means a digest without signature, so nothing is verified, published
+    # or kept (see the table above `publish`). Never on a dry run (`release` is skipped then).
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.images.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release # deployment branch rule: main only (the job holds a write token)
@@ -385,6 +430,11 @@ jobs:
       packages: read # the images may still be private on the first release
       attestations: read # read the attestations (a private repository needs it)
     steps:
+      - name: Checkout repository (the check scripts of .github/ci-scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -395,12 +445,16 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Check the gh version (not pinned, preinstalled on the runner image)
+      - name: Check the gh version (the preinstalled one, at least GH_MIN_VERSION)
         run: |
-          # The verify flags below were checked with gh 2.86; an older gh is refused.
+          # The verify flags below were checked with gh $GH_MIN_VERSION; an older gh is refused.
           gh --version
           v=$(gh --version | sed -n '1s/^gh version \([0-9.]*\).*/\1/p')
-          [[ -n "$v" && "$(printf '%s\n2.86.0\n' "$v" | sort -V | head -n 1)" == "2.86.0" ]] || { echo "::error::gh $v is older than 2.86.0"; exit 1; }
+          [[ -n "$v" && "$(printf '%s\n%s\n' "$v" "$GH_MIN_VERSION" | sort -V | head -n 1)" == "$GH_MIN_VERSION" ]] || { echo "::error::gh $v is older than $GH_MIN_VERSION"; exit 1; }
+      - name: Set up QEMU (the arm64 image and binary are run)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
       - name: Verify the archives, the checksums and their attestations
         env:
           RELEASE_ID: ${{ needs.release.outputs.release-id }}
@@ -463,15 +517,51 @@ jobs:
               || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
           exit "$failed"
+      - name: Run every platform of the image by digest and compare its version with the tag
+        env:
+          IMAGES: ${{ needs.release.outputs.images }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          # By digest (never by a tag a later run could move): the index must list exactly linux/amd64 and linux/arm64,
+          # and each platform is run with --version (arm64 under QEMU).
+          while IFS= read -r ref; do
+            .github/ci-scripts/verify-image.sh "$ref" "$VERSION"
+          done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
+      - name: Run the binary of every archive and compare its version with the tag
+        env:
+          IMAGES: ${{ needs.release.outputs.images }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The archives downloaded and verified above. Each binary runs inside the verified image of its platform.
+          ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
+          .github/ci-scripts/verify-archives.sh "$RUNNER_TEMP/release-files" "$ref" "$VERSION"
 
-  # Gives the verified digest its version tags, makes the GitHub Release public, then moves the moving tags. Until here
-  # the image only had its staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is
-  # red: the release stays a draft, no version tag exists, `latest`, `vX` and `vX.Y` stay where they were. No cargo and
-  # no build script here. Every step can be repeated (re-run the failed jobs): tags are set again to the same digest.
+  # Gives the verified digest its version tag, then the moving tags (vX.Y, vX, latest), and only then makes the GitHub
+  # Release public: a public release never points at tags that do not exist yet. Until here the image only had its
+  # staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is red: the release stays
+  # a draft, no version tag exists, `latest`, `vX` and `vX.Y` stay where they were. No cargo and no build script here.
+  # Every step can be repeated (re-run the failed job): tags are set again to the same digest (imagetools create of the
+  # same digest is a no-op), image-tags.sh counts the run's own version tag as existing, and PATCHing a release that is
+  # already public with draft=false changes nothing. The staging image stays while `publish` failed (cleanup-staging
+  # does not run then), so a re-run still finds it.
+  #
+  # Which job runs (dry = plan.outputs.dry-run; s=success, f=failure, k=skipped, c=cancelled; "not s" = f, k or c):
+  #   release  images  verify | verify runs | publish runs | cleanup-staging runs
+  #   not s    any     any    | no          | no           | yes (needs publish finished first; it is skipped)
+  #   s        not s   any    | no          | no           | yes
+  #   s        s       not s  | yes         | no           | yes (verify failed, or the run was cancelled)
+  #   s        s       s      | yes         | yes          | no when publish ends s or f; yes when publish is c or k
+  #   dry run (dry = true)    | none        | none         | none
+  # `publish` needs images AND verify to have succeeded, `cleanup-staging` waits for `publish` (always()) and runs only
+  # when publish did not finish (skipped or cancelled): the two never run at the same time. A cancelled run cleans up
+  # (always() survives cancellation); the cleanup never deletes a package version that carries a version tag, so a
+  # cancel during `publish` after the version tag was set deletes nothing.
   publish:
     name: publish the release
-    needs: [plan, release, verify]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
+    needs: [plan, release, images, verify]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.images.result == 'success' && needs.verify.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release # deployment branch rule: main only
@@ -519,19 +609,6 @@ jobs:
           ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
           image="${ref%@*}"
           docker buildx imagetools create "$ref" --tag "$image:$TAG" < /dev/null
-      - name: Publish the draft release
-        env:
-          RELEASE_ID: ${{ needs.release.outputs.release-id }}
-          LATEST: ${{ steps.tags.outputs.latest }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # GitHub decides which release is the "latest" one when the draft is published, so the flag follows the
-          # image decision: a patch of an older line or a pre-release never takes it.
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no release id"; exit 1; }
-          gh api -X PATCH "repos/$REPO/releases/$RELEASE_ID" -F draft=false -f "make_latest=$LATEST" \
-            --jq '{tag_name, draft, prerelease, html_url}' < /dev/null
       - name: Move the other image tags
         env:
           IMAGES: ${{ needs.release.outputs.images }}
@@ -546,3 +623,59 @@ jobs:
           done < "$RUNNER_TEMP/image-tags"
           if [[ "${#args[@]}" -eq 0 ]]; then echo "no moving tags for $TAG"; exit 0; fi
           docker buildx imagetools create "$ref" "${args[@]}" < /dev/null
+      - name: Publish the draft release, last, after the image tags
+        env:
+          RELEASE_ID: ${{ needs.release.outputs.release-id }}
+          LATEST: ${{ steps.tags.outputs.latest }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # GitHub decides which release is the "latest" one when the draft is published, so the flag follows the
+          # image decision: a patch of an older line or a pre-release never takes it.
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no release id"; exit 1; }
+          gh api -X PATCH "repos/$REPO/releases/$RELEASE_ID" -F draft=false -f "make_latest=$LATEST" \
+            --jq '{tag_name, draft, prerelease, html_url}' < /dev/null
+
+  # After a failed run: deletes the staging image of THIS run (the package version whose only tag is
+  # staging-<version>-<run id>), so a failed run leaves no staging tag in the registry. It never deletes a version that
+  # carries any other tag (vX.Y.Z, vX.Y, vX, latest): a failed `publish` is not cleaned, it is finished by re-running
+  # the failed job. GHCR deletes whole package versions, not single tags. Needs `packages: write` (the least that
+  # deletes a package version with the workflow token). Never runs in a dry run: nothing was pushed then.
+  cleanup-staging:
+    name: remove the staging image of a failed run
+    needs: [plan, release, images, verify, publish]
+    # Waits for `publish` so it never runs beside it; publish success or failure (it may have set the version tag) means no
+    # cleanup. The plan result guard: a failed plan has no outputs and pushed nothing.
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' && needs.publish.result != 'success' && needs.publish.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release # deployment branch rule: main only (the job holds a write token)
+    permissions:
+      contents: read # the checkout of the scripts
+      packages: write # list and delete the staging package version
+    steps:
+      - name: Checkout repository (the scripts of .github/ci-scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Delete the staging image of this run
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: semaffore
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          staging="staging-${VERSION}-${RUN_ID}"
+          # Only versions whose tags are exactly this run's staging tag are selected (staging-versions.sh).
+          ids=$(gh api --paginate "/orgs/$OWNER/packages/container/$PACKAGE/versions" < /dev/null | .github/ci-scripts/staging-versions.sh "$staging")
+          if [[ -z "$ids" ]]; then echo "no package version is tagged $staging"; exit 0; fi
+          while IFS= read -r id; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected version id"; exit 1; }
+            echo "deleting package version $id ($staging)"
+            gh api -X DELETE "/orgs/$OWNER/packages/container/$PACKAGE/versions/$id" < /dev/null \
+              || echo "::warning::could not delete package version $id; delete it by hand"
+          done <<< "$ids"
