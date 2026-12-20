@@ -138,15 +138,17 @@ pub struct StartGate {
     pub status: Arc<Status>,
 }
 
-/// Wait for the connections of `startup: wait`, then run the passes.
+/// Run the passes while the start waits for the connections of `startup: wait`.
 ///
-/// Each connection is waited for at most `limit`, then the wait of the probes is cleared, then the passes run. The first pass comes after the wait, so the flags and the snapshots
-/// that it reads come from a store that answers: the relay is ready only with them loaded (semaphore: the start gate
-/// holds `/readyz` and `/livez` in `waiting-for-connections` until every check passed, `Readiness.firstPullWait`).
-/// Returns when `stop` turns true.
+/// As semaphore does, the passes and the wait run together: the first pass reads the flag sources while a connection
+/// is down, and `/readyz` needs both (`Readiness.Ready`: the reason of the flag sources until the first pull is
+/// complete, `waiting-for-connections` from then on, `firstPullWait`). A first pass that failed is not final: the poll
+/// loop goes on and the next pass reads again. Each connection is waited for at most `limit` (`startTimeout`); the
+/// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
+/// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
 ///
 /// # Errors
-/// The name of the first connection that did not answer within `limit`; no pass has run then.
+/// The name of the first connection that did not answer within `limit`.
 pub async fn run_after_connections(
     gate: StartGate,
     loader: Loader,
@@ -155,14 +157,46 @@ pub async fn run_after_connections(
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    for (name, store) in &gate.waits {
-        if !store.wait_up(gate.limit).await {
-            return Err(name.clone());
+    let StartGate {
+        waits,
+        limit,
+        status,
+    } = gate;
+    let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
+    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, stop));
+    let mut waiting = true;
+    loop {
+        tokio::select! {
+            () = &mut passes => return Ok(()),
+            outcome = &mut connections, if waiting => {
+                outcome?;
+                status.waiting_for_connections(false);
+                waiting = false;
+            }
+        }
+    }
+}
+
+/// Wait for each connection in turn, at most `limit` for one; a stop ends the wait at once.
+async fn wait_for_connections(
+    waits: &[(String, Arc<dyn Awaited>)],
+    limit: Duration,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), String> {
+    for (name, store) in waits {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        tokio::select! {
+            up = store.wait_up(limit) => {
+                if !up {
+                    return Err(name.clone());
+                }
+            }
+            _ = stop.changed() => return Ok(()),
         }
         tracing::info!(connection = %name, connected = true, "segment store");
     }
-    gate.status.waiting_for_connections(false);
-    run(loader, settings, waiter, spread, stop).await;
     Ok(())
 }
 

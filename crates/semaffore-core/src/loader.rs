@@ -20,7 +20,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use semaffore_config::{
-    ApiKey, Entry, Flag, Flags, SegmentDefinition, SegmentsDocument, SetFile, require_yaml,
+    ApiKey, ConfigError, Entry, Flag, Flags, SegmentDefinition, SegmentsDocument, SetFile,
+    require_yaml,
 };
 use semaffore_eval::{Queries, validate_flags};
 use semaffore_rules::SegmentTerm;
@@ -112,6 +113,8 @@ struct Problem {
     /// The file still serves its last good content.
     kept: bool,
     flag_set: Option<String>,
+    /// The label of the flag set file that names the file (a child only).
+    owner: Option<String>,
 }
 
 impl Problem {
@@ -147,25 +150,33 @@ impl Problem {
     }
 }
 
-/// The reason of a refused document as the log tells it: its class and the line when the reader gives one, never what
-/// the text says (a reader's message can repeat a value or a key; semaphore: `redact`).
-fn redacted(reason: &str) -> String {
-    if reason == "not UTF-8" {
-        return "the object is not a valid document: not UTF-8".to_owned();
+/// The reason of a refused document as the log tells it: its class, the line for a document that does not decode, and
+/// for a rule that is broken the count of problems and the first one, never what the text says (a reader's message
+/// can repeat a value or a key). Semaphore: `redact`, `redactDecode`. Differences, none of them a value: semaffore's
+/// validators refuse a document at the first broken rule, so the count is always 1 and the first problem is the fixed
+/// text of that rule (its path of indexes and its reason); no flag names, since a flag-level finding drops that flag
+/// and does not refuse the document.
+fn redact(err: &ConfigError) -> String {
+    match err {
+        ConfigError::Yaml(yaml) => yaml.location().map_or_else(
+            || "the object is not a valid document: decode error".to_owned(),
+            |at| {
+                format!(
+                    "the object is not a valid document: decode error at line {}",
+                    at.line()
+                )
+            },
+        ),
+        ConfigError::Invalid { path, reason } => {
+            format!("the object is not valid: 1 problems, first problem: {path}: {reason}")
+        }
+        // the key of `NotSupported` can be the key of an object: it is not repeated
+        ConfigError::NotSupported { .. } => "the object is not valid".to_owned(),
     }
-    let line = reason
-        .split_once(" at line ")
-        .map(|(_, rest)| {
-            rest.chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-        })
-        .filter(|digits| !digits.is_empty());
-    line.map_or_else(
-        || "the object is not valid".to_owned(),
-        |line| format!("the object is not a valid document: decode error at line {line}"),
-    )
 }
+
+/// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
+const NOT_UTF8: &str = "the object is not a valid document: decode error";
 
 /// The context of the files that a flag set file names.
 struct Owner<'a> {
@@ -185,9 +196,12 @@ struct Telling {
     // problems that one complete pass has seen and no log has told yet: told when the next complete pass finds them
     settling: BTreeSet<String>,
     // the files of flag sets that fall back to their last good content and were told
-    failing_files: BTreeSet<String>,
+    // (by file, with the label of the flag set file that names it)
+    failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
     last_more: usize,
+    // the labels of the flag set files that are held whole in this pass
+    held_sets: BTreeSet<String>,
 }
 
 /// What is wrong with an object that a flag set needs. A problem is told once while it lasts (see [`Loader::pass`]).
@@ -197,6 +211,8 @@ enum ProblemKind {
     Invalid,
     /// The store could not give the object now.
     Unreadable,
+    /// The object is larger than the limit (semaphore: `ProblemOversized`).
+    Oversized,
     /// The object does not exist.
     Missing,
 }
@@ -206,6 +222,7 @@ impl ProblemKind {
         match self {
             Self::Invalid => "invalid",
             Self::Unreadable => "unreadable",
+            Self::Oversized => "oversized",
             Self::Missing => "missing",
         }
     }
@@ -228,7 +245,10 @@ struct CachedSetFile {
 
 #[derive(Debug, Clone)]
 struct CachedFlags {
+    /// The stamp of the object the entry stands for.
     version: Version,
+    /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
+    good: bool,
     flags: Arc<BTreeMap<String, Flag>>,
     queries: Arc<Queries>,
     rejected: usize,
@@ -287,6 +307,8 @@ pub struct Loader {
     stats: LoaderStats,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // the version of a segments file whose content was refused (its reason is in `refusals`)
+    segment_refused: HashMap<ObjectId, Version>,
     // the segments of each flag set with the versions of the files they were built from
     built_segments: HashMap<String, (String, SegmentsHandle)>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
@@ -357,6 +379,7 @@ impl Loader {
             stats: LoaderStats::default(),
             segment_setup: None,
             segment_files: HashMap::new(),
+            segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
             warned_undefined: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
@@ -385,14 +408,11 @@ impl Loader {
             label(id),
             Problem {
                 kind,
-                reason: if kind == ProblemKind::Invalid {
-                    redacted(&reason)
-                } else {
-                    reason
-                },
+                reason,
                 child: false,
                 kept,
                 flag_set: None,
+                owner: None,
             },
         );
     }
@@ -410,14 +430,11 @@ impl Loader {
             child_label(owner, kind, id),
             Problem {
                 kind: problem.0,
-                reason: if problem.0 == ProblemKind::Invalid {
-                    redacted(&problem.1)
-                } else {
-                    problem.1
-                },
+                reason: problem.1,
                 child: true,
                 kept,
                 flag_set: Some(owner.set_name.to_owned()),
+                owner: Some(owner.set_label.to_owned()),
             },
         );
     }
@@ -427,7 +444,12 @@ impl Loader {
             // stopped by the request limit: the pass is partial, nobody is judged
             self.incomplete = true;
         }
-        (ProblemKind::Unreadable, err.to_string())
+        let kind = if matches!(err, SourceError::TooLarge) {
+            ProblemKind::Oversized
+        } else {
+            ProblemKind::Unreadable
+        };
+        (kind, err.to_string())
     }
 
     fn note_listing_failure(&mut self, err: &SourceError) {
@@ -474,6 +496,15 @@ impl Loader {
         }
         let previous = self.segment_files.get(&id).map(|(_, d)| Arc::clone(d));
         let kept = previous.is_some();
+        // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
+        // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
+        if self.segment_refused.get(&id) == Some(&info.version)
+            && let Some(reason) = self.refusals.get(&id).cloned()
+        {
+            self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
+            self.no_segments |= !kept;
+            return previous;
+        }
         let source = self.sources.get(connection)?;
         let source = Arc::clone(source);
         let object = match fetch(source.as_ref(), info).await {
@@ -493,12 +524,14 @@ impl Loader {
             }
         };
         let parsed = require_yaml(&info.key)
-            .map_err(|e| e.to_string())
-            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| "not UTF-8".to_owned()))
-            .and_then(|text| SegmentsDocument::from_yaml(text).map_err(|e| e.to_string()));
+            .map_err(|e| redact(&e))
+            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
+            .and_then(|text| SegmentsDocument::from_yaml(text).map_err(|e| redact(&e)));
         match parsed {
             Ok(doc) => {
                 let doc = Arc::new(doc);
+                self.refusals.remove(&id);
+                self.segment_refused.remove(&id);
                 self.segment_files
                     .insert(id, (object.version, Arc::clone(&doc)));
                 self.build_fresh = self.build_fresh.saturating_add(1);
@@ -506,6 +539,9 @@ impl Loader {
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
+                self.refusals.insert(id.clone(), reason.clone());
+                self.segment_refused
+                    .insert(id.clone(), info.version.clone());
                 self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
                 self.no_segments |= !kept;
                 previous
@@ -590,8 +626,8 @@ impl Loader {
         };
         self.refusals.remove(&id);
         let parsed = std::str::from_utf8(&object.body)
-            .map_err(|_| "not UTF-8".to_owned())
-            .and_then(|text| SetFile::from_yaml(text).map_err(|e| e.to_string()));
+            .map_err(|_| NOT_UTF8.to_owned())
+            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)));
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);
@@ -649,16 +685,19 @@ impl Loader {
             .filter(|c| c.version == info.version)
         {
             let file = (Arc::clone(&cached.flags), Arc::clone(&cached.queries));
+            let good = cached.good;
             let refused = self.refusals.get(&id).cloned();
             let fresh = refused.is_none();
             if let Some(reason) = refused {
-                self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), true);
+                self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), good);
             }
-            return Some((file, fresh));
+            // a file that never loaded and was refused is left out, and is not read again until it changes
+            return good.then_some((file, fresh));
         }
         let previous = self
             .flag_files
             .get(&id)
+            .filter(|c| c.good)
             .map(|c| (Arc::clone(&c.flags), Arc::clone(&c.queries)));
         let kept = previous.is_some();
         let source = Arc::clone(self.sources.get(connection)?);
@@ -678,9 +717,9 @@ impl Loader {
         };
         self.refusals.remove(&id);
         let parsed = require_yaml(&info.key)
-            .map_err(|e| e.to_string())
-            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| "not UTF-8".to_owned()))
-            .and_then(|text| Flags::from_yaml(text).map_err(|e| e.to_string()));
+            .map_err(|e| redact(&e))
+            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
+            .and_then(|text| Flags::from_yaml(text).map_err(|e| redact(&e)));
         match parsed {
             Ok(flags) => {
                 let findings = validate_flags(&flags);
@@ -705,6 +744,7 @@ impl Loader {
                     id,
                     CachedFlags {
                         version: object.version,
+                        good: true,
                         flags: Arc::clone(&kept),
                         queries: Arc::clone(&queries),
                         rejected: dropped,
@@ -723,12 +763,30 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), kept);
-                if let Some(cached) = self.flag_files.get_mut(&id) {
-                    cached.version = info.version.clone();
-                    cached.refused = Some(object.version);
-                }
+                self.remember_refused_flags(id, &info.version, object.version);
                 previous.map(|file| (file, false))
             }
+        }
+    }
+
+    /// Remember that the object of `listed` was read and refused: an entry that had good content keeps it, one that
+    /// never loaded gets an entry that holds only the refusal, so the object is not read again until it changes.
+    fn remember_refused_flags(&mut self, id: ObjectId, listed: &Version, read: Version) {
+        if let Some(cached) = self.flag_files.get_mut(&id) {
+            cached.version = listed.clone();
+            cached.refused = Some(read);
+        } else {
+            self.flag_files.insert(
+                id,
+                CachedFlags {
+                    version: listed.clone(),
+                    good: false,
+                    flags: Arc::new(BTreeMap::new()),
+                    queries: Arc::new(Queries::default()),
+                    rejected: 0,
+                    refused: Some(read),
+                },
+            );
         }
     }
 
@@ -823,7 +881,7 @@ impl Loader {
     ) -> Option<(FlagFile, Version)> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
-        let previous = self.flag_files.get(&file_id).map(|c| {
+        let previous = self.flag_files.get(&file_id).filter(|c| c.good).map(|c| {
             (
                 (Arc::clone(&c.flags), Arc::clone(&c.queries)),
                 c.version.clone(),
@@ -973,7 +1031,9 @@ impl Loader {
                 continue;
             };
             for info in &objects {
-                if let Some(doc) = self.segments_file(owner, &connection, info, failures).await {
+                if let Some(doc) =
+                    Box::pin(self.segments_file(owner, &connection, info, failures)).await
+                {
                     versions.push(format!("{}:{}", info.key, info.version.as_str()));
                     definitions.extend(doc.segments.iter().cloned());
                 }
@@ -1083,13 +1143,22 @@ impl Loader {
             .iter()
             .filter_map(|key| key.split('\0').next())
             .collect();
-        let now: BTreeSet<String> = self
+        let mut now: BTreeMap<String, String> = self
             .pass_problems
             .iter()
             .filter(|(file, problem)| problem.child && told_files.contains(file.as_str()))
-            .map(|(file, _)| file.clone())
+            .filter_map(|(file, problem)| Some((file.clone(), problem.owner.clone()?)))
             .collect();
-        for file in self.telling.failing_files.difference(&now) {
+        for (file, owner) in &self.telling.failing_files {
+            if now.contains_key(file) {
+                continue;
+            }
+            // semaphore, `noteRecoveredFiles`: a flag set file that is not usable (held whole) has no details of its
+            // files, so a file that was failing stays failing until a version reads it or drops it
+            if self.telling.held_sets.contains(owner) {
+                now.insert(file.clone(), owner.clone());
+                continue;
+            }
             tracing::info!(file = %file, "{MSG_FILE_RECOVERED}");
         }
         self.telling.failing_files = now;
@@ -1105,6 +1174,11 @@ impl Loader {
         self.touched.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let live_sets: BTreeSet<String> = defs.iter().map(|d| d.label.clone()).collect();
+        self.telling.held_sets = defs
+            .iter()
+            .filter(|d| d.held)
+            .map(|d| d.label.clone())
+            .collect();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut claimed: Vec<ApiKey> = Vec::new();
@@ -1158,6 +1232,7 @@ impl Loader {
         let touched = std::mem::take(&mut self.touched);
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
+        self.segment_refused.retain(|id, _| touched.contains(id));
         self.refusals
             .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
         for state in &states {

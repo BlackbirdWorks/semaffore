@@ -99,7 +99,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let holder = tokio::spawn(async move {
         run_holder(holder_registry, &TimerWaiter, holder_stop).await;
     });
-    // `startup: wait`: the first pass comes after every such store answered; one that does not fails the start
+    // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
+    // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<String>();
     let start_gate = StartGate {
         waits: parts.waits,

@@ -290,7 +290,8 @@ impl Status {
         }
         // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
         // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
-        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait
+        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
+        // wait lasts, so both orders are reached in the running relay
         if !self.first_pass.load(Ordering::Acquire) {
             return Readiness::NotReady("starting");
         }
