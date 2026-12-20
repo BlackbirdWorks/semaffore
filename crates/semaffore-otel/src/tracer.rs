@@ -8,7 +8,7 @@ use opentelemetry::trace::{
     Link, Span as _, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
 };
 use opentelemetry::{Context, KeyValue};
-use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig};
+use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{
     BatchSpanProcessor, Sampler as SdkSampler, SdkTracer, SdkTracerProvider, Span as SdkSpan,
@@ -17,7 +17,8 @@ use opentelemetry_sdk::trace::{
 use semaffore_config::{Sampler, Tracing};
 use semaffore_core::trace::{Component, ServerStart, Span, SpanEnd, Tracer};
 
-use crate::{OtelError, env, resource, signal_url};
+use crate::export_state::StateSpanExporter;
+use crate::{OtelError, env, http_client, resource, signal_url};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -38,6 +39,9 @@ pub struct Settings {
     pub trusted_caller: bool,
     /// The version of the relay, reported as `service.version`.
     pub version: String,
+    /// The PEM of an extra CA certificate for an `https` collector (`OTEL_EXPORTER_OTLP_CERTIFICATE`, read by the
+    /// caller); none: the system roots only.
+    pub ca_pem: Option<Vec<u8>>,
 }
 
 impl Settings {
@@ -62,20 +66,39 @@ impl Settings {
             skip_paths: skip_paths.to_vec(),
             trusted_caller,
             version: version.to_owned(),
+            ca_pem: None,
         }
     }
 }
 
-/// Whether tracing is on: an endpoint in the file or in `OTEL_EXPORTER_OTLP_ENDPOINT` or `..._TRACES_ENDPOINT`, and
-/// `OTEL_SDK_DISABLED` not `true` (Go `OtelService.Enabled`).
-#[must_use]
-pub fn enabled(tracing: Option<&Tracing>) -> bool {
+/// Whether a signal is on (Go `signalOn`): `OTEL_SDK_DISABLED` not `true`, the exporter variable of the signal not
+/// `none`, and an endpoint (the file, the general variable or the one of the signal) or an exporter variable set.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids pub on an item that no other crate can name"
+)]
+pub(crate) fn signal_on(tracing: Option<&Tracing>, endpoint_var: &str, exporter_var: &str) -> bool {
     if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        return false;
+    }
+    let exporter = env(exporter_var);
+    if exporter.as_deref() == Some("none") {
         return false;
     }
     tracing.is_some_and(|t| t.otlp_endpoint.as_ref().is_some_and(|e| !e.is_empty()))
         || env("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
-        || env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_some()
+        || env(endpoint_var).is_some()
+        || exporter.is_some()
+}
+
+/// Whether tracing is on (Go `Enabled`).
+#[must_use]
+pub fn enabled(tracing: Option<&Tracing>) -> bool {
+    signal_on(
+        tracing,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_TRACES_EXPORTER",
+    )
 }
 
 /// The exact paths and the prefixes (`/internal/*`) that start no trace (Go `tracing.NewPathSet`).
@@ -153,14 +176,20 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
-        let mut builder = OtlpSpanExporter::builder().with_http();
+        let (client, observed) = http_client(settings.ca_pem.as_deref())?;
+        let mut builder = OtlpSpanExporter::builder()
+            .with_http()
+            .with_http_client(client);
         if let Some(endpoint) = &settings.endpoint {
             builder = builder.with_endpoint(signal_url(endpoint, "v1/traces"));
         }
         let exporter = builder
             .build()
             .map_err(|error| OtelError::Exporter(error.to_string()))?;
-        Ok(Self::with_exporter(settings, exporter))
+        Ok(Self::with_exporter(
+            settings,
+            StateSpanExporter::new(exporter, observed),
+        ))
     }
 
     /// The tracer on an exporter of the caller's choice (a test uses an in-memory one).

@@ -25,6 +25,7 @@ fn settings(trusted: bool, skip: &[&str]) -> Settings {
         skip_paths: skip.iter().map(|s| (*s).to_owned()).collect(),
         trusted_caller: trusted,
         version: "test".to_owned(),
+        ca_pem: None,
     }
 }
 
@@ -297,4 +298,94 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
         Some("500")
     );
     assert!(matches!(span.status, Status::Error { .. }));
+}
+
+#[tokio::test]
+async fn an_untrusted_caller_cannot_steer_sampling() {
+    use semaffore_config::Sampler;
+    struct Row {
+        sampler: Sampler,
+        flags: &'static str,
+        want_spans: usize,
+    }
+    let rows = [
+        // the remote "sampled" flag does not force a span when the sampler says off
+        Row {
+            sampler: Sampler::ParentbasedAlwaysOff,
+            flags: "01",
+            want_spans: 0,
+        },
+        // the remote "not sampled" flag does not drop a span when the sampler says on
+        Row {
+            sampler: Sampler::ParentbasedAlwaysOn,
+            flags: "00",
+            want_spans: 1,
+        },
+    ];
+    for row in rows {
+        let exporter = InMemorySpanExporter::default();
+        let mut set = settings(false, &[]);
+        set.sampler = Some(row.sampler);
+        let tracer = Arc::new(OtelTracer::with_simple_exporter(&set, exporter.clone()));
+        let shared: SharedTracer = tracer;
+        let routes = Router::new().route(
+            "/ofrep/v1/evaluate/flags/{key}",
+            post(|| async { StatusCode::OK }),
+        );
+        let app = Traced::new(routes, shared);
+        let header = format!("00-{TRACE}-{PARENT}-{}", row.flags);
+        call(
+            &app,
+            "POST",
+            "/ofrep/v1/evaluate/flags/k",
+            &[("traceparent", &header)],
+        )
+        .await;
+        assert_eq!(
+            exporter.get_finished_spans().unwrap().len(),
+            row.want_spans,
+            "{}",
+            row.flags
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_trace_headers_are_no_parent_and_no_link() {
+    let long = "a".repeat(5000);
+    let rows: [(&str, &str); 5] = [
+        ("garbage", ""),
+        (
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "",
+        ),
+        (
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "",
+        ),
+        (
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "a=b",
+        ),
+        ("", long.as_str()),
+    ];
+    for trusted in [false, true] {
+        for (traceparent, tracestate) in rows {
+            let (app, exporter, _tracer) = app(trusted, &[]);
+            let mut headers = vec![("tracestate", tracestate)];
+            if !traceparent.is_empty() {
+                headers.push(("traceparent", traceparent));
+            }
+            let status = call(&app, "POST", "/ofrep/v1/evaluate/flags/k", &headers).await;
+            assert_eq!(status, StatusCode::OK);
+            let spans = exporter.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1, "{traceparent}");
+            assert_eq!(spans[0].links.links.len(), 0, "{traceparent}");
+            assert_eq!(
+                spans[0].parent_span_id,
+                opentelemetry::trace::SpanId::INVALID,
+                "{traceparent}"
+            );
+        }
+    }
 }

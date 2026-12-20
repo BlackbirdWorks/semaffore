@@ -19,7 +19,7 @@ semaffore-otel = { path = "../semaffore-otel" }
 semaffore-s3 = { path = "../semaffore-s3" }
 semaffore-valkey = { path = "../semaffore-valkey" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 

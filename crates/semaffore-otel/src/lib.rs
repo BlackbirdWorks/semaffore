@@ -4,6 +4,7 @@
 //! `pkgs/tracing` (`Background`, `RequestSpanOptions`) and the server span of `huma-middleware/middleware/tracing`
 //! (`server.serve`, `startAttrs`, `spanStatus`).
 
+mod export_state;
 mod metrics;
 mod tracer;
 
@@ -36,6 +37,15 @@ pub(crate) fn resource(service_name: Option<&str>, version: &str) -> Resource {
     let name = service_name
         .map(str::to_owned)
         .or_else(|| env("OTEL_SERVICE_NAME"))
+        .or_else(|| {
+            env("OTEL_RESOURCE_ATTRIBUTES").and_then(|attrs| {
+                attrs.split(',').find_map(|pair| {
+                    let (key, value) = pair.split_once('=')?;
+                    (key.trim() == "service.name" && !value.trim().is_empty())
+                        .then(|| value.trim().to_owned())
+                })
+            })
+        })
         .unwrap_or_else(|| DEFAULT_SERVICE.to_owned());
     Resource::builder()
         .with_service_name(name)
@@ -46,4 +56,33 @@ pub(crate) fn resource(service_name: Option<&str>, version: &str) -> Resource {
 /// The URL of an OTLP signal for the base endpoint of the file (`/v1/traces`, `/v1/metrics`).
 pub(crate) fn signal_url(base: &str, path: &str) -> String {
     format!("{}/{path}", base.trim_end_matches('/'))
+}
+
+/// The HTTP client of the OTLP exporters: rustls with the system roots (what Go uses: `SSL_CERT_FILE` and the system
+/// store), plus the CA certificate of `OTEL_EXPORTER_OTLP_CERTIFICATE` when the caller read one. It notes what a
+/// failed request was, for the state lines of the export.
+pub(crate) fn http_client(
+    ca_pem: Option<&[u8]>,
+) -> Result<
+    (
+        export_state::ObservingClient,
+        std::sync::Arc<export_state::Observed>,
+    ),
+    OtelError,
+> {
+    let mut builder =
+        reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(10));
+    if let Some(pem) = ca_pem {
+        let certificate = reqwest::Certificate::from_pem(pem)
+            .map_err(|_| OtelError::Exporter("the CA certificate is not valid PEM".to_owned()))?;
+        builder = builder.add_root_certificate(certificate);
+    }
+    let client = builder
+        .build()
+        .map_err(|_| OtelError::Exporter("building the HTTP client failed".to_owned()))?;
+    let observed = std::sync::Arc::new(export_state::Observed::default());
+    Ok((
+        export_state::ObservingClient::new(client, observed.clone()),
+        observed,
+    ))
 }

@@ -114,7 +114,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let bootstrap = Bootstrap::from_yaml(&text)?;
     logging(&bootstrap);
     let parts = from_bootstrap(&bootstrap).await?;
-    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version)?;
+    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version).await?;
     if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {
@@ -399,20 +399,28 @@ struct Telemetry {
 }
 
 impl Telemetry {
-    fn start(bootstrap: &Bootstrap, version: &str) -> Result<Self, WireError> {
+    async fn start(bootstrap: &Bootstrap, version: &str) -> Result<Self, WireError> {
         let tracing = bootstrap.observability.tracing.as_ref();
-        if !semaffore_otel::enabled(tracing) {
+        let traces_on = semaffore_otel::enabled(tracing);
+        let metrics_on = semaffore_otel::metrics_enabled(tracing);
+        if !traces_on && !metrics_on {
             return Ok(Self {
                 tracer: None,
                 otel: None,
                 metrics: None,
             });
         }
-        let settings = OtelSettings::from_bootstrap(tracing, version);
-        let otel = Arc::new(
-            OtelTracer::otlp(&settings).map_err(|error| WireError::Telemetry(error.to_string()))?,
-        );
-        let metrics = if semaffore_otel::metrics_enabled(tracing) {
+        let mut settings = OtelSettings::from_bootstrap(tracing, version);
+        settings.ca_pem = ca_pem().await?;
+        let otel = if traces_on {
+            Some(Arc::new(
+                OtelTracer::otlp(&settings)
+                    .map_err(|error| WireError::Telemetry(error.to_string()))?,
+            ))
+        } else {
+            None
+        };
+        let metrics = if metrics_on {
             Some(
                 RuntimeMetrics::otlp(&settings, &tokio::runtime::Handle::current())
                     .map_err(|error| WireError::Telemetry(error.to_string()))?,
@@ -420,10 +428,13 @@ impl Telemetry {
         } else {
             None
         };
-        let tracer: SharedTracer = otel.clone();
+        let tracer: Option<SharedTracer> = otel.clone().map(|otel| {
+            let shared: SharedTracer = otel;
+            shared
+        });
         Ok(Self {
-            tracer: Some(tracer),
-            otel: Some(otel),
+            tracer,
+            otel,
             metrics,
         })
     }
@@ -432,8 +443,11 @@ impl Telemetry {
     async fn shutdown(self, bound: Duration) {
         let Self { otel, metrics, .. } = self;
         let ended = tokio::task::spawn_blocking(move || {
+            // one bound for both: the metrics get the time the traces left
+            let started = std::time::Instant::now();
             let traces = otel.map(|otel| otel.shutdown(bound));
-            let measures = metrics.map(|metrics| metrics.shutdown(bound));
+            let measures =
+                metrics.map(|metrics| metrics.shutdown(bound.saturating_sub(started.elapsed())));
             (traces, measures)
         })
         .await;
@@ -489,4 +503,15 @@ async fn wait_for_signal() {
         _ = term.recv() => {}
         _ = int.recv() => {}
     }
+}
+
+/// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
+async fn ca_pem() -> Result<Option<Vec<u8>>, WireError> {
+    let Some(path) = std::env::var_os("OTEL_EXPORTER_OTLP_CERTIFICATE").filter(|p| !p.is_empty())
+    else {
+        return Ok(None);
+    };
+    tokio::fs::read(path).await.map(Some).map_err(|_| {
+        WireError::Telemetry("OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read".to_owned())
+    })
 }

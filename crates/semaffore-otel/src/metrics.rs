@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use crate::export_state::StateMetricExporter;
 use opentelemetry::metrics::MeterProvider as _;
-use opentelemetry_otlp::{MetricExporter, WithExportConfig};
+use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
@@ -15,11 +16,14 @@ use crate::{resource, signal_url};
 
 const USER_HZ: f64 = 100.0;
 
-/// Whether the metrics go out: the same condition as the traces, and `OTEL_METRICS_EXPORTER` not `none`.
+/// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]
 pub fn metrics_enabled(tracing: Option<&Tracing>) -> bool {
-    crate::tracer::enabled(tracing)
-        && std::env::var("OTEL_METRICS_EXPORTER").map_or(true, |v| !v.eq_ignore_ascii_case("none"))
+    crate::tracer::signal_on(
+        tracing,
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_METRICS_EXPORTER",
+    )
 }
 
 /// The meter provider of the runtime metrics.
@@ -51,20 +55,84 @@ fn cpu_seconds() -> Option<(f64, f64)> {
     Some((f64::from(user) / USER_HZ, f64::from(system) / USER_HZ))
 }
 
+fn process_instruments(meter: &opentelemetry::metrics::Meter) {
+    meter
+        .i64_observable_up_down_counter("process.memory.usage")
+        .with_unit("By")
+        .with_description("Resident set size of the process")
+        .with_callback(|observer| {
+            if let Some(kib) = proc_status_kib("VmRSS") {
+                observer.observe(
+                    i64::try_from(kib.saturating_mul(1024)).unwrap_or(i64::MAX),
+                    &[],
+                );
+            }
+        })
+        .build();
+    meter
+        .i64_observable_up_down_counter("process.memory.virtual")
+        .with_unit("By")
+        .with_description("Virtual memory size of the process")
+        .with_callback(|observer| {
+            if let Some(kib) = proc_status_kib("VmSize") {
+                observer.observe(
+                    i64::try_from(kib.saturating_mul(1024)).unwrap_or(i64::MAX),
+                    &[],
+                );
+            }
+        })
+        .build();
+    meter
+        .f64_observable_counter("process.cpu.time")
+        .with_unit("s")
+        .with_description("CPU time of the process, by state")
+        .with_callback(|observer| {
+            if let Some((user, system)) = cpu_seconds() {
+                observer.observe(
+                    user,
+                    &[opentelemetry::KeyValue::new("process.cpu.state", "user")],
+                );
+                observer.observe(
+                    system,
+                    &[opentelemetry::KeyValue::new("process.cpu.state", "system")],
+                );
+            }
+        })
+        .build();
+    meter
+        .i64_observable_up_down_counter("process.thread.count")
+        .with_unit("{thread}")
+        .with_description("Threads of the process")
+        .with_callback(|observer| {
+            if let Some(threads) = proc_status_kib("Threads") {
+                observer.observe(i64::try_from(threads).unwrap_or(i64::MAX), &[]);
+            }
+        })
+        .build();
+}
+
 impl RuntimeMetrics {
     /// Export over OTLP/HTTP every interval of the SDK.
     ///
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built, [`OtelError::Metrics`] for an instrument.
     pub fn otlp(settings: &Settings, runtime: &tokio::runtime::Handle) -> Result<Self, OtelError> {
-        let mut builder = MetricExporter::builder().with_http();
+        let (client, observed) = crate::http_client(settings.ca_pem.as_deref())?;
+        let mut builder = MetricExporter::builder()
+            .with_http()
+            .with_http_client(client);
         if let Some(endpoint) = &settings.endpoint {
             builder = builder.with_endpoint(signal_url(endpoint, "v1/metrics"));
         }
         let exporter = builder
             .build()
             .map_err(|error| OtelError::Exporter(error.to_string()))?;
-        Self::with_exporter(settings, exporter, None, runtime)
+        Self::with_exporter(
+            settings,
+            StateMetricExporter::new(exporter, observed),
+            None,
+            runtime,
+        )
     }
 
     /// Export through `exporter`, every `interval` when given.
@@ -89,53 +157,7 @@ impl RuntimeMetrics {
             ))
             .build();
         let meter = provider.meter("semaffore.runtime");
-        meter
-            .u64_observable_gauge("process.memory.usage")
-            .with_unit("By")
-            .with_description("Resident set size of the process")
-            .with_callback(|observer| {
-                if let Some(kib) = proc_status_kib("VmRSS") {
-                    observer.observe(kib.saturating_mul(1024), &[]);
-                }
-            })
-            .build();
-        meter
-            .u64_observable_gauge("process.memory.virtual")
-            .with_unit("By")
-            .with_description("Virtual memory size of the process")
-            .with_callback(|observer| {
-                if let Some(kib) = proc_status_kib("VmSize") {
-                    observer.observe(kib.saturating_mul(1024), &[]);
-                }
-            })
-            .build();
-        meter
-            .f64_observable_counter("process.cpu.time")
-            .with_unit("s")
-            .with_description("CPU time of the process, by state")
-            .with_callback(|observer| {
-                if let Some((user, system)) = cpu_seconds() {
-                    observer.observe(
-                        user,
-                        &[opentelemetry::KeyValue::new("process.cpu.state", "user")],
-                    );
-                    observer.observe(
-                        system,
-                        &[opentelemetry::KeyValue::new("process.cpu.state", "system")],
-                    );
-                }
-            })
-            .build();
-        meter
-            .u64_observable_gauge("process.thread.count")
-            .with_unit("{thread}")
-            .with_description("Threads of the process")
-            .with_callback(|observer| {
-                if let Some(threads) = proc_status_kib("Threads") {
-                    observer.observe(threads, &[]);
-                }
-            })
-            .build();
+        process_instruments(&meter);
         // the stable tokio metrics only: the rest need `tokio_unstable`, which this build does not set
         let handle = runtime.clone();
         meter
