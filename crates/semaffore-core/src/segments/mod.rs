@@ -263,6 +263,8 @@ pub struct Segments {
     stats: Stats,
     max_id: usize,
     meta: Mutex<MetaTable>,
+    /// What the binding of these segments on each connection keeps between two ticks of the watcher.
+    watch: Mutex<HashMap<String, meta::Watch>>,
     /// The state of each connection, shared with every other flag set that uses it.
     states: ConnStates,
 }
@@ -274,8 +276,6 @@ struct MetaTable {
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
     bad: HashSet<String>,
-    /// The last version a declared key gave, for each snapshot segment (`None`: the key does not exist).
-    declared: HashMap<String, Option<String>>,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -400,6 +400,7 @@ impl Segments {
             clock,
             stats: Stats::default(),
             meta: Mutex::new(MetaTable::default()),
+            watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
@@ -504,8 +505,8 @@ impl Segments {
         self.snapshots.values().all(|snap| *lock(&snap.loaded))
     }
 
-    /// One poll of the snapshot segments: take the version (the metadata the watcher read, or the declared key), reload
-    /// the set when it changed. A failure keeps the last good set. Returns how many segments failed.
+    /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
+    /// the watcher). Returns how many segments failed.
     pub async fn refresh(&self) -> usize {
         let mut failed = 0_usize;
         for (name, snap) in &self.snapshots {
@@ -554,25 +555,22 @@ impl Segments {
         drop(cache);
     }
 
+    /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass`]).
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
+        if *lock(&snap.loaded) {
+            return Ok(());
+        }
         let version = match (&snap.spec.version, &snap.spec.meta_key) {
-            // a declared key is read by the watcher, off this pass (it also pulls the set again when the value changes):
-            // this pass only loads the set the first time, with the version the watcher saw
-            (SnapshotVersion::Key(_), _) => lock(&self.meta).declared.get(name).cloned().flatten(),
-            // no declared version: the metadata of the writer tells a change; with none the set is read every time
+            (SnapshotVersion::Key(key), _) => {
+                let Some(store) = self.stores.get(&snap.spec.connection) else {
+                    return Err(StoreError::Unavailable);
+                };
+                store.version(key).await?
+            }
             (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
             _ => None,
         };
-        let loaded = *lock(&snap.loaded);
-        let changed = match &snap.spec.version {
-            SnapshotVersion::Always => {
-                version.is_none() || !loaded || *lock(&snap.seen_version) != version
-            }
-            SnapshotVersion::Fixed | SnapshotVersion::Key(_) => !loaded,
-        };
-        if !changed {
-            return Ok(());
-        }
         self.load_snapshot(snap, version).await
     }
 

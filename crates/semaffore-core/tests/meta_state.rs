@@ -221,8 +221,13 @@ async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
 async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
-    segments
-        .follow_meta()
-        .await
-        .saturating_add(segments.refresh().await)
+    let mut unread = 0_usize;
+    for connection in segments.meta_connections() {
+        unread = unread.saturating_add(
+            segments
+                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
+                .await,
+        );
+    }
+    unread.saturating_add(segments.refresh().await)
 }

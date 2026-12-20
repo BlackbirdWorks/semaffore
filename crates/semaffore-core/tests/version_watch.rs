@@ -1,7 +1,7 @@
-//! The declared version keys (`version.key`, `version.interval`) are read by the watcher of the connection, not by the
-//! flag pass (semaphore `segmentruntime` `segBinding.poll`, `Resolver.RefreshVersions`, `SetVersion`, `forgetOn`): the
-//! loop wakes at the shortest interval of the connection, the snapshot segments and the lookup segments are read when
-//! their own due time has come, and one call carries every read of a tick.
+//! The watcher of a connection (semaphore `segmentruntime` `RunVersions`, `segBinding.poll`, `Holder.Refresh`,
+//! `Resolver.RefreshVersions`): a constant tick of 100 ms, one binding for each flag set's segments with absolute due
+//! times that a reload does not move, the snapshot segments refreshed (pulled when their version changed, in full when
+//! they have none) and the lookup versions read when their own due time has come, one call for each binding and tick.
 
 #![cfg(test)]
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::run_meta_watch;
-use semaffore_core::segments::{ConnStates, SegmentSetup, Segments, Store};
+use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
@@ -25,6 +25,11 @@ const SNAPSHOT: &str =
     "segments:\n  - {name: s, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n";
 const LOOKUP: &str = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}, version: {key: ver, interval: 1s}}\n";
 const LOOKUP_SLOW: &str = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}, version: {key: ver, interval: 2s}}\n";
+const NONE: &str = "segments:\n  - {name: s, connection: a, mode: snapshot}\n";
+const FIXED: &str =
+    "segments:\n  - {name: s, connection: a, mode: snapshot, version: {value: x}}\n";
+const FAST: &str = "segments:\n  - {name: f, connection: a, mode: lookup, lru: {hold: false}, version: {key: kf, interval: 1s}}\n";
+const SLOW: &str = "segments:\n  - {name: w, connection: a, mode: lookup, lru: {hold: false}, version: {key: kw, interval: 10s}}\n";
 const MIXED: &str = "segments:\n  - {name: fast, connection: a, mode: snapshot, version: {key: fast-ver, interval: 1s}}\n  - {name: slow, connection: a, mode: lookup, version: {key: slow-ver, interval: 10s}}\n";
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
@@ -58,6 +63,39 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
     handle.0
 }
 
+/// Publish the same segments again, as the flag pass does at every pass (it stores a snapshot whether or not a set changed).
+fn republish(registry: &Registry, segments: &Arc<Segments>) {
+    let set = FlagSetState::new(
+        "set".to_owned(),
+        Vec::new(),
+        BTreeMap::new(),
+        Queries::default(),
+        "v".to_owned(),
+        Arc::new(AtomicU64::new(0)),
+    )
+    .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
+    registry.store(Snapshot::new(vec![set]));
+}
+
+fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(1),
+        pending: false,
+    })
+}
+
+/// How many times the watcher read the version key.
+fn reads_of(store: &MemoryStore, key: &str) -> usize {
+    store
+        .watched()
+        .iter()
+        .flat_map(|(versions, _)| versions)
+        .filter(|read| read.as_str() == key)
+        .count()
+}
+
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
     let got = segments.prefetch(&[(name, id)]).await;
     got.state(name, Some(&serde_json::Value::String(id.to_owned())))
@@ -86,13 +124,18 @@ impl Run {
             })
         };
         settled(&waiter, 1).await;
-        Self { waiter, stop, task }
+        let run = Self { waiter, stop, task };
+        run.advance(1).await; // the first tick arms the binding: its reads are an interval from here
+        run
     }
 
-    /// One tick: let the wait end, and wait until the watcher waits again.
-    async fn tick(&self, waits: u64) {
-        self.waiter.tick();
-        settled(&self.waiter, waits).await;
+    /// `ticks` ticks of the watcher (100 ms each): each one ends the wait and waits until the watcher waits again.
+    async fn advance(&self, ticks: u64) {
+        for _ in 0..ticks {
+            let next = self.waiter.waits().saturating_add(1);
+            self.waiter.tick();
+            settled(&self.waiter, next).await;
+        }
     }
 
     async fn end(self) {
@@ -102,33 +145,32 @@ impl Run {
 }
 
 #[tokio::test]
-async fn a_declared_snapshot_version_is_followed_after_one_tick_with_no_flag_pass() {
+async fn a_declared_snapshot_version_is_followed_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
     let registry = Arc::new(Registry::new());
     let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
     assert_eq!(segments.refresh().await, 0, "the first load");
-    assert_eq!(
-        segments.stats().snapshot_loads,
-        1,
-        "the version of the build is the one it was loaded under"
-    );
+    assert_eq!(segments.stats().snapshot_loads, 1);
     let run = Run::start(&registry).await;
-    assert_eq!(
-        run.waiter.delays(),
-        vec![Duration::from_secs(1)],
-        "the tick is the interval of the definition"
+    assert!(
+        run.waiter
+            .delays()
+            .iter()
+            .all(|d| *d == Duration::from_millis(100)),
+        "the tick is constant"
     );
     // the flag pass is not run again: only the watcher can see the change
     store.put_set(SET, &["alice", "bob"]);
     store.put_version("ver", "2");
-    assert_eq!(ask(&segments, "s", "bob").await, NotMember);
-    run.tick(2).await;
+    run.advance(9).await;
+    assert_eq!(ask(&segments, "s", "bob").await, NotMember, "not due yet");
+    run.advance(1).await;
     assert_eq!(ask(&segments, "s", "bob").await, Member);
     assert_eq!(segments.stats().snapshot_loads, 2);
     // an unchanged version pulls nothing
-    run.tick(3).await;
+    run.advance(10).await;
     assert_eq!(segments.stats().snapshot_loads, 2);
     // the flag pass does not read the key any more
     let reads = store.watched().len();
@@ -145,63 +187,173 @@ async fn a_lookup_with_a_declared_version_key_drops_its_cache_on_a_bump() {
     let registry = Arc::new(Registry::new());
     let segments = publish(&registry, &setup(&store), LOOKUP).await;
     let run = Run::start(&registry).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     // the writer removes alice and does not bump: the cached answer lives
     store.put_set(SET, &["bob"]);
-    run.tick(2).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
-    // the same version again drops nothing; a bump does
+    // a bump drops it
     store.put_version("ver", "2");
-    run.tick(3).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, NotMember);
     // a version key that is gone is a change as well, once
     store.put_set(SET, &["alice"]);
     store.remove_version("ver");
-    run.tick(4).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     let trips = segments.stats().round_trips;
-    run.tick(5).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, Member);
     assert_eq!(segments.stats().round_trips, trips, "dropped once");
     run.end().await;
 }
 
 #[tokio::test]
-async fn each_group_is_read_when_its_own_interval_is_due_and_both_share_one_call() {
+async fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call() {
     let store = Arc::new(MemoryStore::new());
     store.put_version("fast-ver", "1");
     store.put_version("slow-ver", "1");
     let registry = Arc::new(Registry::new());
-    let _segments = publish(&registry, &setup(&store), MIXED).await;
+    let segments = publish(&registry, &setup(&store), MIXED).await;
+    assert_eq!(segments.refresh().await, 0, "the first load");
     let built = store.watched().len();
     let run = Run::start(&registry).await;
-    for round in 2..=12 {
-        run.tick(round).await;
-    }
-    assert_eq!(
-        run.waiter.delays(),
-        vec![Duration::from_secs(1); 12],
-        "the loop wakes at the shortest interval"
-    );
+    run.advance(100).await;
     let calls: Vec<Vec<String>> = store
         .watched()
         .into_iter()
         .skip(built)
         .map(|(versions, _)| versions)
         .collect();
-    assert_eq!(calls.len(), 11, "one call for each tick");
+    assert_eq!(calls.len(), 10, "one call for each due tick of the binding");
     let both = vec!["fast-ver".to_owned(), "slow-ver".to_owned()];
     let fast = vec!["fast-ver".to_owned()];
     for (at, call) in calls.iter().enumerate() {
-        // the slow group is due at the first tick and then each 10 s: at the first and the 11th
-        let want = if at == 0 || at == 10 { &both } else { &fast };
-        assert_eq!(call, want, "tick {}", at + 1);
+        // the slow group is due at 10 s: the tenth read of the fast one
+        let want = if at == 9 { &both } else { &fast };
+        assert_eq!(call, want, "read {}", at + 1);
     }
     run.end().await;
 }
 
 #[tokio::test]
-async fn a_version_that_cannot_be_read_keeps_the_old_one_and_is_told() {
+async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_version("kf", "1");
+    store.put_version("kw", "1");
+    let setup = setup(&store);
+    let registry = Arc::new(Registry::new());
+    let handles: Vec<SegmentsHandle> = [FAST, SLOW]
+        .iter()
+        .map(|yaml| {
+            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            SegmentsHandle(Arc::new(setup.build(&doc.segments)))
+        })
+        .collect();
+    let sets = handles
+        .iter()
+        .enumerate()
+        .map(|(at, handle)| {
+            FlagSetState::new(
+                format!("set{at}"),
+                Vec::new(),
+                BTreeMap::new(),
+                Queries::default(),
+                "v".to_owned(),
+                Arc::new(AtomicU64::new(0)),
+            )
+            .with_segments(BTreeMap::new(), Some(handle.clone()))
+        })
+        .collect();
+    registry.store(Snapshot::new(sets));
+    let run = Run::start(&registry).await;
+    run.advance(100).await;
+    assert_eq!(
+        reads_of(&store, "kf"),
+        10,
+        "the 1 s set is read each second"
+    );
+    assert_eq!(
+        reads_of(&store, "kw"),
+        1,
+        "the 10 s set is not dragged to 1 s"
+    );
+    run.end().await;
+}
+
+#[tokio::test]
+async fn a_pass_between_two_reads_does_not_move_the_due_time() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_version("ver", "1");
+    let registry = Arc::new(Registry::new());
+    let segments = publish(&registry, &setup(&store), LOOKUP_SLOW).await;
+    let run = Run::start(&registry).await;
+    assert_eq!(reads_of(&store, "ver"), 0);
+    run.advance(15).await;
+    // the flag pass publishes at every pass, changed or not
+    republish(&registry, &segments);
+    run.advance(4).await;
+    assert_eq!(reads_of(&store, "ver"), 0, "2 s is not due at 1.9 s");
+    republish(&registry, &segments);
+    run.advance(1).await;
+    assert_eq!(
+        reads_of(&store, "ver"),
+        1,
+        "read at 2 s whatever was published"
+    );
+    run.end().await;
+}
+
+#[tokio::test]
+async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watcher() {
+    for (yaml, word) in [(NONE, "no version"), (FIXED, "a fixed value")] {
+        let store = Arc::new(MemoryStore::new());
+        store.put_set(SET, &["alice"]);
+        let registry = Arc::new(Registry::new());
+        let segments = publish(&registry, &setup(&store), yaml).await;
+        assert_eq!(segments.refresh().await, 0);
+        assert_eq!(segments.stats().snapshot_loads, 1, "{word}");
+        let run = Run::start(&registry).await;
+        store.put_set(SET, &["alice", "bob"]);
+        run.advance(49).await;
+        assert_eq!(segments.stats().snapshot_loads, 1, "{word}: 5 s is not due");
+        run.advance(1).await;
+        assert_eq!(segments.stats().snapshot_loads, 2, "{word}: pulled at 5 s");
+        assert_eq!(ask(&segments, "s", "bob").await, Member, "{word}");
+        run.advance(50).await;
+        assert_eq!(segments.stats().snapshot_loads, 3, "{word}: and again");
+        run.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let key = semaffore_core::segments::meta_key("", "s");
+    store.put_meta(&key, announced(1));
+    let registry = Arc::new(Registry::new());
+    let segments = publish(&registry, &setup(&store), NONE).await;
+    assert_eq!(segments.refresh().await, 0);
+    let run = Run::start(&registry).await;
+    run.advance(100).await;
+    assert_eq!(
+        segments.stats().snapshot_loads,
+        1,
+        "the version did not change"
+    );
+    store.put_set(SET, &["alice", "bob"]);
+    store.put_meta(&key, announced(2));
+    run.advance(50).await;
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(ask(&segments, "s", "bob").await, Member);
+    run.end().await;
+}
+
+#[tokio::test]
+async fn a_version_that_cannot_be_read_is_told_by_each_rule_of_the_relay() {
     let log = capture_logs();
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
@@ -213,11 +365,16 @@ async fn a_version_that_cannot_be_read_keeps_the_old_one_and_is_told() {
     store.put_set(SET, &["bob"]);
     store.put_version("ver", "2");
     store.set_down(true);
-    run.tick(2).await;
+    run.advance(10).await;
     assert_eq!(
-        log.lines_with("could not be read"),
-        1,
-        "told once for the tick"
+        log.lines_with("version keys of lookup segments could not be read"),
+        1
+    );
+    run.advance(10).await;
+    assert_eq!(
+        log.lines_with("version keys of lookup segments could not be read"),
+        2,
+        "a lookup version failure is told at every tick that fails"
     );
     store.set_down(false);
     assert_eq!(
@@ -225,27 +382,42 @@ async fn a_version_that_cannot_be_read_keeps_the_old_one_and_is_told() {
         Member,
         "the failed read dropped nothing: the ttl bounds the answers"
     );
-    run.tick(3).await;
+    run.advance(10).await;
     assert_eq!(ask(&segments, "s", "alice").await, NotMember);
-    assert_eq!(log.lines_with("could not be read"), 1);
     run.end().await;
 }
 
 #[tokio::test]
-async fn a_reload_that_changes_the_interval_takes_effect() {
+async fn a_snapshot_failure_is_told_once_for_each_class() {
+    let log = capture_logs();
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
     store.put_version("ver", "1");
-    let setup = setup(&store);
     let registry = Arc::new(Registry::new());
-    let _before = publish(&registry, &setup, LOOKUP).await;
+    let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
+    assert_eq!(segments.refresh().await, 0);
     let run = Run::start(&registry).await;
-    let _after = publish(&registry, &setup, LOOKUP_SLOW).await;
-    settled(&run.waiter, 2).await;
+    store.set_down(true);
+    run.advance(10).await;
+    run.advance(10).await;
     assert_eq!(
-        run.waiter.delays(),
-        vec![Duration::from_secs(1), Duration::from_secs(2)],
-        "the wait that ran is cut and begins again with the new interval"
+        log.lines_with("could not be refreshed"),
+        1,
+        "once while it lasts"
+    );
+    store.set_down(false);
+    run.advance(10).await;
+    store.set_down(true);
+    run.advance(10).await;
+    assert_eq!(
+        log.lines_with("could not be refreshed"),
+        2,
+        "again after it cleared"
+    );
+    assert_eq!(
+        ask(&segments, "s", "alice").await,
+        Member,
+        "the last good set answers"
     );
     run.end().await;
 }

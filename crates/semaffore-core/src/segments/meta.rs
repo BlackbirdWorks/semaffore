@@ -11,8 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{
-    DEFAULT_VERSION_INTERVAL, MetaRead, SdkMeta, Segments, SnapshotVersion, StoreError, bump, lock,
+    DEFAULT_VERSION_INTERVAL, MetaRead, SdkMeta, Segments, SnapshotVersion, StoreError, WatchRead,
+    bump, lock,
 };
+
+/// How soon a snapshot that never loaded is read again (semaphore `firstPollSpread`).
+const UNLOADED_RETRY: Duration = Duration::from_secs(1);
 
 /// First wait before the read of the metadata is tried again after a denial, and the longest wait (as semaphore
 /// `recheck`).
@@ -25,6 +29,9 @@ pub struct ConnState {
     /// While the store denies the read: when the next try is due and the wait after a failed one. The presence is
     /// also the "told once" mark of the denial.
     off: Mutex<Option<(Duration, Duration)>>,
+    /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
+    /// read found are one step for the state, as semaphore reads through one provider.
+    gate: tokio::sync::Mutex<()>,
 }
 
 /// What a read of the connection found, for the state.
@@ -113,37 +120,21 @@ struct MetaPass {
     answered: bool,
 }
 
-/// What applying one declared version led to.
-enum Applied {
-    /// The read failed: the segment keeps its version.
-    Unread,
-    /// Nothing more to do.
-    Done,
-    /// The set of the snapshot segment is pulled again, under this token.
-    Pull(Option<String>),
-}
-
 /// `(segment, key)` of the segments of one flag set that follow a version of one connection.
 type Keys = Vec<(String, String)>;
 
-/// What one flag set wants read at one tick of the watcher: the declared version keys and the metadata keys.
+/// What these segments want read at one tick of the watcher: the declared version keys and the metadata keys.
 #[derive(Default)]
 struct Wants {
     versions: Keys,
     meta: Keys,
 }
 
-impl Wants {
-    const fn is_empty(&self) -> bool {
-        self.versions.is_empty() && self.meta.is_empty()
-    }
-}
-
 /// Which groups of segments are due at one tick: as semaphore `segBinding` keeps one due time for its snapshot segments
 /// and one for its lookup segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
-    /// The snapshot segments are read.
+    /// The snapshot segments are refreshed.
     pub snapshots: bool,
     /// The lookup segments are read.
     pub lookups: bool,
@@ -169,48 +160,63 @@ pub struct Plan {
     pub lookups: Option<Duration>,
 }
 
-impl Plan {
-    /// The shorter of two plans, group by group.
-    #[must_use]
-    pub fn merge(self, other: Self) -> Self {
-        fn least(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
-            match (a, b) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            }
-        }
-        Self {
-            snapshots: least(self.snapshots, other.snapshots),
-            lookups: least(self.lookups, other.lookups),
-        }
-    }
+/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// The version could not be read.
+    Version,
+    /// The members could not be read.
+    Read,
+}
 
-    /// The time between two ticks of the watcher: the shortest interval; `None` when nothing is followed.
-    #[must_use]
-    pub fn tick(&self) -> Option<Duration> {
-        match (self.snapshots, self.lookups) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+impl Class {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Version => "version",
+            Self::Read => "read",
         }
     }
 }
 
+/// What one binding (these segments on one connection, semaphore `segBinding`) keeps between two ticks: the absolute
+/// due times, and what it told about its failures.
+#[derive(Debug, Default)]
+pub(super) struct Watch {
+    armed: bool,
+    /// `snapNext`: when the snapshot segments are refreshed again.
+    snap_next: Duration,
+    /// `lookupNext`: when the lookup segments are read again.
+    lookup_next: Duration,
+    /// When a snapshot that never loaded is tried again.
+    retry_next: Duration,
+    /// `metaErr`: the text of the metadata failure told last (`failureNote`).
+    meta_text: Option<String>,
+    /// `lastClass`: the class of the failure told last for each snapshot segment.
+    classes: HashMap<String, Class>,
+}
+
+/// What one tick decided for a snapshot segment.
+enum Refresh {
+    /// The version is the one the set was read under.
+    Current,
+    /// The set is pulled again, under this token.
+    Pull(Option<String>),
+    /// The version could not be read.
+    Failed,
+}
+
 impl Segments {
-    /// What the segments of a connection follow, and how often (see [`Plan`]).
+    /// What the segments of a connection follow, and how often (see [`Plan`]). Every snapshot segment counts: with a
+    /// declared key its interval, otherwise the default (`bindObject`).
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {
         let snapshots = self
             .snapshots
             .values()
             .filter(|snap| snap.spec.connection == connection)
-            .filter_map(|snap| match &snap.spec.version {
-                SnapshotVersion::Key(_) => Some(snap.spec.interval),
-                SnapshotVersion::Always => snap
-                    .spec
-                    .meta_key
-                    .as_ref()
-                    .map(|_| DEFAULT_VERSION_INTERVAL),
-                SnapshotVersion::Fixed => None,
+            .map(|snap| match &snap.spec.version {
+                SnapshotVersion::Key(_) => snap.spec.interval,
+                SnapshotVersion::Always | SnapshotVersion::Fixed => DEFAULT_VERSION_INTERVAL,
             })
             .min();
         let lookups = self
@@ -228,43 +234,7 @@ impl Segments {
         Plan { snapshots, lookups }
     }
 
-    /// The segments of a connection that are due and follow a version, with their keys, sorted.
-    fn watch_wants(&self, connection: &str, due: Due) -> Wants {
-        let mut wants = Wants::default();
-        if due.snapshots {
-            for (name, snap) in &self.snapshots {
-                if snap.spec.connection != connection {
-                    continue;
-                }
-                match (&snap.spec.version, &snap.spec.meta_key) {
-                    (SnapshotVersion::Key(key), _) => {
-                        wants.versions.push((name.clone(), key.clone()));
-                    }
-                    (SnapshotVersion::Always, Some(key)) => {
-                        wants.meta.push((name.clone(), key.clone()));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if due.lookups {
-            for (name, seg) in &self.lookups {
-                if seg.spec.connection != connection {
-                    continue;
-                }
-                if let Some(key) = &seg.spec.version_key {
-                    wants.versions.push((name.clone(), key.clone()));
-                } else if let Some(key) = &seg.spec.meta_key {
-                    wants.meta.push((name.clone(), key.clone()));
-                }
-            }
-        }
-        wants.versions.sort_unstable();
-        wants.meta.sort_unstable();
-        wants
-    }
-
-    /// The connections whose versions these segments follow.
+    /// The connections these segments poll.
     #[must_use]
     pub fn meta_connections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
@@ -280,170 +250,350 @@ impl Segments {
         names
     }
 
-    /// One read of everything these segments follow: ONE call for each connection. Applies the versions to the lookup
-    /// segments and pulls the snapshot sets that changed. Returns how many segments could not be read. The relay reads
-    /// through [`Segments::watch_pass`] for all flag sets; this is the same for one, with every group due.
+    /// Which groups of this binding are due at `now` (the time of the watcher, the sum of its ticks), and schedule the
+    /// next time of each (semaphore `segBinding.poll`: `snapNext = now + snapInterval`, `lookupNext = now +
+    /// lookupInterval`). The due times are absolute and live with the segments: a reload that keeps the segments moves
+    /// nothing. A snapshot that never loaded is tried again after a second (`nextWake`).
+    #[must_use]
+    pub fn watch_due(&self, connection: &str, now: Duration) -> Due {
+        let plan = self.watch_plan(connection);
+        let unloaded = self
+            .snapshots
+            .values()
+            .any(|snap| snap.spec.connection == connection && !*lock(&snap.loaded));
+        let mut watches = lock(&self.watch);
+        let watch = watches.entry(connection.to_owned()).or_default();
+        if !watch.armed {
+            // the first read of the segments was made when they were built: the next one is an interval away
+            watch.armed = true;
+            watch.snap_next = now.saturating_add(plan.snapshots.unwrap_or_default());
+            watch.lookup_next = now.saturating_add(plan.lookups.unwrap_or_default());
+            watch.retry_next = now;
+        }
+        let mut due = Due {
+            snapshots: false,
+            lookups: false,
+        };
+        if let Some(every) = plan.snapshots {
+            if now >= watch.snap_next {
+                due.snapshots = true;
+                watch.snap_next = now.saturating_add(every);
+            }
+            if unloaded && now >= watch.retry_next {
+                due.snapshots = true;
+                watch.retry_next = now.saturating_add(UNLOADED_RETRY);
+            }
+        }
+        if let Some(every) = plan.lookups
+            && now >= watch.lookup_next
+        {
+            due.lookups = true;
+            watch.lookup_next = now.saturating_add(every);
+        }
+        drop(watches);
+        due
+    }
+
+    /// The segments of a connection that are due and follow a version, with their keys, sorted. `versions` false leaves
+    /// the declared keys out (the first read at build reads the metadata only, as semaphore `probeMeta`).
+    fn watch_wants(&self, connection: &str, due: Due, versions: bool) -> Wants {
+        let mut wants = Wants::default();
+        if due.snapshots {
+            for (name, snap) in &self.snapshots {
+                if snap.spec.connection != connection {
+                    continue;
+                }
+                match (&snap.spec.version, &snap.spec.meta_key) {
+                    (SnapshotVersion::Key(key), _) if versions => {
+                        wants.versions.push((name.clone(), key.clone()));
+                    }
+                    (SnapshotVersion::Always, Some(key)) => {
+                        wants.meta.push((name.clone(), key.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if due.lookups {
+            for (name, seg) in &self.lookups {
+                if seg.spec.connection != connection {
+                    continue;
+                }
+                if let Some(key) = &seg.spec.version_key {
+                    if versions {
+                        wants.versions.push((name.clone(), key.clone()));
+                    }
+                } else if let Some(key) = &seg.spec.meta_key {
+                    wants.meta.push((name.clone(), key.clone()));
+                }
+            }
+        }
+        wants.versions.sort_unstable();
+        wants.meta.sort_unstable();
+        wants
+    }
+
+    /// The first read of the metadata of the segment writer, as the provider does at load (`probeMeta`): the metadata
+    /// only, no version key. Returns how many segments could not be read.
     pub async fn follow_meta(&self) -> usize {
         let mut unread = 0_usize;
         for connection in self.meta_connections() {
-            unread = unread.saturating_add(Self::watch_pass(&[self], &connection, Due::ALL).await);
+            unread = unread.saturating_add(self.read(&connection, Due::ALL, false).await);
         }
         unread
     }
 
-    /// One read of a connection for the segments of every flag set in `sets` that are `due`: ONE call whatever the
-    /// number of segments and flag sets, carrying the declared version keys and the metadata of the segment writer, the
-    /// state of the connection in one place. A changed version drops the cached answers and the held set of a lookup
-    /// segment (semaphore `Resolver.SetVersion`) and pulls the set of a snapshot segment again; a followed version that
-    /// is gone drops them once (`forgetOn`). A version that cannot be read keeps the one the segment has (`RefreshVersions`).
-    /// A connection whose metadata read is denied is not read for it until its try is due; its declared keys are still
-    /// read. Returns how many segments could not be read.
-    pub async fn watch_pass(sets: &[&Self], connection: &str, due: Due) -> usize {
-        let wants: Vec<Wants> = sets
-            .iter()
-            .map(|s| s.watch_wants(connection, due))
-            .collect();
-        let Some(lead) = sets
-            .iter()
-            .zip(&wants)
-            .find_map(|(set, wanted)| (!wanted.is_empty()).then_some(*set))
-        else {
-            return 0;
-        };
-        let state = lead.states.of(connection);
-        let now = lead.clock.elapsed();
+    /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]): ONE
+    /// call carrying the declared version keys and the metadata, the state of the connection in one place. Every due
+    /// snapshot segment is refreshed as semaphore `Holder.Refresh` does: its version is read and the set is pulled when
+    /// it changed; a segment with no version (none declared, a fixed value, no metadata) is pulled in full. A changed
+    /// version drops the cached answers and the held set of a lookup segment (`Resolver.SetVersion`); a followed
+    /// version that is gone drops them once (`forgetOn`). A version that cannot be read keeps the one the segment has.
+    /// A connection whose metadata read is denied is not read for it until its try is due. Failures are told as
+    /// semaphore tells them: a lookup version at every tick, the metadata once for each text, a snapshot once for each
+    /// class. Returns how many segments could not be read.
+    pub async fn watch_pass(&self, connection: &str, due: Due) -> usize {
+        self.read(connection, due, true).await
+    }
+
+    async fn read(&self, connection: &str, due: Due, versions: bool) -> usize {
+        let wants = self.watch_wants(connection, due, versions);
+        let state = self.states.of(connection);
+        let _gate = state.gate.lock().await;
+        let now = self.clock.elapsed();
         let meta_on = state.due(now);
-        let meta_wanted: Vec<Keys> = wants
-            .iter()
-            .map(|w| if meta_on { w.meta.clone() } else { Keys::new() })
-            .collect();
-        let meta_keys: Vec<String> = meta_wanted
-            .iter()
-            .flat_map(|w| w.iter().map(|(_, key)| key.clone()))
-            .collect();
-        let version_keys: Vec<String> = wants
-            .iter()
-            .flat_map(|w| w.versions.iter().map(|(_, key)| key.clone()))
-            .collect();
-        if meta_keys.is_empty() && version_keys.is_empty() {
-            return 0;
-        }
-        if !meta_keys.is_empty() {
-            bump(&lead.stats.meta_reads, 1);
-        }
-        let call = match lead.stores.get(connection) {
-            Some(store) => match store.watch(&version_keys, &meta_keys).await {
-                Ok(read)
-                    if read.versions.len() == version_keys.len()
-                        && read.meta.len() == meta_keys.len() =>
-                {
-                    Some(read)
-                }
-                _ => None,
-            },
-            None => None,
-        };
-        let (version_reads, meta_reads) = match call {
-            Some(read) => (Some(read.versions), Some(read.meta)),
-            None => (None, None),
-        };
-        let mut unread = if meta_keys.is_empty() {
-            0_usize
+        let meta_wanted: Keys = if meta_on {
+            wants.meta.clone()
         } else {
-            Self::apply_metas(sets, connection, &meta_wanted, meta_reads, &state, now)
+            Keys::new()
         };
-        let mut results = version_reads.into_iter().flatten();
-        let mut pulls: Vec<(&Self, &str, Option<String>)> = Vec::new();
-        for (set, wanted) in sets.iter().zip(&wants) {
-            for (name, _) in &wanted.versions {
-                let result = results.next().unwrap_or(Err(StoreError::Unavailable));
-                match set.apply_version(name, result) {
-                    Applied::Unread => unread = unread.saturating_add(1),
-                    Applied::Pull(token) => pulls.push((set, name, token)),
-                    Applied::Done => {}
-                }
+        let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
+        let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
+        let mut failure: Option<StoreError> = None;
+        let mut read: Option<WatchRead> = None;
+        if !meta_keys.is_empty() || !version_keys.is_empty() {
+            if !meta_keys.is_empty() {
+                bump(&self.stats.meta_reads, 1);
+            }
+            match self.stores.get(connection) {
+                Some(store) => match store.watch(&version_keys, &meta_keys).await {
+                    Ok(got)
+                        if got.versions.len() == version_keys.len()
+                            && got.meta.len() == meta_keys.len() =>
+                    {
+                        read = Some(got);
+                    }
+                    Ok(_) => failure = Some(StoreError::Protocol),
+                    Err(err) => failure = Some(err),
+                },
+                None => failure = Some(StoreError::Unavailable),
             }
         }
-        for (set, name, token) in pulls {
-            let Some(snap) = set.snapshots.get(name) else {
+        let mut unread = 0_usize;
+        let mut meta_text: Option<String> = None;
+        if !meta_keys.is_empty() {
+            let reads = read.as_ref().map(|got| got.meta.clone());
+            let (lookups_unread, any_failed) =
+                self.apply_metas(&meta_wanted, reads, &state, now, connection, due.lookups);
+            unread = unread.saturating_add(lookups_unread);
+            if let Some(err) = &failure {
+                meta_text = Some(err.to_string());
+            } else if any_failed {
+                meta_text = Some(StoreError::Unavailable.to_string());
+            }
+        }
+        let mut outcomes: Vec<(String, Option<Class>)> = Vec::new();
+        let mut version_text: Option<String> = None;
+        let mut version_failed = 0_usize;
+        let mut results: HashMap<&str, Result<Option<String>, StoreError>> = HashMap::new();
+        let mut reads = read.map(|got| got.versions).into_iter().flatten();
+        for (name, _) in &wants.versions {
+            let result = match (&failure, reads.next()) {
+                (Some(err), _) => Err(err.clone()),
+                (None, Some(result)) => result,
+                (None, None) => Err(StoreError::Unavailable),
+            };
+            if self.lookups.contains_key(name) {
+                match result {
+                    Ok(token) => {
+                        if let Some(seg) = self.lookups.get(name) {
+                            Self::follow(seg, token);
+                        }
+                    }
+                    Err(err) => {
+                        version_failed = version_failed.saturating_add(1);
+                        version_text.get_or_insert_with(|| err.to_string());
+                    }
+                }
+            } else {
+                results.insert(name.as_str(), result);
+            }
+        }
+        unread = unread.saturating_add(version_failed);
+        if versions && due.snapshots {
+            unread = unread.saturating_add(
+                self.refresh_snapshots(connection, &mut results, &mut outcomes)
+                    .await,
+            );
+        }
+        self.tell(
+            connection,
+            version_failed,
+            version_text,
+            !meta_keys.is_empty(),
+            meta_text,
+            &outcomes,
+        );
+        unread
+    }
+
+    /// Refresh every snapshot segment of the connection, in name order (`refreshHolders`). Returns how many failed.
+    async fn refresh_snapshots(
+        &self,
+        connection: &str,
+        results: &mut HashMap<&str, Result<Option<String>, StoreError>>,
+        outcomes: &mut Vec<(String, Option<Class>)>,
+    ) -> usize {
+        let mut failed = 0_usize;
+        let mut names: Vec<&String> = self
+            .snapshots
+            .iter()
+            .filter(|(_, snap)| snap.spec.connection == connection)
+            .map(|(name, _)| name)
+            .collect();
+        names.sort_unstable();
+        for name in names {
+            let Some(snap) = self.snapshots.get(name) else {
                 continue;
             };
-            if set.load_snapshot(snap, token).await.is_err() {
-                unread = unread.saturating_add(1);
+            let class = match self.decide(name, snap, results.remove(name.as_str())) {
+                Refresh::Current => None,
+                Refresh::Failed => Some(Class::Version),
+                Refresh::Pull(token) => self
+                    .load_snapshot(snap, token)
+                    .await
+                    .err()
+                    .map(|_| Class::Read),
+            };
+            if class.is_some() {
+                failed = failed.saturating_add(1);
             }
+            outcomes.push((name.clone(), class));
         }
-        unread
+        failed
     }
 
-    /// Apply the metadata that one call read to the segments of every flag set. Returns how many lookup segments could
-    /// not be read.
-    fn apply_metas(
-        sets: &[&Self],
+    /// What `Holder.Refresh` does for one snapshot segment: read its version, pull when it changed or when nothing tells
+    /// a change.
+    fn decide(
+        &self,
+        name: &str,
+        snap: &super::SnapshotSegment,
+        read: Option<Result<Option<String>, StoreError>>,
+    ) -> Refresh {
+        let token = match (&snap.spec.version, &snap.spec.meta_key) {
+            (SnapshotVersion::Key(_), _) => match read {
+                Some(Ok(token)) => token,
+                _ => return Refresh::Failed,
+            },
+            (SnapshotVersion::Always, Some(_)) => match self.meta_version(name) {
+                Ok(Some(token)) => Some(token),
+                Ok(None) => return Refresh::Pull(None),
+                Err(_) => return Refresh::Failed,
+            },
+            // no version at all, or a fixed value: nothing tells a change, the set is pulled in full (`ErrNoVersion`)
+            _ => return Refresh::Pull(None),
+        };
+        if *lock(&snap.loaded) && *lock(&snap.seen_version) == token {
+            Refresh::Current
+        } else {
+            Refresh::Pull(token)
+        }
+    }
+
+    /// Tell the failures of a tick, once as often as semaphore does.
+    fn tell(
+        &self,
         connection: &str,
-        wants: &[Keys],
+        version_failed: usize,
+        version_text: Option<String>,
+        meta_read: bool,
+        meta_text: Option<String>,
+        outcomes: &[(String, Option<Class>)],
+    ) {
+        if let Some(text) = version_text {
+            // `RefreshVersions` has no filter: each tick that fails says so
+            tracing::warn!(connection = %connection, failed = version_failed, error = %text, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
+        }
+        let mut watches = lock(&self.watch);
+        let watch = watches.entry(connection.to_owned()).or_default();
+        if meta_read {
+            match meta_text {
+                // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
+                Some(text) => {
+                    if watch.meta_text.as_deref() != Some(text.as_str()) {
+                        tracing::warn!(connection = %connection, error = %text, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
+                        watch.meta_text = Some(text);
+                    }
+                }
+                None => watch.meta_text = None,
+            }
+        }
+        for (name, class) in outcomes {
+            match class {
+                Some(class) => {
+                    if watch.classes.insert(name.clone(), *class) != Some(*class) {
+                        tracing::warn!(connection = %connection, segment = %name, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
+                    }
+                }
+                None => {
+                    watch.classes.remove(name);
+                }
+            }
+        }
+        drop(watches);
+    }
+
+    /// Apply the metadata that one call read. Returns how many lookup segments could not be read, and whether a key
+    /// failed.
+    fn apply_metas(
+        &self,
+        wanted: &Keys,
         reads: Option<Vec<MetaRead>>,
         state: &ConnState,
         now: Duration,
-    ) -> usize {
+        connection: &str,
+        settle: bool,
+    ) -> (usize, bool) {
         let mut cursor = reads.into_iter().flatten();
-        let mut passes: Vec<MetaPass> = Vec::with_capacity(sets.len());
-        for wanted in wants {
-            let mut pass = MetaPass::default();
-            for (name, _) in wanted {
-                let name = name.clone();
-                match cursor.next().unwrap_or(MetaRead::Failed) {
-                    MetaRead::Absent => pass.answered = true,
-                    MetaRead::Found(meta) => {
-                        pass.answered = true;
-                        pass.seen.insert(name, meta);
-                    }
-                    MetaRead::Bad => {
-                        pass.answered = true;
-                        pass.bad.insert(name);
-                    }
-                    MetaRead::Denied => pass.denied = true,
-                    MetaRead::Failed => {
-                        pass.failed.insert(name);
-                    }
+        let mut pass = MetaPass::default();
+        for (name, _) in wanted {
+            let name = name.clone();
+            match cursor.next().unwrap_or(MetaRead::Failed) {
+                MetaRead::Absent => pass.answered = true,
+                MetaRead::Found(meta) => {
+                    pass.answered = true;
+                    pass.seen.insert(name, meta);
+                }
+                MetaRead::Bad => {
+                    pass.answered = true;
+                    pass.bad.insert(name);
+                }
+                MetaRead::Denied => pass.denied = true,
+                MetaRead::Failed => {
+                    pass.failed.insert(name);
                 }
             }
-            passes.push(pass);
         }
-        let denied = passes.iter().any(|p| p.denied);
-        let answered = passes.iter().any(|p| p.answered);
-        let verdict = state.observe(connection, denied, answered, now);
-        let mut unread = 0_usize;
-        for ((set, wanted), pass) in sets.iter().zip(wants).zip(passes) {
-            set.apply_meta(connection, wanted, pass, verdict);
-            unread = unread.saturating_add(set.settle(connection, state));
-        }
-        unread
-    }
-
-    /// Apply one declared version that a call read. A lookup segment starts a new generation when it changed (semaphore
-    /// `Resolver.SetVersion`, `forgetOn` for a key that is gone). A snapshot segment keeps the token, and the token to pull
-    /// under comes back when the set is loaded and the token is not the one it was read under. A read that failed keeps
-    /// the version the segment has.
-    fn apply_version(&self, name: &str, result: Result<Option<String>, StoreError>) -> Applied {
-        let Ok(token) = result else {
-            return Applied::Unread;
-        };
-        if let Some(seg) = self.lookups.get(name) {
-            Self::follow(seg, token);
-            return Applied::Done;
-        }
-        let Some(snap) = self.snapshots.get(name) else {
-            return Applied::Done;
-        };
-        lock(&self.meta)
-            .declared
-            .insert(name.to_owned(), token.clone());
-        let pull = *lock(&snap.loaded) && *lock(&snap.seen_version) != token;
-        if pull {
-            Applied::Pull(token)
+        let any_failed = !pass.failed.is_empty();
+        let verdict = state.observe(connection, pass.denied, pass.answered, now);
+        self.apply_meta(connection, wanted, pass, verdict);
+        let unread = if settle {
+            self.settle(connection, state)
         } else {
-            Applied::Done
-        }
+            0
+        };
+        (unread, any_failed)
     }
 
     /// Put what one connection's read found into the table. A failed read of a segment keeps what was read before for

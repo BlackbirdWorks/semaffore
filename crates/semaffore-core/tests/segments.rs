@@ -292,12 +292,22 @@ async fn static_snapshot_normalisation_and_undefined() {
     assert_eq!(ask(&segments, "snap", "dora").await, NotMember);
     // a version bump reloads
     store.put_version("ver", "2");
-    assert_eq!(segments.follow_meta().await, 0);
+    assert_eq!(
+        segments
+            .watch_pass("v", semaffore_core::segments::Due::ALL)
+            .await,
+        0
+    );
     assert_eq!(segments.stats().snapshot_loads, 2);
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
     // the store goes down: last good set keeps answering
     store.set_down(true);
     store.put_version("ver", "3");
-    assert_eq!(segments.follow_meta().await, 1); // the read fails: one segment unread, the set stays
+    assert_eq!(
+        segments
+            .watch_pass("v", semaffore_core::segments::Due::ALL)
+            .await,
+        1
+    ); // the read fails: one segment unread, the set stays
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
 }

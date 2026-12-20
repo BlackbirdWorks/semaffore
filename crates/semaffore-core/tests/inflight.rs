@@ -162,8 +162,13 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
 async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
-    segments
-        .follow_meta()
-        .await
-        .saturating_add(segments.refresh().await)
+    let mut unread = 0_usize;
+    for connection in segments.meta_connections() {
+        unread = unread.saturating_add(
+            segments
+                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
+                .await,
+        );
+    }
+    unread.saturating_add(segments.refresh().await)
 }

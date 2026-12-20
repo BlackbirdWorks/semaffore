@@ -1,6 +1,6 @@
 //! The metadata watcher: one task for each connection reads the metadata of the segment writer off the flag pass
-//! (semaphore `segmentruntime` poll of a binding, `valkeysegment` `RefreshMeta`), one call for the segments of every
-//! flag set, with the state of the connection shared by all flag sets.
+//! (semaphore `segmentruntime` poll of a binding, `valkeysegment` `RefreshMeta`), one call for each binding (the
+//! segments of one flag set), with the state of the connection shared by all flag sets.
 
 #![cfg(test)]
 
@@ -113,6 +113,15 @@ async fn settled(waiter: &ManualWaiter, waits: u64) {
     }
 }
 
+/// `ticks` ticks of the watcher (100 ms each), waiting for it after each one.
+async fn advance(waiter: &ManualWaiter, ticks: u64) {
+    for _ in 0..ticks {
+        let next = waiter.waits().saturating_add(1);
+        waiter.tick();
+        settled(waiter, next).await;
+    }
+}
+
 #[tokio::test]
 async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
@@ -120,6 +129,11 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     let shared: Arc<dyn Store> = store.clone();
     let setup = setup(&[("a", shared)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE]);
+    assert_eq!(
+        handles.first().unwrap().0.refresh().await,
+        0,
+        "the first load"
+    );
     let waiter = Arc::new(ManualWaiter::new());
     let (stop, stopped) = watch::channel(false);
     let task = {
@@ -129,35 +143,34 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
         })
     };
     settled(&waiter, 1).await;
-    assert_eq!(
-        store.meta_calls(),
-        0,
-        "nothing is read before the first tick"
-    );
-    waiter.tick();
-    settled(&waiter, 2).await;
+    advance(&waiter, 1).await; // the first tick arms the binding
+    advance(&waiter, 49).await;
+    assert_eq!(store.meta_calls(), 0, "nothing is read before 5 s");
+    advance(&waiter, 1).await;
     let seen = handles.first().unwrap().0.meta_of("sa").unwrap();
     assert_eq!(seen.meta.version, Some(1));
     store.put_meta(&key_of("sa"), announced(2));
-    waiter.tick();
-    settled(&waiter, 3).await;
+    advance(&waiter, 50).await;
     let seen = handles.first().unwrap().0.meta_of("sa").unwrap();
-    assert_eq!(seen.meta.version, Some(2), "seen after one tick");
-    assert_eq!(store.meta_calls(), 2, "one call for each tick");
+    assert_eq!(seen.meta.version, Some(2), "seen after one interval");
+    assert_eq!(store.meta_calls(), 2, "one call for each due time");
     // the shutdown ends the task
     let _ = stop.send(true);
     task.await.unwrap();
 }
 
 #[tokio::test]
-async fn two_flag_sets_on_one_connection_share_one_call_one_warning_and_one_schedule() {
+async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
     let log = capture_logs();
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&key_of("sa"), MetaRead::Denied);
     let shared: Arc<dyn Store> = store.clone();
     let states = ConnStates::default();
     let setup = setup(&[("a", shared)], states.clone());
-    let (registry, _handles) = registry(&setup, &[ONE, ONE]);
+    let (registry, handles) = registry(&setup, &[ONE, ONE]);
+    for handle in &handles {
+        assert_eq!(handle.0.refresh().await, 0, "the first load");
+    }
     let waiter = Arc::new(ManualWaiter::new());
     let (stop, stopped) = watch::channel(false);
     let task = {
@@ -167,14 +180,11 @@ async fn two_flag_sets_on_one_connection_share_one_call_one_warning_and_one_sche
         })
     };
     settled(&waiter, 1).await;
-    for tick in 2..=4 {
-        waiter.tick();
-        settled(&waiter, tick).await;
-    }
+    advance(&waiter, 151).await;
     assert_eq!(
         store.meta_calls(),
         1,
-        "one call for both flag sets, then off until the retry is due"
+        "the first read is denied for both flag sets, then off until the retry is due"
     );
     assert_eq!(log.lines_with("may not read the metadata"), 1);
     assert!(states.of("a").is_off());
@@ -191,6 +201,9 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs), fine.clone());
     let setup = setup(&[("a", hung), ("b", fine_dyn)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE, ONE_B]);
+    for handle in &handles {
+        assert_eq!(handle.0.refresh().await, 0, "the first load");
+    }
     let (wait_a, wait_b) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
     let (stop, stopped) = watch::channel(false);
     let mut tasks = Vec::new();
@@ -203,9 +216,9 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     }
     settled(&wait_a, 1).await;
     settled(&wait_b, 1).await;
-    wait_a.tick(); // `a` now hangs inside its read
-    wait_b.tick();
-    settled(&wait_b, 2).await;
+    advance(&wait_a, 50).await;
+    wait_a.tick(); // `a` now hangs inside its first read
+    advance(&wait_b, 51).await;
     let seen = handles.get(1).unwrap().0.meta_of("sb").unwrap();
     assert_eq!(seen.meta.version, Some(7), "`b` ticks on while `a` hangs");
     // a flag pass of the set that follows the hanging connection is not held by the watcher
@@ -217,4 +230,45 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
+    let log = capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(&key_of("sa"), announced(1));
+    let shared: Arc<dyn Store> = store.clone();
+    let setup = setup(&[("a", shared)], ConnStates::default());
+    let (registry, handles) = registry(&setup, &[ONE]);
+    assert_eq!(
+        handles.first().unwrap().0.refresh().await,
+        0,
+        "the first load"
+    );
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let task = {
+        let (registry, waiter) = (Arc::clone(&registry), Arc::clone(&waiter));
+        tokio::spawn(async move {
+            run_meta_watch("a", registry, waiter.as_ref(), stopped).await;
+        })
+    };
+    settled(&waiter, 1).await;
+    store.put_meta(&key_of("sa"), MetaRead::Failed);
+    advance(&waiter, 101).await;
+    assert_eq!(
+        log.lines_with("metadata of the segment writer could not be read"),
+        1
+    );
+    store.put_meta(&key_of("sa"), announced(2));
+    advance(&waiter, 50).await;
+    store.put_meta(&key_of("sa"), MetaRead::Failed);
+    advance(&waiter, 50).await;
+    assert_eq!(
+        log.lines_with("metadata of the segment writer could not be read"),
+        2,
+        "told again after a read that worked"
+    );
+    let _ = stop.send(true);
+    task.await.unwrap();
 }

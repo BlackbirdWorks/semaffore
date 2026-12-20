@@ -7,7 +7,6 @@ use semaffore_config::FlagSets;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
-use crate::segments::{Due, Plan, Segments};
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -287,70 +286,50 @@ pub async fn run_holder(
     }
 }
 
-/// Read what the segments of one connection follow, off the flag pass, until `stop` turns true: the declared version keys
-/// and the metadata of the segment writer, ONE call for each tick.
+/// The resolution of the watcher of the versions: a binding is read when its due time has come (semaphore
+/// `segmentVersionTick`).
+pub const META_TICK: Duration = Duration::from_millis(100);
+
+/// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
-/// Semaphore (`segmentruntime` `RunVersions`, `segBinding.poll`): the loop wakes at the shortest interval of the
-/// connection (the interval of a version is `version.interval`, 5 s when the definition has none), the snapshot segments
-/// are read when their own due time has come and the lookup segments when theirs has, and both go in one call. Time here
-/// is the sum of the ticks that were waited, as in semaphore, so a test that drives the [`Waiter`] drives the reads. The
-/// segments are those of every flag set of the current snapshot, so a reload that changes them (and their intervals)
-/// needs no restart: the wait that runs is cut and begins again with the new tick. A slow or failing read delays only this
-/// connection's next tick: the flag passes and the other connections have their own tasks.
+/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
+/// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads); each tick it takes the segments of
+/// the current snapshot, one binding for each flag set's segments, and reads the ones that are due, in order, with ONE
+/// call each. The due times are absolute and live with the segments ([`Segments::watch_due`]), so a reload that keeps
+/// the segments (a flag pass publishes at every pass) moves nothing and a reload that changes them starts their bindings
+/// afresh. A slow or failing read delays only this connection: the flag passes and the other connections have their own
+/// tasks.
 pub async fn run_meta_watch(
     connection: &str,
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut reloads = registry.subscribe();
     let mut now = Duration::ZERO;
-    let mut snapshots_at = Duration::ZERO;
-    let mut lookups_at = Duration::ZERO;
     loop {
-        let snapshot = registry.load();
-        let sets: Vec<&Segments> = snapshot
-            .sets()
-            .filter_map(|state| state.segments.as_ref().map(|handle| handle.0.as_ref()))
-            .collect();
-        let plan = sets.iter().fold(Plan::default(), |plan, set| {
-            plan.merge(set.watch_plan(connection))
-        });
-        let tick = plan.tick();
         tokio::select! {
-            () = async {
-                match tick {
-                    Some(tick) => waiter.wait(tick).await,
-                    None => std::future::pending().await,
-                }
-            } => {}
-            _ = reloads.changed() => continue,
+            () = waiter.wait(META_TICK) => {}
             _ = stop.changed() => {}
         }
         if *stop.borrow() {
             return;
         }
-        let Some(tick) = tick else {
-            continue;
-        };
-        now = now.saturating_add(tick);
-        let due = Due {
-            snapshots: plan.snapshots.is_some() && now >= snapshots_at,
-            lookups: plan.lookups.is_some() && now >= lookups_at,
-        };
-        if let Some(every) = plan.snapshots.filter(|_| due.snapshots) {
-            snapshots_at = now.saturating_add(every);
-        }
-        if let Some(every) = plan.lookups.filter(|_| due.lookups) {
-            lookups_at = now.saturating_add(every);
-        }
-        // a stop ends a read that hangs
-        let unread = tokio::select! {
-            unread = Segments::watch_pass(&sets, connection, due) => unread,
-            _ = stop.changed() => return,
-        };
-        if unread > 0 {
-            tracing::warn!(connection = %connection, unread, "the version or the metadata of segments could not be read, they keep their version: the cached answers live until their ttl");
+        now = now.saturating_add(META_TICK);
+        let snapshot = registry.load();
+        for state in snapshot.sets() {
+            let Some(handle) = &state.segments else {
+                continue;
+            };
+            let segments = handle.0.as_ref();
+            let due = segments.watch_due(connection, now);
+            if !due.snapshots && !due.lookups {
+                continue;
+            }
+            // a stop ends a read that hangs
+            tokio::select! {
+                _ = segments.watch_pass(connection, due) => {}
+                _ = stop.changed() => return,
+            }
         }
     }
 }
