@@ -8,7 +8,7 @@ use semaffore_config::{Bootstrap, Connection, Entry, Role, Startup};
 use thiserror::Error;
 
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
-use semaffore_core::poll::PollSettings;
+use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
@@ -63,7 +63,7 @@ pub struct Parts {
     /// What the segments of every flag set are made from.
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
-    pub waits: Vec<(String, Arc<ValkeyStore>)>,
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
 }
 
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
@@ -82,7 +82,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
-    let mut waits: Vec<(String, Arc<ValkeyStore>)> = Vec::new();
+    let mut waits: Vec<(String, Arc<dyn Awaited>)> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -198,11 +198,12 @@ fn segment_setup(
 async fn valkey_store(
     name: &str,
     valkey: &semaffore_config::ValkeyConnection,
-    waits: &mut Vec<(String, Arc<ValkeyStore>)>,
+    waits: &mut Vec<(String, Arc<dyn Awaited>)>,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
     let store = Arc::new(ValkeyStore::connect(name, valkey).await?);
     if valkey.startup == Some(Startup::Wait) {
-        waits.push((name.to_owned(), Arc::clone(&store)));
+        let awaited: Arc<dyn Awaited> = store.clone();
+        waits.push((name.to_owned(), awaited));
     } else {
         // a store that is down never stops the relay: the line says so and the segments follow onError
         let connected = store.ping().await;

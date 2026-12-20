@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run};
+use semaffore_core::poll::{
+    Awaited, PollSettings, Spread, StartGate, Waiter, run, run_after_connections,
+};
 use semaffore_core::source::{BoxFuture, Source};
 use semaffore_core::state::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -270,4 +272,114 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
         "a changed file parses its own queries"
     );
     rig.stop().await;
+}
+
+/// A `startup: wait` connection that the test brings up: `wait_up` returns `true` once the flag is set, `false` after
+/// the limit when it never is. The limit the start asked for is kept.
+struct Gate {
+    up: watch::Receiver<bool>,
+    asked: std::sync::Mutex<Vec<Duration>>,
+    never: bool,
+}
+
+impl Awaited for Gate {
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(limit);
+            if self.never {
+                return false;
+            }
+            let mut up = self.up.clone();
+            up.wait_for(|up| *up).await.is_ok()
+        })
+    }
+}
+
+/// `startup: wait` (`Readiness.firstPullWait`, `connectcheck.NewGate`): the relay is not ready while a store is down;
+/// when the store answers the first pass runs after it and the relay turns ready WITH its flags; a store that never
+/// answers fails the start (`startTimeout`) and no pass has run.
+#[tokio::test]
+async fn the_first_pass_comes_after_the_wait_for_connections() {
+    let prepared = Rig::prepare(&standard_files(), "").await;
+    let (registry, status) = (Arc::clone(&prepared.registry), Arc::clone(&prepared.status));
+    status.waiting_for_connections(true);
+    let (up_tx, up_rx) = watch::channel(false);
+    let gate = Arc::new(Gate {
+        up: up_rx,
+        asked: std::sync::Mutex::new(Vec::new()),
+        never: false,
+    });
+    let (stop, stopped) = watch::channel(false);
+    let (_tick, ticks) = mpsc::channel(1);
+    let start_timeout = Duration::from_secs(30);
+    let awaited: Arc<dyn Awaited> = gate.clone();
+    let start = StartGate {
+        waits: vec![("store".to_owned(), awaited)],
+        limit: start_timeout,
+        status: Arc::clone(&status),
+    };
+    let mut passes = status.subscribe();
+    let task = tokio::spawn(async move {
+        let waiter = Ticks(Mutex::new(ticks));
+        run_after_connections(
+            start,
+            prepared.loader,
+            PollSettings::default(),
+            &waiter,
+            Spread::new(7),
+            stopped,
+        )
+        .await
+    });
+    // the store is down: no pass has run, nothing is served, the relay is not ready
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 0);
+    assert!(registry.load().resolve(&decode(TENANT)).is_none());
+    assert!(!matches!(status.readiness(), Readiness::Ready(_)));
+    up_tx.send(true).unwrap();
+    passes.wait_for(|n| *n >= 1).await.unwrap();
+    assert_eq!(
+        registry
+            .load()
+            .resolve(&decode(TENANT))
+            .map(|s| s.flags.len()),
+        Some(9)
+    );
+    assert_eq!(status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(*gate.asked.lock().unwrap(), vec![start_timeout]);
+    stop.send(true).unwrap();
+    assert_eq!(task.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_fails_the_start_before_any_pass() {
+    let prepared = Rig::prepare(&standard_files(), "").await;
+    let (registry, status) = (Arc::clone(&prepared.registry), Arc::clone(&prepared.status));
+    status.waiting_for_connections(true);
+    let (_up_tx, up_rx) = watch::channel(false);
+    let awaited: Arc<dyn Awaited> = Arc::new(Gate {
+        up: up_rx,
+        asked: std::sync::Mutex::new(Vec::new()),
+        never: true,
+    });
+    let (_stop, stopped) = watch::channel(false);
+    let (_tick, ticks) = mpsc::channel(1);
+    let waiter = Ticks(Mutex::new(ticks));
+    let outcome = run_after_connections(
+        StartGate {
+            waits: vec![("store".to_owned(), awaited)],
+            limit: Duration::from_secs(30),
+            status: Arc::clone(&status),
+        },
+        prepared.loader,
+        PollSettings::default(),
+        &waiter,
+        Spread::new(7),
+        stopped,
+    )
+    .await;
+    assert_eq!(outcome, Err("store".to_owned()));
+    assert_eq!(*status.subscribe().borrow(), 0);
+    assert!(registry.load().resolve(&decode(TENANT)).is_none());
+    assert!(!matches!(status.readiness(), Readiness::Ready(_)));
 }

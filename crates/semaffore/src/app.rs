@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::wire::{WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::loader::Loader;
-use semaffore_core::poll::{Spread, TimerWaiter, run as poll, run_holder};
+use semaffore_core::poll::{Spread, StartGate, TimerWaiter, run_after_connections, run_holder};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, router, serve};
@@ -99,8 +99,16 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let holder = tokio::spawn(async move {
         run_holder(holder_registry, &TimerWaiter, holder_stop).await;
     });
+    // `startup: wait`: the first pass comes after every such store answered; one that does not fails the start
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<String>();
+    let start_gate = StartGate {
+        waits: parts.waits,
+        limit: parts.start_timeout,
+        status: Arc::clone(&status),
+    };
     let poller = tokio::spawn(async move {
-        poll(
+        let started = run_after_connections(
+            start_gate,
             loader,
             parts.poll,
             &TimerWaiter,
@@ -108,6 +116,9 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             stopped,
         )
         .await;
+        if let Err(name) = started {
+            let _ = failed_tx.send(name);
+        }
     });
     let state = AppState {
         registry,
@@ -145,19 +156,12 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             }
         }
     };
-    let waits = parts.waits;
-    let wait_status = Arc::clone(&status);
-    let wait_timeout = parts.start_timeout;
     // the start fails at `startTimeout` when a store does not answer; after that this never resolves
     let gate = async move {
-        for (name, store) in &waits {
-            if !store.wait_up(wait_timeout).await {
-                tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-                return Err(RunError::StartTimeout);
-            }
-            tracing::info!(connection = %name, connected = true, "segment store");
+        if let Ok(name) = failed_rx.await {
+            tracing::error!(connection = %name, "segment store did not answer within startTimeout");
+            return Err(RunError::StartTimeout);
         }
-        wait_status.waiting_for_connections(false);
         std::future::pending::<Result<(), RunError>>().await
     };
     let server = serve(listener, router(state), async move {

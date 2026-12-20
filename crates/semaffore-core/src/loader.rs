@@ -250,6 +250,17 @@ struct SetDef {
     held: bool,
 }
 
+/// How the last flag set file read went.
+#[derive(Debug, Clone, Copy)]
+enum SetRead {
+    /// The content now is served (or the object is gone).
+    Fine,
+    /// The content is not usable (invalid or refused): the last good content stands in.
+    Held,
+    /// The store could not give the object; `held` tells whether a last good content stands in.
+    StoreFailed { held: bool },
+}
+
 /// Counters of the loader, for tests and operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LoaderStats {
@@ -297,9 +308,7 @@ pub struct Loader {
     listing_failures: Vec<String>,
     told_listing: Vec<String>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
-    set_read_failed: bool,
-    // set when the last flag set file read is served from its last good content because of a problem of its own
-    set_held: bool,
+    set_read: SetRead,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
 }
@@ -360,8 +369,7 @@ impl Loader {
             incomplete: false,
             listing_failures: Vec::new(),
             told_listing: Vec::new(),
-            set_read_failed: false,
-            set_held: false,
+            set_read: SetRead::Fine,
             served: HashMap::new(),
         }
     }
@@ -543,8 +551,7 @@ impl Loader {
         failures: &mut usize,
     ) -> Option<Arc<SetFile>> {
         let id = (connection.to_owned(), info.key.clone());
-        self.set_read_failed = false;
-        self.set_held = false;
+        self.set_read = SetRead::Fine;
         if let Some(cached) = self
             .set_files
             .get(&id)
@@ -552,7 +559,9 @@ impl Loader {
         {
             let file = cached.file.clone();
             if let Some(reason) = self.refusals.get(&id).cloned() {
-                self.set_held = file.is_some();
+                if file.is_some() {
+                    self.set_read = SetRead::Held;
+                }
                 self.note_set(&id, ProblemKind::Invalid, reason, file.is_some());
             }
             return file;
@@ -573,10 +582,9 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                self.set_read_failed = true;
                 let (kind, reason) = self.judge_read_error(&err);
                 self.note_set(&id, kind, reason, kept);
-                self.set_held = kept;
+                self.set_read = SetRead::StoreFailed { held: kept };
                 return previous;
             }
         };
@@ -607,7 +615,9 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_set(&id, ProblemKind::Invalid, reason, kept);
-                self.set_held = kept;
+                if kept {
+                    self.set_read = SetRead::Held;
+                }
                 self.set_files.insert(
                     id,
                     CachedSetFile {
@@ -755,7 +765,7 @@ impl Loader {
                     for info in objects.iter().filter(|o| is_yaml(&o.key)) {
                         any = true;
                         let file = self.set_file(&spec.connection, info, failures).await;
-                        any_read |= !self.set_read_failed;
+                        any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         if let Some(file) = file {
                             found.push(SetDef {
                                 name: file
@@ -769,7 +779,10 @@ impl Loader {
                                 segment_entries: file.segments.clone(),
                                 object_version: info.version.clone(),
                                 label: label(&(spec.connection.clone(), info.key.clone())),
-                                held: self.set_held,
+                                held: matches!(
+                                    self.set_read,
+                                    SetRead::Held | SetRead::StoreFailed { held: true }
+                                ),
                             });
                         }
                     }

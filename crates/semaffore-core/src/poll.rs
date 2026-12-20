@@ -8,7 +8,7 @@ use tokio::sync::watch;
 
 use crate::loader::Loader;
 use crate::source::BoxFuture;
-use crate::state::Registry;
+use crate::state::{Registry, Status};
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
@@ -120,6 +120,50 @@ impl Spread {
         self.0 ^= self.0 << 17;
         f64::from(u32::try_from(self.0 >> 32).unwrap_or(u32::MAX)) / f64::from(u32::MAX)
     }
+}
+
+/// A connection that the start waits for (`startup: wait`).
+pub trait Awaited: Send + Sync {
+    /// Resolves with `true` once the connection answers, or with `false` after `limit`.
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool>;
+}
+
+/// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
+pub struct StartGate {
+    /// The connections that say `startup: wait`, by name.
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The longest wait for one connection (`startTimeout`).
+    pub limit: Duration,
+    /// The status that tells `waiting-for-connections`.
+    pub status: Arc<Status>,
+}
+
+/// Wait for the connections of `startup: wait`, then run the passes.
+///
+/// Each connection is waited for at most `limit`, then the wait of the probes is cleared, then the passes run. The first pass comes after the wait, so the flags and the snapshots
+/// that it reads come from a store that answers: the relay is ready only with them loaded (semaphore: the start gate
+/// holds `/readyz` and `/livez` in `waiting-for-connections` until every check passed, `Readiness.firstPullWait`).
+/// Returns when `stop` turns true.
+///
+/// # Errors
+/// The name of the first connection that did not answer within `limit`; no pass has run then.
+pub async fn run_after_connections(
+    gate: StartGate,
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+) -> Result<(), String> {
+    for (name, store) in &gate.waits {
+        if !store.wait_up(gate.limit).await {
+            return Err(name.clone());
+        }
+        tracing::info!(connection = %name, connected = true, "segment store");
+    }
+    gate.status.waiting_for_connections(false);
+    run(loader, settings, waiter, spread, stop).await;
+    Ok(())
 }
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
