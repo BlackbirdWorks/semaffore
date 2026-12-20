@@ -109,6 +109,9 @@ pub struct GlideOptions {
     pub default_io_timeout: Option<Duration>,
     /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
     pub transaction_recheck: Option<Duration>,
+    /// The roots the platform trusts, when not read from the platform (a test puts a run-time root here). `None`
+    /// reads them once, off the runtime workers.
+    pub system_roots: Option<dial::SystemRoots>,
 }
 
 /// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
@@ -554,8 +557,8 @@ struct Link {
     read_from: ReadFrom,
     io_timeout: Duration,
     connect_timeout: Duration,
-    tls: bool,
-    ca: Option<Vec<u8>>,
+    /// The roots the client trusts as PEM texts: set when TLS is on.
+    tls: Option<Vec<Vec<u8>>>,
     credentials: Option<ServerCredentials>,
     db: i64,
     read_only_endpoint: bool,
@@ -575,11 +578,11 @@ impl Link {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
         }
-        if self.tls {
+        if let Some(pems) = self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
-        }
-        if let Some(pem) = self.ca {
-            cfg = cfg.tls_ca_cert(pem);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem);
+            }
         }
         if let Some(creds) = self.credentials {
             cfg = cfg.credentials(creds);
@@ -600,11 +603,11 @@ impl Link {
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
         }
-        if self.tls {
+        if let Some(pems) = self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
-        }
-        if let Some(pem) = self.ca {
-            cfg = cfg.tls_ca_cert(pem);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem);
+            }
         }
         if let Some(creds) = self.credentials {
             cfg = cfg.credentials(creds);
@@ -620,6 +623,47 @@ impl ValkeyStore {
     /// [`ValkeyBuildError`] for settings that cannot be used.
     pub async fn connect(name: &str, conn: &ValkeyConnection) -> Result<Self, ValkeyBuildError> {
         Box::pin(Self::connect_with(name, conn, &GlideOptions::default())).await
+    }
+
+    /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
+    /// CA bundle.
+    async fn roots(
+        name: &str,
+        tls: Option<&semaffore_config::StoreTls>,
+        options: &GlideOptions,
+    ) -> Result<Option<dial::Roots>, ValkeyBuildError> {
+        let Some(tls) = tls else {
+            return Ok(None);
+        };
+        let ca = match tls.ca_bundle_file.as_deref() {
+            Some(path) => Some(
+                tokio::fs::read(path)
+                    .await
+                    .map_err(|_| ValkeyBuildError::CaBundle(name.to_owned()))?,
+            ),
+            None => None,
+        };
+        let system = match &options.system_roots {
+            Some(system) => system.clone(),
+            None => dial::native_roots().await,
+        };
+        Ok(Some(dial::Roots::new(system, ca)))
+    }
+
+    /// A `tls.serverName` is refused: GLIDE takes the name to check from the address and has no setting for another
+    /// one (SNI and the certificate name come from the host), so the setting is refused rather than ignored.
+    fn refuse_server_name(name: &str, conn: &ValkeyConnection) -> Result<(), ValkeyBuildError> {
+        if conn
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.enable && t.server_name.is_some())
+        {
+            return Err(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "tls.serverName (the GLIDE client checks the certificate against the address host)",
+            ));
+        }
+        Ok(())
     }
 
     /// Like [`Self::connect`], with the deployment settings of `options`.
@@ -640,6 +684,7 @@ impl ValkeyStore {
                 "a read-only endpoint in cluster mode (the cluster client reads replicas through readFrom)",
             ));
         }
+        Self::refuse_server_name(name, conn)?;
         if conn.addresses.is_empty() {
             return Err(ValkeyBuildError::NoAddress(name.to_owned()));
         }
@@ -657,23 +702,15 @@ impl ValkeyStore {
             .and_then(|t| t.connect)
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
-        let ca = match tls.and_then(|t| t.ca_bundle_file.as_deref()) {
-            Some(path) => Some(
-                tokio::fs::read(path)
-                    .await
-                    .map_err(|_| ValkeyBuildError::CaBundle(name.to_owned()))?,
-            ),
-            None => None,
-        };
+        let roots = Self::roots(name, tls, options).await?;
         let credentials = Self::credentials(name, conn).await?;
-        let dial = dial::Dial::of(&addresses, tls.is_some(), ca.as_deref(), connect_timeout);
+        let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
             io_timeout,
             connect_timeout,
-            tls: tls.is_some(),
-            ca,
+            tls: roots.as_ref().map(dial::Roots::pems),
             credentials,
             db: i64::from(conn.db.unwrap_or(0)),
             read_only_endpoint: options.read_only_endpoint,
@@ -995,7 +1032,19 @@ impl ValkeyStore {
     /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
     async fn failed_class(&self, err: &GlideError) -> Class {
         match classify_check(err) {
-            Class::Timeout => self.unreached().await,
+            // the dial passes: a timeout is the word only when the client says so, else the client failed otherwise
+            Class::Timeout => match &self.dial {
+                Some(dial) => {
+                    dial.class()
+                        .await
+                        .unwrap_or(if matches!(err, GlideError::Timeout(_)) {
+                            Class::Timeout
+                        } else {
+                            Class::Other
+                        })
+                }
+                None => Class::Timeout,
+            },
             class => class,
         }
     }
@@ -1770,6 +1819,10 @@ pub fn classify_check(err: &GlideError) -> Class {
         Some("NOPERM") => return Class::Permission,
         Some("WRONGPASS" | "NOAUTH") => return Class::Auth,
         _ => {}
+    }
+    // a server reply is classed by its code alone: its text cannot say refused, dns or timeout
+    if matches!(err, GlideError::Request(_) | GlideError::ExecAbort(_)) {
+        return Class::Other;
     }
     if message.starts_with("invalid username-password")
         || message.starts_with("AuthenticationFailed")
