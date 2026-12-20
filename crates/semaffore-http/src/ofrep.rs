@@ -448,7 +448,9 @@ pub async fn evaluate_bulk(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let mut set = match flag_set_of(&state, &headers) {
+    // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
+    let snapshot = state.registry.load();
+    let mut set = match authenticate(&snapshot, &headers).map_err(refused) {
         Ok(set) => set,
         Err(response) => return response,
     };
@@ -467,7 +469,6 @@ pub async fn evaluate_bulk(
     // relay look at its sources, once, bounded. A request without the parameters never gets here.
     if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
         && let Some(target) = configsync::Target::from_query(raw)
-        && let snapshot = state.registry.load()
         && configsync::behind(&snapshot, set.as_ref(), &target)
     {
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one

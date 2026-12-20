@@ -114,6 +114,18 @@ fn messages() {
             ],
         ),
         (
+            "key and prefix, and the key is not a file name",
+            valkey(
+                "    - connection: cache\n      key: /bad.txt\n      prefix: a/\n",
+                "  hideBanner: true",
+            ),
+            vec![
+                "flagSets.sources[0]: set key or prefix, not both",
+                "flagSets.sources[0].key: expected a flag set file: .yaml, .yml or .json",
+                "flagSets.sources[0].key: expected a key without a leading slash and without ..",
+            ],
+        ),
+        (
             "prefix over the bound",
             valkey(
                 &format!("    - connection: cache\n      prefix: {long}\n"),

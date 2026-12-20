@@ -997,13 +997,16 @@ impl Bootstrap {
         }
         for (index, source) in sets.sources.iter().enumerate() {
             let base = format!("flagSets.sources[{index}]");
+            // independent checks: a missing bucket and a forbidden key are both reported (semaphore `validate_refs.go`)
+            if let Some(Connection::S3(s3)) = self.connections.get(&source.connection)
+                && s3.bucket.as_deref().is_none_or(str::is_empty)
+            {
+                errs.push(ConfigError::invalid(
+                    format!("{base}.connection"),
+                    format!("connection {:?} sets no bucket", source.connection),
+                ));
+            }
             match self.connections.get(&source.connection) {
-                Some(Connection::S3(s3)) if s3.bucket.as_deref().is_none_or(str::is_empty) => {
-                    errs.push(ConfigError::invalid(
-                        format!("{base}.connection"),
-                        format!("connection {:?} sets no bucket", source.connection),
-                    ));
-                }
                 Some(Connection::S3(_) | Connection::File(_)) if source.key.is_some() => {
                     errs.push(ConfigError::invalid(
                         format!("{base}.key"),
@@ -1016,7 +1019,8 @@ impl Bootstrap {
                 Some(Connection::Valkey(_)) => {
                     if source.key.is_some() && source.prefix.is_some() {
                         errs.push(ConfigError::invalid(&base, "set key or prefix, not both"));
-                    } else if let Some(key) = &source.key {
+                    }
+                    if let Some(key) = &source.key {
                         valkey_key(&base, key, errs);
                     }
                     for (field, text) in [("key", &source.key), ("prefix", &source.prefix)] {

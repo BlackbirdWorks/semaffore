@@ -25,7 +25,8 @@ impl Target {
     /// so a query of another kind costs no allocation.
     #[must_use]
     pub fn from_query(raw: &str) -> Option<Self> {
-        if !raw.contains("flagConfig") {
+        // a name can be escaped (`%66lagConfigEtag`), so a query with an escape is read too
+        if !raw.contains("flagConfig") && !raw.contains('%') {
             return None;
         }
         let mut etag: Option<Vec<u8>> = None;
@@ -79,7 +80,7 @@ fn parse_last_modified(value: &[u8]) -> Option<i64> {
     rfc3339(value)
 }
 
-/// `time.Parse(time.RFC3339, value)` and its `Unix()`: `YYYY-MM-DDTHH:MM:SS`, an optional fraction (`.` or `,` and any
+/// `time.Parse(time.RFC3339, value)` and its `Unix()`: `YYYY-MM-DDTH:MM:SS` (the hour has one or two digits), an optional fraction (`.` or `,` and any
 /// number of digits, dropped), then `Z` or `+hh:mm` / `-hh:mm`. Month 1-12, a day the month has, hour 0-23, minute and
 /// second 0-59; a zone hour up to 24 and a zone minute up to 60, as Go's generic reader takes them.
 fn rfc3339(value: &[u8]) -> Option<i64> {
@@ -92,8 +93,23 @@ fn rfc3339(value: &[u8]) -> Option<i64> {
     };
     let at = |index: usize| value.get(index).copied();
     let (year, month, day) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
-    let (hour, minute, second) = (digits(11, 2)?, digits(14, 2)?, digits(17, 2)?);
-    if at(4)? != b'-' || at(7)? != b'-' || at(10)? != b'T' || at(13)? != b':' || at(16)? != b':' {
+    // Go reads the hour with one or two digits (`getnum` not fixed); minute and second take two
+    let hour_len = if at(12) == Some(b':') { 1 } else { 2 };
+    let colon = 11_usize.checked_add(hour_len)?;
+    let minute_at = colon.checked_add(1)?;
+    let colon2 = colon.checked_add(3)?;
+    let second_at = colon.checked_add(4)?;
+    let (hour, minute, second) = (
+        digits(11, hour_len)?,
+        digits(minute_at, 2)?,
+        digits(second_at, 2)?,
+    );
+    if at(4)? != b'-'
+        || at(7)? != b'-'
+        || at(10)? != b'T'
+        || at(colon)? != b':'
+        || at(colon2)? != b':'
+    {
         return None;
     }
     if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
@@ -102,7 +118,7 @@ fn rfc3339(value: &[u8]) -> Option<i64> {
     if day < 1 || day > days_in(year, month) {
         return None;
     }
-    let mut rest = value.get(19..)?;
+    let mut rest = value.get(colon.checked_add(6)?..)?;
     if let [b'.' | b',', first, ..] = rest
         && first.is_ascii_digit()
     {

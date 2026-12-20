@@ -62,10 +62,12 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         std::fs::write(dir.path().join(place).join("f.yaml"), flag(22)).unwrap();
     }
     loader.pass_place(Some(0)).await;
+    assert!(version("a").is_some(), "place 0 still serves its set");
     assert_ne!(version("a"), a_before, "place 0 was read");
     assert_eq!(version("b"), b_before, "place 1 was not read");
     assert_eq!(loader.place_failures().iter().sum::<usize>(), 0);
     loader.pass().await;
+    assert!(version("b").is_some(), "place 1 still serves its set");
     assert_ne!(
         version("b"),
         b_before,

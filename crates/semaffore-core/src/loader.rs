@@ -351,6 +351,8 @@ pub struct Loader {
     set_read: SetRead,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
+    // the place that each served flag set came from: a state is held only for the definition of its own place
+    served_place: HashMap<String, usize>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
     // the newest modification time that the store reported among the files of the flag set being built
@@ -426,6 +428,7 @@ impl Loader {
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
             served: HashMap::new(),
+            served_place: HashMap::new(),
             place_failures: Vec::new(),
             build_modified: None,
             place_map: None,
@@ -1370,6 +1373,7 @@ impl Loader {
         self.announced.retain(|name, _| names.contains(name));
         self.modified.retain(|name, _| names.contains(name));
         self.served.retain(|name, _| names.contains(name));
+        self.served_place.retain(|name, _| names.contains(name));
         self.segment_ids.retain(|name, _| names.contains(name));
     }
 
@@ -1420,6 +1424,15 @@ impl Loader {
         }
     }
 
+    /// What this flag set served last, when it came from the place of the definition now: another place that defines
+    /// the same name never receives the flags of this one.
+    fn held_of(&self, def: &SetDef) -> Option<&FlagSetState> {
+        match self.served_place.get(&def.name) {
+            Some(place) if *place == def.place => self.served.get(&def.name),
+            _ => None,
+        }
+    }
+
     /// The flag set of a place that this pass does not read: what it served stays, its keys stay claimed.
     fn serve_unread(
         &self,
@@ -1427,7 +1440,7 @@ impl Loader {
         claimed: &mut Vec<ApiKey>,
         states: &mut Vec<FlagSetState>,
     ) {
-        let Some(held) = self.served.get(&def.name) else {
+        let Some(held) = self.held_of(def) else {
             claimed.extend(def.api_keys.iter().cloned());
             return;
         };
@@ -1496,7 +1509,7 @@ impl Loader {
             if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
                 // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
                 // valid now (or a segments file never loaded): it serves its last good version, else nothing
-                if let Some(held) = self.served.get(&def.name) {
+                if let Some(held) = self.held_of(def) {
                     state = held.clone();
                     state.api_keys.clone_from(&def.api_keys);
                 } else {
@@ -1506,6 +1519,7 @@ impl Loader {
                 }
             } else {
                 self.served.insert(def.name.clone(), state.clone());
+                self.served_place.insert(def.name.clone(), def.place);
                 self.note_date(&def.name);
             }
             let before = state.api_keys.len();

@@ -139,7 +139,18 @@ impl Refresher {
             Err(slot) => slot,
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
-        self.0.waiter.wait(delay).await;
+        let mut progress = self.0.progress.subscribe();
+        let mut interval = std::pin::pin!(self.0.waiter.wait(delay));
+        loop {
+            tokio::select! {
+                () = &mut interval => break,
+                changed = progress.changed() => {
+                    if changed.is_err() || self.state().stopped {
+                        return Err(RefreshError::Stopped);
+                    }
+                }
+            }
+        }
         let mut state = self.state();
         if state.stopped {
             return Err(RefreshError::Stopped);

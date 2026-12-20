@@ -193,7 +193,12 @@ pub async fn run_after_connections_refreshable(
         tokio::select! {
             () = &mut passes => return Ok(()),
             outcome = &mut connections, if waiting => {
-                outcome?;
+                if let Err(name) = outcome {
+                    if let Some(places) = places {
+                        places.stop();
+                    }
+                    return Err(name);
+                }
                 status.waiting_for_connections(false);
                 waiting = false;
             }
@@ -238,7 +243,7 @@ pub async fn run(
 /// [`run`] with the checks that clients ask for (`server.configSync`).
 ///
 /// A pass of a place runs at once when a call of `places` asks for one. The first pass and the passes of the schedule never wait for the interval of a place, and cover every place; an asked
-/// pass covers its own place and the next scheduled pass is counted from its end.
+/// pass covers its own place and does not move the next scheduled pass, which stays counted from the end of the last full pass.
 pub async fn run_refreshable(
     mut loader: Loader,
     settings: PollSettings,
@@ -262,9 +267,15 @@ pub async fn run_refreshable(
             0
         };
         let delay = settings.delay(failures, spread.next_unit());
+        // The interval is counted from the end of the full pass: an asked pass never pushes the scheduled deadline later,
+        // so steady asks for one place cannot starve the scheduled reads of the others.
+        let due = tokio::time::Instant::now()
+            .checked_add(delay)
+            .unwrap_or_else(tokio::time::Instant::now);
+        let mut wait = delay;
         loop {
             tokio::select! {
-                () = waiter.wait(delay) => break,
+                () = waiter.wait(wait) => break,
                 () = async {
                     match places {
                         Some(places) => places.asked().await,
@@ -278,6 +289,7 @@ pub async fn run_refreshable(
                             places.end(place, loader.place_failures());
                         }
                     }
+                    wait = due.saturating_duration_since(tokio::time::Instant::now());
                 }
                 _ = stop.changed() => break,
             }
