@@ -66,14 +66,16 @@ pub async fn evaluate_one(
 ) -> Option<Outcome> {
     let flag = set.flags.get(key)?;
     let batches = Batches::gather(set, [key], ctx).await;
-    Some(evaluate(
+    let outcome = evaluate(
         flag,
         key,
         ctx,
         clock,
         &set.queries,
         batches.lookup(set, key),
-    ))
+    );
+    set.failures.note(&set.name, key, &outcome.rule_failures);
+    Some(outcome)
 }
 
 /// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order.
@@ -93,17 +95,16 @@ pub async fn evaluate_many<'a>(
     chosen()
         .filter_map(|key| {
             let flag = set.flags.get(key)?;
-            Some((
-                key.as_str(),
-                evaluate(
-                    flag,
-                    key,
-                    ctx,
-                    clock,
-                    &set.queries,
-                    batches.lookup(set, key),
-                ),
-            ))
+            let outcome = evaluate(
+                flag,
+                key,
+                ctx,
+                clock,
+                &set.queries,
+                batches.lookup(set, key),
+            );
+            set.failures.note(&set.name, key, &outcome.rule_failures);
+            Some((key.as_str(), outcome))
         })
         .collect()
 }

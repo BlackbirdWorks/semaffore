@@ -15,6 +15,7 @@ use semaffore_config::{ApiKey, Flag, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
+use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
 use tokio::sync::watch;
 
@@ -37,6 +38,8 @@ pub struct FlagSetState {
     pub segments: Option<SegmentsHandle>,
     /// In the merged public flag set: the segments of the flag set each flag comes from.
     pub flag_segments: BTreeMap<String, SegmentsHandle>,
+    /// The rules of the flags that failed to evaluate and were told about, until this flag set is loaded again.
+    pub failures: Arc<RuleFailureLog>,
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
@@ -93,6 +96,10 @@ impl Snapshot {
         let mut public_terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
         let mut public_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
         let mut has_public = false;
+        // the merged public flag set counts into the counter of the flag sets it merges
+        let counter = sets
+            .first()
+            .map_or_else(Arc::default, |set| Arc::clone(set.failures.counter()));
         for set in sets {
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
@@ -121,6 +128,7 @@ impl Snapshot {
             named.entry(set.name.clone()).or_insert(set);
         }
         let public = has_public.then(|| {
+            let failures = Arc::new(RuleFailureLog::new(&public_flags, counter));
             Arc::new(FlagSetState {
                 name: "public".to_owned(),
                 api_keys: Vec::new(),
@@ -130,6 +138,7 @@ impl Snapshot {
                 terms: public_terms,
                 segments: None,
                 flag_segments: public_segments,
+                failures,
             })
         });
         Self {
@@ -178,6 +187,7 @@ impl Snapshot {
 #[derive(Debug, Default)]
 pub struct Registry {
     current: ArcSwap<Snapshot>,
+    rule_failures: Arc<AtomicU64>,
 }
 
 impl Registry {
@@ -185,6 +195,19 @@ impl Registry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The counter of the evaluations of a rule that failed (it keeps counting across loads); give it to the log of each
+    /// flag set when it is built.
+    #[must_use]
+    pub fn rule_failure_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.rule_failures)
+    }
+
+    /// How many rule evaluations failed (an error or a limit), over all flag sets and loads.
+    #[must_use]
+    pub fn rule_failures(&self) -> u64 {
+        self.rule_failures.load(Ordering::Relaxed)
     }
 
     /// The snapshot as of now.
