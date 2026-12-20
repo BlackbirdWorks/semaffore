@@ -88,6 +88,8 @@ pub struct UndefinedSegment {
 }
 
 type ObjectId = (String, String);
+/// The connection, key and prefix of a flag source entry.
+type EntryIdentity = (String, Option<String>, Option<String>);
 
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
 const MAX_PROBLEMS: usize = 20;
@@ -247,6 +249,9 @@ struct CachedSetFile {
 struct CachedFlags {
     /// The stamp of the object the entry stands for.
     version: Version,
+    /// The stamp of the object the good content was read at: what a flag set that serves this content is versioned by,
+    /// also while the listed object is refused or unreadable and the content stands in for it.
+    content: Version,
     /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
     good: bool,
     flags: Arc<BTreeMap<String, Flag>>,
@@ -301,8 +306,9 @@ pub struct Loader {
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
     spec_read: Vec<bool>,
-    // what each entry of a flag set listed last time
-    entry_objects: HashMap<(String, usize), Vec<ObjectInfo>>,
+    // what each entry of a flag set listed last time, with the entry (connection, key, prefix) it was listed for: a
+    // listing of another entry is not a stand-in when the listing of this one fails
+    entry_objects: HashMap<(String, usize), (EntryIdentity, Vec<ObjectInfo>)>,
     announced: HashMap<String, String>,
     stats: LoaderStats,
     segment_setup: Option<SegmentSetup>,
@@ -311,6 +317,8 @@ pub struct Loader {
     segment_refused: HashMap<ObjectId, Version>,
     // the segments of each flag set with the versions of the files they were built from
     built_segments: HashMap<String, (String, SegmentsHandle)>,
+    // the segments files each flag set used at its last complete listing: they stay known while a listing fails
+    segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeSet<(String, String, String)>,
     // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
@@ -381,6 +389,7 @@ impl Loader {
             segment_files: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
+            segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
             problem_events: 0,
@@ -485,16 +494,20 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         failures: &mut usize,
-    ) -> Option<Arc<SegmentsDocument>> {
+    ) -> Option<(Arc<SegmentsDocument>, Version)> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
         if let Some((version, doc)) = self.segment_files.get(&id)
             && *version == info.version
         {
             self.build_fresh = self.build_fresh.saturating_add(1);
-            return Some(Arc::clone(doc));
+            return Some((Arc::clone(doc), version.clone()));
         }
-        let previous = self.segment_files.get(&id).map(|(_, d)| Arc::clone(d));
+        // the last good document and the stamp it was read at: it versions what is built from it
+        let previous = self
+            .segment_files
+            .get(&id)
+            .map(|(version, doc)| (Arc::clone(doc), version.clone()));
         let kept = previous.is_some();
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
@@ -533,9 +546,9 @@ impl Loader {
                 self.refusals.remove(&id);
                 self.segment_refused.remove(&id);
                 self.segment_files
-                    .insert(id, (object.version, Arc::clone(&doc)));
+                    .insert(id, (object.version.clone(), Arc::clone(&doc)));
                 self.build_fresh = self.build_fresh.saturating_add(1);
-                Some(doc)
+                Some((doc, object.version))
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
@@ -667,8 +680,10 @@ impl Loader {
         }
     }
 
-    /// One flag file of a flag set: the content and whether it was read and valid now (not: the last good content that
-    /// stands in for a file that is not usable). `None` for a file that never loaded: it is left out.
+    /// One flag file of a flag set: the content, whether it was read and valid now (not: the last good content that
+    /// stands in for a file that is not usable) and the stamp of the object the content was read at (semaphore: the
+    /// object name of a served file follows the content, `Consumer.add`). `None` for a file that never loaded: it is
+    /// left out.
     async fn flag_file(
         &mut self,
         owner: &Owner<'_>,
@@ -676,7 +691,7 @@ impl Loader {
         info: &ObjectInfo,
         failures: &mut usize,
         rejected: &mut usize,
-    ) -> Option<(FlagFile, bool)> {
+    ) -> Option<(FlagFile, bool, Version)> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
         if let Some(cached) = self
@@ -685,6 +700,7 @@ impl Loader {
             .filter(|c| c.version == info.version)
         {
             let file = (Arc::clone(&cached.flags), Arc::clone(&cached.queries));
+            let content = cached.content.clone();
             let good = cached.good;
             let refused = self.refusals.get(&id).cloned();
             let fresh = refused.is_none();
@@ -692,13 +708,14 @@ impl Loader {
                 self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), good);
             }
             // a file that never loaded and was refused is left out, and is not read again until it changes
-            return good.then_some((file, fresh));
+            return good.then_some((file, fresh, content));
         }
-        let previous = self
-            .flag_files
-            .get(&id)
-            .filter(|c| c.good)
-            .map(|c| (Arc::clone(&c.flags), Arc::clone(&c.queries)));
+        let previous = self.flag_files.get(&id).filter(|c| c.good).map(|c| {
+            (
+                (Arc::clone(&c.flags), Arc::clone(&c.queries)),
+                c.content.clone(),
+            )
+        });
         let kept = previous.is_some();
         let source = Arc::clone(self.sources.get(connection)?);
         let object = match fetch(source.as_ref(), info).await {
@@ -706,13 +723,13 @@ impl Loader {
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
                 self.note_child(owner, "flags", &id, problem, kept);
-                return previous.map(|file| (file, false));
+                return previous.map(|(file, content)| (file, false, content));
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 let problem = self.judge_read_error(&err);
                 self.note_child(owner, "flags", &id, problem, kept);
-                return previous.map(|file| (file, false));
+                return previous.map(|(file, content)| (file, false, content));
             }
         };
         self.refusals.remove(&id);
@@ -740,10 +757,12 @@ impl Loader {
                 self.stats.queries_parsed =
                     self.stats.queries_parsed.saturating_add(queries.parses());
                 let kept = Arc::new(kept);
+                let content = object.version.clone();
                 self.flag_files.insert(
                     id,
                     CachedFlags {
                         version: object.version,
+                        content: content.clone(),
                         good: true,
                         flags: Arc::clone(&kept),
                         queries: Arc::clone(&queries),
@@ -751,7 +770,7 @@ impl Loader {
                         refused: None,
                     },
                 );
-                Some(((kept, queries), true))
+                Some(((kept, queries), true, content))
             }
             Err(reason) => {
                 let first = self
@@ -764,7 +783,7 @@ impl Loader {
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), kept);
                 self.remember_refused_flags(id, &info.version, object.version);
-                previous.map(|file| (file, false))
+                previous.map(|(file, content)| (file, false, content))
             }
         }
     }
@@ -780,6 +799,7 @@ impl Loader {
                 id,
                 CachedFlags {
                     version: listed.clone(),
+                    content: listed.clone(),
                     good: false,
                     flags: Arc::new(BTreeMap::new()),
                     queries: Arc::new(Queries::default()),
@@ -884,7 +904,7 @@ impl Loader {
         let previous = self.flag_files.get(&file_id).filter(|c| c.good).map(|c| {
             (
                 (Arc::clone(&c.flags), Arc::clone(&c.queries)),
-                c.version.clone(),
+                c.content.clone(),
             )
         });
         let problem = if listed {
@@ -918,22 +938,26 @@ impl Loader {
                 .clone()
                 .unwrap_or_else(|| def.connection.clone());
             let id = (def.name.clone(), index);
+            let identity: EntryIdentity =
+                (connection.clone(), entry.key.clone(), entry.prefix.clone());
             let (objects, listed) = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await
             {
                 Ok(objects) => {
-                    self.entry_objects.insert(id, objects.clone());
+                    self.entry_objects.insert(id, (identity, objects.clone()));
                     (objects, true)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), true),
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     self.note_listing_failure(&err);
-                    (
-                        self.entry_objects.get(&id).cloned().unwrap_or_default(),
-                        false,
-                    )
+                    let last = self
+                        .entry_objects
+                        .get(&id)
+                        .filter(|(cached, _)| *cached == identity)
+                        .map(|(_, objects)| objects.clone());
+                    (last.unwrap_or_default(), false)
                 }
             };
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
@@ -950,7 +974,7 @@ impl Loader {
                 }
             }
             for info in &objects {
-                if let Some(((file, file_queries), fresh)) = self
+                if let Some(((file, file_queries), fresh, content)) = self
                     .flag_file(&owner, &connection, info, failures, rejected)
                     .await
                 {
@@ -958,7 +982,7 @@ impl Loader {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
                     queries.merge(&file_queries);
-                    versions.push(format!("{}:{}", info.key, info.version.as_str()));
+                    versions.push(format!("{}:{}", info.key, content.as_str()));
                     for (key, flag) in file.iter() {
                         flags.insert(key.clone(), flag.clone());
                     }
@@ -972,7 +996,7 @@ impl Loader {
             .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
             .filter(|(_, terms)| !terms.is_empty())
             .collect();
-        let segments = self.build_segments(def, &owner, failures).await;
+        let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         if let Some(handle) = &segments
             && !handle.0.is_empty()
         {
@@ -1003,6 +1027,27 @@ impl Loader {
         }
     }
 
+    /// A segments file that a flag set names by its key and the store does not give: told as a problem, and its last
+    /// good document stands in for it; one that never loaded refuses the flag set (semaphore: `Consumer.serve` and
+    /// `variantOf`, a segments file that never loaded is not left out).
+    fn missing_segments_file(
+        &mut self,
+        owner: &Owner<'_>,
+        connection: &str,
+        key: &str,
+    ) -> Option<(Arc<SegmentsDocument>, Version)> {
+        let id = (connection.to_owned(), key.to_owned());
+        self.touched.insert(id.clone());
+        let previous = self
+            .segment_files
+            .get(&id)
+            .map(|(version, doc)| (Arc::clone(doc), version.clone()));
+        let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
+        self.note_child(owner, "segments", &id, problem, previous.is_some());
+        self.no_segments |= previous.is_none();
+        previous
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -1014,31 +1059,49 @@ impl Loader {
         let setup = self.segment_setup.clone()?;
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut versions: Vec<String> = Vec::new();
+        let mut used: BTreeSet<ObjectId> = BTreeSet::new();
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
                 .clone()
                 .unwrap_or_else(|| def.connection.clone());
-            let objects = self
+            let objects = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
-                .await;
-            let Ok(objects) = objects else {
-                *failures = failures.saturating_add(1);
-                self.incomplete = true;
-                if let Some((_, handle)) = self.built_segments.get(&def.name) {
-                    return Some(handle.clone());
+                .await
+            {
+                Ok(objects) => objects,
+                Err(SourceError::NotFound) => Vec::new(),
+                Err(_) => {
+                    *failures = failures.saturating_add(1);
+                    self.incomplete = true;
+                    if let Some((_, handle)) = self.built_segments.get(&def.name) {
+                        // a listing that failed shows nothing about its files: their documents stay known
+                        if let Some(ids) = self.segment_ids.get(&def.name) {
+                            self.touched.extend(ids.iter().cloned());
+                        }
+                        return Some(handle.clone());
+                    }
+                    continue;
                 }
-                continue;
             };
+            if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty())
+                && let Some((doc, content)) = self.missing_segments_file(owner, &connection, key)
+            {
+                used.insert((connection.clone(), key.to_owned()));
+                versions.push(format!("{key}:{}", content.as_str()));
+                definitions.extend(doc.segments.iter().cloned());
+            }
             for info in &objects {
-                if let Some(doc) =
+                used.insert((connection.clone(), info.key.clone()));
+                if let Some((doc, content)) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
-                    versions.push(format!("{}:{}", info.key, info.version.as_str()));
+                    versions.push(format!("{}:{}", info.key, content.as_str()));
                     definitions.extend(doc.segments.iter().cloned());
                 }
             }
         }
+        self.segment_ids.insert(def.name.clone(), used);
         let key = versions.join("\n");
         if let Some((built, handle)) = self.built_segments.get(&def.name)
             && *built == key
@@ -1229,6 +1292,7 @@ impl Loader {
         }
         self.announced.retain(|name, _| names.contains(name));
         self.served.retain(|name, _| names.contains(name));
+        self.segment_ids.retain(|name, _| names.contains(name));
         let touched = std::mem::take(&mut self.touched);
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));

@@ -157,14 +157,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             }
         }
     };
-    // the start fails at `startTimeout` when a store does not answer; after that this never resolves
-    let gate = async move {
-        if let Ok(name) = failed_rx.await {
-            tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-            return Err(RunError::StartTimeout);
-        }
-        std::future::pending::<Result<(), RunError>>().await
-    };
+    let gate = start_failure(failed_rx, signal_rx);
     let server = serve(listener, router(state), async move {
         let _ = drain_rx.await;
     });
@@ -179,6 +172,27 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
     outcome
+}
+
+/// The start failure of a store that did not answer within `startTimeout`.
+///
+/// It resolves with the error only while no signal has arrived: after one the drain delay is kept and the end is clean,
+/// as the watchdog treats the flag sources (a stop ends the wait, it is not a failed start). Without a failure it never
+/// resolves.
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when a store did not answer and no signal arrived before.
+pub async fn start_failure(
+    failed: tokio::sync::oneshot::Receiver<String>,
+    signal: watch::Receiver<bool>,
+) -> Result<(), RunError> {
+    if let Ok(name) = failed.await
+        && !*signal.borrow()
+    {
+        tracing::error!(connection = %name, "segment store did not answer within startTimeout");
+        return Err(RunError::StartTimeout);
+    }
+    std::future::pending::<Result<(), RunError>>().await
 }
 
 fn seed() -> u64 {

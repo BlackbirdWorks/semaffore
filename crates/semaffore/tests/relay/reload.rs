@@ -450,7 +450,11 @@ fn named(flag: &str, value: i64) -> String {
 }
 
 async fn value(rig: &Rig, flag: &str) -> Option<i64> {
-    let set = rig.registry.load().resolve(KEY)?;
+    value_in(rig, KEY, flag).await
+}
+
+async fn value_in(rig: &Rig, key: &str, flag: &str) -> Option<i64> {
+    let set = rig.registry.load().resolve(key)?;
     let ctx = Context {
         key: "user".to_owned(),
         anonymous: false,
@@ -700,7 +704,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
             let client = reqwest::Client::new();
             let body = r#"{"context":{"targetingKey":"user"}}"#;
             let (mut last, mut answers) = (0_i64, 0_u64);
-            while !done.load(Ordering::Acquire) {
+            loop {
                 let single: serde_json::Value = client
                     .post(format!("{base}/ofrep/v1/evaluate/flags/a0"))
                     .header("X-Api-Key", KEY)
@@ -742,6 +746,10 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
                 }
                 last = all;
                 answers += 1;
+                // checked after a full round: a reader that starts after the last reload still answers once
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
             }
             Ok((last, answers))
         }));
@@ -792,8 +800,11 @@ async fn an_unusable_flag_set_file_holds_its_flag_set_whole() {
         rig.loader.pass().await;
         assert_eq!(value(&rig, "fa").await, Some(1), "{name}: held whole");
         assert_eq!(value(&rig, "fb").await, Some(1), "{name}");
-        let other = rig.registry.load().resolve("other-key");
-        assert!(other.is_some(), "{name}: the other flag set is served");
+        assert_eq!(
+            value_in(&rig, "other-key", "fo").await,
+            Some(2),
+            "{name}: the other flag set serves its update"
+        );
         mem.down.lock().unwrap().clear();
         mem.put("sets/s.yaml", SET_AB);
         rig.loader.pass().await;
@@ -1019,6 +1030,174 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
     let wired = wire(loader, &registry, &status, false);
     wired.passes(1).await;
     wired.end().await;
+}
+
+const ENTRY_SET: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - prefix: ";
+
+/// A listing that fails is stood in for by the last listing of the SAME entry only: when the set file moves the entry
+/// to another prefix and the new prefix cannot be listed, the flags of the old prefix are not served.
+#[tokio::test]
+async fn a_failed_listing_does_not_reuse_the_listing_of_another_entry() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
+    mem.put("a/f.yaml", &named("fa", 1));
+    mem.put("b/f.yaml", &named("fb", 5));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(1));
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}b/\n"));
+    *mem.fail_prefix.lock().unwrap() = Some("b/".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(
+        value(&rig, "fa").await,
+        None,
+        "the old prefix is not served"
+    );
+    assert_eq!(value(&rig, "fb").await, None);
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fb").await, Some(5));
+    assert_eq!(value(&rig, "fa").await, None);
+}
+
+/// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
+/// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
+/// set is not versioned by the new object, so the pass that reads it gives another version.
+#[tokio::test]
+async fn the_version_follows_the_served_content_of_a_file() {
+    let mem = Arc::new(Mem::default());
+    for (key, body) in two_files() {
+        mem.put(key, &body);
+    }
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    let version = |rig: &Rig| rig.registry.load().resolve(KEY).map(|s| s.version.clone());
+    mem.put("a.yaml", &named("fa", 2));
+    mem.put("b.yaml", &named("fb", 5));
+    mem.down.lock().unwrap().insert("a.yaml".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(1), "old a stands in");
+    assert_eq!(value(&rig, "fb").await, Some(5));
+    let held = version(&rig);
+    mem.down.lock().unwrap().clear();
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(2), "a recovers");
+    assert_ne!(version(&rig), held, "the version changes with the content");
+}
+
+const SEGMENTS_SET: &str =
+    "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const STATIC_SEGMENTS: &str = "segments:\n  - name: beta\n    members: [alice]\n";
+
+fn segments_rig(mem: &Arc<Mem>) -> Rig {
+    let mut rig = rig_over(mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    rig
+}
+
+fn defines_beta(rig: &Rig) -> bool {
+    rig.registry
+        .load()
+        .resolve(KEY)
+        .and_then(|s| s.segments.clone())
+        .is_some_and(|h| h.0.defines("beta"))
+}
+
+fn segments_bucket() -> Arc<Mem> {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    mem
+}
+
+/// A segments file that the flag set names by its key and that is deleted keeps its last good document, as a flag
+/// file does (`Consumer.serve` falls back for any problem of a file, flag or segments).
+#[tokio::test]
+async fn a_deleted_segments_file_keeps_its_last_good_document() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig));
+    mem.delete("segs.yaml");
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig), "the segment is still defined");
+    assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+}
+
+/// A segments listing that fails does not drop the documents it showed: when the listing is back and the document
+/// is unchanged but a read would fail, the cached document is used and the flag files keep updating (the flag set is
+/// not held for a document the relay already knows).
+#[tokio::test]
+async fn a_failed_segments_listing_keeps_the_known_documents() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    *mem.fail_prefix.lock().unwrap() = Some("segs.yaml".to_owned());
+    rig.loader.pass().await;
+    *mem.fail_prefix.lock().unwrap() = None;
+    mem.down.lock().unwrap().insert("segs.yaml".to_owned());
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
+    assert!(defines_beta(&rig));
+}
+
+/// A store that does not answer fails the start only while no signal has arrived: after SIGTERM the connection timeout
+/// does not cut the drain delay short (the gate never resolves, the end stays clean).
+#[tokio::test]
+async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
+    struct Row {
+        name: &'static str,
+        signalled: bool,
+        want_failure: bool,
+    }
+    let rows = [
+        Row {
+            name: "no signal: the start fails",
+            signalled: false,
+            want_failure: true,
+        },
+        Row {
+            name: "signal first: the drain is kept",
+            signalled: true,
+            want_failure: false,
+        },
+    ];
+    for row in rows {
+        let (failed_tx, failed_rx) = oneshot::channel::<String>();
+        let (signal_tx, signal_rx) = watch::channel(false);
+        if row.signalled {
+            signal_tx.send(true).unwrap();
+        }
+        failed_tx.send("store".to_owned()).unwrap();
+        let gate = tokio::spawn(semaffore::app::start_failure(failed_rx, signal_rx));
+        // the task runs on this thread: a few turns are enough for it to resolve when it does
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gate.is_finished(), row.want_failure, "{}", row.name);
+        if row.want_failure {
+            assert!(
+                matches!(
+                    gate.await.unwrap(),
+                    Err(semaffore::app::RunError::StartTimeout)
+                ),
+                "{}",
+                row.name
+            );
+        } else {
+            gate.abort();
+        }
+    }
 }
 
 const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";

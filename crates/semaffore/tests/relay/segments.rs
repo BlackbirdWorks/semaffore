@@ -129,7 +129,7 @@ async fn single_rows_member_non_member_static_and_store_error() {
             &["alice"],
         );
         store.set_down(row.down);
-        let rig = rig(&store).await;
+        let rig = Box::pin(rig(&store)).await;
         let got = single(
             &rig,
             row.flag,
@@ -162,7 +162,7 @@ async fn bulk_prefetches_once_for_every_flag() {
         &default_key("", "beta", semaffore_config::Layout::Set),
         &["alice", "acme"],
     );
-    let rig = rig(&store).await;
+    let rig = Box::pin(rig(&store)).await;
     let got: Value = rig
         .client
         .post(rig.url("/ofrep/v1/evaluate/flags"))
