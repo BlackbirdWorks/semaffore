@@ -28,6 +28,7 @@ use semaffore_eval::{Queries, validate_flags};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
+use crate::lanes::{Gather, LaneEntry, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::segments::SegmentSetup;
@@ -361,6 +362,8 @@ pub struct Loader {
     build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
+    // set on the loader of a lane: it hands what it serves to the gather instead of storing it
+    lane: Option<LaneLink>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -435,7 +438,78 @@ impl Loader {
             place_failures: Vec::new(),
             build_modified: None,
             place_map: None,
+            lane: None,
         }
+    }
+
+    /// Split into one loader for each place, each with state of its own (semaphore: one lane for each place). The
+    /// first is the place of the flag set `default`, then the sources in order; what they serve is merged in that
+    /// order by [`Gather`], whichever lane ends first.
+    #[must_use]
+    pub fn into_lanes(self) -> Vec<Self> {
+        let count = self.cfg.set_sources.len();
+        let mut configs = Vec::new();
+        if let Some(default) = &self.cfg.default_set {
+            configs.push((
+                count,
+                LoaderConfig {
+                    set_sources: Vec::new(),
+                    default_set: Some(default.clone()),
+                },
+            ));
+        }
+        configs.extend(
+            self.cfg
+                .set_sources
+                .iter()
+                .enumerate()
+                .map(|(place, spec)| {
+                    (
+                        place,
+                        LoaderConfig {
+                            set_sources: vec![spec.clone()],
+                            default_set: None,
+                        },
+                    )
+                }),
+        );
+        let gather = Arc::new(Gather::new(
+            Arc::clone(&self.registry),
+            Arc::clone(&self.status),
+            self.place_map.clone(),
+            configs.iter().map(|(place, _)| *place).collect(),
+        ));
+        configs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (place, cfg))| {
+                let mut lane = Self::new(
+                    cfg,
+                    self.sources.clone(),
+                    Arc::clone(&self.registry),
+                    Arc::clone(&self.status),
+                );
+                lane.tracer.clone_from(&self.tracer);
+                lane.segment_setup.clone_from(&self.segment_setup);
+                lane.lane = Some(LaneLink::new(Arc::clone(&gather), index, place));
+                lane
+            })
+            .collect()
+    }
+
+    /// The places that have no lane: the flag set `default` when the bootstrap file defines none.
+    #[must_use]
+    pub fn idle_place(&self) -> Option<usize> {
+        self.cfg
+            .default_set
+            .is_none()
+            .then_some(self.cfg.set_sources.len())
+    }
+
+    /// The place a lane loader looks at, none for a loader that is not a lane.
+    #[must_use]
+    pub fn lane_place(&self) -> Option<usize> {
+        self.lane.as_ref().map(LaneLink::place)
     }
 
     /// Tell `map` where each flag set lives after every pass.
@@ -1370,7 +1444,7 @@ impl Loader {
     }
 
     /// Tell the readiness how the pass went.
-    fn report_status(&self, failures: usize, sets: usize) {
+    fn health(&self, failures: usize) -> (bool, bool) {
         let unread = self.spec_read.iter().any(|read| !read);
         let degraded = failures > 0
             || !self.pass_problems.is_empty()
@@ -1378,6 +1452,11 @@ impl Loader {
                 .flag_files
                 .values()
                 .any(|c| c.rejected > 0 || c.refused.is_some());
+        (unread, degraded)
+    }
+
+    fn report_status(&self, failures: usize, sets: usize) {
+        let (unread, degraded) = self.health(failures);
         // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
         self.status
             .pass_done(unread, degraded, sets == 0 && !self.incomplete);
@@ -1490,6 +1569,53 @@ impl Loader {
         .await
     }
 
+    /// A flag set that serves: its keys go to the first flag set that names them.
+    fn serve_state(
+        def: &SetDef,
+        mut state: FlagSetState,
+        claimed: &mut Vec<ApiKey>,
+        (entries, states): (&mut Vec<LaneEntry>, &mut Vec<FlagSetState>),
+    ) {
+        let before = state.api_keys.len();
+        state.api_keys.retain(|k| !claimed.contains(k));
+        if state.api_keys.len() != before {
+            tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
+        }
+        if before > 0 && state.api_keys.is_empty() {
+            // a flag set whose keys all belong to earlier flag sets is not served: it must not turn public
+            entries.push(LaneEntry::unserved(&def.name));
+            return;
+        }
+        claimed.extend(state.api_keys.iter().cloned());
+        entries.push(LaneEntry {
+            name: def.name.clone(),
+            claim: Vec::new(),
+            state: Some(state.clone()),
+        });
+        states.push(state);
+    }
+
+    /// A lane hands what it serves to the gather of all lanes, after it told its problems.
+    fn publish_lane(
+        &mut self,
+        entries: Vec<LaneEntry>,
+        live_sets: &BTreeSet<String>,
+        failures: usize,
+    ) {
+        self.tell_problems(live_sets);
+        let (unread, degraded) = self.health(failures);
+        let out = LaneOut {
+            entries,
+            modified: self.modified.clone(),
+            unread,
+            degraded,
+            incomplete: self.incomplete,
+        };
+        if let Some(link) = &self.lane {
+            link.publish(out);
+        }
+    }
+
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
         let mut rejected = 0_usize;
@@ -1508,6 +1634,7 @@ impl Loader {
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut claimed: Vec<ApiKey> = Vec::new();
+        let mut entries: Vec<LaneEntry> = Vec::new();
         for def in &defs {
             if names.contains(&def.name) {
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
@@ -1542,6 +1669,7 @@ impl Loader {
                 } else {
                     // the keys stay claimed: the flag set must not turn public, nor give its keys to another
                     claimed.extend(def.api_keys.iter().cloned());
+                    entries.push(LaneEntry::claim(&def.name, &def.api_keys));
                     continue;
                 }
             } else {
@@ -1549,17 +1677,7 @@ impl Loader {
                 self.served_place.insert(def.name.clone(), def.place);
                 self.note_date(&def.name);
             }
-            let before = state.api_keys.len();
-            state.api_keys.retain(|k| !claimed.contains(k));
-            if state.api_keys.len() != before {
-                tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
-            }
-            if before > 0 && state.api_keys.is_empty() {
-                // a flag set whose keys all belong to earlier flag sets is not served: it must not turn public
-                continue;
-            }
-            claimed.extend(state.api_keys.iter().cloned());
-            states.push(state);
+            Self::serve_state(def, state, &mut claimed, (&mut entries, &mut states));
         }
         self.announce(&states);
         self.forget_sets(&names);
@@ -1572,6 +1690,15 @@ impl Loader {
         Self::refresh_segments(states.iter().filter(|s| fresh_sets.contains(&s.name))).await;
         let flags = states.iter().map(|s| s.flags.len()).sum();
         let sets = states.len();
+        if self.lane.is_some() {
+            self.publish_lane(entries, &live_sets, failures);
+            return PassReport {
+                sets,
+                flags,
+                failures,
+                rejected,
+            };
+        }
         self.registry
             .store(Snapshot::new(states).with_modified(self.modified.clone()));
         if only.is_some() {

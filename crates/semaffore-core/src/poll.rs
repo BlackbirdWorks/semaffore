@@ -9,8 +9,8 @@ use semaffore_config::FlagSets;
 use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
-use crate::loader::Loader;
-use crate::refresh::Places;
+use crate::loader::{Loader, PassReport};
+use crate::refresh::{Places, Refresher};
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 use std::sync::Arc;
@@ -115,6 +115,13 @@ impl Spread {
         } else {
             seed
         })
+    }
+
+    /// A generator of its own for another lane: the lanes of a relay do not share one phase.
+    #[must_use]
+    pub fn fork(&mut self) -> Self {
+        self.next_unit();
+        Self::new(self.0.rotate_left(23) ^ 0xA5A5_A5A5_5A5A_5A5A)
     }
 
     /// The next number in `[0, 1]`.
@@ -476,67 +483,194 @@ pub async fn run(
     run_refreshable(loader, settings, waiter, spread, stop, None).await;
 }
 
+/// The shortest bound of one pass (semaphore `minPassTimeout`).
+const MIN_PASS_TIMEOUT: Duration = Duration::from_mins(5);
+/// How many intervals a pass may take at most (semaphore `passTimeoutPolls`).
+const PASS_TIMEOUT_POLLS: u32 = 5;
+
+impl PollSettings {
+    /// The bound of the reading of one pass: the larger of five minutes and five intervals (semaphore
+    /// `Config.PassTimeout`). A pass that runs longer is abandoned and counts as failed, so a place that hangs delays
+    /// nobody and itself only until the bound.
+    #[must_use]
+    pub fn pass_timeout(&self) -> Duration {
+        MIN_PASS_TIMEOUT.max(self.interval.saturating_mul(PASS_TIMEOUT_POLLS))
+    }
+}
+
+/// How the pass of a lane ended.
+enum Ended {
+    Done(PassReport),
+    /// The pass panicked or ran past its bound: a failed pass, the lane goes on at its next tick.
+    Failed,
+    /// The relay stops.
+    Stopped,
+}
+
+/// What every lane shares.
+struct LaneRun<'a> {
+    settings: PollSettings,
+    waiter: &'a dyn Waiter,
+    bound: &'a dyn Waiter,
+    stop: watch::Receiver<bool>,
+    places: Option<&'a Places>,
+}
+
 /// [`run`] with the checks that clients ask for (`server.configSync`).
 ///
-/// A pass of a place runs at once when a call of `places` asks for one. The first pass and the passes of the schedule never wait for the interval of a place, and cover every place; an asked
-/// pass covers its own place and does not move the next scheduled pass, which stays counted from the end of the last full pass.
+/// Every place is looked at by a lane of its own (semaphore `polling.lane`): its own pass, its own wait with its own
+/// jitter and backoff, its own failures. A place that is slow, hangs or fails delays no other place; a hang ends at the
+/// bound of one pass. The lanes are futures of this one, so every one of them is owned here and gone when this returns.
+///
+/// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
+/// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
+/// the next scheduled pass of its lane, which stays counted from the end of the last scheduled pass. What each lane
+/// serves is merged in the order of the configuration, never in the order the lanes end.
 pub async fn run_refreshable(
-    mut loader: Loader,
+    loader: Loader,
     settings: PollSettings,
     waiter: &dyn Waiter,
-    mut spread: Spread,
-    mut stop: watch::Receiver<bool>,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
     places: Option<&Places>,
 ) {
+    run_lanes(
+        loader,
+        settings,
+        (waiter, &TimerWaiter),
+        spread,
+        stop,
+        places,
+    )
+    .await;
+}
+
+/// [`run_refreshable`] with a timer of its own for the bound of a pass.
+///
+/// `waits` is the waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`]), so a test ends a
+/// hung pass without moving the schedule.
+pub async fn run_lanes(
+    loader: Loader,
+    settings: PollSettings,
+    waits: (&dyn Waiter, &dyn Waiter),
+    mut spread: Spread,
+    stop: watch::Receiver<bool>,
+    places: Option<&Places>,
+) {
+    let (waiter, bound) = waits;
+    if let Some(gate) = loader
+        .idle_place()
+        .and_then(|place| places.and_then(|places| places.get(place)))
+    {
+        gate.retire();
+    }
+    let mut lanes = FuturesUnordered::new();
+    for lane in loader.into_lanes() {
+        let run = LaneRun {
+            settings,
+            waiter,
+            bound,
+            stop: stop.clone(),
+            places,
+        };
+        lanes.push(run_lane(lane, run, spread.fork()));
+    }
+    while lanes.next().await.is_some() {}
+    if let Some(places) = places {
+        places.stop();
+    }
+}
+
+/// One pass of a lane, bounded and guarded: a panic or a pass past its bound is a failed pass, never the end of the
+/// lane.
+async fn bounded_pass(lane: &mut Loader, run: &mut LaneRun<'_>) -> Ended {
+    let limit = run.settings.pass_timeout();
+    tokio::select! {
+        done = AssertUnwindSafe(Box::pin(lane.pass())).catch_unwind() => done.map_or_else(
+            |_| {
+                tracing::error!("a flag source pass panicked; the next tick reads again");
+                Ended::Failed
+            },
+            Ended::Done,
+        ),
+        () = run.bound.wait(limit) => {
+            tracing::warn!("a flag source pass was abandoned at its bound; the previous state stays");
+            Ended::Failed
+        }
+        _ = run.stop.changed() => Ended::Stopped,
+    }
+}
+
+/// A pass of the lane told to its place. `None` when the relay stopped, else whether the pass had failures.
+async fn gated_pass(lane: &mut Loader, run: &mut LaneRun<'_>) -> Option<bool> {
+    let gate = lane
+        .lane_place()
+        .and_then(|place| run.places.and_then(|places| places.get(place)));
+    if let Some(gate) = gate {
+        gate.begin();
+    }
+    let ended = bounded_pass(lane, run).await;
+    let failed = match ended {
+        Ended::Done(report) => report.failures > 0,
+        Ended::Failed => true,
+        Ended::Stopped => {
+            if let Some(gate) = gate {
+                gate.stop();
+            }
+            return None;
+        }
+    };
+    if let Some(gate) = gate {
+        gate.end(!failed);
+    }
+    Some(failed)
+}
+
+async fn run_lane(mut lane: Loader, mut run: LaneRun<'_>, mut spread: Spread) {
+    let gate = lane
+        .lane_place()
+        .and_then(|place| run.places.and_then(|places| places.get(place)))
+        .cloned();
     let mut failures: u32 = 0;
     loop {
-        if let Some(places) = places {
-            places.begin_all();
-        }
-        let report = Box::pin(loader.pass()).await;
-        if let Some(places) = places {
-            places.end_all(loader.place_failures());
-        }
-        failures = if report.failures > 0 {
+        let Some(failed) = gated_pass(&mut lane, &mut run).await else {
+            return;
+        };
+        failures = if failed {
             failures.saturating_add(1)
         } else {
             0
         };
-        let delay = settings.delay(failures, spread.next_unit());
-        // The interval is counted from the end of the full pass: an asked pass never pushes the scheduled deadline later,
-        // so steady asks for one place cannot starve the scheduled reads of the others.
+        let delay = run.settings.delay(failures, spread.next_unit());
+        // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
+        // steady asks for this place cannot starve its own scheduled reads.
         let due = tokio::time::Instant::now()
             .checked_add(delay)
             .unwrap_or_else(tokio::time::Instant::now);
         let mut wait = delay;
         loop {
             tokio::select! {
-                () = waiter.wait(wait) => break,
+                () = run.waiter.wait(wait) => break,
                 () = async {
-                    match places {
-                        Some(places) => places.asked().await,
+                    match &gate {
+                        Some(gate) => gate.asked().await,
                         None => std::future::pending().await,
                     }
                 } => {
-                    if let Some(places) = places {
-                        for place in places.asked_places() {
-                            places.begin(place);
-                            Box::pin(loader.pass_place(Some(place))).await;
-                            places.end(place, loader.place_failures());
-                        }
+                    if gate.as_ref().is_some_and(Refresher::is_asked)
+                        && gated_pass(&mut lane, &mut run).await.is_none()
+                    {
+                        return;
                     }
                     wait = due.saturating_duration_since(tokio::time::Instant::now());
                 }
-                _ = stop.changed() => break,
+                _ = run.stop.changed() => {}
             }
-            if *stop.borrow() {
-                break;
+            if *run.stop.borrow() {
+                return;
             }
         }
-        if *stop.borrow() {
-            if let Some(places) = places {
-                places.stop();
-            }
+        if *run.stop.borrow() {
             return;
         }
     }

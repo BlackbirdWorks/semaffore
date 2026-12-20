@@ -51,6 +51,8 @@ struct State {
     /// Whether each of the last [`RESULTS_KEPT`] passes ended without a failure, by number (semaphore `lane.results`).
     results: BTreeMap<u64, bool>,
     stopped: bool,
+    /// No lane looks at the place: a call finds nothing to wait for.
+    idle: bool,
 }
 
 struct Inner {
@@ -110,6 +112,9 @@ impl Refresher {
     /// # Errors
     /// [`RefreshError::Pass`] when the pass had failures, [`RefreshError::Stopped`] when the poll loop stopped.
     pub async fn refresh(&self) -> Result<(), RefreshError> {
+        if self.state().idle {
+            return Ok(());
+        }
         let need = self.ask_in_turn().await?;
         let mut progress = self.0.progress.subscribe();
         loop {
@@ -221,6 +226,11 @@ impl Refresher {
         self.0.progress.send_replace(());
     }
 
+    /// No lane looks at this place: a call for it ends at once, without a pass.
+    pub fn retire(&self) {
+        self.state().idle = true;
+    }
+
     /// The poll loop stopped: waiting calls end with [`RefreshError::Stopped`].
     pub fn stop(&self) {
         self.state().stopped = true;
@@ -256,7 +266,6 @@ impl PlaceMap {
 /// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
 pub struct Places {
     refreshers: Vec<Refresher>,
-    wake: Arc<Notify>,
     map: Arc<PlaceMap>,
 }
 
@@ -277,20 +286,12 @@ impl Places {
         clock: &Arc<dyn Elapsed>,
         waiter: &Arc<dyn Waiter>,
     ) -> Self {
-        let wake = Arc::new(Notify::new());
+        // each place has its own wake: an ask for one place wakes the task of that place and no other
         let refreshers = (0..count)
-            .map(|_| {
-                Refresher::sharing(
-                    interval,
-                    Arc::clone(clock),
-                    Arc::clone(waiter),
-                    Arc::clone(&wake),
-                )
-            })
+            .map(|_| Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter)))
             .collect();
         Self {
             refreshers,
-            wake,
             map: Arc::new(PlaceMap::default()),
         }
     }
@@ -305,11 +306,6 @@ impl Places {
     #[must_use]
     pub fn get(&self, place: usize) -> Option<&Refresher> {
         self.refreshers.get(place)
-    }
-
-    /// Resolves when a call asked for a pass of some place.
-    pub async fn asked(&self) {
-        self.wake.notified().await;
     }
 
     /// The places with a pass that a call asked for and the poll loop has not begun.

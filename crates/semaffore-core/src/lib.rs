@@ -10,6 +10,7 @@
 
 pub mod evaluation;
 pub mod flush;
+pub mod lanes;
 pub mod loader;
 pub mod poll;
 pub mod ratelimit;
