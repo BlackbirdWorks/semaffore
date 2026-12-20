@@ -1153,7 +1153,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     }
     let segments = segments(server.store().await, META_DEFS);
     let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     // three keys, ONE call of the relay; no transaction around the reads
     assert_eq!(segments.stats().meta_reads, 1);
     assert_eq!(server.calls("hmget") - hmget, 3);
@@ -1173,7 +1173,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     ]);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
     let trips = segments.stats().round_trips;
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(segments.stats().snapshot_loads, 2);
     assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
     assert_eq!(segments.stats().round_trips, trips);
@@ -1189,7 +1189,7 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
         "alice",
     ]);
     announce(&server, "l", "2");
-    segments.refresh().await;
+    pass(&segments).await;
     assert_eq!(segments.stats().snapshot_loads, 3);
     assert_eq!(state(&segments, "a", "bob").await.0, SegmentState::Member);
     assert_eq!(
@@ -1201,8 +1201,8 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     server.cli(&["DEL", &meta_key_of("b")]);
     server.cli(&["SET", &meta_key_of("b"), "x"]);
     let loads = segments.stats().snapshot_loads;
-    assert_eq!(segments.refresh().await, 0);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().snapshot_loads, loads + 2);
     assert_eq!(segments.meta_of("b"), None);
 }
@@ -1215,11 +1215,11 @@ async fn a_user_without_hmget_turns_the_following_off() {
     announce(&server, "a", "1");
     server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
     let segments = segments(server.store().await, META_DEFS);
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().meta_reads, 1);
     // off: no second read; the snapshot is read in full at each refresh
     let loads = segments.stats().snapshot_loads;
-    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(pass(&segments).await, 0);
     assert_eq!(segments.stats().meta_reads, 1);
     // both snapshots (`a` and `b`) are read again
     assert_eq!(segments.stats().snapshot_loads, loads + 2);
@@ -1519,4 +1519,12 @@ async fn the_start_check_of_a_store_that_is_down_is_down_not_refused() {
         store.wait_check(Duration::from_millis(300)).await,
         Check::Down
     );
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+    segments
+        .follow_meta()
+        .await
+        .saturating_add(segments.refresh().await)
 }
