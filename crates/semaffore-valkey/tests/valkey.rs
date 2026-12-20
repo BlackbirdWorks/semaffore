@@ -1299,3 +1299,45 @@ async fn an_explicit_atomic_never_falls_back() {
     assert_eq!((got, failed), (SegmentState::NotMember, true));
     assert!(store.transaction_enabled());
 }
+
+#[tokio::test]
+async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_transaction_off() {
+    let server = Server::start("no-smismember").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    // MULTI and EXEC are allowed, the lookup command is not: the refusal is read at the queued command
+    server.cli(&["ACL", "SETUSER", "default", "-smismember"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    let (multi, exec) = (server.calls("multi"), server.calls("exec"));
+    for _ in 0..2 {
+        let (got, failed) = state(&segments, "s", "alice").await;
+        assert_eq!((got, failed), (SegmentState::NotMember, true));
+        assert!(store.transaction_enabled());
+    }
+    // both evaluations went through MULTI/EXEC, and no plain rerun was sent
+    assert_eq!(server.calls("multi") - multi, 2);
+    assert_eq!(server.calls("exec") - exec, 2);
+    assert_eq!(store.transaction_tries(), 0);
+}
+
+#[tokio::test]
+async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
+    let server = Server::start("no-exec").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["ACL", "SETUSER", "default", "-exec"]);
+    let store = server.store().await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    assert!(!store.transaction_enabled());
+}

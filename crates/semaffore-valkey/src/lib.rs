@@ -124,6 +124,25 @@ pub fn is_denied(err: &GlideError) -> bool {
         || message.contains("unknown subcommand")
 }
 
+/// Does the error refuse `MULTI` or `EXEC` themselves? Semaphore reads the denial only from the replies of `MULTI` and
+/// `EXEC` (`transport.go` `transaction`); a refused queued command (a lookup command the user may not run) is that
+/// lookup's error. GLIDE hands over the first error reply of the transaction, so the command the text names tells which
+/// reply it was.
+#[must_use]
+pub fn is_transaction_denied(err: &GlideError) -> bool {
+    if !is_denied(err) {
+        return false;
+    }
+    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
+        return false;
+    };
+    if let Some(name) = named_command(message) {
+        return matches!(name.as_str(), "multi" | "exec");
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("unknown command 'multi'") || lower.contains("unknown command 'exec'")
+}
+
 /// Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
 struct Transaction {
     on: AtomicBool,
@@ -868,7 +887,7 @@ impl ValkeyStore {
         }
     }
 
-    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_denied`]).
+    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_transaction_denied`]).
     #[must_use]
     pub fn transaction_enabled(&self) -> bool {
         self.tx.on.load(Ordering::Relaxed)
@@ -938,7 +957,7 @@ impl ValkeyStore {
             Ok(Ok(values)) => Ok(values),
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
-            Ok(Err(err)) if transaction && !self.tx.explicit && is_denied(&err) => {
+            Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
                 match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
