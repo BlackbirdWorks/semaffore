@@ -180,6 +180,10 @@ struct LookupSegment {
     hold_due: Mutex<Option<Duration>>,
     /// The version token that was last applied from the metadata; `None` while the segment is not followed.
     followed: Mutex<Option<String>>,
+    /// The generation of the cached answers: a change of version starts a new one (semaphore `segState.epoch`). It is
+    /// bumped and written under the lock of `cache`, so an answer that was asked in an older generation is told to its
+    /// evaluation and never cached (the newest change wins).
+    epoch: AtomicU64,
 }
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
@@ -364,6 +368,8 @@ struct Miss {
     segment: String,
     raw: String,
     id: String,
+    /// The generation of the segment when the miss was found.
+    epoch: u64,
 }
 
 /// Where the replies of the commands go.
@@ -416,6 +422,7 @@ impl Segments {
                 held: ArcSwap::from_pointee(None),
                 hold_due: Mutex::new(None),
                 followed: Mutex::new(None),
+                epoch: AtomicU64::new(0),
             },
         );
     }
@@ -646,9 +653,12 @@ impl Segments {
         // a changed version (or a followed one that is gone) means a changed set: the answers are read again
         *followed = token;
         drop(followed);
-        lock(&seg.cache).clear();
+        let mut cache = lock(&seg.cache);
+        seg.epoch.fetch_add(1, Ordering::AcqRel);
+        cache.clear();
         seg.held.store(Arc::new(None));
         *lock(&seg.hold_due) = None;
+        drop(cache);
     }
 
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
@@ -767,6 +777,7 @@ impl Segments {
             segment: name.to_owned(),
             raw: raw.to_owned(),
             id,
+            epoch: seg.epoch.load(Ordering::Acquire),
         })
     }
 
@@ -807,7 +818,15 @@ impl Segments {
             if lock(&seg.hold_due).is_some_and(|due| now < due) {
                 continue;
             }
+            let epoch = seg.epoch.load(Ordering::Acquire);
             let read = self.read_whole(seg).await;
+            // checked and applied under the lock of the cache, where `follow` starts a new generation: a version
+            // change while the set was read means what was read is older than the change; it is dropped and the set
+            // is read again at the next step (`follow` cleared the due time)
+            let mut cache = lock(&seg.cache);
+            if seg.epoch.load(Ordering::Acquire) != epoch {
+                continue;
+            }
             *lock(&seg.hold_due) = Some(now.saturating_add(seg.hold_period()));
             match read {
                 Err(_) => {
@@ -821,13 +840,14 @@ impl Segments {
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
-                    lock(&seg.cache).clear();
+                    cache.clear();
                     seg.held.store(Arc::new(Some(HeldSet {
                         members,
                         read_at: now,
                     })));
                 }
             }
+            drop(cache);
         }
         failed
     }
@@ -924,7 +944,11 @@ impl Segments {
                 } else {
                     seg.spec.negative_ttl
                 };
-                lock(&seg.cache).put(&miss.id, state, now, ttl);
+                let mut cache = lock(&seg.cache);
+                // a version change since the lookup began: the answer is for this evaluation only
+                if seg.epoch.load(Ordering::Acquire) == miss.epoch {
+                    cache.put(&miss.id, state, now, ttl);
+                }
             }
             let failed =
                 state == SegmentState::Unknown && !absent.get(at).copied().unwrap_or(false);

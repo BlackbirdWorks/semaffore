@@ -1,0 +1,159 @@
+//! A version change wins over a lookup that was already in flight (semaphore `resolver/version.go`
+//! `setVersionLocked` starts a new generation, and a late answer of the old one writes nothing): the evaluation that
+//! asked gets its answer, nobody after it gets that answer from the cache or from a held set.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use semaffore_config::SegmentsDocument;
+use semaffore_core::segments::{
+    Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+};
+use semaffore_core::source::BoxFuture;
+use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use tokio::sync::Notify;
+
+const SET: &str = "semaphore:segment:{s}";
+const META: &str = "semaphore:segment:{s}:meta";
+const LOOKUP: &str = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n";
+const HELD: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
+
+/// A store whose next set read or lookup answers with what the set held when it was asked, and then waits to be let
+/// go: the evaluation is in flight while the test changes the set and announces a new version.
+struct Gated {
+    inner: Arc<MemoryStore>,
+    armed: AtomicBool,
+    entered: Notify,
+    release: Notify,
+}
+
+impl Gated {
+    async fn hold(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
+impl Store for Gated {
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move {
+            let answer = self.inner.round_trip(commands).await;
+            self.hold().await;
+            answer
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async move {
+            let answer = self.inner.members(key).await;
+            self.hold().await;
+            answer
+        })
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        self.inner.size(key)
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        self.inner.metadata(keys)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(1),
+        pending: false,
+    })
+}
+
+fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
+    let inner = Arc::new(MemoryStore::new());
+    inner.put_set(SET, &["alice"]);
+    inner.put_meta(META, announced(1));
+    let gated = Arc::new(Gated {
+        inner: Arc::clone(&inner),
+        armed: AtomicBool::new(false),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let shared: Arc<dyn Store> = gated.clone();
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    (Arc::new(setup.build(&doc.segments)), inner, gated)
+}
+
+async fn ask(segments: &Segments, id: &str) -> SegmentState {
+    let got = segments.prefetch(&[("s", id)]).await;
+    semaffore_rules::SegmentLookup::state(
+        &got,
+        "s",
+        Some(&serde_json::Value::String(id.to_owned())),
+    )
+}
+
+#[tokio::test]
+async fn an_answer_in_flight_across_a_version_change_is_never_cached() {
+    let (segments, store, gated) = rig(LOOKUP);
+    assert_eq!(segments.refresh().await, 0);
+    gated.armed.store(true, Ordering::SeqCst);
+    let asking = {
+        let segments = Arc::clone(&segments);
+        tokio::spawn(async move { ask(&segments, "bob").await })
+    };
+    gated.entered.notified().await;
+    // the writer adds bob and announces version 2 while the lookup is on its way
+    store.put_set(SET, &["alice", "bob"]);
+    store.put_meta(META, announced(2));
+    assert_eq!(segments.refresh().await, 0);
+    gated.release.notify_one();
+    // the evaluation that asked before the change gets what the store said then
+    assert_eq!(asking.await.unwrap(), NotMember);
+    // the next one asks the store again and sees the change
+    assert_eq!(ask(&segments, "bob").await, Member);
+}
+
+#[tokio::test]
+async fn a_held_set_read_across_a_version_change_is_not_kept() {
+    let (segments, store, gated) = rig(HELD);
+    assert_eq!(segments.refresh().await, 0);
+    gated.armed.store(true, Ordering::SeqCst);
+    let holding = {
+        let segments = Arc::clone(&segments);
+        tokio::spawn(async move { segments.refresh_held().await })
+    };
+    gated.entered.notified().await;
+    store.put_set(SET, &["alice", "bob"]);
+    store.put_meta(META, announced(2));
+    assert_eq!(segments.refresh().await, 0);
+    gated.release.notify_one();
+    assert_eq!(holding.await.unwrap(), 0);
+    // the old set was dropped, not held: bob is looked up and found, and the holder reads again at once
+    assert_eq!(ask(&segments, "bob").await, Member);
+    assert_eq!(segments.held_wait(), Some(std::time::Duration::ZERO));
+}
