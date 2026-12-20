@@ -755,3 +755,41 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
     let _ = stop.send(());
     let _ = server.await;
 }
+
+/// A flag set file that is not usable now holds its flag set whole, even when a flag file of the set changes in the
+/// same pass: `Consumer.onSet` (a document that does not decode leaves no current version) and `Consumer.onUnreadable`
+/// (refused or unreadable) leave the unit without one, and `Consumer.choose` serves its last good version. A healthy
+/// flag set next to it keeps updating.
+#[tokio::test]
+async fn an_unusable_flag_set_file_holds_its_flag_set_whole() {
+    const OTHER: &str = "name: o\napiKeys: [other-key]\nflags:\n  - key: o.yaml\n";
+    const BAD_SET: &str = "name: s\napiKeys: [reload-key]\nflags: [not a list";
+    for (name, down) in [("invalid document", false), ("unreadable document", true)] {
+        let mem = Arc::new(Mem::default());
+        for (key, body) in two_files() {
+            mem.put(key, &body);
+        }
+        mem.put("sets/o.yaml", OTHER);
+        mem.put("o.yaml", &named("fo", 1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(1), "{name}");
+        if down {
+            mem.put("sets/s.yaml", &format!("{SET_AB}# touched\n"));
+            mem.down.lock().unwrap().insert("sets/s.yaml".to_owned());
+        } else {
+            mem.put("sets/s.yaml", BAD_SET);
+        }
+        mem.put("a.yaml", &named("fa", 2));
+        mem.put("o.yaml", &named("fo", 2));
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(1), "{name}: held whole");
+        assert_eq!(value(&rig, "fb").await, Some(1), "{name}");
+        let other = rig.registry.load().resolve("other-key");
+        assert!(other.is_some(), "{name}: the other flag set is served");
+        mem.down.lock().unwrap().clear();
+        mem.put("sets/s.yaml", SET_AB);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(2), "{name}: valid again");
+    }
+}

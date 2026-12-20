@@ -245,6 +245,9 @@ struct SetDef {
     object_version: Version,
     /// The name of the flag set file in a log.
     label: String,
+    /// The flag set file itself is not usable now (invalid, refused or unreadable): the definition is its last good one,
+    /// and the flag set is held whole (semaphore: `onSet` and `onUnreadable` leave no current version).
+    held: bool,
 }
 
 /// Counters of the loader, for tests and operators.
@@ -295,6 +298,8 @@ pub struct Loader {
     told_listing: Vec<String>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read_failed: bool,
+    // set when the last flag set file read is served from its last good content because of a problem of its own
+    set_held: bool,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
 }
@@ -356,6 +361,7 @@ impl Loader {
             listing_failures: Vec::new(),
             told_listing: Vec::new(),
             set_read_failed: false,
+            set_held: false,
             served: HashMap::new(),
         }
     }
@@ -538,6 +544,7 @@ impl Loader {
     ) -> Option<Arc<SetFile>> {
         let id = (connection.to_owned(), info.key.clone());
         self.set_read_failed = false;
+        self.set_held = false;
         if let Some(cached) = self
             .set_files
             .get(&id)
@@ -545,6 +552,7 @@ impl Loader {
         {
             let file = cached.file.clone();
             if let Some(reason) = self.refusals.get(&id).cloned() {
+                self.set_held = file.is_some();
                 self.note_set(&id, ProblemKind::Invalid, reason, file.is_some());
             }
             return file;
@@ -568,6 +576,7 @@ impl Loader {
                 self.set_read_failed = true;
                 let (kind, reason) = self.judge_read_error(&err);
                 self.note_set(&id, kind, reason, kept);
+                self.set_held = kept;
                 return previous;
             }
         };
@@ -598,6 +607,7 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_set(&id, ProblemKind::Invalid, reason, kept);
+                self.set_held = kept;
                 self.set_files.insert(
                     id,
                     CachedSetFile {
@@ -675,7 +685,7 @@ impl Loader {
                     .collect();
                 if dropped > 0 {
                     *rejected = rejected.saturating_add(dropped);
-                    tracing::warn!(object = %info.key, rejected = dropped, findings = findings.len(), kept = kept.len(), "flag file loaded with rejected flags");
+                    tracing::warn!(file = %label(&id), rejected = dropped, findings = findings.len(), kept = kept.len(), "flag file loaded with rejected flags");
                 }
                 let queries = Arc::new(Queries::for_flags(kept.values()));
                 self.stats.queries_parsed =
@@ -723,6 +733,7 @@ impl Loader {
                 segment_entries: Vec::new(),
                 object_version: Version::new("default"),
                 label: "default".to_owned(),
+                held: false,
             });
         }
         for index in 0..self.cfg.set_sources.len() {
@@ -758,6 +769,7 @@ impl Loader {
                                 segment_entries: file.segments.clone(),
                                 object_version: info.version.clone(),
                                 label: label(&(spec.connection.clone(), info.key.clone())),
+                                held: self.set_held,
                             });
                         }
                     }
@@ -1094,7 +1106,7 @@ impl Loader {
             self.no_segments = false;
             let mut state = Box::pin(self.build(def, &mut failures, &mut rejected)).await;
             let had_problem = self.problem_events != events;
-            if self.no_segments || (had_problem && self.build_fresh == 0) {
+            if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
                 // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
                 // valid now (or a segments file never loaded): it serves its last good version, else nothing
                 if let Some(held) = self.served.get(&def.name) {
