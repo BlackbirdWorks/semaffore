@@ -261,3 +261,57 @@ async fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
     );
     assert_eq!(log.lines_with("connection check passed"), 0);
 }
+
+/// Port of semaphore `TestRunOutcomes` (`run_test.go`): one result line per connection with the connection, kind and
+/// endpoint, the class and its cause for a failure (the detail of the class `other` in the cause), and one
+/// `connections checked` line with the counts.
+#[tokio::test]
+async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_summary() {
+    for (answers, want, class) in [
+        (
+            vec![Check::Passed],
+            "connection check passed connection=c kind=valkey endpoint=db:6379 attempts=1",
+            None,
+        ),
+        (
+            vec![REFUSED],
+            "connection check failed connection=c kind=valkey endpoint=db:6379",
+            Some("error=refused"),
+        ),
+        (
+            vec![Check::Failed(Class::Other, "reply MOVED")],
+            "connection check failed connection=c kind=valkey endpoint=db:6379",
+            Some("cause=\"the check failed (reply MOVED)\""),
+        ),
+    ] {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(answers);
+        run_check("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+        assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
+        if let Some(class) = class {
+            assert_eq!(log.lines_with(class), 1, "{class}");
+        }
+        assert_eq!(
+            log.lines_with("connection=c"),
+            1,
+            "one result line per connection"
+        );
+        assert_eq!(log.lines_with("connections checked"), 1);
+        assert_eq!(log.lines_with("duration="), 1);
+    }
+}
+
+/// The summary counts every connection of the start and comes once, after the last one.
+#[test]
+fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
+    use semaffore_core::poll::{Outcome, Tally};
+    let log = capture_logs();
+    let tally = Tally::new(3);
+    tally.record(Outcome::Passed);
+    tally.record(Outcome::Skipped);
+    assert_eq!(log.lines_with("connections checked"), 0);
+    tally.record(Outcome::Failed);
+    assert_eq!(log.lines_with("connections checked"), 1);
+    assert_eq!(log.lines_with("passed=1 failed=1 skipped=1"), 1);
+}

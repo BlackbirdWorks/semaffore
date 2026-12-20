@@ -10,8 +10,8 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, TimerWaiter, Waiter,
-    run_after_connections, run_check, run_holder, run_meta_watch,
+    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
+    run_after_connections, run_check_counted, run_holder, run_meta_watch,
 };
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
@@ -142,7 +142,11 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
+    let tally = Arc::new(Tally::new(
+        u32::try_from(parts.waits.len().saturating_add(parts.checks.len())).unwrap_or(u32::MAX),
+    ));
     let start_gate = StartGate {
+        tally: Arc::clone(&tally),
         waits: parts.waits,
         limit: parts.start_timeout,
         status: Arc::clone(&status),
@@ -161,7 +165,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             let _ = failed_tx.send(failure);
         }
     });
-    let checkers = spawn_checkers(parts.checks, &stop);
+    let checkers = spawn_checkers(parts.checks, &stop, &tally);
     let flusher = parts
         .flusher
         .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
@@ -248,16 +252,19 @@ fn spawn_meta_watchers(
 fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
+    tally: &Arc<Tally>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {
             let stopped = stop.subscribe();
+            let tally = Arc::clone(tally);
             // the bound of a check that does not wait: the dial bound of the connection and the default bound
             // (`storecheck.go`: `Bound: conn.dialBound + connectcheck.DefaultBound`)
             let bound = store.target().dial_bound.saturating_add(CHECK_BOUND);
             tokio::spawn(async move {
-                run_check(&name, store.as_ref(), bound, &TimerWaiter, stopped).await;
+                run_check_counted(&name, store.as_ref(), bound, &TimerWaiter, stopped, &tally)
+                    .await;
             })
         })
         .collect()

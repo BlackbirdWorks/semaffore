@@ -900,6 +900,7 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
         waits: vec![("store".to_owned(), awaited)],
         limit: START_LIMIT,
         status: Arc::clone(status),
+        tally: Arc::new(semaffore_core::poll::Tally::new(1)),
     };
     let task = tokio::spawn(async move {
         let waiter = Release {

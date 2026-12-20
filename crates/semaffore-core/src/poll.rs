@@ -341,6 +341,8 @@ pub struct StartGate {
     pub limit: Duration,
     /// The status that tells `waiting-for-connections`.
     pub status: Arc<Status>,
+    /// The count of every checked connection (the ones that wait and the ones that do not).
+    pub tally: Arc<Tally>,
 }
 
 /// Run the passes while the start waits for the connections of `startup: wait`.
@@ -366,9 +368,10 @@ pub async fn run_after_connections(
         waits,
         limit,
         status,
+        tally,
     } = gate;
     let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
-    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, waiter, stop));
+    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, waiter, stop, &tally));
     let mut waiting = true;
     loop {
         tokio::select! {
@@ -400,10 +403,15 @@ async fn wait_for_connections(
     limit: Duration,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
+    tally: &Tally,
 ) -> Result<(), StartFailed> {
     let mut running = FuturesUnordered::new();
     for (name, store) in waits {
-        running.push(async move { (name, run_bounded(store.as_ref(), limit, true, waiter).await) });
+        running.push(async move {
+            let began = tokio::time::Instant::now();
+            let verdict = run_bounded(store.as_ref(), limit, true, waiter).await;
+            (name, verdict, began.elapsed())
+        });
     }
     while !running.is_empty() {
         if *stop.borrow() {
@@ -411,18 +419,15 @@ async fn wait_for_connections(
         }
         tokio::select! {
             ended = running.next() => {
-                let Some((name, verdict)) = ended else { break };
-                match verdict.check {
-                    Check::Passed => {
-                        tracing::info!(connection = %name, connected = true, attempts = verdict.attempts, "segment store");
-                    }
-                    Check::Failed(class, _) => {
-                        return Err(StartFailed {
-                            name: name.clone(),
-                            target: target_of(waits, name),
-                            class,
-                        });
-                    }
+                let Some((name, verdict, elapsed)) = ended else { break };
+                let target = target_of(waits, name);
+                tally.record(log_verdict(name, &target, &verdict, elapsed));
+                if let Check::Failed(class, _) = verdict.check {
+                    return Err(StartFailed {
+                        name: name.clone(),
+                        target,
+                        class,
+                    });
                 }
             }
             _ = stop.changed() => return Ok(()),
@@ -610,6 +615,83 @@ pub async fn run_meta_watch(
     }
 }
 
+/// How a checked connection ended, for the count of `connections checked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The check passed.
+    Passed,
+    /// The check failed.
+    Failed,
+    /// Nothing uses the connection.
+    Skipped,
+}
+
+/// The count of the checked connections (`connectcheck.Run`): when the last one is recorded, ONE line tells how many
+/// passed, failed and were skipped.
+#[derive(Debug)]
+pub struct Tally {
+    total: u32,
+    counts: std::sync::Mutex<(u32, u32, u32)>,
+}
+
+impl Tally {
+    /// A count for `total` connections.
+    #[must_use]
+    pub const fn new(total: u32) -> Self {
+        Self {
+            total,
+            counts: std::sync::Mutex::new((0, 0, 0)),
+        }
+    }
+
+    /// Record one connection; the last one logs `connections checked`.
+    pub fn record(&self, outcome: Outcome) {
+        let (passed, failed, skipped) = {
+            let mut counts = self
+                .counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match outcome {
+                Outcome::Passed => counts.0 = counts.0.saturating_add(1),
+                Outcome::Failed => counts.1 = counts.1.saturating_add(1),
+                Outcome::Skipped => counts.2 = counts.2.saturating_add(1),
+            }
+            *counts
+        };
+        if passed.saturating_add(failed).saturating_add(skipped) == self.total {
+            tracing::info!(passed, failed, skipped, "connections checked");
+        }
+    }
+}
+
+/// Tell how a check ended, as `connectcheck.conclude` does.
+///
+/// `connection check passed` (info) or `connection check failed` (warn) with the connection, kind, endpoint, attempts and duration, and for a failure the class and its cause
+/// (for the class `other` the cause carries the detail); a connection nothing uses is told at debug.
+pub fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration) -> Outcome {
+    let (kind, endpoint, attempts) = (target.kind, target.endpoint.as_str(), verdict.attempts);
+    let duration = format!("{}ms", elapsed.as_millis());
+    match verdict.check {
+        Check::Passed if verdict.skipped => {
+            tracing::debug!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, "connection check skipped: nothing uses the connection");
+            Outcome::Skipped
+        }
+        Check::Passed => {
+            tracing::info!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, "connection check passed");
+            Outcome::Passed
+        }
+        Check::Failed(class, detail) => {
+            let cause = if class == Class::Other && !detail.is_empty() {
+                format!("{} ({detail})", class.cause())
+            } else {
+                class.cause().to_owned()
+            };
+            tracing::warn!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, error = %class.word(), cause, "connection check failed");
+            Outcome::Failed
+        }
+    }
+}
+
 /// The check of a `startup: skip` connection: it never holds the start, it only reports.
 ///
 /// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
@@ -621,28 +703,29 @@ pub async fn run_check(
     store: &dyn Awaited,
     bound: Duration,
     waiter: &dyn Waiter,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
+    run_check_counted(name, store, bound, waiter, stop, &Tally::new(1)).await;
+}
+
+/// Like [`run_check`], recording the outcome in `tally` (the count of every connection of the start).
+pub async fn run_check_counted(
+    name: &str,
+    store: &dyn Awaited,
+    bound: Duration,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+    tally: &Tally,
+) {
+    let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
         _ = stop.changed() => return,
     };
-    match verdict.check {
-        Check::Passed if verdict.skipped => {
-            tracing::debug!(connection = %name, "connection check skipped: nothing uses the connection");
-        }
-        Check::Passed => {
-            tracing::info!(connection = %name, attempts = verdict.attempts, "connection check passed");
-        }
-        Check::Failed(class, detail) => {
-            tracing::warn!(
-                connection = %name,
-                attempts = verdict.attempts,
-                error = class.word(),
-                cause = class.cause(),
-                detail,
-                "connection check failed"
-            );
-        }
-    }
+    tally.record(log_verdict(
+        name,
+        &store.target(),
+        &verdict,
+        began.elapsed(),
+    ));
 }
