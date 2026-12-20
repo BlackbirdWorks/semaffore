@@ -1032,19 +1032,8 @@ impl ValkeyStore {
     /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
     async fn failed_class(&self, err: &GlideError) -> Class {
         match classify_check(err) {
-            // the dial passes: a timeout is the word only when the client says so, else the client failed otherwise
-            Class::Timeout => match &self.dial {
-                Some(dial) => {
-                    dial.class()
-                        .await
-                        .unwrap_or(if matches!(err, GlideError::Timeout(_)) {
-                            Class::Timeout
-                        } else {
-                            Class::Other
-                        })
-                }
-                None => Class::Timeout,
-            },
+            // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
+            Class::Timeout => self.unreached().await,
             class => class,
         }
     }
@@ -1820,8 +1809,11 @@ pub fn classify_check(err: &GlideError) -> Class {
         Some("WRONGPASS" | "NOAUTH") => return Class::Auth,
         _ => {}
     }
-    // a server reply is classed by its code alone: its text cannot say refused, dns or timeout
-    if matches!(err, GlideError::Request(_) | GlideError::ExecAbort(_)) {
+    // a server reply (a request error that the client did not wrap in a connect failure of its own, which names the
+    // address) is classed by its code alone: its text cannot say refused, dns or timeout
+    if matches!(err, GlideError::Request(_) | GlideError::ExecAbort(_))
+        && message.len() == err.message().len()
+    {
         return Class::Other;
     }
     if message.starts_with("invalid username-password")
