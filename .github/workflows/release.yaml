@@ -38,7 +38,7 @@ name: Release
 # A run that failed is repeated by starting the workflow again on main. When the highest stable tag already points at
 # the commit being released (the failed run had created it), the new run uses that tag and creates nothing; a tag on
 # another commit only sets the base of the next version. A version whose release is public is refused. When `verify`,
-# `images` or `release` failed, the failed run deletes its own staging image (job `cleanup-staging`, which never deletes
+# `images`, `release` or a cancel stopped the run before `publish` ran, the failed run deletes its own staging image (job `cleanup-staging`, which never deletes
 # a package version that carries a version tag), so a failed run is repeated by a new run, not by re-running its jobs.
 # Only when `publish` failed (the version tag is set by then), re-running the failed job finishes the release.
 # The tag is annotated and created by github-actions[bot] with `git tag -a`, pushed with the workflow token, the same way
@@ -419,9 +419,9 @@ jobs:
   verify:
     name: verify the published release
     needs: [plan, release, images]
-    # Runs whenever `release` succeeded, even if a leg of `images` failed, so the run names every image that lacks a
-    # signature; it still fails the run. Never on a dry run (`release` is skipped then).
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
+    # Only when `images` succeeded: a failed signing leg means a digest without signature, so nothing is verified, published
+    # or kept (see the table above `publish`). Never on a dry run (`release` is skipped then).
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.images.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release # deployment branch rule: main only (the job holds a write token)
@@ -542,11 +542,26 @@ jobs:
   # Release public: a public release never points at tags that do not exist yet. Until here the image only had its
   # staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is red: the release stays
   # a draft, no version tag exists, `latest`, `vX` and `vX.Y` stay where they were. No cargo and no build script here.
-  # Every step can be repeated (re-run the failed job): tags are set again to the same digest.
+  # Every step can be repeated (re-run the failed job): tags are set again to the same digest (imagetools create of the
+  # same digest is a no-op), image-tags.sh counts the run's own version tag as existing, and PATCHing a release that is
+  # already public with draft=false changes nothing. The staging image stays while `publish` failed (cleanup-staging
+  # does not run then), so a re-run still finds it.
+  #
+  # Which job runs (dry = plan.outputs.dry-run; s=success, f=failure, k=skipped, c=cancelled; "not s" = f, k or c):
+  #   release  images  verify | verify runs | publish runs | cleanup-staging runs
+  #   not s    any     any    | no          | no           | yes (needs publish finished first; it is skipped)
+  #   s        not s   any    | no          | no           | yes
+  #   s        s       not s  | yes         | no           | yes (verify failed, or the run was cancelled)
+  #   s        s       s      | yes         | yes          | no when publish ends s or f; yes when publish is c or k
+  #   dry run (dry = true)    | none        | none         | none
+  # `publish` needs images AND verify to have succeeded, `cleanup-staging` waits for `publish` (always()) and runs only
+  # when publish did not finish (skipped or cancelled): the two never run at the same time. A cancelled run cleans up
+  # (always() survives cancellation); the cleanup never deletes a package version that carries a version tag, so a
+  # cancel during `publish` after the version tag was set deletes nothing.
   publish:
     name: publish the release
-    needs: [plan, release, verify]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
+    needs: [plan, release, images, verify]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.images.result == 'success' && needs.verify.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release # deployment branch rule: main only
@@ -629,8 +644,10 @@ jobs:
   # deletes a package version with the workflow token). Never runs in a dry run: nothing was pushed then.
   cleanup-staging:
     name: remove the staging image of a failed run
-    needs: [plan, release, images, verify]
-    if: ${{ always() && needs.plan.outputs.dry-run == 'false' && (needs.release.result == 'failure' || needs.images.result == 'failure' || needs.verify.result == 'failure') }}
+    needs: [plan, release, images, verify, publish]
+    # Waits for `publish` so it never runs beside it; publish success or failure (it may have set the version tag) means no
+    # cleanup. The plan result guard: a failed plan has no outputs and pushed nothing.
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' && needs.publish.result != 'success' && needs.publish.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release # deployment branch rule: main only (the job holds a write token)
