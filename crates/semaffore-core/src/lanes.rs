@@ -133,32 +133,6 @@ impl Gather {
         }
     }
 
-    /// The places changed: keep the answers of the lanes that stay, drop the others, serve the merge of what is left.
-    pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut old: Vec<(LaneKey, Option<LaneOut>)> = std::mem::take(&mut slots.order)
-            .into_iter()
-            .map(|(key, _)| key)
-            .zip(std::mem::take(&mut slots.outs))
-            .collect();
-        slots.outs = order
-            .iter()
-            .map(|(key, _)| {
-                old.iter_mut()
-                    .find(|(known, _)| known == key)
-                    .and_then(|(_, out)| out.take())
-            })
-            .collect();
-        slots.order = order;
-        let (snapshot, where_is) = Self::merge(&slots);
-        self.registry.store(snapshot.0);
-        if let Some(map) = &self.place_map {
-            map.replace(where_is);
-        }
-        // the answers are merged and stored under the lock, so a later answer is never overtaken by an earlier one
-        drop(slots);
-    }
-
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
     pub fn publish(&self, key: &LaneKey, out: LaneOut) {

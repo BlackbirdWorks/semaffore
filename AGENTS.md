@@ -10,7 +10,8 @@ Working rules of this repository.
 - No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
   decodes it; logs never carry keys, ids or user data.
 - Conventional Commits, signed commits. Every change is a pull request; `ci-ok` must be green; no direct push to `main`.
-- Gates before a commit: see "Before committing" at the end.
+- Gates before a commit: see "Tools and before committing" at the end; its `cargo clippy` line is the full one, with
+  `--all-targets --all-features`.
 - Parity: this relay acts exactly like the Go relay `semaphore` for OFREP, S3 flag sets and Valkey segments. A
   behaviour difference is a defect. Port the Go function and its Go test one to one, do not paraphrase. Streams,
   Prometheus and the admin API are out of scope. Correctness and parity come first; performance is never a merge gate.
@@ -84,8 +85,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 17. No wildcard imports, except a prelude. Imports keep the package name, no alias. Check: review.
 18. Clones are written out (`.clone()`), never hidden in a closure to quiet the borrow checker. Prefer `&str`, `Cow<'_,
     str>` and `Vec::with_capacity` where the need is plain. No object pools for request data. Check: review.
-19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches, logs and carries on, so
-    the relay keeps serving. Check: `crates/semaffore-http/src/server.rs`,
+19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
+    the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher does not: after its
+    panic is logged, usage counts are no longer written (`app.rs`). Check: `crates/semaffore-http/src/server.rs`,
     `crates/semaffore-core/src/poll.rs`, `panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
@@ -108,7 +110,8 @@ asked), and below that one client span for each real Valkey send (named after th
 SMISMEMBER EXEC`). The config-sync check of the bulk route runs inside the server span and starts no span of its own.
 Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
 trace, never under a request; the attribute `semaphore.work` tells the two apart. S3 calls have no client span yet:
-a new outgoing call adds one. Spans carry no key, id, user data or error text.
+a new outgoing call adds one. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
+evaluation context, targeting key, flag value, credential or error text.
 
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
 `warn`, and the OpenTelemetry libraries at `error` (the OTLP exporter quotes the text of a collector's partial success
@@ -185,8 +188,10 @@ meet the rule yet and new and changed code must.
 ## Tools and before committing
 
 `rustfmt` and `clippy` follow `rustfmt.toml`, `clippy.toml` and `[workspace.lints]`; warnings are errors in CI
-(`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs (`task ci` runs them in
-order):
+(`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs. `task ci` runs the first five
+commands below (the last two of them as `task test-emulator`), `cargo deny`, and the secrets, release-build and
+workflow checks. It does not run the `valkey_*` target line, the differential test or the release-script test: run
+those yourself when your change touches what they cover:
 
 ```sh
 cargo fmt --all --check

@@ -10,10 +10,6 @@
 //! and the lane goes on with the state it holds, so what it served stays served and its backoff grows. The stop reaches
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
-//!
-//! When the places change ([`LaneControl::reshape`]) the lanes of the places that are gone stop and are joined, the
-//! lanes of new places start, and the lanes of unchanged places keep their state and run on: they look again at once
-//! (`laneSet.follow`: `started.lane.wake()`), then their interval counts from that pass, as it does in Go.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -21,7 +17,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::lanes::{Gather, LaneKey, LaneOut};
@@ -52,7 +48,6 @@ struct Tools {
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
     stop: watch::Receiver<bool>,
-    nudge: Arc<Notify>,
 }
 
 /// How the pass of a lane ended.
@@ -168,7 +163,6 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
         loop {
             tokio::select! {
                 () = tools.env.waiter.wait(wait) => break,
-                () = tools.nudge.notified() => break,
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
@@ -190,9 +184,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
 
 /// A lane that runs, as the supervisor knows it.
 struct Entry {
-    key: LaneKey,
     stop: watch::Sender<bool>,
-    nudge: Arc<Notify>,
     id: Id,
     abort: AbortHandle,
     gate: Option<Refresher>,
@@ -219,56 +211,6 @@ impl LaneCount {
     }
 }
 
-/// The way to change the places of lanes that run.
-#[derive(Debug, Clone)]
-pub struct LaneControl {
-    tx: mpsc::Sender<(Loader, oneshot::Sender<()>)>,
-    count: LaneCount,
-}
-
-/// The end of [`LaneControl`] that [`run_lanes`] listens to.
-#[derive(Debug)]
-pub struct LaneInbox {
-    rx: mpsc::Receiver<(Loader, oneshot::Sender<()>)>,
-    count: LaneCount,
-}
-
-/// A control for the lanes of one [`run_lanes`].
-#[must_use]
-pub fn lane_control() -> (LaneControl, LaneInbox) {
-    let (tx, rx) = mpsc::channel(1);
-    let count = LaneCount::default();
-    (
-        LaneControl {
-            tx,
-            count: count.clone(),
-        },
-        LaneInbox { rx, count },
-    )
-}
-
-impl LaneControl {
-    /// The places of `loader` are the places to look at from now on. Returns when the lanes follow; false when the lanes
-    /// are not running any more.
-    pub async fn reshape(&self, loader: Loader) -> bool {
-        let (done, applied) = oneshot::channel();
-        self.tx.send((loader, done)).await.is_ok() && applied.await.is_ok()
-    }
-
-    /// The count of the lanes.
-    #[must_use]
-    pub fn count(&self) -> LaneCount {
-        self.count.clone()
-    }
-}
-
-async fn next_control(inbox: &mut Option<LaneInbox>) -> Option<(Loader, oneshot::Sender<()>)> {
-    match inbox {
-        Some(inbox) => inbox.rx.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
 struct Supervisor {
     env: Arc<Env>,
     spread: Spread,
@@ -281,25 +223,18 @@ struct Supervisor {
 
 impl Supervisor {
     fn spawn_lane(&mut self, lane: Loader) {
-        let Some(key) = lane.lane_key().cloned() else {
-            return;
-        };
         let gate = gate_of(&lane, &self.env);
         let (stop, stopped) = watch::channel(false);
-        let nudge = Arc::new(Notify::new());
         let tools = Tools {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
             stop: stopped,
-            nudge: Arc::clone(&nudge),
         };
         let spread = self.spread.fork();
         let abort = self.set.spawn(run_lane(lane, tools, spread));
         self.count.started.fetch_add(1, Ordering::SeqCst);
         self.running.push(Entry {
-            key,
             stop,
-            nudge,
             id: abort.id(),
             abort,
             gate,
@@ -359,47 +294,6 @@ impl Supervisor {
         0
     }
 
-    /// The places changed.
-    async fn reshape(&mut self, loader: Loader) {
-        let (_, lanes) = loader.into_lanes(Some(&self.gather));
-        let keys: Vec<LaneKey> = lanes
-            .iter()
-            .filter_map(|lane| lane.lane_key().cloned())
-            .collect();
-        let mut gone = Vec::new();
-        let mut kept = Vec::new();
-        for entry in std::mem::take(&mut self.running) {
-            if keys.contains(&entry.key) {
-                kept.push(entry);
-            } else {
-                entry.stop.send_replace(true);
-                gone.push((entry.id, entry.abort));
-            }
-        }
-        // the lanes that gone are no more known: their end is not a panic to start again
-        self.running = kept;
-        self.count.live.store(self.running.len(), Ordering::SeqCst);
-        let left = self.join(gone).await;
-        if left > 0 {
-            tracing::error!(left, "lanes of removed places are still stuck");
-        }
-        for entry in &self.running {
-            entry.nudge.notify_one();
-        }
-        for lane in lanes {
-            let known = lane
-                .lane_key()
-                .is_some_and(|key| self.running.iter().any(|entry| &entry.key == key));
-            if !known {
-                self.spawn_lane(lane);
-            }
-        }
-        retire_idle(&loader, &self.env);
-        if self.running.is_empty() {
-            self.gather.settle_empty();
-        }
-    }
-
     /// The stop: tell every lane, join them within the bound.
     async fn finish(&mut self) {
         let mut pending = Vec::new();
@@ -424,8 +318,7 @@ fn retire_idle(loader: &Loader, env: &Env) {
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
 /// `waits` is the waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`] and
-/// [`JOIN_BOUND`]), so a test ends a hung pass without moving the schedule. `control` changes the places while the
-/// lanes run ([`lane_control`]).
+/// [`JOIN_BOUND`]), so a test ends a hung pass without moving the schedule. `count` is told how many lanes run.
 ///
 /// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
 /// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
@@ -438,7 +331,7 @@ pub async fn run_lanes(
     spread: Spread,
     mut stop: watch::Receiver<bool>,
     places: Option<Arc<Places>>,
-    mut control: Option<LaneInbox>,
+    count: Option<LaneCount>,
 ) {
     let (waiter, bound) = waits;
     let env = Arc::new(Env {
@@ -448,11 +341,9 @@ pub async fn run_lanes(
         places,
     });
     retire_idle(&loader, &env);
-    let (gather, lanes) = loader.into_lanes(None);
+    let (gather, lanes) = loader.into_lanes();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
-    let count = control
-        .as_ref()
-        .map_or_else(LaneCount::default, |inbox| inbox.count.clone());
+    let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {
         env,
         spread,
@@ -484,13 +375,6 @@ pub async fn run_lanes(
                     supervisor.joined(ended);
                 }
             }
-            change = next_control(&mut control) => match change {
-                Some((loader, done)) => {
-                    supervisor.reshape(loader).await;
-                    let _ = done.send(());
-                }
-                None => control = None,
-            },
         }
     }
     supervisor.finish().await;

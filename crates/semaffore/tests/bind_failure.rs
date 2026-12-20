@@ -22,9 +22,10 @@ fn collector(seen: mpsc::Sender<String>) -> String {
                 .next()
                 .unwrap_or_default()
                 .to_owned();
+            // recorded before the answer: once the exporter has its answer, `run` may return at once
+            let _ = seen.send(line);
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            let _ = seen.send(line);
         }
     });
     address

@@ -504,9 +504,9 @@ async fn checked_set(
         && configsync::behind(snapshot, set.as_ref(), &target)
     {
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
-        let names = configsync::names_of(snapshot, set.as_ref());
+        let (slot, names) = configsync::names_of(snapshot, set.as_ref());
         // semaphore logs nothing here, whether the check finished or not
-        let _finished = check.check_now(&names).await;
+        let _finished = check.check_now(&slot, &names).await;
         return flag_set_of(state, headers);
     }
     Ok(set)

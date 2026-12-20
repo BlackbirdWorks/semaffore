@@ -447,10 +447,9 @@ impl Loader {
 
     /// Split into one loader for each place, each with state of its own (semaphore: one lane for each place). The
     /// first is the place of the flag set `default`, then the sources in order; what they serve is merged in that
-    /// order by the [`Gather`], whichever lane ends first. With a `gather` of lanes that run, the places of that gather
-    /// become the places of this loader (the answers of the places that stay are kept).
+    /// order by the [`Gather`], whichever lane ends first.
     #[must_use]
-    pub fn into_lanes(&self, gather: Option<&Arc<Gather>>) -> (Arc<Gather>, Vec<Self>) {
+    pub fn into_lanes(&self) -> (Arc<Gather>, Vec<Self>) {
         let count = self.cfg.set_sources.len();
         let mut configs = Vec::new();
         if let Some(default) = &self.cfg.default_set {
@@ -483,20 +482,12 @@ impl Loader {
             .iter()
             .map(|(place, key, _)| (key.clone(), *place))
             .collect();
-        let gather = gather.map_or_else(
-            || {
-                Arc::new(Gather::new(
-                    Arc::clone(&self.registry),
-                    Arc::clone(&self.status),
-                    self.place_map.clone(),
-                    order.clone(),
-                ))
-            },
-            |running| {
-                running.reshape(order.clone());
-                Arc::clone(running)
-            },
-        );
+        let gather = Arc::new(Gather::new(
+            Arc::clone(&self.registry),
+            Arc::clone(&self.status),
+            self.place_map.clone(),
+            order,
+        ));
         let lanes = configs
             .into_iter()
             .map(|(place, key, cfg)| {

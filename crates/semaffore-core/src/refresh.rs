@@ -393,10 +393,11 @@ impl Places {
 /// (`configsync.Gate.CheckNow`). The HTTP adapter owns no gate: it holds this port.
 pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
     /// Ask for a check of the places of the named flag sets that starts after this call and wait for it, at most the
-    /// bound. True when a check that started after the call ended without a failure; false when the wait ended first
+    /// bound. `slot` is the stable identity of what is asked (the flag set name, and `""` for the merged public flag
+    /// set, whose members change): the checks of one slot keep the minimum interval between them whatever the names. True when a check that started after the call ended without a failure; false when the wait ended first
     /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
     /// answers an error for it).
-    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool>;
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool>;
 }
 
 /// The slot of one flag set in the gate: the end of its last check's interval and the check that waits for it
@@ -519,13 +520,12 @@ impl BoundedCheck {
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
     /// the slot, claim the round, and wait for its check.
-    async fn check_flag_set(&self, names: &[String]) -> bool {
-        let slot = names.join("\0");
-        let (round, delay) = self.join(&slot);
+    async fn check_flag_set(&self, slot: &str, names: &[String]) -> bool {
+        let (round, delay) = self.join(slot);
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
         }
-        self.claim(&slot, &round);
+        self.claim(slot, &round);
         *round
             .result
             .get_or_init(|| async { self.places.refresh(names).await.is_ok() })
@@ -543,11 +543,12 @@ impl std::fmt::Debug for BoundedCheck {
 }
 
 impl ConfigCheck for BoundedCheck {
-    fn check_now(&self, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+    fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+        let slot = slot.to_owned();
         let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
             tokio::select! {
-                ok = self.check_flag_set(&flag_sets) => ok,
+                ok = self.check_flag_set(&slot, &flag_sets) => ok,
                 () = self.timer.wait(self.bound) => false,
             }
         })
