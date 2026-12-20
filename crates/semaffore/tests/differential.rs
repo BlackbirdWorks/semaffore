@@ -49,27 +49,17 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["body/malformed-json", "body/array", "bulk/malformed"],
         &["headers", "body"],
-        "errorDetails: Go v1.11.0 appends the parser text (jsontext/json error), semaffore writes `code=400, message=Bad Request`; plus the header skew below",
+        "matches Go main, differs from the pinned v1.11.0: errorDetails of a body that cannot be read is `code=400, message=Bad Request` on Go main unless the debug level exposes the decoder text (`helper.ErrorText`); the pinned release appends the parser text; plus the header skew below",
     ),
     (
         &["body/too-large"],
         &["status", "headers", "body"],
-        "a 70 KB body: Go v1.11.0 answers 200 (the 64 KiB `server.evaluation.maxBodySize` is not enforced there), semaffore answers 400 INVALID_CONTEXT as the documentation of the Go relay says",
+        "matches Go main, differs from the pinned v1.11.0: a 70 KB body is over the 64 KiB `server.evaluation.maxBodySize` default; Go main answers 400 INVALID_CONTEXT (`ofrep.bindOFREPRequest`), the pinned release does not enforce the limit and answers 200",
     ),
     (
         &["scope/goff-allflags"],
         &["status", "headers", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
-    ),
-    (
-        &["probe/readyz"],
-        &["bytes"],
-        "key order of the probe body: Go {\"state\",\"ready\"}, semaffore {\"ready\",\"state\"}, and semaffore ends it with a newline",
-    ),
-    (
-        &["probe/livez", "probe/startupz"],
-        &["bytes"],
-        "semaffore ends the probe body with a newline, Go v1.11.0 does not (JSON equal, bytes differ)",
     ),
     (
         &[

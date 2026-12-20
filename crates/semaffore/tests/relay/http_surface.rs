@@ -384,7 +384,7 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     let client = reqwest::Client::new();
     for (path, want_status, want_body) in [
         ("/health", 200, "{\"initialized\":true}\n"),
-        ("/livez", 200, "{\"live\":true}\n"),
+        ("/livez", 200, "{\"live\":true}"),
         ("/nope", 404, "{\"message\":\"Not Found\"}\n"),
         (
             "/ofrep/v1/evaluate/flags",

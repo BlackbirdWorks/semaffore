@@ -236,24 +236,24 @@ struct Initialized {
 
 #[derive(Serialize)]
 struct Live {
-    live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    live: bool,
 }
 
 #[derive(Serialize)]
 struct ProbeBody<'a> {
-    #[serde(rename = "ready")]
-    ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
+    #[serde(rename = "ready")]
+    ok: bool,
 }
 
 fn probe(status: StatusCode, body: &impl Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(body).unwrap_or_default();
-    bytes.push(b'\n');
+    // Go `writeProbe` writes the encoder output as it is: no newline, fields in declaration order.
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
     let mut response = (status, bytes).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
