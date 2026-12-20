@@ -99,7 +99,13 @@ mod rows {
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
             .await
             .expect("write");
-        assert!(still_open(&mut client, READ_TIMEOUT - Duration::from_secs(1)).await);
+        assert!(
+            still_open(
+                &mut client,
+                READ_TIMEOUT.saturating_sub(Duration::from_secs(1))
+            )
+            .await
+        );
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the read limit");
@@ -117,7 +123,13 @@ mod rows {
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .expect("write");
-        assert!(still_open(&mut client, WRITE_TIMEOUT - Duration::from_secs(1)).await);
+        assert!(
+            still_open(
+                &mut client,
+                WRITE_TIMEOUT.saturating_sub(Duration::from_secs(1))
+            )
+            .await
+        );
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the write limit");
@@ -151,11 +163,65 @@ mod rows {
                 .get(..count)
                 .is_some_and(|got| got.starts_with(b"HTTP/1.1 200"))
         );
-        assert!(still_open(&mut client, IDLE_TIMEOUT - Duration::from_secs(1)).await);
+        assert!(
+            still_open(
+                &mut client,
+                IDLE_TIMEOUT.saturating_sub(Duration::from_secs(1))
+            )
+            .await
+        );
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the idle limit");
-        assert!(seen.is_empty());
+        assert_eq!(seen, Vec::<u8>::new());
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    /// One finished keep-alive request on `client`.
+    async fn one_request(client: &mut TcpStream) {
+        client.write_all(HEADERS.as_bytes()).await.expect("write");
+        let mut answer = [0_u8; 256];
+        let count = client.read(&mut answer).await.expect("read");
+        assert!(
+            answer
+                .get(..count)
+                .is_some_and(|got| got.starts_with(b"HTTP/1.1 200"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_request_after_a_long_idle_time_is_served() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        one_request(&mut client).await;
+        assert!(still_open(&mut client, Duration::from_secs(100)).await);
+        one_request(&mut client).await;
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_header_after_an_idle_time_is_cut_ten_seconds_after_its_first_byte() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        one_request(&mut client).await;
+        assert!(still_open(&mut client, Duration::from_secs(100)).await);
+        client
+            .write_all(b"GET /ok HTTP/1.1\r\n")
+            .await
+            .expect("write");
+        assert!(
+            still_open(
+                &mut client,
+                READ_HEADER_TIMEOUT.saturating_sub(Duration::from_secs(1))
+            )
+            .await
+        );
+        let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
+            .await
+            .expect("closed at the header limit");
+        assert!(seen.is_empty(), "no status: {seen:?}");
         drop(server.stop);
         server.task.await.expect("ends");
     }
@@ -175,7 +241,7 @@ mod rows {
             .await
             .expect("the listener ends at the bound")
             .expect("task");
-        assert!(until_closed(&mut client).await.is_empty());
+        assert_eq!(until_closed(&mut client).await, Vec::<u8>::new());
     }
 
     #[tokio::test(start_paused = true)]
@@ -272,5 +338,6 @@ mod rows {
         }
         // a few polls per connection for the whole deadline, never a loop of 1 ms steps (10 000 per connection)
         assert!(polls.load(Ordering::Relaxed) <= 200 * 3);
+        assert_eq!(held.len(), 200, "the clients stay open until the end");
     }
 }

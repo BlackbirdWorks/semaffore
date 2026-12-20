@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
+use futures_util::task::AtomicWaker;
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -20,7 +21,7 @@ use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
@@ -44,6 +45,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
 /// `MaxHeaderBytes` of the Go relay (`http.DefaultMaxHeaderBytes`): 1 MiB.
 const MAX_HEADER_BYTES: u32 = 1 << 20;
+/// The same bound as the buffer size of the HTTP/1 reader.
+const MAX_HEADER_BUF: usize = 1 << 20;
 /// `MaxConcurrentStreams` of the Go `http2` server.
 const H2_MAX_STREAMS: u32 = 250;
 /// Reset streams that may wait to be accepted, and reset streams the server may answer itself, per connection (the rapid
@@ -140,8 +143,12 @@ impl TlsListener {
     }
 }
 
+/// Handshakes in progress at once on a TLS listener; the next connection waits in the accept queue of the kernel.
+const MAX_PENDING_HANDSHAKES: usize = 1024;
+
 /// How one accepted connection starts.
 struct Entry {
+    pending: Arc<Semaphore>,
     acceptor: TlsAcceptor,
     timeout: Duration,
     failures: Arc<AtomicU64>,
@@ -157,9 +164,8 @@ enum Handshake {
 impl Entry {
     async fn accept(&self, mut stream: TcpStream) -> Handshake {
         let outcome = tokio::time::timeout(self.timeout, async {
-            let (http, seen) = match speaks_http(&mut stream).await {
-                Ok(sniffed) => sniffed,
-                Err(_) => return Handshake::Failed,
+            let Ok((http, seen)) = speaks_http(&mut stream).await else {
+                return Handshake::Failed;
             };
             if http {
                 let _ = stream.write_all(PLAIN_HTTP_ANSWER).await;
@@ -333,6 +339,7 @@ where
 {
     let config = tls.identity.server_config()?;
     let entry = Arc::new(Entry {
+        pending: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
         acceptor: TlsAcceptor::from(config),
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
@@ -379,6 +386,14 @@ where
     let mut connections = JoinSet::new();
     let mut shutdown = pin!(shutdown);
     loop {
+        // a TLS connection is taken from the queue only when a handshake slot is free
+        let mut slot = match &entry {
+            Some(entry) => tokio::select! {
+                () = &mut shutdown => break,
+                permit = Arc::clone(&entry.pending).acquire_owned() => permit.ok(),
+            },
+            None => None,
+        };
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
@@ -387,7 +402,7 @@ where
                         stream,
                         peer,
                         service.clone(),
-                        entry.clone(),
+                        entry.clone().zip(slot.take()),
                         Arc::clone(&flight),
                         limits,
                         drained.clone(),
@@ -412,6 +427,7 @@ where
             },
             Some(_) = connections.join_next() => {}
         }
+        drop(slot);
     }
     drop(listener);
     let _ = drain.send(true);
@@ -445,7 +461,7 @@ async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
     service: S,
-    entry: Option<Arc<Entry>>,
+    entry: Option<(Arc<Entry>, OwnedSemaphorePermit)>,
     flight: Arc<Flight>,
     limits: Limits,
     drained: watch::Receiver<bool>,
@@ -462,8 +478,10 @@ async fn connection<S>(
             };
             run(builder, stream, peer, service, flight, limits, drained).await;
         }
-        Some(entry) => {
-            let Handshake::Done(tls) = entry.accept(stream).await else {
+        Some((entry, slot)) => {
+            let handshake = entry.accept(stream).await;
+            drop(slot);
+            let Handshake::Done(tls) = handshake else {
                 return;
             };
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
@@ -483,7 +501,10 @@ fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
     builder
         .http1()
         .timer(TokioTimer::new())
-        .max_buf_size(MAX_HEADER_BYTES as usize);
+        // hyper arms its own 30 s header timer when it starts to wait for the next request, which would cut an idle
+        // connection at 30 s; `Guarded` owns the header, read and idle deadlines
+        .header_read_timeout(None)
+        .max_buf_size(MAX_HEADER_BUF);
     builder
         .http2()
         .timer(TokioTimer::new())
@@ -536,6 +557,9 @@ impl Body for Watched {
 struct Requests {
     active: AtomicUsize,
     ended: AtomicUsize,
+    /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
+    /// has nothing to read.
+    reader: AtomicWaker,
 }
 
 /// Counts a request in flight for as long as it lives.
@@ -560,6 +584,7 @@ impl Drop for Enter {
         self.connection.active.fetch_sub(1, Ordering::AcqRel);
         self.connection.ended.fetch_add(1, Ordering::AcqRel);
         self.listener.requests.fetch_sub(1, Ordering::AcqRel);
+        self.connection.reader.wake();
     }
 }
 
@@ -584,6 +609,10 @@ struct Guarded<S> {
     limits: Limits,
     phase: Phase,
     timer: Pin<Box<Sleep>>,
+    /// Whether the connection was seen to speak HTTP/2: there the idle limit holds while no stream is open, and any
+    /// frame renews it.
+    h2: bool,
+    started: bool,
 }
 
 impl<S> Guarded<S> {
@@ -595,13 +624,16 @@ impl<S> Guarded<S> {
             limits,
             phase: Phase::Reading,
             timer: Box::pin(tokio::time::sleep(limits.read_header)),
+            h2: false,
+            started: false,
         }
     }
 
     fn arm(&mut self, limit: Duration) {
+        let now = tokio::time::Instant::now();
         self.timer
             .as_mut()
-            .reset(tokio::time::Instant::now() + limit);
+            .reset(now.checked_add(limit).unwrap_or(now));
     }
 }
 
@@ -611,6 +643,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        self.requests.reader.register(cx.waker());
         if self.requests.active.load(Ordering::Acquire) > 0 {
             self.phase = Phase::Busy;
             return Pin::new(&mut self.inner).poll_read(cx, buf);
@@ -625,10 +658,27 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
         let before = buf.filled().len();
         match Pin::new(&mut self.inner).poll_read(cx, buf) {
             Poll::Ready(read) => {
-                if self.phase == Phase::Waiting && buf.filled().len() > before {
-                    self.phase = Phase::Reading;
-                    let header = self.limits.read_header;
-                    self.arm(header);
+                if buf.filled().len() > before {
+                    if !self.started {
+                        self.started = true;
+                        self.h2 = buf
+                            .filled()
+                            .get(before..)
+                            .is_some_and(|got| got.starts_with(b"PRI "));
+                        if self.h2 {
+                            self.phase = Phase::Waiting;
+                        }
+                    }
+                    if self.phase == Phase::Waiting {
+                        if self.h2 {
+                            let idle = self.limits.idle;
+                            self.arm(idle);
+                        } else {
+                            self.phase = Phase::Reading;
+                            let header = self.limits.read_header;
+                            self.arm(header);
+                        }
+                    }
                 }
                 Poll::Ready(read)
             }

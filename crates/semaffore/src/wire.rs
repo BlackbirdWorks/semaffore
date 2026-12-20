@@ -178,25 +178,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             }
         }
     }
-    let set_sources = bootstrap
-        .flag_sets
-        .iter()
-        .flat_map(|block| block.sources.iter())
-        .map(|s| SetSource {
-            connection: s.connection.clone(),
-            prefix: s.prefix.clone(),
-            key: s.key.clone(),
-        })
-        .collect();
-    let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
-        sources: flags
-            .sources
-            .iter()
-            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
-            .collect(),
-        api_keys: flags.api_keys.clone(),
-        connection: String::new(),
-    });
+    let loader = loader_config(bootstrap);
     let server = &bootstrap.server;
     let address = api_address(bootstrap)?;
     let settings = settings_of(
@@ -213,10 +195,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             speaks_h2c(bootstrap, Role::Api),
             speaks_h2c(bootstrap, Role::Ops),
         ),
-        loader: LoaderConfig {
-            set_sources,
-            default_set,
-        },
+        loader,
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         config_sync_interval: config_sync_interval(bootstrap),
@@ -240,6 +219,33 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
     })
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let set_sources = bootstrap
+        .flag_sets
+        .iter()
+        .flat_map(|block| block.sources.iter())
+        .map(|s| SetSource {
+            connection: s.connection.clone(),
+            prefix: s.prefix.clone(),
+            key: s.key.clone(),
+        })
+        .collect();
+    let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
+        sources: flags
+            .sources
+            .iter()
+            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
+            .collect(),
+        api_keys: flags.api_keys.clone(),
+        connection: String::new(),
+    });
+    LoaderConfig {
+        set_sources,
+        default_set,
+    }
 }
 
 /// The settings of the HTTP surface from the bootstrap file.

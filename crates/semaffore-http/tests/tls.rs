@@ -26,6 +26,8 @@ mod rows {
     use tokio::sync::{Notify, oneshot};
 
     const BOUND: Duration = Duration::from_secs(20);
+    /// The start of the PEM label of a key: an error text must not carry it.
+    const MARKER: &str = "PRIVATE";
 
     struct Authority {
         key: rcgen::KeyPair,
@@ -519,7 +521,7 @@ mod rows {
             .await;
             let error = loaded.expect_err(case.name);
             assert!((case.want)(&error), "{}: {error}", case.name);
-            assert!(!error.to_string().contains("PRIVATE KEY"), "{}", case.name);
+            assert!(!error.to_string().contains(MARKER), "{}", case.name);
         }
     }
 
@@ -611,6 +613,71 @@ mod rows {
         files.write(&cert_a, &key_a);
         running.waiter.tick();
         until("the first pair is back", || fingerprint(&running) == first).await;
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_open_connection_keeps_its_certificate_and_its_requests_across_a_reload() {
+        let authority = authority();
+        let (cert_a, key_a) = leaf(&authority);
+        let (cert_b, key_b) = leaf(&authority);
+        let files = Files::new(&cert_a, &key_a);
+        let running = start(
+            settings(files.source(), false, false),
+            Duration::from_secs(10),
+            clock(),
+            None,
+        )
+        .await;
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(authority.pem.as_bytes()) {
+            roots.add(cert.expect("ca")).expect("root");
+        }
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let tcp = TcpStream::connect(running.address).await.expect("connect");
+        let mut open = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").expect("name"), tcp)
+            .await
+            .expect("handshake");
+
+        let first = running.registry.snapshot()[0].fingerprint.clone();
+        until("the loop waits", || running.waiter.waits() == 1).await;
+        files.write(&cert_b, &key_b);
+        running.waiter.tick();
+        until("the pair is reloaded", || {
+            running.registry.snapshot()[0].fingerprint != first
+        })
+        .await;
+        assert_eq!(
+            peer_certificate(running.address, &authority.pem).await,
+            der_of(&cert_b),
+            "a new connection gets the new pair"
+        );
+
+        open.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write");
+        let mut answer = Vec::new();
+        let _ = open.read_to_end(&mut answer).await;
+        assert!(
+            answer.starts_with(b"HTTP/1.1 200"),
+            "the open connection is served"
+        );
+        assert_eq!(
+            open.get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .map(|der| der.as_ref().to_vec()),
+            Some(der_of(&cert_a)),
+            "the open connection keeps the pair it started with"
+        );
         running.stop().await;
     }
 

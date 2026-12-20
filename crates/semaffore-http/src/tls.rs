@@ -399,6 +399,7 @@ impl Identity {
             Watched::Files { last, .. } => Some(last.clone()),
             Watched::Static | Watched::SelfSigned(_) => None,
         };
+        let mut told = false;
         loop {
             if matches!(self.watched, Watched::Static) {
                 std::future::pending::<()>().await;
@@ -409,7 +410,7 @@ impl Identity {
                     cert_file,
                     key_file,
                     ..
-                } => self.look(cert_file, key_file, &mut last).await,
+                } => self.look(cert_file, key_file, &mut last, &mut told).await,
                 Watched::SelfSigned(spec) => self.renew(spec),
                 Watched::Static => {}
             }
@@ -421,11 +422,16 @@ impl Identity {
         cert_file: &PathBuf,
         key_file: &PathBuf,
         last: &mut Option<(Vec<u8>, Vec<u8>)>,
+        told: &mut bool,
     ) {
         let Ok(mut content) = read_pair(cert_file, key_file).await else {
-            self.reload_failed("a certificate file cannot be read");
+            // told once for as long as the files stay unreadable, not on every tick
+            if !std::mem::replace(told, true) {
+                self.reload_failed("a certificate file cannot be read");
+            }
             return;
         };
+        *told = false;
         if last.as_ref() == Some(&content) {
             return;
         }
