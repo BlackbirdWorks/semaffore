@@ -64,11 +64,16 @@ fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool)
     (format!("{got:?}"), ok)
 }
 
+/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them.
+fn sample() -> Option<usize> {
+    std::env::var("SEMAFFORE_SAMPLE").ok()?.parse().ok()
+}
+
 #[test]
 fn go_corpus_rows() {
     let rows: Vec<Value> = serde_json::from_str(include_str!("go_corpus_rows.json")).unwrap();
     let mut failures = Vec::new();
-    for row in &rows {
+    for row in rows.iter().take(sample().unwrap_or(usize::MAX)) {
         let query = row["query"].as_str().unwrap();
         let attrs: Map<String, Value> = row["context"].as_object().unwrap().clone();
         // Go reads the key from the attributes `key` and `targetingKey`; here it is a separate field of the context,
