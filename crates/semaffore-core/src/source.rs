@@ -39,6 +39,9 @@ pub struct ObjectInfo {
     pub key: String,
     /// Stamp of the content.
     pub version: Version,
+    /// Size in bytes as the listing says it, when the store tells: an object over [`MAX_OBJECT_BYTES`] is never
+    /// requested.
+    pub size: Option<u64>,
 }
 
 /// One object that was read.

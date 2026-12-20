@@ -110,6 +110,8 @@ struct Initialized {
 #[derive(Serialize)]
 struct Live {
     live: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -147,8 +149,23 @@ async fn health() -> Response {
     response
 }
 
-async fn livez() -> Response {
-    probe(StatusCode::OK, &Live { live: true })
+async fn livez(State(state): State<AppState>) -> Response {
+    if state.status.is_waiting() {
+        return probe(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &Live {
+                live: false,
+                reason: Some("waiting-for-connections"),
+            },
+        );
+    }
+    probe(
+        StatusCode::OK,
+        &Live {
+            live: true,
+            reason: None,
+        },
+    )
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
@@ -188,7 +205,11 @@ async fn startupz(State(state): State<AppState>) -> Response {
             &ProbeBody {
                 ok: false,
                 state: None,
-                reason: Some("starting"),
+                reason: Some(if state.status.is_waiting() {
+                    "waiting-for-connections"
+                } else {
+                    "starting"
+                }),
             },
         )
     }

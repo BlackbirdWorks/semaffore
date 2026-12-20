@@ -510,6 +510,12 @@ impl ValkeyStore {
     }
 }
 
+impl semaffore_core::poll::Awaited for ValkeyStore {
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool> {
+        Box::pin(Self::wait_up(self, limit))
+    }
+}
+
 impl Store for ValkeyStore {
     fn round_trip<'a>(
         &'a self,

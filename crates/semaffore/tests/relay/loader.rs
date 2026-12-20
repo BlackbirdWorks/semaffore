@@ -95,18 +95,16 @@ async fn flag_sets_load_independently_and_the_first_wins() {
     let mut prepared = Rig::prepare(&files, "").await;
     let report = prepared.loader.pass().await;
     assert_eq!(
-        report.sets, 2,
-        "tenant and c; the broken file and the twin are not sets"
+        report.sets, 1,
+        "tenant; the broken file, the twin and c (its only flag file is missing, nothing to serve: \
+         `TestConsumer_Handle_ABadFlagSetFileThatWasNeverServedLeavesTheOthers`) are not sets"
     );
     let snapshot = prepared.registry.load();
     assert_eq!(
         snapshot.resolve(&decode(TENANT)).map(|s| s.flags.len()),
         Some(9)
     );
-    assert_eq!(
-        snapshot.resolve(&decode("b3RoZXI=")).map(|s| s.flags.len()),
-        Some(0)
-    );
+    assert!(snapshot.resolve(&decode("b3RoZXI=")).is_none());
     assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
 }
 

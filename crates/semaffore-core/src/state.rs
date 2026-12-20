@@ -215,6 +215,7 @@ pub struct Status {
     unread: AtomicBool,
     degraded: AtomicBool,
     shutting_down: AtomicBool,
+    waiting: AtomicBool,
     empty: AtomicBool,
     passes: AtomicU64,
     passes_tx: watch::Sender<u64>,
@@ -227,6 +228,7 @@ impl Default for Status {
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             empty: AtomicBool::new(true),
             passes: AtomicU64::new(0),
             passes_tx: watch::channel(0).0,
@@ -256,6 +258,18 @@ impl Status {
         self.shutting_down.store(true, Ordering::Release);
     }
 
+    /// Hold the probes while connections that say `startup: wait` have not answered: `/livez`, `/readyz` and
+    /// `/startupz` answer 503 with the reason `waiting-for-connections` until it is cleared.
+    pub fn waiting_for_connections(&self, waiting: bool) {
+        self.waiting.store(waiting, Ordering::Release);
+    }
+
+    /// Whether the relay waits for its `startup: wait` connections.
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+
     /// A receiver of the number of passes that ended (tests wait on it instead of sleeping).
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -274,11 +288,18 @@ impl Status {
         if self.shutting_down.load(Ordering::Acquire) {
             return Readiness::NotReady("shutting-down");
         }
+        // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
+        // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
+        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
+        // wait lasts, so both orders are reached in the running relay
         if !self.first_pass.load(Ordering::Acquire) {
             return Readiness::NotReady("starting");
         }
         if self.unread.load(Ordering::Acquire) {
             return Readiness::NotReady("flag-source-unread");
+        }
+        if self.is_waiting() {
+            return Readiness::NotReady("waiting-for-connections");
         }
         if self.empty.load(Ordering::Acquire) {
             Readiness::Ready("empty")
@@ -292,6 +313,6 @@ impl Status {
     /// `/startupz`: the first pass has ended.
     #[must_use]
     pub fn started(&self) -> bool {
-        self.first_pass.load(Ordering::Acquire)
+        !self.is_waiting() && self.first_pass.load(Ordering::Acquire)
     }
 }
