@@ -32,6 +32,8 @@ API = "127.0.0.1:18080"
 BUCKET = "flags"
 FIXED_SET = 42
 WARM_S, RUN_S_N, CONC = "5", "20", 32
+CPUS = os.environ.get("CPUS", "0.5")      # pod limits of the relay container
+MEM = os.environ.get("MEM", "250m")
 
 
 def sh(args, **kw):
@@ -264,7 +266,7 @@ def relay(run, kind, binary):
     try:
         out["load_start"] = loadavg()
         t0 = time.monotonic()
-        cid = sh(["docker", "run", "-d", "--cpus", "0.5", "--memory", "250m", "--network", "host",
+        cid = sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host",
                   "-v", f"{os.path.abspath(p(run, 'cfg'))}:/cfg:ro", BASE, "/cfg/relay", "--config", "/cfg/bootstrap.yaml"]).stdout.strip()
         ready = None
         while time.monotonic() - t0 < 120:
@@ -418,7 +420,7 @@ def report(run):
         if not (ok_s and ok_j):
             diffs.append((a["req"], a["status"], b["status"], a["body"][:300], b["body"][:300]))
     L = []
-    L.append(f"# semaffore (Rust) vs semaphore (Go), HTTP-only OFREP, pod limits 0.5 CPU / 250 MB\n")
+    L.append(f"# semaffore (Rust) vs semaphore (Go), HTTP-only OFREP, pod limits {CPUS} CPU / {MEM}\n")
     L.append(f"Equality: {len(ge)} requests; status equal {same_status}; status and JSON body equal {same_json}; byte-identical bodies {same_raw}; ETag, Cache-Control and Vary equal {same_hdr}.\n")
     for d in diffs[:10]:
         L.append(f"- DIFF {d[0][1]} {d[0][3]}: go {d[1]} `{d[3]}` / rust {d[2]} `{d[4]}`")
