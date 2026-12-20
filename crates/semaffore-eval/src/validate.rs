@@ -428,7 +428,7 @@ fn check_scheduled(flag: &Flag, variations: &BTreeMap<String, Value>, found: &mu
         steps
             .get(*i)
             .and_then(|s| s.date)
-            .map(semaffore_config::UtcTime::get)
+            .map(semaffore_config::UtcTime::unix_nanos)
     });
     let mut merged = flag.clone();
     let mut touched_names: Vec<String> = Vec::new();

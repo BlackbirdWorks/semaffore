@@ -150,7 +150,13 @@ fn flags_keep_source_text_keys_and_utc_dates() {
     let flag = rollouts.0.get("rollout-flag").unwrap();
     assert_eq!(flag.version.as_deref(), Some("1.2"));
     let start = flag.experimentation.unwrap().start.unwrap();
-    assert_eq!(start.get().to_string(), "2026-01-01T00:00:00Z");
+    assert_eq!(
+        start.unix_nanos(),
+        "2026-01-01T00:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_nanosecond()
+    );
     let ramp = flag.targeting.as_ref().unwrap().first().unwrap();
     assert_eq!(ramp.query.as_deref(), Some("country eq \"FR\""));
     assert_eq!(
@@ -197,8 +203,8 @@ fn zone_less_times_are_utc() {
     ];
     for (text, want) in rows {
         assert_eq!(
-            text.parse::<UtcTime>().unwrap().get(),
-            want.parse::<jiff::Timestamp>().unwrap(),
+            text.parse::<UtcTime>().unwrap().unix_nanos(),
+            want.parse::<jiff::Timestamp>().unwrap().as_nanosecond(),
             "{text}"
         );
     }

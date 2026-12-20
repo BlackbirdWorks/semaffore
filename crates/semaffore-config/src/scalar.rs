@@ -2,7 +2,6 @@
 
 use std::str::FromStr;
 
-use jiff::{Timestamp, civil, tz::TimeZone};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// Why a scalar text is refused.
@@ -246,40 +245,7 @@ impl<'de> Deserialize<'de> for ByteSize {
     }
 }
 
-/// A date or date-time. A text without a zone is UTC; the machine zone is never read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UtcTime(Timestamp);
-
-impl UtcTime {
-    /// The instant, in UTC.
-    #[must_use]
-    pub const fn get(self) -> Timestamp {
-        self.0
-    }
-}
-
-impl FromStr for UtcTime {
-    type Err = ScalarError;
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let instant = if let Ok(with_zone) = text.parse::<Timestamp>() {
-            with_zone
-        } else if let Ok(civil_time) = text.parse::<civil::DateTime>() {
-            TimeZone::UTC
-                .to_timestamp(civil_time)
-                .map_err(|_| ScalarError::Date)?
-        } else {
-            return Err(ScalarError::Date);
-        };
-        let year = TimeZone::UTC.to_datetime(instant).year();
-        if (0..=9999).contains(&year) {
-            Ok(Self(instant))
-        } else {
-            Err(ScalarError::Date)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for UtcTime {
+impl<'de> Deserialize<'de> for crate::date::UtcTime {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)?
             .parse()
