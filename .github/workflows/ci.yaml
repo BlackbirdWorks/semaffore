@@ -50,6 +50,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
@@ -70,6 +71,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test (golden, corpus, replay)
         run: cargo test --locked --workspace
 
@@ -91,10 +93,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Pull the images
         run: |
-          docker pull ghcr.io/blackbirdworks/gopherstack:1.10.3
-          docker pull valkey/valkey:9.1
+          # gopherstack 1.10.3 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:9cd6b3321aa64dad172f08b6b18263f234ee23ed92da0e064e4be8d57331447a
+          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test against the emulators
         run: |
           cargo test --locked -p semaffore --features emulator --test emulator
@@ -125,7 +129,7 @@ jobs:
       - name: Check advisories, bans, licenses and sources
         run: '"$RUNNER_TEMP/cargo-deny" --locked check'
 
-  # Secret scan of the whole checked-out tree. Pinned release binary with checksum. Local equivalent: task secrets-check.
+  # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
     name: secrets
     runs-on: ubuntu-24.04
@@ -135,11 +139,13 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.30.1"
       GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+      EVENT: ${{ github.event_name }}
+      BASE: ${{ github.base_ref }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Install gitleaks
         run: |
@@ -147,8 +153,13 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-      - name: Scan the tree
-        run: '"$RUNNER_TEMP/gitleaks" dir . --no-banner --redact'
+      - name: Scan the commits
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
+          else
+            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact
+          fi
 
   build:
     name: build
@@ -167,6 +178,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the release binary
         run: cargo build --locked --release -p semaffore --target x86_64-unknown-linux-gnu
 
@@ -236,7 +248,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the benchmarks
+        shell: bash  # bash -e -o pipefail: a failed benchmark fails the step even though tee follows
         run: cargo bench --locked -p semaffore-bench --bench evaluation -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
       - name: Write the numbers to the job summary
         run: |

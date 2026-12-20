@@ -24,6 +24,8 @@ jobs:
       contents: read
     env:
       SEMAFFORE_SAMPLE: "300"
+      # Miri isolates the environment: without this the tests never see SEMAFFORE_SAMPLE and read every row
+      MIRIFLAGS: "-Zmiri-env-forward=SEMAFFORE_SAMPLE"
       # cargo-miri hands every dependency to every target, which trips the workspace `unused_crate_dependencies` deny
       RUSTFLAGS: "--cap-lints warn"
     steps:
@@ -56,3 +58,51 @@ jobs:
         run: rustup toolchain install nightly --profile minimal --component rust-src
       - name: Test under AddressSanitizer
         run: cargo +nightly test --locked --workspace -Zbuild-std --target x86_64-unknown-linux-gnu
+
+  # ThreadSanitizer, the data race detector, over the whole workspace. Nothing is excluded: the tests of every crate
+  # build with the instrumented standard library.
+  tsan:
+    name: tsan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: "-Zsanitizer=thread"
+      RUSTDOCFLAGS: "-Zsanitizer=thread"
+      TSAN_OPTIONS: "halt_on_error=1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with the standard library source
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Test under ThreadSanitizer
+        run: cargo +nightly test --locked --workspace -Zbuild-std --target x86_64-unknown-linux-gnu
+
+  # One issue, "Nightly checks failed", is opened or updated when a job above fails. Only this job may write issues.
+  notify:
+    name: notify
+    needs: [miri, asan, tsan]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open or update the issue
+        run: |
+          title="Nightly checks failed"
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\"))[0].number // empty")
+          body="A nightly job failed: $RUN_URL"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

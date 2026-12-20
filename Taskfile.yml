@@ -35,9 +35,10 @@ tasks:
     cmds:
       - cargo deny --locked check
   secrets-check:
-    desc: gitleaks over the tree (CI job secrets; needs gitleaks on PATH)
+    desc: gitleaks over the tree and over every commit (CI job secrets; needs gitleaks on PATH)
     cmds:
       - gitleaks dir . --no-banner --redact
+      - gitleaks git . --no-banner --redact
   workflows-check:
     desc: actionlint and zizmor over the workflows (CI jobs actionlint, zizmor; need both on PATH)
     cmds:
