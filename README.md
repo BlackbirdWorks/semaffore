@@ -113,9 +113,12 @@ The nightly workflow runs Miri on the pure crates and AddressSanitizer on the wo
     version tag on the image. Fix the cause and start again, or delete the draft and the staging image.
   - `publish` fails after the draft became public: re-run the failed jobs of that run; every step sets the same digest
     again. The version tag of the image is set before the release becomes public.
-  - Remove a leftover staging image: `gh api /orgs/BlackbirdWorks/packages/container/semaffore/versions --jq '.[] |
-    select(.metadata.container.tags[]? | startswith("staging-")) | "\(.id) \(.metadata.container.tags)"'`, then
-    `gh api -X DELETE /orgs/BlackbirdWorks/packages/container/semaffore/versions/<id>`.
+  - Remove leftover staging images: `gh api --paginate /orgs/BlackbirdWorks/packages/container/semaffore/versions |
+    .github/ci-scripts/staging-versions.sh` prints the ids of the package versions whose tags are all `staging-*`, then
+    `gh api -X DELETE /orgs/BlackbirdWorks/packages/container/semaffore/versions/<id>` for each. A released image keeps
+    its `staging-*` tag: GHCR deletes whole package versions, there is no call that removes a single tag, and the
+    version also holds `vX.Y.Z`, so the script never selects it. That tag is harmless: it is not a version and no
+    tool resolves it.
 - Pre-releases publish the image under `vX.Y.Z-rc.N` only and are marked as pre-releases on GitHub.
 - Every pull request builds the release as a snapshot (CI job `release-config`) and runs the tests of the release
   scripts (`.github/ci-scripts/test-release-scripts.sh`: version plan, tag creation on rerun, moving image tags never

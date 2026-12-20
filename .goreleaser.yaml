@@ -44,6 +44,7 @@ archives:
       - semaffore
     # Archive entries carry the commit time, so the archives hash the same on every run.
     builds_info:
+      mode: 0755
       mtime: "{{ .CommitDate }}"
     files:
       - src: LICENSE

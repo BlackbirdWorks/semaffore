@@ -40,6 +40,31 @@ got=$(printf 'staging-1.0.0-5\n' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 
 [[ "$got" == "v1.0.0 v1.0 v1 latest" ]] && ok "image-tags: first release with its staging tag listed" || bad "image-tags: first release with staging tag (got '$got')"
 if printf 'staging-1.0.0-50\n' | "$here/image-tags.sh" v1.0.0 staging-1.0.0-5 > /dev/null 2>&1; then bad "image-tags: other run's staging tag accepted"; else ok "image-tags: other run's staging tag refused"; fi
 
+# --- import-binary.sh: an artifact download gives 0644, the imported binary must be executable ---------------------
+mkdir -p "$work/pre/x86_64-unknown-linux-gnu" "$work/imp"
+printf 'bin' > "$work/pre/x86_64-unknown-linux-gnu/semaffore"
+chmod 0644 "$work/pre/x86_64-unknown-linux-gnu/semaffore"
+if (cd "$work/imp" && SEMAFFORE_PREBUILT="$work/pre" "$here/import-binary.sh" zigbuild --target=x86_64-unknown-linux-gnu.2.36 --release) \
+  && [[ -x "$work/imp/target/x86_64-unknown-linux-gnu/release/semaffore" ]]; then
+  ok "import-binary: a 0644 input becomes executable"
+else
+  bad "import-binary: a 0644 input is not executable"
+fi
+
+# --- staging-versions.sh: only versions whose tags are all staging tags are selected -----------------------------
+staging_case() { # name, versions JSON, expected ids (space separated)
+  local got
+  got=$(printf '%s' "$2" | "$here/staging-versions.sh" | tr '\n' ' ' | sed 's/ $//')
+  if [[ "$got" == "$3" ]]; then ok "staging-versions: $1"; else bad "staging-versions: $1 (got '$got', want '$3')"; fi
+}
+ver() { printf '{"id":%s,"metadata":{"container":{"tags":%s}}}' "$1" "$2"; }
+staging_case "only staging tags is selected" "[$(ver 1 '["staging-1.0.0-5"]')]" "1"
+staging_case "staging plus a release tag is not selected" "[$(ver 2 '["staging-1.0.0-5","v1.0.0"]')]" ""
+staging_case "latest is not selected" "[$(ver 3 '["latest"]')]" ""
+staging_case "staging plus latest is not selected" "[$(ver 4 '["staging-1.0.0-5","latest"]')]" ""
+staging_case "untagged is not selected" "[$(ver 5 '[]')]" ""
+staging_case "mixed list" "[$(ver 6 '["staging-a"]'),$(ver 7 '["v1.0.0","staging-a"]'),$(ver 8 '["staging-b","staging-c"]')]" "6 8"
+
 # --- release-plan.sh: scratch repositories -----------------------------------------------------------------------
 git_q() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 

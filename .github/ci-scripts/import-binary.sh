@@ -11,4 +11,5 @@ done
 [[ -n "$triple" ]] || { echo "no --target in the arguments: $*" >&2; exit 1; }
 [[ -f "$dir/$triple/semaffore" ]] || { echo "no prebuilt binary for $triple in $dir" >&2; exit 1; }
 mkdir -p "target/$triple/release"
-cp -p "$dir/$triple/semaffore" "target/$triple/release/semaffore"
+# Explicit mode: an artifact download hands the file back as 0644, and the image entrypoint needs the execute bit.
+install -m 0755 "$dir/$triple/semaffore" "target/$triple/release/semaffore"
