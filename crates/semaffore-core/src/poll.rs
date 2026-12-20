@@ -122,10 +122,34 @@ impl Spread {
     }
 }
 
-/// A connection that the start waits for (`startup: wait`).
+/// The outcome of the start-up check of a connection (semaphore `connectcheck`: a pass, a failure that waiting may cure,
+/// or one that it does not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The store answers and the user may run what the lookups need.
+    Passed,
+    /// The store did not answer (down, slow, a failure that waiting may cure).
+    Down,
+    /// The store answered and refused: waiting does not cure it. The text names what to change and holds no value.
+    Refused(&'static str),
+}
+
+/// A connection with a start-up check (`startup: wait` holds the start for it, `startup: skip` only reports it).
 pub trait Awaited: Send + Sync {
-    /// Resolves with `true` once the connection answers, or with `false` after `limit`.
-    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool>;
+    /// One try of the check: the store is asked once, bounded by its own timeouts.
+    fn check(&self) -> BoxFuture<'_, Check>;
+
+    /// Tries again until the check passes or is refused, or until `limit`: `Down` then means the limit ended.
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, Check>;
+}
+
+/// Why the start failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartFailed {
+    /// The connection did not pass within `startTimeout` (the name).
+    TimedOut(String),
+    /// The connection answered and refused (the name and what to change).
+    Refused(String, &'static str),
 }
 
 /// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
@@ -148,7 +172,7 @@ pub struct StartGate {
 /// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
 ///
 /// # Errors
-/// The name of the first connection that did not answer within `limit`.
+/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
 pub async fn run_after_connections(
     gate: StartGate,
     loader: Loader,
@@ -156,7 +180,7 @@ pub async fn run_after_connections(
     waiter: &dyn Waiter,
     spread: Spread,
     stop: watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> Result<(), StartFailed> {
     let StartGate {
         waits,
         limit,
@@ -182,17 +206,17 @@ async fn wait_for_connections(
     waits: &[(String, Arc<dyn Awaited>)],
     limit: Duration,
     mut stop: watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> Result<(), StartFailed> {
     for (name, store) in waits {
         if *stop.borrow() {
             return Ok(());
         }
         tokio::select! {
-            up = store.wait_up(limit) => {
-                if !up {
-                    return Err(name.clone());
-                }
-            }
+            outcome = store.wait_up(limit) => match outcome {
+                Check::Passed => {}
+                Check::Down => return Err(StartFailed::TimedOut(name.clone())),
+                Check::Refused(what) => return Err(StartFailed::Refused(name.clone(), what)),
+            },
             _ = stop.changed() => return Ok(()),
         }
         tracing::info!(connection = %name, connected = true, "segment store");
@@ -254,6 +278,45 @@ pub async fn run_holder(
         }
         tokio::select! {
             () = waiter.wait(HOLD_STEP) => {}
+            _ = stop.changed() => {}
+        }
+        if *stop.borrow() {
+            return;
+        }
+    }
+}
+
+/// The check of a `startup: skip` connection: it never holds the start, it only reports.
+///
+/// Semaphore: the check of a connection without `startup: wait` only logs. The store is tried again at `every` until it passes or refuses, and each
+/// change of the outcome is told once; a refusal ends the tries. Returns when `stop` turns true.
+pub async fn run_check(
+    name: &str,
+    store: &dyn Awaited,
+    every: Duration,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut down = false;
+    loop {
+        match store.check().await {
+            Check::Passed => {
+                tracing::info!(connection = %name, "segment store check passed");
+                return;
+            }
+            Check::Refused(what) => {
+                tracing::error!(connection = %name, "segment store check failed: {what}");
+                return;
+            }
+            Check::Down => {
+                if !down {
+                    tracing::warn!(connection = %name, "segment store check: the store did not answer, it is tried again");
+                }
+                down = true;
+            }
+        }
+        tokio::select! {
+            () = waiter.wait(every) => {}
             _ = stop.changed() => {}
         }
         if *stop.borrow() {

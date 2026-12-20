@@ -25,6 +25,7 @@ use glide::{
 };
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
+use semaffore_core::poll::Check;
 use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
 use semaffore_core::source::BoxFuture;
 use thiserror::Error;
@@ -890,7 +891,7 @@ impl ValkeyStore {
         answered
     }
 
-    /// Wait until the server answers, for at most `limit` (a `startup: wait` connection).
+    /// Wait until the server answers, for at most `limit`.
     pub async fn wait_up(&self, limit: Duration) -> bool {
         let wait = async {
             while !self.ping().await {
@@ -898,6 +899,59 @@ impl ValkeyStore {
             }
         };
         tokio::time::timeout(limit, wait).await.is_ok()
+    }
+
+    /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
+    /// it), then, when the lookups run in a transaction, one lookup command in `MULTI`/`EXEC`. A user that may not run
+    /// them is refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check
+    /// passes (`probeTransaction`). A store that does not answer is [`Check::Down`], never a refusal.
+    pub async fn probe(&self) -> Check {
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let limit = self.io_timeout.max(Duration::from_secs(1));
+        match tokio::time::timeout(limit, self.run(&ping)).await {
+            Ok(Ok(_)) => self.note(true),
+            Ok(Err(err)) if is_denied(&err) => self.note(true),
+            Ok(Err(_)) | Err(_) => {
+                self.note(false);
+                return Check::Down;
+            }
+        }
+        if !self.tx.on.load(Ordering::Relaxed) {
+            return Check::Passed;
+        }
+        let mut pipeline = pipe();
+        pipeline.atomic();
+        pipeline.cmd("EXISTS").arg(TX_PROBE_KEY);
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(_)) => Check::Passed,
+            Ok(Err(err)) if is_transaction_denied(&err) => {
+                if self.tx.explicit {
+                    Check::Refused(
+                        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+                    )
+                } else {
+                    self.tx.disable(&self.name);
+                    Check::Passed
+                }
+            }
+            Ok(Err(_)) | Err(_) => Check::Down,
+        }
+    }
+
+    /// Tries [`Self::probe`] again until it passes or is refused, for at most `limit`; `Down` is the end of the limit.
+    pub async fn wait_check(&self, limit: Duration) -> Check {
+        let wait = async {
+            loop {
+                match self.probe().await {
+                    Check::Down => tokio::time::sleep(Duration::from_millis(100)).await,
+                    done => return done,
+                }
+            }
+        };
+        tokio::time::timeout(limit, wait)
+            .await
+            .unwrap_or(Check::Down)
     }
 
     /// Runs one command and returns its error classified: for writes against a replica this is
@@ -1211,8 +1265,12 @@ impl ValkeyStore {
 }
 
 impl semaffore_core::poll::Awaited for ValkeyStore {
-    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool> {
-        Box::pin(Self::wait_up(self, limit))
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(self.probe())
+    }
+
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, Check> {
+        Box::pin(self.wait_check(limit))
     }
 }
 

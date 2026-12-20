@@ -10,7 +10,8 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Spread, StartGate, TimerWaiter, Waiter, run_after_connections, run_holder,
+    Awaited, Spread, StartFailed, StartGate, TimerWaiter, Waiter, run_after_connections, run_check,
+    run_holder,
 };
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_eval::Clock;
@@ -46,6 +47,9 @@ pub enum RunError {
     /// The flag sources were not all read inside `startTimeout`.
     #[error("the flag sources were not read within the start timeout")]
     StartTimeout,
+    /// A segment store answered and refused what the lookups need; the text names the connection and what to change.
+    #[error("connection {0:?}: segment store check: {1}")]
+    StoreRefused(String, &'static str),
 }
 
 impl RunError {
@@ -133,7 +137,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     });
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
-    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<String>();
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
     let start_gate = StartGate {
         waits: parts.waits,
         limit: parts.start_timeout,
@@ -149,10 +153,11 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             stopped,
         )
         .await;
-        if let Err(name) = started {
-            let _ = failed_tx.send(name);
+        if let Err(failure) = started {
+            let _ = failed_tx.send(failure);
         }
     });
+    let checkers = spawn_checkers(parts.checks, parts.poll.interval, &stop);
     let flusher = parts
         .flusher
         .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
@@ -193,11 +198,31 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     // a fresh timeout for the end of the poller, not the cancelled signal context
     let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
     let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
+    for checker in checkers {
+        let _ = tokio::time::timeout(parts.shutdown_timeout, checker).await;
+    }
     if let Some(flusher) = flusher {
         // the last flush: the listener is down, so every answer is counted
         let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
     }
     outcome
+}
+
+/// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
+fn spawn_checkers(
+    checks: Vec<(String, Arc<dyn Awaited>)>,
+    every: Duration,
+    stop: &watch::Sender<bool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    checks
+        .into_iter()
+        .map(|(name, store)| {
+            let stopped = stop.subscribe();
+            tokio::spawn(async move {
+                run_check(&name, store.as_ref(), every, &TimerWaiter, stopped).await;
+            })
+        })
+        .collect()
 }
 
 /// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
@@ -369,14 +394,22 @@ pub async fn first_start_end(
 /// # Errors
 /// [`RunError::StartTimeout`] when a store did not answer and no signal arrived before.
 pub async fn start_failure(
-    failed: tokio::sync::oneshot::Receiver<String>,
+    failed: tokio::sync::oneshot::Receiver<StartFailed>,
     signal: watch::Receiver<bool>,
 ) -> Result<(), RunError> {
-    if let Ok(name) = failed.await
+    if let Ok(failure) = failed.await
         && !*signal.borrow()
     {
-        tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-        return Err(RunError::StartTimeout);
+        return Err(match failure {
+            StartFailed::TimedOut(name) => {
+                tracing::error!(connection = %name, "segment store did not answer within startTimeout");
+                RunError::StartTimeout
+            }
+            StartFailed::Refused(name, what) => {
+                tracing::error!(connection = %name, "segment store check failed: {what}");
+                RunError::StoreRefused(name, what)
+            }
+        });
     }
     std::future::pending::<Result<(), RunError>>().await
 }

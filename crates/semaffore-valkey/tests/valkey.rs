@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::poll::Waiter;
+use semaffore_core::poll::{Check, Waiter};
 use semaffore_core::segments::StoreError;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
@@ -19,6 +19,7 @@ use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::capture_logs;
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -50,6 +51,9 @@ impl Server {
 
     /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts).
     async fn start_with(tag: &str, port: u16, server_args: &[&str], docker_args: &[&str]) -> Self {
+        // the one subscriber of the binary is installed before any store logs, so no callsite is cached as disabled
+        static LOGS: std::sync::Once = std::sync::Once::new();
+        LOGS.call_once(|| drop(capture_logs()));
         let name = format!("semaffore-vk-{}-{tag}", std::process::id());
         let port_text = port.to_string();
         let mut args = vec!["run", "--rm", "-d", "--network", "host", "--name", &name];
@@ -1461,4 +1465,57 @@ async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
             "{at}"
         );
     }
+}
+
+/// Go `Provider.Init` / `probeTransaction`: an explicit `atomic: true` for a user that may not run `MULTI` is refused at the
+/// start check, naming what to change.
+#[tokio::test]
+async fn the_start_check_refuses_an_explicit_atomic_without_multi() {
+    let server = Server::start("probe-refused").await;
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store_with(", atomic: true").await;
+    let outcome = store.probe().await;
+    let Check::Refused(what) = outcome else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
+    assert!(what.contains("MULTI") && what.contains("atomic"), "{what}");
+    assert!(
+        store.transaction_enabled(),
+        "an explicit atomic never falls back"
+    );
+}
+
+/// `atomic` unset: the probe result only selects the mode, with one warning, and the check passes.
+#[tokio::test]
+async fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_is_unset() {
+    let server = Server::start("probe-plain").await;
+    let log = capture_logs();
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store().await;
+    assert_eq!(store.probe().await, Check::Passed);
+    assert_eq!(store.probe().await, Check::Passed);
+    assert!(!store.transaction_enabled());
+    assert_eq!(
+        log.lines_with("MULTI or EXEC permission"),
+        1,
+        "{}",
+        log.text()
+    );
+}
+
+/// A store that is down is not a store that refuses `MULTI`: the check is `Down` (waiting may cure it), never a refusal.
+#[tokio::test]
+async fn the_start_check_of_a_store_that_is_down_is_down_not_refused() {
+    let port = free_port();
+    let store = connect(
+        &[format!("127.0.0.1:{port}")],
+        ", atomic: true",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert_eq!(store.probe().await, Check::Down);
+    assert_eq!(
+        store.wait_check(Duration::from_millis(300)).await,
+        Check::Down
+    );
 }

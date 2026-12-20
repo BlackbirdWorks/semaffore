@@ -25,6 +25,7 @@ emulator = []
 [dev-dependencies]
 rcgen = "0.14"
 semaffore-rules = { path = "../semaffore-rules" }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde_json.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

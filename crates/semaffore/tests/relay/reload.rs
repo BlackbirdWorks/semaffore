@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Once};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
-    Awaited, PollSettings, Spread, StartGate, Waiter, run_after_connections,
+    Awaited, Check, PollSettings, Spread, StartGate, Waiter, run_after_connections,
 };
 use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
@@ -819,13 +819,26 @@ struct Switch {
 }
 
 impl Awaited for Switch {
-    fn wait_up(&self, _: Duration) -> BoxFuture<'_, bool> {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async move {
+            if *self.up.borrow() {
+                Check::Passed
+            } else {
+                Check::Down
+            }
+        })
+    }
+
+    fn wait_up(&self, _: Duration) -> BoxFuture<'_, Check> {
         Box::pin(async move {
             if self.never {
-                return false;
+                return Check::Down;
             }
             let mut up = self.up.clone();
-            up.wait_for(|up| *up).await.is_ok()
+            match up.wait_for(|up| *up).await {
+                Ok(_) => Check::Passed,
+                Err(_) => Check::Down,
+            }
         })
     }
 }
@@ -850,7 +863,7 @@ struct Wired {
     up: watch::Sender<bool>,
     tick: mpsc::Sender<()>,
     stop: watch::Sender<bool>,
-    task: JoinHandle<Result<(), String>>,
+    task: JoinHandle<Result<(), semaffore_core::poll::StartFailed>>,
     server: Option<oneshot::Sender<()>>,
 }
 
@@ -1023,7 +1036,12 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
     mem.put("f.yaml", &flag_file(1));
     let (loader, registry, status) = wired_rig(&mem);
     let wired = wire(loader, &registry, &status, true);
-    assert_eq!(wired.task.await.unwrap(), Err("store".to_owned()));
+    assert_eq!(
+        wired.task.await.unwrap(),
+        Err(semaffore_core::poll::StartFailed::TimedOut(
+            "store".to_owned()
+        ))
+    );
     assert!(!matches!(status.readiness(), Readiness::Ready(_)));
     // a store that is still awaited when the stop comes: the task ends at once with no error
     let (loader, registry, status) = wired_rig(&mem);
@@ -1194,12 +1212,16 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
         },
     ];
     for row in rows {
-        let (failed_tx, failed_rx) = oneshot::channel::<String>();
+        let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
         let (signal_tx, signal_rx) = watch::channel(false);
         if row.signalled {
             signal_tx.send(true).unwrap();
         }
-        failed_tx.send("store".to_owned()).unwrap();
+        failed_tx
+            .send(semaffore_core::poll::StartFailed::TimedOut(
+                "store".to_owned(),
+            ))
+            .unwrap();
         let gate = tokio::spawn(semaffore::app::start_failure(failed_rx, signal_rx));
         // the task runs on this thread: a few turns are enough for it to resolve when it does
         for _ in 0..16 {
@@ -1225,9 +1247,13 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
 #[tokio::test]
 async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     let sink = capture();
-    let (failed_tx, failed_rx) = oneshot::channel::<String>();
+    let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);
-    failed_tx.send("store-one".to_owned()).unwrap();
+    failed_tx
+        .send(semaffore_core::poll::StartFailed::TimedOut(
+            "store-one".to_owned(),
+        ))
+        .unwrap();
     let gate = semaffore::app::start_failure(failed_rx, signal_rx);
     let watchdog = std::future::ready(Err(semaffore::app::RunError::StartTimeout));
     let ended = semaffore::app::first_start_end(gate, watchdog).await;
