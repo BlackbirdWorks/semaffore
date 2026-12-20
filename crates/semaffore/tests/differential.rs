@@ -1,0 +1,947 @@
+//! Differential test: the Go relay (semaphore, pinned image) and semaffore (this build) run over the SAME stores (one
+//! S3 emulator bucket, one Valkey) with the SAME bootstrap file, get the SAME requests, and their answers are compared:
+//! status, headers, body as JSON, body byte for byte. A difference fails the row unless `KNOWN_DIFFERENCES` lists it
+//! with a note; a listed row that starts to match fails too, so the table cannot rot.
+//! Feature `emulator`. The Go image is pulled by the workflow; locally the test skips, loudly, when it is absent.
+#![cfg(feature = "emulator")]
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE};
+use serde_json::Value;
+
+const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
+
+/// Base64 of the API keys and of the emulator word, so that no key-shaped literal is in the file.
+const TENANT_B64: &str = "dGVuYW50LWtleS1kaWZm";
+const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
+const WORD_B64: &str = "dGVzdA==";
+
+/// Headers that are not compared, one reason each. Everything else a client sees is compared.
+const IGNORED_HEADERS: &[(&str, &str)] = &[
+    ("date", "wall clock"),
+    (
+        "content-length",
+        "the body is compared byte for byte; the framing may differ (chunked)",
+    ),
+    ("transfer-encoding", "framing"),
+    ("connection", "hop by hop"),
+    ("keep-alive", "hop by hop"),
+    ("server", "names the server software"),
+    ("x-semaphore-version", "the build version differs by design"),
+    (
+        "x-gofeatureflag-version",
+        "the build version differs by design",
+    ),
+    ("x-request-id", "random per request"),
+    ("traceparent", "trace id, random per request"),
+];
+
+/// Known differences: (case name prefixes, the categories that differ, note). The first entry that has a prefix of the
+/// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
+/// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
+const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
+    (
+        &["body/malformed-json", "body/array", "bulk/malformed"],
+        &["headers", "body"],
+        "errorDetails: Go v1.11.0 appends the parser text (jsontext/json error), semaffore writes `code=400, message=Bad Request`; plus the header skew below",
+    ),
+    (
+        &["body/too-large"],
+        &["status", "headers", "body"],
+        "a 70 KB body: Go v1.11.0 answers 200 (the 64 KiB `server.evaluation.maxBodySize` is not enforced there), semaffore answers 400 INVALID_CONTEXT as the documentation of the Go relay says",
+    ),
+    (
+        &["scope/goff-allflags"],
+        &["status", "headers", "body"],
+        "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
+    ),
+    (
+        &["probe/readyz"],
+        &["bytes"],
+        "key order of the probe body: Go {\"state\",\"ready\"}, semaffore {\"ready\",\"state\"}, and semaffore ends it with a newline",
+    ),
+    (
+        &["probe/livez", "probe/startupz"],
+        &["bytes"],
+        "semaffore ends the probe body with a newline, Go v1.11.0 does not (JSON equal, bytes differ)",
+    ),
+    (
+        &[
+            "bool/",
+            "string/",
+            "int/",
+            "float/",
+            "object/",
+            "metadata/",
+            "disabled/",
+            "nested/",
+            "context/",
+            "segment/",
+            "missing/",
+            "body/",
+            "auth/",
+            "bulk/",
+            "route/",
+            "method/get-",
+            "method/put-",
+            "method/options-",
+            "cors/",
+            "scope/info",
+            "scope/metrics",
+            "rollout/",
+        ],
+        &["headers"],
+        "version skew: semaffore follows the Go relay of main (`Cache-Control: private, no-store` and `Vary: Authorization, X-API-Key, Origin` on every non-probe answer); the pinned release v1.11.0 sends `Vary: Origin` only and no Cache-Control. Goes away when the pin moves to a release that has them",
+    ),
+];
+
+fn decode(b64: &str) -> String {
+    String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn image_present(image: &str) -> bool {
+    Command::new("docker")
+        .args(["image", "inspect", image])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Everything the row started; removed on drop (containers by id, the child by handle).
+#[derive(Default)]
+struct Rig {
+    containers: Vec<String>,
+    child: Option<Child>,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for id in &self.containers {
+            docker(&["rm", "-f", id]);
+        }
+    }
+}
+
+async fn wait_for(what: &str, diag: impl Fn() -> String, mut ready: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now().checked_add(Duration::from_secs(90)).unwrap();
+    while !ready().await {
+        assert!(
+            Instant::now() < deadline,
+            "{what} not ready in 90 s\n{}",
+            diag()
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+const FLAGS: &str = r#"bool-flag:
+  variations: {enabled: true, disabled: false}
+  targeting:
+    - {name: vip, query: 'tier eq "vip"', variation: enabled}
+  defaultRule: {name: default, variation: disabled}
+  metadata: {team: core, description: a boolean, nested: {depth: 1, list: [1, two]}, ratio: 0.5}
+string-flag:
+  variations: {a: alpha, b: beta}
+  targeting:
+    - {name: eu, query: 'region eq "eu"', variation: b}
+  defaultRule: {name: default, variation: a}
+number-flag:
+  variations: {low: 1, high: 42}
+  targeting:
+    - {name: big, query: 'size gt 10', variation: high}
+  defaultRule: {name: default, variation: low}
+float-flag:
+  variations: {low: 1.5, high: 2.25}
+  targeting:
+    - {name: big, query: 'size gt 10', variation: high}
+  defaultRule: {name: default, variation: low}
+json-flag:
+  variations:
+    on: {name: on, items: [1, 2], nested: {deep: true}}
+    off: {name: off}
+  targeting:
+    - {name: vip, query: 'tier eq "vip"', variation: off}
+  defaultRule: {name: default, variation: on}
+disabled-flag:
+  disable: true
+  variations: {a: 1, b: 2}
+  defaultRule: {name: default, variation: a}
+bucket-flag:
+  variations: {a: a, b: b}
+  defaultRule:
+    name: default
+    percentage: {a: 50, b: 50}
+nested-flag:
+  variations: {pro: pro, other: other}
+  targeting:
+    - {name: pro, query: 'user.plan eq "pro" and user.address.country eq "NL"', variation: pro}
+  defaultRule: {name: default, variation: other}
+snap-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - {name: beta, query: 'targetingKey in segment("beta")', variation: in}
+  defaultRule: {name: default, variation: out}
+look-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - {name: staff, query: 'targetingKey in segment("staff")', variation: in}
+  defaultRule: {name: default, variation: out}
+"#;
+
+const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
+
+fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
+    format!(
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Inm {
+    No,
+    /// The tag the same relay gave for the same request.
+    Fresh,
+    Star,
+    Wrong,
+}
+
+struct Case {
+    name: String,
+    method: &'static str,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    inm: Inm,
+}
+
+fn case(name: &str, method: &'static str, path: &str) -> Case {
+    Case {
+        name: name.to_owned(),
+        method,
+        path: path.to_owned(),
+        headers: vec![],
+        body: None,
+        inm: Inm::No,
+    }
+}
+
+impl Case {
+    fn key(mut self, key: &str) -> Self {
+        self.headers.push(("X-API-Key".into(), key.to_owned()));
+        self
+    }
+    fn header(mut self, k: &str, v: &str) -> Self {
+        self.headers.push((k.to_owned(), v.to_owned()));
+        self
+    }
+    fn json(mut self, body: &str) -> Self {
+        self.headers
+            .push(("Content-Type".into(), "application/json".into()));
+        self.body = Some(body.to_owned());
+        self
+    }
+    fn raw(mut self, content_type: Option<&str>, body: &str) -> Self {
+        if let Some(ct) = content_type {
+            self.headers.push(("Content-Type".into(), ct.to_owned()));
+        }
+        self.body = Some(body.to_owned());
+        self
+    }
+    fn inm(mut self, inm: Inm) -> Self {
+        self.inm = inm;
+        self
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the request corpus is one data table"
+)]
+fn corpus() -> Vec<Case> {
+    let k = decode(TENANT_B64);
+    let wrong = decode(WRONG_B64);
+    let one = "/ofrep/v1/evaluate/flags/";
+    let bulk = "/ofrep/v1/evaluate/flags";
+    let ev = |name: &str, flag: &str, ctx: &str| {
+        case(name, "POST", &format!("{one}{flag}"))
+            .key(&k)
+            .json(&format!("{{\"context\": {ctx}}}"))
+    };
+    let mut v = vec![
+        ev(
+            "bool/match",
+            "bool-flag",
+            r#"{"targetingKey":"u1","tier":"vip"}"#,
+        ),
+        ev(
+            "bool/no-match",
+            "bool-flag",
+            r#"{"targetingKey":"u1","tier":"basic"}"#,
+        ),
+        ev(
+            "bool/attribute-absent",
+            "bool-flag",
+            r#"{"targetingKey":"u1"}"#,
+        ),
+        ev(
+            "bool/attribute-wrong-type",
+            "bool-flag",
+            r#"{"targetingKey":"u1","tier":7}"#,
+        ),
+        ev("string/default", "string-flag", r#"{"targetingKey":"u1"}"#),
+        ev(
+            "string/match",
+            "string-flag",
+            r#"{"targetingKey":"u1","region":"eu"}"#,
+        ),
+        ev(
+            "int/default",
+            "number-flag",
+            r#"{"targetingKey":"u1","size":3}"#,
+        ),
+        ev(
+            "int/match",
+            "number-flag",
+            r#"{"targetingKey":"u1","size":20}"#,
+        ),
+        ev(
+            "int/match-float-context",
+            "number-flag",
+            r#"{"targetingKey":"u1","size":10.5}"#,
+        ),
+        ev(
+            "int/string-context",
+            "number-flag",
+            r#"{"targetingKey":"u1","size":"20"}"#,
+        ),
+        ev(
+            "float/default",
+            "float-flag",
+            r#"{"targetingKey":"u1","size":3}"#,
+        ),
+        ev(
+            "float/match",
+            "float-flag",
+            r#"{"targetingKey":"u1","size":20}"#,
+        ),
+        ev("object/default", "json-flag", r#"{"targetingKey":"u1"}"#),
+        ev(
+            "object/match",
+            "json-flag",
+            r#"{"targetingKey":"u1","tier":"vip"}"#,
+        ),
+        ev(
+            "metadata/flag-with-metadata",
+            "bool-flag",
+            r#"{"targetingKey":"u2","tier":"vip"}"#,
+        ),
+        ev("disabled/flag", "disabled-flag", r#"{"targetingKey":"u1"}"#),
+        ev(
+            "nested/match",
+            "nested-flag",
+            r#"{"targetingKey":"u1","user":{"plan":"pro","address":{"country":"NL"}}}"#,
+        ),
+        ev(
+            "nested/partial",
+            "nested-flag",
+            r#"{"targetingKey":"u1","user":{"plan":"pro"}}"#,
+        ),
+        ev(
+            "nested/arrays-and-nulls",
+            "nested-flag",
+            r#"{"targetingKey":"u1","user":{"plan":null,"tags":["a",1,true]},"x":[]}"#,
+        ),
+        ev(
+            "context/empty-targeting-key",
+            "bool-flag",
+            r#"{"targetingKey":""}"#,
+        ),
+        ev(
+            "context/numeric-targeting-key",
+            "bool-flag",
+            r#"{"targetingKey":12}"#,
+        ),
+        ev(
+            "context/missing-targeting-key",
+            "bool-flag",
+            r#"{"tier":"vip"}"#,
+        ),
+        ev("context/empty-object", "bool-flag", "{}"),
+        ev("context/null", "bool-flag", "null"),
+        ev(
+            "context/unicode-key",
+            "string-flag",
+            r#"{"targetingKey":"ключ-😀","region":"eu"}"#,
+        ),
+        case(
+            "context/no-context-member",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .json("{}"),
+        ev(
+            "segment/snapshot-member",
+            "snap-flag",
+            r#"{"targetingKey":"alice"}"#,
+        ),
+        ev(
+            "segment/snapshot-non-member",
+            "snap-flag",
+            r#"{"targetingKey":"zed"}"#,
+        ),
+        ev(
+            "segment/lookup-member",
+            "look-flag",
+            r#"{"targetingKey":"bob"}"#,
+        ),
+        ev(
+            "segment/lookup-non-member",
+            "look-flag",
+            r#"{"targetingKey":"zed"}"#,
+        ),
+        ev("missing/flag", "no-such-flag", r#"{"targetingKey":"u1"}"#),
+        case("body/malformed-json", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json("{\"context\": "),
+        case("body/empty", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(""),
+        case("body/array", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json("[]"),
+        case("body/content-type-text", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .raw(Some("text/plain"), r#"{"context":{"targetingKey":"u1"}}"#),
+        case("body/no-content-type", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .raw(None, r#"{"context":{"targetingKey":"u1"}}"#),
+        case(
+            "body/content-type-charset",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .raw(
+            Some("application/json; charset=utf-8"),
+            r#"{"context":{"targetingKey":"u1"}}"#,
+        ),
+        case("body/too-large", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(&format!(
+                "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
+                "x".repeat(70_000)
+            )),
+        case("auth/no-key", "POST", &format!("{one}bool-flag"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/wrong-key", "POST", &format!("{one}bool-flag"))
+            .key(&wrong)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/empty-key", "POST", &format!("{one}bool-flag"))
+            .key("")
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/bearer", "POST", &format!("{one}bool-flag"))
+            .header("Authorization", &format!("Bearer {k}"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/bearer-wrong", "POST", &format!("{one}bool-flag"))
+            .header("Authorization", &format!("Bearer {wrong}"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case(
+            "auth/wrong-x-api-key-right-bearer",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&wrong)
+        .header("Authorization", &format!("Bearer {k}"))
+        .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/no-key-on-bulk", "POST", bulk).json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/wrong-key-on-bulk", "POST", bulk)
+            .key(&wrong)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("bulk/basic", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice","tier":"vip","size":20}}"#),
+        case("bulk/no-context", "POST", bulk).key(&k).json("{}"),
+        case("bulk/malformed", "POST", bulk).key(&k).json("{"),
+        case("bulk/missing-targeting-key", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"tier":"vip"}}"#),
+        case("bulk/if-none-match-fresh", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Fresh),
+        case("bulk/if-none-match-star", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Star),
+        case("bulk/if-none-match-wrong", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Wrong),
+        case("bulk/etag-differs-by-context", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"zed","tier":"basic"}}"#),
+        case("route/unknown", "GET", "/nope").key(&k),
+        case("route/unknown-no-key", "GET", "/nope"),
+        case(
+            "route/trailing-slash-single",
+            "POST",
+            &format!("{one}bool-flag/"),
+        )
+        .key(&k)
+        .json("{}"),
+        case("route/encoded-flag-key", "POST", &format!("{one}a%20b"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("method/get-single", "GET", &format!("{one}bool-flag")).key(&k),
+        case("method/get-bulk", "GET", bulk).key(&k),
+        case("method/put-bulk", "PUT", bulk).key(&k).json("{}"),
+        case("method/delete-health", "DELETE", "/health"),
+        case("method/post-readyz", "POST", "/readyz"),
+        case("method/options-preflight", "OPTIONS", bulk)
+            .header("Origin", "https://app.example")
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "content-type,x-api-key"),
+        case("cors/origin-on-post", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .header("Origin", "https://app.example")
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("probe/health", "GET", "/health"),
+        case("probe/livez", "GET", "/livez"),
+        case("probe/readyz", "GET", "/readyz"),
+        case("probe/startupz", "GET", "/startupz"),
+        case("probe/head-readyz", "HEAD", "/readyz"),
+        case("scope/info-not-on-main", "GET", "/info"),
+        case("scope/metrics-not-on-main", "GET", "/metrics"),
+        case("scope/goff-allflags", "POST", "/v1/allflags")
+            .key(&k)
+            .json(r#"{"evaluationContext":{"key":"u1"}}"#),
+    ];
+    for i in 0..50 {
+        v.push(ev(
+            &format!("rollout/key-{i:02}"),
+            "bucket-flag",
+            &format!("{{\"targetingKey\":\"user-{i:02}\"}}"),
+        ));
+    }
+    v
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -> Reply {
+    let method = reqwest::Method::from_bytes(c.method.as_bytes()).unwrap();
+    let mut req = http.request(method, format!("{base}{}", c.path));
+    for (k, v) in &c.headers {
+        req = req.header(k, v);
+    }
+    if let Some(tag) = inm {
+        req = req.header("If-None-Match", tag);
+    }
+    if let Some(body) = &c.body {
+        req = req.body(body.clone());
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let mut headers: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in resp.headers() {
+        let name = name.as_str().to_owned();
+        if IGNORED_HEADERS.iter().any(|(h, _)| *h == name) {
+            continue;
+        }
+        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+        headers
+            .entry(name)
+            .and_modify(|old| {
+                old.push_str(", ");
+                old.push_str(&value);
+            })
+            .or_insert(value);
+    }
+    let body = resp.bytes().await.unwrap().to_vec();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+/// One relay's answer to a case, with the tag it gave for the same request when the case sends `If-None-Match`.
+async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
+    let tag = match c.inm {
+        Inm::No => None,
+        Inm::Star => Some("*".to_owned()),
+        Inm::Wrong => Some("\"not-the-tag\"".to_owned()),
+        Inm::Fresh => {
+            let first = send(http, base, c, None).await;
+            Some(first.headers.get("etag").cloned().unwrap_or_default())
+        }
+    };
+    send(http, base, c, tag.as_deref()).await
+}
+
+fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, p)| y.get(k).is_some_and(|q| json_eq(p, q)))
+        }
+        _ => a == b,
+    }
+}
+
+fn categories(go: &Reply, rs: &Reply) -> Vec<&'static str> {
+    let mut out = vec![];
+    if go.status != rs.status {
+        out.push("status");
+    }
+    if go.headers != rs.headers {
+        out.push("headers");
+    }
+    let parsed = (
+        serde_json::from_slice::<Value>(&go.body),
+        serde_json::from_slice::<Value>(&rs.body),
+    );
+    match parsed {
+        (Ok(a), Ok(b)) => {
+            if !json_eq(&a, &b) {
+                out.push("body");
+            } else if go.body != rs.body {
+                out.push("bytes");
+            }
+        }
+        _ => {
+            if go.body != rs.body {
+                out.push("body");
+            }
+        }
+    }
+    out
+}
+
+fn show(r: &Reply) -> String {
+    let text = String::from_utf8_lossy(&r.body);
+    let cut: String = text
+        .chars()
+        .take(400)
+        .collect::<String>()
+        .escape_debug()
+        .to_string();
+    format!("{} headers={:?} body={cut}", r.status, r.headers)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: start both relays, send the corpus, compare"
+)]
+#[tokio::test]
+async fn the_go_relay_and_semaffore_answer_alike() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!(
+            "\n*** DIFFERENTIAL TEST SKIPPED: the Go relay image is not in the local docker: docker pull {GO_RELAY_IMAGE} ***\n"
+        );
+        return;
+    }
+    let mut rig = Rig::default();
+    let dir = tempfile::tempdir().unwrap();
+    // the Go image runs as a non-root user: it must be able to read the bootstrap file
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+
+    // stores
+    let s3_id = docker(&[
+        "run",
+        "--rm",
+        "-d",
+        "-p",
+        "127.0.0.1::8000",
+        GOPHERSTACK_IMAGE,
+    ]);
+    assert!(!s3_id.is_empty(), "no s3 emulator container");
+    rig.containers.push(s3_id.clone());
+    let s3_port: u16 = docker(&["port", &s3_id, "8000/tcp"])
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let valkey_port = free_port();
+    let vp = valkey_port.to_string();
+    let valkey_id = docker(&[
+        "run",
+        "--rm",
+        "-d",
+        "--network",
+        "host",
+        VALKEY_IMAGE,
+        "valkey-server",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        &vp,
+    ]);
+    assert!(!valkey_id.is_empty(), "no valkey container");
+    rig.containers.push(valkey_id.clone());
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let s3_base = format!("http://127.0.0.1:{s3_port}");
+    wait_for("s3 emulator", String::new, async || {
+        http.get(format!("{s3_base}/_gopherstack/health"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    })
+    .await;
+    wait_for("valkey", String::new, async || {
+        docker(&["exec", &valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
+    })
+    .await;
+    for (key, members) in [
+        ("semaphore:segment:{beta}", ["alice", "carol"]),
+        ("semaphore:segment:{staff}", ["bob", "dave"]),
+    ] {
+        let mut args = vec!["exec", &valkey_id, "valkey-cli", "-p", &vp, "SADD", key];
+        args.extend(members);
+        docker(&args);
+    }
+
+    // the bucket, through the SDK as the other emulator rows do
+    let word = decode(WORD_B64);
+    let admin = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::Config::builder()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .endpoint_url(&s3_base)
+            .force_path_style(true)
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                &word, &word, None, None, "diff",
+            ))
+            .build(),
+    );
+    admin.create_bucket().bucket("diff").send().await.unwrap();
+    let tenant = decode(TENANT_B64);
+    let set = format!(
+        "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: segs/segments.yaml\n"
+    );
+    for (key, body) in [
+        ("sets/diff.yaml", set.as_str()),
+        ("flags/main.yaml", FLAGS),
+        ("segs/segments.yaml", SEGMENTS),
+    ] {
+        admin
+            .put_object()
+            .bucket("diff")
+            .key(key)
+            .body(aws_sdk_s3::primitives::ByteStream::from(
+                body.as_bytes().to_vec(),
+            ))
+            .send()
+            .await
+            .unwrap();
+    }
+
+    // one bootstrap file for both relays; only the listen address differs (`--listen` on the Go relay)
+    let rs_port = free_port();
+    let go_port = free_port();
+    let file = dir.path().join("bootstrap.yaml");
+    std::fs::write(&file, bootstrap(s3_port, valkey_port, rs_port)).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+
+    let go_listen = format!("127.0.0.1:{go_port}");
+    let mount = format!("{}:/cfg:ro", dir.path().display());
+    let go_id = {
+        let out = Command::new("docker")
+            .args([
+                "run",
+                "-d",
+                "--network",
+                "host",
+                "-e",
+                "DIFF_AK",
+                "-e",
+                "DIFF_SK",
+                "-v",
+                &mount,
+                GO_RELAY_IMAGE,
+                "--config",
+                "/cfg/bootstrap.yaml",
+                "--listen",
+                &go_listen,
+            ])
+            .env("DIFF_AK", WORD_B64)
+            .env("DIFF_SK", WORD_B64)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert!(!go_id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(go_id.clone());
+    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .args(["--config"])
+            .arg(&file)
+            .env("DIFF_AK", WORD_B64)
+            .env("DIFF_SK", WORD_B64)
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let go_base = format!("http://127.0.0.1:{go_port}");
+    let rs_base = format!("http://127.0.0.1:{rs_port}");
+    for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+        let diag = || {
+            if who == "go" {
+                let out = Command::new("docker")
+                    .args(["logs", "--tail", "30", &go_id])
+                    .output()
+                    .unwrap();
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            } else {
+                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
+            }
+        };
+        wait_for(&format!("{who} relay /readyz"), diag, async || {
+            http.get(format!("{base}/readyz"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+    }
+    // warm-up: the snapshot segment loads off the request path
+    let warm = case("warm", "POST", "/ofrep/v1/evaluate/flags/snap-flag")
+        .key(&tenant)
+        .json(r#"{"context":{"targetingKey":"alice"}}"#);
+    for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+        wait_for(
+            &format!("{who} snapshot segment"),
+            String::new,
+            async || {
+                let r = send(&http, base, &warm, None).await;
+                String::from_utf8_lossy(&r.body).contains("\"value\":true")
+            },
+        )
+        .await;
+    }
+
+    let cases = corpus();
+    let (mut equal, mut known) = (0_usize, 0_usize);
+    let mut unexpected = String::new();
+    let mut table = String::new();
+    let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
+    for c in &cases {
+        let go = ask(&http, &go_base, c).await;
+        let rs = ask(&http, &rs_base, c).await;
+        let cats = categories(&go, &rs);
+        let entry = KNOWN_DIFFERENCES
+            .iter()
+            .position(|(prefixes, _, _)| prefixes.iter().any(|p| c.name.starts_with(p)));
+        let detail = format!(
+            "case {}\n  go:        {}\n  semaffore: {}\n",
+            c.name,
+            show(&go),
+            show(&rs)
+        );
+        match (cats.is_empty(), entry) {
+            (true, None) => equal += 1,
+            (true, Some(i)) => {
+                let _ = writeln!(
+                    unexpected,
+                    "KNOWN DIFFERENCE NOW MATCHES ({}): remove it from the table\n{detail}",
+                    KNOWN_DIFFERENCES[i].0[0]
+                );
+            }
+            (false, None) => {
+                let _ = writeln!(unexpected, "DIFFERS in {cats:?}\n{detail}");
+            }
+            (false, Some(i)) => {
+                seen[i] = true;
+                if cats == KNOWN_DIFFERENCES[i].1 {
+                    known += 1;
+                    let _ = writeln!(table, "KNOWN {cats:?}\n{detail}");
+                } else {
+                    let _ = writeln!(
+                        unexpected,
+                        "KNOWN DIFFERENCE CHANGED: expected {:?}, got {cats:?}\n{detail}",
+                        KNOWN_DIFFERENCES[i].1
+                    );
+                }
+            }
+        }
+    }
+    for (i, (prefixes, _, _)) in KNOWN_DIFFERENCES.iter().enumerate() {
+        if !seen[i] {
+            let _ = writeln!(
+                unexpected,
+                "known difference {prefixes:?} matched no differing case"
+            );
+        }
+    }
+    println!("{table}");
+    println!(
+        "differential: {} cases, {equal} equal, {known} known differences",
+        cases.len()
+    );
+    if !unexpected.is_empty() {
+        let relay_log =
+            std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default();
+        let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
+        panic!("{unexpected}\nsemaffore log tail: {tail:?}");
+    }
+}
