@@ -1,4 +1,4 @@
-//! The binary reports the version of the workspace, the same one the server puts in its version header.
+//! The binary reports the build version (the release tag, else the workspace version), the same one the server puts in its version header.
 
 use std::process::Command;
 
@@ -31,6 +31,11 @@ fn version_flag_prints_the_workspace_version() {
         assert!(out.status.success(), "{}: exit status", row.name);
         let want = format!("semaffore {number}\n");
         assert_eq!(String::from_utf8(out.stdout).unwrap(), want, "{}", row.name);
-        assert_eq!(number, env!("CARGO_PKG_VERSION"), "{}", row.name);
+        assert_eq!(
+            number,
+            option_env!("SEMAFFORE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+            "{}",
+            row.name
+        );
     }
 }

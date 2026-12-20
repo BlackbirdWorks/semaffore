@@ -52,13 +52,20 @@ pub struct Settings {
     pub usage: Option<Arc<UsageLedger>>,
 }
 
+/// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
+/// tag (without the `v`); every other build reports the workspace version of `Cargo.toml`.
+pub const VERSION: &str = match option_env!("SEMAFFORE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_context_date_time: true,
             version_header: true,
-            version: format!("v{}", env!("CARGO_PKG_VERSION")),
+            version: format!("v{VERSION}"),
             disable_semaphore_metadata: false,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             usage: None,

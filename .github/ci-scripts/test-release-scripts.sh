@@ -79,25 +79,58 @@ staging_case "staging plus latest is not selected" "[$(ver 4 '["staging-1.0.0-5"
 staging_case "untagged is not selected" "[$(ver 5 '[]')]" ""
 staging_case "mixed list" "[$(ver 6 '["staging-a"]'),$(ver 7 '["v1.0.0","staging-a"]'),$(ver 8 '["staging-b","staging-c"]')]" "6 8"
 
+only_case() { # name, versions JSON, staging tag, expected ids
+  local got
+  got=$(printf '%s' "$2" | "$here/staging-versions.sh" "$3" | tr '\n' ' ' | sed 's/ $//')
+  if [[ "$got" == "$4" ]]; then ok "staging-versions: $1"; else bad "staging-versions: $1 (got '$got', want '$4')"; fi
+}
+only_case "the run's staging tag only" "[$(ver 1 '["staging-1.0.0-5"]'),$(ver 2 '["staging-1.0.0-6"]')]" staging-1.0.0-5 "1"
+only_case "a version tag next to the staging tag is never selected" "[$(ver 1 '["staging-1.0.0-5","v1.0.0"]'),$(ver 2 '["staging-1.0.0-5","latest"]')]" staging-1.0.0-5 ""
+only_case "another staging tag in the same version is not selected" "[$(ver 1 '["staging-1.0.0-5","staging-1.0.0-6"]')]" staging-1.0.0-5 ""
+
+# --- release-images.sh: the image reference is the name without tag plus the digest, once per digest --------------
+d1=sha256:$(printf 'a%.0s' {1..64})
+d2=sha256:$(printf 'b%.0s' {1..64})
+img_case() { # name, artifacts JSON, expected output (empty: must fail)
+  local got status=0
+  printf '%s' "$2" > "$work/artifacts.json"
+  got=$("$here/release-images.sh" "$work/artifacts.json" 2>/dev/null) || status=$?
+  if [[ -z "$3" ]]; then
+    [[ "$status" != 0 ]] && ok "release-images: $1 refused" || bad "release-images: $1 accepted ($got)"
+  else
+    [[ "$status" == 0 && "$got" == "$3" ]] && ok "release-images: $1" || bad "release-images: $1 (got '$got', want '$3')"
+  fi
+}
+dock() { printf '{"type":"Docker Image","name":"%s","extra":{"Digest":"%s"}}' "$1" "$2"; }
+n=ghcr.io/blackbirdworks/semaffore
+img_case "one digest behind three tags" "[$(dock "$n:staging-1" $d1),$(dock "$n:v1.0.0" $d1),$(dock "$n:latest" $d1)]" "[{\"name\":\"$n\",\"digest\":\"$d1\"}]"
+img_case "two digests stay two entries" "[$(dock "$n:a" $d1),$(dock "$n:b" $d2)]" "[{\"name\":\"$n\",\"digest\":\"$d1\"},{\"name\":\"$n\",\"digest\":\"$d2\"}]"
+img_case "no image" '[{"type":"Archive","name":"x.tar.gz"}]' ""
+img_case "digest missing" "[$(dock "$n:a" "")]" ""
+img_case "digest not sha256" "[$(dock "$n:a" sha1:abc)]" ""
+
 # --- release-plan.sh: scratch repositories -----------------------------------------------------------------------
 git_q() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 
-# A repository whose main has two commits with the crate version $1; origin is a bare copy and the clone has
-# refs/remotes/origin/main, as the checkout of the workflow (full history) has.
-make_repo() { # dir, version
-  local dir=$1 origin="$1.origin"
+# A repository whose main has two commits and the tags $2 (space separated, created in the given order) on the first
+# one, or on the second (the head) when $3 is head; origin is a bare copy and the clone has refs/remotes/origin/main, as
+# the checkout of the workflow (full history) has.
+make_repo() { # dir, tags, [head]
+  local dir=$1 origin="$1.origin" t
   git_q init -q -b main "$origin.src"
-  printf '[workspace.package]\nversion = "%s"\n' "$2" > "$origin.src/Cargo.toml"
-  git_q -C "$origin.src" add Cargo.toml
-  git_q -C "$origin.src" commit -q -m one
+  git_q -C "$origin.src" commit -q --allow-empty -m one
+  if [[ "${3:-}" != head ]]; then for t in $2; do git_q -C "$origin.src" tag "$t"; done; fi
+  git_q -C "$origin.src" commit -q --allow-empty -m two
+  if [[ "${3:-}" == head ]]; then for t in $2; do git_q -C "$origin.src" tag "$t"; done; fi
   git_q clone -q --bare "$origin.src" "$origin"
   git_q clone -q "$origin" "$dir"
+  git_q -C "$dir" fetch -q --tags origin
 }
 
-plan_case() { # name, expected (ok|fail), dir, event, ref, dry_run
+plan_case() { # name, expected (ok|fail), dir, ref, dry_run, bump
   local dir=$3 out
   out=$(mktemp -p "$work")
-  if (cd "$dir" && EVENT_NAME=$4 REF=$5 INPUT_DRY_RUN=$6 GITHUB_OUTPUT="$out" "$here/release-plan.sh" > "$out.log" 2>&1); then
+  if (cd "$dir" && EVENT_NAME=workflow_dispatch REF=$4 INPUT_DRY_RUN=$5 INPUT_BUMP=$6 GITHUB_OUTPUT="$out" "$here/release-plan.sh" > "$out.log" 2>&1); then
     [[ "$2" == ok ]] && ok "plan: $1" || bad "plan: $1 (accepted, wanted a refusal)"
   else
     [[ "$2" == fail ]] && ok "plan: $1" || { bad "plan: $1 (refused: $(tail -n 1 "$out.log"))"; }
@@ -107,35 +140,158 @@ plan_case() { # name, expected (ok|fail), dir, event, ref, dry_run
 want_output() { # name, key=value
   if grep -qx "$2" "$PLAN_OUT"; then ok "plan: $1 ($2)"; else bad "plan: $1 (missing $2 in: $(tr '\n' ' ' < "$PLAN_OUT"))"; fi
 }
+bump_case() { # name, tags, bump, expected tag
+  make_repo "$work/b$((++nrepo))" "$2"
+  plan_case "$1" ok "$work/b$nrepo" refs/heads/main false "$3"
+  want_output "$1" "tag=$4"
+  want_output "$1" "version=${4#v}"
+}
+nrepo=0
 
-make_repo "$work/r1" 0.1.0
-plan_case "first release creates the tag" ok "$work/r1" workflow_dispatch refs/heads/main false
-want_output "first release" create-tag=true
-want_output "first release" tag=v0.1.0
-plan_case "dry run from a side branch" ok "$work/r1" workflow_dispatch refs/heads/feature true
+bump_case "first release, patch" "" patch v0.1.0
+bump_case "first release, minor" "" minor v0.1.0
+bump_case "first release, major" "" major v0.1.0
+bump_case "patch" "v1.2.3" patch v1.2.4
+bump_case "minor resets the patch" "v1.2.3" minor v1.3.0
+bump_case "major resets minor and patch" "v1.2.3" major v2.0.0
+bump_case "tag list unsorted" "v0.9.0 v0.10.0 v0.2.0" patch v0.10.1
+bump_case "numbers, not text" "v1.9.0 v1.10.0" minor v1.11.0
+bump_case "pre-release tags are ignored" "v1.0.0 v1.1.0-rc.1 v2.0.0-beta.3" patch v1.0.1
+bump_case "only pre-release tags: first release" "v0.3.0-rc.1" minor v0.1.0
+bump_case "other tags are ignored" "nightly foo v1.0.0 vx" minor v1.1.0
+
+# A repeated run: the highest stable tag is on the commit being released, so that tag is the version and nothing is tagged.
+repeat_case() { # name, tags on the head, bump, expected tag, expected create-tag
+  make_repo "$work/p$((++nrepo))" "$2" head
+  plan_case "$1" ok "$work/p$nrepo" refs/heads/main false "$3"
+  want_output "$1" "tag=$4"
+  want_output "$1" "create-tag=$5"
+}
+repeat_case "repeat: the tag is on this commit, patch" "v1.2.3" patch v1.2.3 false
+repeat_case "repeat: the tag is on this commit, major" "v1.2.3" major v1.2.3 false
+repeat_case "repeat: a pre-release tag on the head is ignored" "v1.2.3-rc.1" patch v0.1.0 true
+make_repo "$work/p$((++nrepo))" "v1.2.2 v1.2.3" head
+plan_case "repeat: dry run keeps the tag too" ok "$work/p$nrepo" refs/heads/feature true patch
+want_output "repeat dry run" tag=v1.2.3
+want_output "repeat dry run" create-tag=false
+# The tag of an earlier commit is only the base of the next version (bump_case rows above); a lower tag on the head is not
+# the highest one.
+make_repo "$work/p$((++nrepo))" "v1.2.3" head
+git_q -C "$work/p$nrepo" tag v1.9.0 HEAD~1
+plan_case "repeat: the highest tag is on another commit" ok "$work/p$nrepo" refs/heads/main false patch
+want_output "highest tag elsewhere" tag=v1.9.1
+want_output "highest tag elsewhere" create-tag=true
+
+make_repo "$work/r1" ""
+plan_case "dry run from a side branch" ok "$work/r1" refs/heads/feature true patch
 want_output "dry run" dry-run=true
 want_output "dry run" create-tag=false
-plan_case "release from a side branch" fail "$work/r1" workflow_dispatch refs/heads/feature false
-plan_case "release from a tag ref" fail "$work/r1" workflow_dispatch refs/tags/v0.1.0 false
-plan_case "pushed tag event" fail "$work/r1" push refs/tags/v0.1.0 false
-
-git_q -C "$work/r1" tag v0.1.0
-plan_case "rerun with the tag on this commit" ok "$work/r1" workflow_dispatch refs/heads/main false
-want_output "rerun" create-tag=false
-git_q -C "$work/r1" commit -q --allow-empty -m two
-git_q -C "$work/r1" push -q origin main
-plan_case "tag on another commit" fail "$work/r1" workflow_dispatch refs/heads/main false
-
-make_repo "$work/r2" 0.2.0-rc.1
-plan_case "pre-release version" ok "$work/r2" workflow_dispatch refs/heads/main false
-want_output "pre-release" tag=v0.2.0-rc.1
-make_repo "$work/r3" 0.2.0-beta
-plan_case "unknown suffix" fail "$work/r3" workflow_dispatch refs/heads/main false
+plan_case "release creates the tag" ok "$work/r1" refs/heads/main false patch
+want_output "release" dry-run=false
+want_output "release" create-tag=true
+plan_case "release from a side branch" fail "$work/r1" refs/heads/feature false patch
+plan_case "release from a tag ref" fail "$work/r1" refs/tags/v0.1.0 false patch
+plan_case "bump omitted is a patch, dry run" ok "$work/r1" refs/heads/main true ""
+plan_case "unknown bump" fail "$work/r1" refs/heads/main true huge
+plan_case "bump with a shell word" fail "$work/r1" refs/heads/main true 'patch; id'
+out=$(mktemp -p "$work")
+if (cd "$work/r1" && EVENT_NAME=push REF=refs/tags/v0.1.0 INPUT_DRY_RUN=false INPUT_BUMP=patch GITHUB_OUTPUT="$out" "$here/release-plan.sh" > /dev/null 2>&1); then
+  bad "plan: pushed tag event accepted"
+else
+  ok "plan: pushed tag event refused"
+fi
 
 # A commit that is not on main.
 git_q -C "$work/r1" checkout -q -b side
 git_q -C "$work/r1" commit -q --allow-empty -m side
-plan_case "commit not on main" fail "$work/r1" workflow_dispatch refs/heads/main false
+plan_case "commit not on main" fail "$work/r1" refs/heads/main false patch
+plan_case "commit not on main, dry run" ok "$work/r1" refs/heads/side true patch
+
+# --- verify-image.sh, verify-archives.sh and check-version.sh: a fake docker, no registry, nothing is run ------------
+mkdir -p "$work/fakebin"
+cat > "$work/fakebin/docker" <<'FAKE'
+#!/usr/bin/env bash
+# buildx imagetools inspect ... --raw: the index in $FAKE_INDEX. run ... --platform P ...: prints the version of P.
+if [[ "$1" == buildx ]]; then cat "$FAKE_INDEX"; exit 0; fi
+echo "$*" >> "$FAKE_LOG"
+plat=""
+while [[ $# -gt 0 ]]; do [[ "$1" == --platform ]] && plat="$2"; shift; done
+var="FAKE_VER_${plat#linux/}"
+echo "${!var}"
+FAKE
+chmod +x "$work/fakebin/docker"
+export FAKE_LOG="$work/fake.log"
+ref=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'c%.0s' {1..64})
+idx() { # platforms as os/arch[/variant], space separated
+  local p os arch variant out=""
+  for p in $1; do
+    IFS=/ read -r os arch variant <<< "$p"
+    out+="{\"platform\":{\"os\":\"$os\",\"architecture\":\"$arch\"${variant:+,\"variant\":\"$variant\"}}},"
+  done
+  printf '{"manifests":[%s]}' "${out%,}"
+}
+run_fake() { # name, expected (ok|fail), amd64 version, arm64 version, script and its arguments after the fake docker env
+  local name=$1 expect=$2 status=0
+  shift 2
+  : > "$FAKE_LOG"
+  (export DOCKER="$work/fakebin/docker" FAKE_VER_amd64=$1 FAKE_VER_arm64=$2; shift 2; "$@" > "$work/fake.out" 2>&1) || status=$?
+  if [[ "$expect" == ok && "$status" == 0 ]] || [[ "$expect" == fail && "$status" != 0 ]]; then ok "$name"; else bad "$name (status $status: $(tail -n 1 "$work/fake.out"))"; fi
+}
+check_case() { # name, expected, version, output
+  local status=0
+  "$here/check-version.sh" "$3" "$4" > /dev/null 2>&1 || status=$?
+  if [[ "$2" == ok && "$status" == 0 ]] || [[ "$2" == fail && "$status" != 0 ]]; then ok "check-version: $1"; else bad "check-version: $1 (status $status)"; fi
+}
+check_case "the tag version" ok 1.2.3 "semaffore 1.2.3"
+check_case "the placeholder version" fail 1.2.3 "semaffore 0.1.0"
+check_case "empty output" fail 1.2.3 ""
+check_case "extra output" fail 1.2.3 "semaffore 1.2.3 extra"
+check_case "a prefix of the version" fail 1.2.3 "semaffore 1.2.30"
+
+vi() { # name, expected, index platforms, amd64 version, arm64 version
+  idx "$3" > "$work/index.json"
+  FAKE_INDEX="$work/index.json" run_fake "verify-image: $1" "$2" "$4" "$5" "$here/verify-image.sh" "$ref" 1.2.3
+}
+vi "both platforms report the tag" ok "linux/amd64 linux/arm64" "semaffore 1.2.3" "semaffore 1.2.3"
+vi "arm64 reports another version" fail "linux/amd64 linux/arm64" "semaffore 1.2.3" "semaffore 0.1.0"
+vi "amd64 reports another version" fail "linux/amd64 linux/arm64" "semaffore 0.1.0" "semaffore 1.2.3"
+vi "arm64 missing from the index" fail "linux/amd64" "semaffore 1.2.3" "semaffore 1.2.3"
+vi "amd64 missing from the index" fail "linux/arm64" "semaffore 1.2.3" "semaffore 1.2.3"
+vi "an extra platform" fail "linux/amd64 linux/arm64 linux/arm/v7" "semaffore 1.2.3" "semaffore 1.2.3"
+vi "an extra os" fail "linux/amd64 linux/arm64 windows/amd64" "semaffore 1.2.3" "semaffore 1.2.3"
+vi "attestation entries (unknown/unknown) are ignored" ok "linux/amd64 linux/arm64 unknown/unknown" "semaffore 1.2.3" "semaffore 1.2.3"
+printf '{}' > "$work/index.json"
+FAKE_INDEX="$work/index.json" run_fake "verify-image: no manifest list" fail "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-image.sh" "$ref" 1.2.3
+idx "linux/amd64 linux/arm64" > "$work/index.json"
+FAKE_INDEX="$work/index.json" run_fake "verify-image: both are run" ok "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-image.sh" "$ref" 1.2.3
+if grep -q -- '--platform linux/arm64' "$FAKE_LOG" && grep -q -- '--platform linux/amd64' "$FAKE_LOG"; then ok "verify-image: runs amd64 and arm64"; else bad "verify-image: a platform was not run"; fi
+
+mkarchive() { # dir, name, files (space separated, relative paths)
+  mkdir -p "$1" "$work/a.src"
+  rm -rf "$work/a.src" && mkdir -p "$work/a.src"
+  local f
+  for f in $3; do mkdir -p "$work/a.src/$(dirname "$f")"; printf 'x' > "$work/a.src/$f"; done
+  tar -czf "$1/$2" -C "$work/a.src" .
+}
+va() { # name, expected, dir, amd64 version, arm64 version
+  run_fake "verify-archives: $1" "$2" "$4" "$5" "$here/verify-archives.sh" "$3" "$ref" 1.2.3
+}
+good="semaffore_1.2.3_Linux_x86_64.tar.gz"; goodarm="semaffore_1.2.3_Linux_arm64.tar.gz"
+mkarchive "$work/ar1" $good "semaffore LICENSE"; mkarchive "$work/ar1" $goodarm "semaffore LICENSE"
+va "both archives report the tag" ok "$work/ar1" "semaffore 1.2.3" "semaffore 1.2.3"
+if grep -q -- '--platform linux/arm64 --entrypoint /archive/' "$FAKE_LOG" && grep -q -- '--platform linux/amd64 --entrypoint /archive/' "$FAKE_LOG"; then ok "verify-archives: runs both binaries"; else bad "verify-archives: a binary was not run"; fi
+va "the arm64 binary reports another version" fail "$work/ar1" "semaffore 1.2.3" "semaffore 0.1.0"
+va "the amd64 binary reports another version" fail "$work/ar1" "semaffore 0.1.0" "semaffore 1.2.3"
+mkarchive "$work/ar2" $good "semaffore"
+va "the arm64 archive is missing" fail "$work/ar2" "semaffore 1.2.3" "semaffore 1.2.3"
+mkarchive "$work/ar3" $good "semaffore"; mkarchive "$work/ar3" $goodarm "semaffore"; mkarchive "$work/ar3" "semaffore_1.2.3_Linux_riscv64.tar.gz" "semaffore"
+va "an unexpected archive" fail "$work/ar3" "semaffore 1.2.3" "semaffore 1.2.3"
+mkarchive "$work/ar4" $good "semaffore"; mkarchive "$work/ar4" $goodarm "LICENSE"
+va "an archive without the binary" fail "$work/ar4" "semaffore 1.2.3" "semaffore 1.2.3"
+mkarchive "$work/ar5" $good "semaffore"; mkarchive "$work/ar5" $goodarm "semaffore"; mkarchive "$work/ar5" "semaffore_9_Linux_arm64.tar.gz" "semaffore"
+va "two archives for one platform" fail "$work/ar5" "semaffore 1.2.3" "semaffore 1.2.3"
+mkdir -p "$work/ar6"
+va "no archive" fail "$work/ar6" "semaffore 1.2.3" "semaffore 1.2.3"
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]
