@@ -10,7 +10,7 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
+    Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
     run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
@@ -208,13 +208,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    let bound = async {
-        let listener = bind("main", &parts.address).await?;
-        tracing::info!(address = %parts.address, "listening");
-        let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
-        Ok::<_, RunError>((listener, ops_listener))
-    }
-    .await;
+    let bound = bind_all(&parts.address, parts.ops_address.as_deref()).await;
     let (listener, ops_listener) = match bound {
         Ok(listeners) => listeners,
         Err(error) => {
@@ -226,47 +220,28 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     };
     let (stop, stopped) = watch::channel(false);
     let watchers = spawn_meta_watchers(connections, &registry, &stopped);
-    let holder_registry = Arc::clone(&registry);
-    let holder_stop = stopped.clone();
-    let holder = tokio::spawn(async move {
-        run_holder(holder_registry, &TimerWaiter, holder_stop).await;
-    });
+    let holder = spawn_holder(&registry, &stopped);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
-    let tally = Arc::new(Tally::new(
-        u32::try_from(parts.waits.len().saturating_add(parts.checks.len())).unwrap_or(u32::MAX),
-    ));
-    let start_gate = StartGate {
-        tally: Arc::clone(&tally),
-        waits: parts.waits,
-        limit: parts.start_timeout,
-        status: Arc::clone(&status),
-    };
+    let (start_gate, tally) = start_gate(
+        parts.waits,
+        parts.checks.len(),
+        parts.start_timeout,
+        Arc::clone(&status),
+    );
     let mut settings = parts.settings;
-    settings.config_check = Some(Arc::new(BoundedCheck::new(
-        Arc::clone(&places),
-        WAIT,
-        Arc::new(TimerWaiter),
-        Arc::new(TimerWaiter),
-        clock,
-        parts.config_sync_interval,
-    )));
-    let poller = tokio::spawn(async move {
-        let started = run_after_connections_refreshable(
-            start_gate,
+    settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
+    let poller = spawn_poller(
+        Pass {
+            gate: start_gate,
             loader,
-            parts.poll,
-            &TimerWaiter,
-            Spread::new(seed()),
-            stopped,
-            Some(&*places),
-        )
-        .await;
-        if let Err(failure) = started {
-            let _ = failed_tx.send(failure);
-        }
-    });
+            poll: parts.poll,
+            places,
+        },
+        stopped,
+        failed_tx,
+    );
     let checkers = spawn_checkers(parts.checks, &stop, &tally);
     let flusher = parts
         .flusher
@@ -452,6 +427,92 @@ async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError
             address: address.to_owned(),
             source,
         })
+}
+
+/// Bind the main listener and, when the file defines one, the ops listener.
+async fn bind_all(
+    address: &str,
+    ops_address: Option<&str>,
+) -> Result<(TcpListener, Option<TcpListener>), RunError> {
+    let listener = bind("main", address).await?;
+    tracing::info!(address = %address, "listening");
+    let ops_listener = bind_ops(ops_address).await?;
+    Ok((listener, ops_listener))
+}
+
+/// The check that a client's newer configuration asks for, on the real timer.
+fn config_check(
+    places: &Arc<Places>,
+    clock: Arc<dyn Elapsed>,
+    interval: Duration,
+) -> Arc<BoundedCheck> {
+    Arc::new(BoundedCheck::new(
+        Arc::clone(places),
+        WAIT,
+        Arc::new(TimerWaiter),
+        Arc::new(TimerWaiter),
+        clock,
+        interval,
+    ))
+}
+
+/// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).
+fn start_gate(
+    waits: Vec<(String, Arc<dyn Awaited>)>,
+    checks: usize,
+    limit: Duration,
+    status: Arc<Status>,
+) -> (StartGate, Arc<Tally>) {
+    let tally = Arc::new(Tally::new(
+        u32::try_from(waits.len().saturating_add(checks)).unwrap_or(u32::MAX),
+    ));
+    let gate = StartGate {
+        tally: Arc::clone(&tally),
+        waits,
+        limit,
+        status,
+    };
+    (gate, tally)
+}
+
+/// The task that keeps the published snapshot fresh.
+fn spawn_holder(registry: &Arc<Registry>, stopped: &watch::Receiver<bool>) -> JoinHandle<()> {
+    let registry = Arc::clone(registry);
+    let stopped = stopped.clone();
+    tokio::spawn(async move {
+        run_holder(registry, &TimerWaiter, stopped).await;
+    })
+}
+
+/// What the poll loop runs.
+struct Pass {
+    gate: StartGate,
+    loader: Loader,
+    poll: PollSettings,
+    places: Arc<Places>,
+}
+
+/// The poll loop with the start wait; a connection that fails the start is told on `failed`.
+fn spawn_poller(
+    pass: Pass,
+    stopped: watch::Receiver<bool>,
+    failed: tokio::sync::oneshot::Sender<StartFailed>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let started = run_after_connections_refreshable(
+            pass.gate,
+            pass.loader,
+            pass.poll,
+            &TimerWaiter,
+            Spread::new(seed()),
+            stopped,
+            Some(&*pass.places),
+        )
+        .await;
+        if let Err(failure) = started {
+            let _ = failed.send(failure);
+        }
+    })
 }
 
 /// Bind the ops listener when the bootstrap file defines one.

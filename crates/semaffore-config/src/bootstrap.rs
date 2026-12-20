@@ -988,14 +988,7 @@ impl Bootstrap {
                 ));
             }
         }
-        if let Some(tracing) = &self.observability.tracing {
-            if let Err(err) = tracing.validate() {
-                errs.push(err);
-            }
-        }
-        if let Err(err) = self.refuse_unserved_server_keys() {
-            errs.push(err);
-        }
+        self.validate_served_keys(&mut errs);
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(text) if text.is_empty() => {
@@ -1106,6 +1099,18 @@ impl Bootstrap {
                     format!("same connection and prefix as flagSets.sources[{first}]"),
                 ));
             }
+        }
+    }
+
+    /// The tracing section and the server keys that this relay does not serve.
+    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>) {
+        if let Some(tracing) = &self.observability.tracing
+            && let Err(err) = tracing.validate()
+        {
+            errs.push(err);
+        }
+        if let Err(err) = self.refuse_unserved_server_keys() {
+            errs.push(err);
         }
     }
 

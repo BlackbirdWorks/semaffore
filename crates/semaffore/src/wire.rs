@@ -178,18 +178,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     });
     let server = &bootstrap.server;
     let address = api_address(bootstrap)?;
-    let defaults = Settings::default();
-    let settings = Settings {
-        max_body_bytes: server
-            .evaluation
-            .and_then(|e| e.max_body_size)
-            .map_or(defaults.max_body_bytes, semaffore_config::ByteSize::bytes),
-        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
-        version_header: server.version_header.unwrap_or(true),
-        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
-        usage: usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
-        ..defaults
-    };
+    let settings = settings_of(
+        bootstrap,
+        usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
+    );
     Ok(Parts {
         loader: LoaderConfig {
             set_sources,
@@ -218,6 +210,23 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
     })
+}
+
+/// The settings of the HTTP surface from the bootstrap file.
+fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settings {
+    let server = &bootstrap.server;
+    let defaults = Settings::default();
+    Settings {
+        max_body_bytes: server
+            .evaluation
+            .and_then(|e| e.max_body_size)
+            .map_or(defaults.max_body_bytes, semaffore_config::ByteSize::bytes),
+        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
+        version_header: server.version_header.unwrap_or(true),
+        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        usage,
+        ..defaults
+    }
 }
 
 /// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the

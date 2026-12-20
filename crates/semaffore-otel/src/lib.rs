@@ -40,9 +40,10 @@ pub(crate) fn env(name: &str) -> Option<String> {
 /// How long an export may take when no variable says: ten seconds (OpenTelemetry specification).
 pub const DEFAULT_EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The timeout of an export from the values of `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` and `OTEL_EXPORTER_OTLP_TIMEOUT`
-/// (whole milliseconds; the one of the signal wins, as in the Go exporters). A value that is not a positive integer
-/// is ignored, as Go ignores one it cannot read, and the next one or the default of [`DEFAULT_EXPORT_TIMEOUT`] stands.
+/// The timeout of an export from the values of the two standard variables.
+///
+/// `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` and `OTEL_EXPORTER_OTLP_TIMEOUT` hold whole milliseconds; the one of the signal
+/// wins, as in the Go exporters. A value that is not a positive integer is ignored, as Go ignores one it cannot read, and the next one or the default of [`DEFAULT_EXPORT_TIMEOUT`] stands.
 #[must_use]
 pub fn export_timeout(signal: Option<&str>, general: Option<&str>) -> std::time::Duration {
     [signal, general]

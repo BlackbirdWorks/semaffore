@@ -19,7 +19,7 @@ use crate::auth::{Refusal, authenticate};
 use crate::configsync;
 use crate::server::AppState;
 use semaffore_core::evaluation;
-use semaffore_core::state::FlagSetState;
+use semaffore_core::state::{FlagSetState, Snapshot};
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 
 const JSON: &str = "application/json";
@@ -488,6 +488,30 @@ fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
         })
 }
 
+/// Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the relay
+/// look at its sources, once, bounded. A request without the parameters never gets here. The flag set is read again
+/// afterwards: whatever the check found, the answer is what the relay serves now (a key that the new generation removed
+/// gets the answer a new request would get).
+async fn checked_set(
+    state: &AppState,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    snapshot: &Snapshot,
+    set: Option<Arc<FlagSetState>>,
+) -> Result<Option<Arc<FlagSetState>>, Response> {
+    if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
+        && let Some(target) = configsync::Target::from_query(raw)
+        && configsync::behind(snapshot, set.as_ref(), &target)
+    {
+        // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
+        let names = configsync::names_of(snapshot, set.as_ref());
+        // semaphore logs nothing here, whether the check finished or not
+        let _finished = check.check_now(&names).await;
+        return flag_set_of(state, headers);
+    }
+    Ok(set)
+}
+
 /// `POST /ofrep/v1/evaluate/flags`.
 pub async fn evaluate_bulk(
     State(state): State<AppState>,
@@ -498,7 +522,7 @@ pub async fn evaluate_bulk(
 ) -> Response {
     // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
     let snapshot = state.registry.load();
-    let mut set = match authenticate(&snapshot, &headers).map_err(refused) {
+    let set = match authenticate(&snapshot, &headers).map_err(refused) {
         Ok(set) => set,
         Err(response) => return response,
     };
@@ -513,23 +537,10 @@ pub async fn evaluate_bulk(
         );
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
-    // Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the
-    // relay look at its sources, once, bounded. A request without the parameters never gets here.
-    if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
-        && let Some(target) = configsync::Target::from_query(raw)
-        && configsync::behind(&snapshot, set.as_ref(), &target)
-    {
-        // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
-        let names = configsync::names_of(&snapshot, set.as_ref());
-        // semaphore logs nothing here, whether the check finished or not
-        let _finished = check.check_now(&names).await;
-        // the flag set is read again: whatever the check found, the answer is what the relay serves now (a key that
-        // the new generation removed gets the answer a new request would get)
-        set = match flag_set_of(&state, &headers) {
-            Ok(set) => set,
-            Err(response) => return response,
-        };
-    }
+    let set = match checked_set(&state, &uri, &headers, &snapshot, set).await {
+        Ok(set) => set,
+        Err(response) => return response,
+    };
     let wanted = flag_list(&context);
     let ctx = eval_context(context);
     let legacy_only = state.settings.disable_semaphore_metadata;

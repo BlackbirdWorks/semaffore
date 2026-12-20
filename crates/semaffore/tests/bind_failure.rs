@@ -47,7 +47,7 @@ async fn a_bind_failure_ends_through_the_bounded_telemetry_shutdown() {
         ),
     )
     .unwrap();
-    let Err(error) = run(&config).await else {
+    let Err(error) = Box::pin(run(&config)).await else {
         panic!("the relay started on a taken address");
     };
     assert!(
