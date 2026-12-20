@@ -241,7 +241,8 @@ async fn declared_version_keys_are_followed_through_the_watcher_call() {
     let segments = segments(server.store().await, YAML);
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
-    // the first tick of the watcher arms its binding (everything is loaded: no read)
+    // the first poll of the watcher is due at once (`snapNext` and `lookupNext` start at 0): it reads the version keys, and
+    // the versions are the ones the sets were read under, so nothing is pulled
     assert_eq!(tick(&segments, 0).await, 0);
     assert_eq!(
         state(&segments, "snap", "alice").await.0,
@@ -701,7 +702,8 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     }
     // snapshot: loads, then follows a version change made on the primary
     assert_eq!(segments.refresh().await, 0);
-    // the first tick of the watcher arms its binding (everything is loaded: no read)
+    // the first poll of the watcher is due at once (`snapNext` and `lookupNext` start at 0): it reads the version keys, and
+    // the versions are the ones the sets were read under, so nothing is pulled
     assert_eq!(tick(&segments, 0).await, 0);
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
@@ -1221,13 +1223,14 @@ async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pu
     }
     let segments = segments(server.store().await, META_DEFS);
     let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
-    // the first read of the metadata (one call, three keys), the first load, then the first tick arms the binding
+    // the first read of the metadata (one call, three keys), the first load, then the first poll of the watcher, due at
+    // once: the metadata is read again in one call
     assert_eq!(segments.follow_meta().await, 0);
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(tick(&segments, 0).await, 0);
-    // three keys, ONE call of the relay; no transaction around the reads
-    assert_eq!(segments.stats().meta_reads, 1);
-    assert_eq!(server.calls("hmget") - hmget, 3);
+    // three keys, ONE call of the relay for each read, two reads (the build, the first poll); no transaction around them
+    assert_eq!(segments.stats().meta_reads, 2);
+    assert_eq!(server.calls("hmget") - hmget, 6);
     assert_eq!(server.calls("multi"), multi);
     assert_eq!(segments.stats().snapshot_loads, 2);
     let status = segments.meta_of("a").unwrap();
@@ -1807,7 +1810,7 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 /// One tick of the watcher of the connection `v` at `at` seconds of its own time (a step of more than the default
 /// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
 async fn tick(segments: &semaffore_core::segments::Segments, at: u64) -> usize {
-    let due = segments.watch_due("v", Duration::from_secs(at));
+    let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
     segments.watch_pass("v", due).await
 }
 

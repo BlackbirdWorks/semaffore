@@ -7,6 +7,7 @@
 //! flag sets ([`Segments::watch_pass`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +18,13 @@ use super::{
 
 /// How soon a snapshot that never loaded is read again (semaphore `firstPollSpread`).
 const UNLOADED_RETRY: Duration = Duration::from_secs(1);
+
+/// The longest spread of the first poll of a binding (semaphore `firstPollSpread`).
+const FIRST_POLL_SPREAD: Duration = Duration::from_secs(1);
+
+/// How many snapshot intervals a set may go without a refresh that worked before it answers STALE (semaphore
+/// `overdueAfter`).
+const OVERDUE_AFTER: u32 = 3;
 
 /// First wait before the read of the metadata is tried again after a denial, and the longest wait (as semaphore
 /// `recheck`).
@@ -183,6 +191,13 @@ impl Class {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     armed: bool,
+    plan: Plan,
+    /// The watcher time of the last tick that asked.
+    now: Duration,
+    /// When the first poll is due (the first tick plus the spread).
+    first: Duration,
+    /// `lastOK`: when each snapshot set was last refreshed (or first seen failing), for the overdue rule.
+    last_ok: HashMap<String, Duration>,
     /// `snapNext`: when the snapshot segments are refreshed again.
     snap_next: Duration,
     /// `lookupNext`: when the lookup segments are read again.
@@ -251,40 +266,57 @@ impl Segments {
     }
 
     /// Which groups of this binding are due at `now` (the time of the watcher, the sum of its ticks), and schedule the
-    /// next time of each (semaphore `segBinding.poll`: `snapNext = now + snapInterval`, `lookupNext = now +
-    /// lookupInterval`). The due times are absolute and live with the segments: a reload that keeps the segments moves
-    /// nothing. A snapshot that never loaded is tried again after a second (`nextWake`).
+    /// next time of each (semaphore `segBinding.due` and `poll`). The first tick arms the binding: its first poll is due
+    /// after a spread of `jitter(min(interval, 1 s))` (`firstPollSpread`), and both groups start due at once
+    /// (`snapNext` and `lookupNext` start at 0); after a read the group is due an interval later. The due times are
+    /// absolute and live with the segments: a reload that keeps the segments moves nothing. A snapshot that never
+    /// loaded is tried again after a second (`nextWake`). An idle tick does no heap work.
     #[must_use]
-    pub fn watch_due(&self, connection: &str, now: Duration) -> Due {
-        let plan = self.watch_plan(connection);
-        let unloaded = self
-            .snapshots
-            .values()
-            .any(|snap| snap.spec.connection == connection && !*lock(&snap.loaded));
+    pub fn watch_due(
+        &self,
+        connection: &str,
+        now: Duration,
+        jitter: &mut dyn FnMut(Duration) -> Duration,
+    ) -> Due {
         let mut watches = lock(&self.watch);
-        let watch = watches.entry(connection.to_owned()).or_default();
-        if !watch.armed {
-            // the first read of the segments was made when they were built: the next one is an interval away
-            watch.armed = true;
-            watch.snap_next = now.saturating_add(plan.snapshots.unwrap_or_default());
-            watch.lookup_next = now.saturating_add(plan.lookups.unwrap_or_default());
-            watch.retry_next = now;
-        }
-        let mut due = Due {
+        let none = Due {
             snapshots: false,
             lookups: false,
         };
-        if let Some(every) = plan.snapshots {
-            if now >= watch.snap_next {
+        if !watches.get(connection).is_some_and(|watch| watch.armed) {
+            let plan = self.watch_plan(connection);
+            let interval = [plan.snapshots, plan.lookups]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or_default();
+            let first = now.saturating_add(jitter(interval.min(FIRST_POLL_SPREAD)));
+            let watch = watches.entry(connection.to_owned()).or_default();
+            watch.armed = true;
+            watch.plan = plan;
+            watch.first = first;
+        }
+        let Some(watch) = watches.get_mut(connection) else {
+            return none;
+        };
+        watch.now = now;
+        if now < watch.first {
+            return none;
+        }
+        let mut due = none;
+        if let Some(every) = watch.plan.snapshots {
+            let unloaded = now >= watch.retry_next
+                && self
+                    .snapshots
+                    .values()
+                    .any(|snap| snap.spec.connection == connection && !*lock(&snap.loaded));
+            if now >= watch.snap_next || unloaded {
                 due.snapshots = true;
                 watch.snap_next = now.saturating_add(every);
-            }
-            if unloaded && now >= watch.retry_next {
-                due.snapshots = true;
                 watch.retry_next = now.saturating_add(UNLOADED_RETRY);
             }
         }
-        if let Some(every) = plan.lookups
+        if let Some(every) = watch.plan.lookups
             && now >= watch.lookup_next
         {
             due.lookups = true;
@@ -292,6 +324,47 @@ impl Segments {
         }
         drop(watches);
         due
+    }
+
+    /// Mark the snapshot sets that no refresh reached for more than three snapshot intervals: they answer STALE,
+    /// whatever keeps them from being refreshed (semaphore `checkOverdue`, `overdueAfter`). Allocates only the first
+    /// time a set is seen.
+    pub fn watch_overdue(&self, connection: &str, now: Duration) {
+        let mut watches = lock(&self.watch);
+        let Some(watch) = watches.get_mut(connection) else {
+            return;
+        };
+        let Some(every) = watch.plan.snapshots else {
+            return;
+        };
+        for (name, snap) in &self.snapshots {
+            if snap.spec.connection != connection {
+                continue;
+            }
+            let Some(last) = watch.last_ok.get(name.as_str()).copied() else {
+                watch.last_ok.insert(name.clone(), now);
+                continue;
+            };
+            if now.saturating_sub(last) > every.saturating_mul(OVERDUE_AFTER) {
+                snap.overdue.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// The outcome of a refresh of one snapshot set (semaphore `segBinding.refreshed`): one that worked clears the
+    /// overdue mark; a failed one starts the count if the set has none.
+    fn refreshed(&self, connection: &str, name: &str, snap: &super::SnapshotSegment, worked: bool) {
+        let mut watches = lock(&self.watch);
+        let Some(watch) = watches.get_mut(connection) else {
+            return;
+        };
+        let now = watch.now;
+        if worked {
+            watch.last_ok.insert(name.to_owned(), now);
+            snap.overdue.store(false, Ordering::Release);
+        } else {
+            watch.last_ok.entry(name.to_owned()).or_insert(now);
+        }
     }
 
     /// The segments of a connection that are due and follow a version, with their keys, sorted. `versions` false leaves
@@ -488,6 +561,8 @@ impl Segments {
             if class.is_some() {
                 failed = failed.saturating_add(1);
             }
+            snap.failing.store(class.is_some(), Ordering::Release);
+            self.refreshed(connection, name, snap, class.is_none());
             outcomes.push((name.clone(), class));
         }
         failed

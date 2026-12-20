@@ -12,7 +12,7 @@ mod probe;
 mod store;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -253,6 +253,10 @@ struct SnapshotSegment {
     members: ArcSwap<Option<HashSet<String>>>,
     seen_version: Mutex<Option<String>>,
     loaded: Mutex<bool>,
+    /// The last refresh failed (`snap.failing`): the set answers STALE.
+    failing: AtomicBool,
+    /// No refresh worked for three intervals (`Holder.overdue`): the set answers STALE.
+    overdue: AtomicBool,
 }
 
 /// Every segment of the relay.
@@ -300,6 +304,8 @@ pub struct Prefetched {
 struct Answer {
     state: SegmentState,
     failed: bool,
+    /// The answer comes from a set that is older than it should be (semaphore `StatusStale`).
+    stale: bool,
 }
 
 impl Answer {
@@ -307,6 +313,7 @@ impl Answer {
         Self {
             state,
             failed: false,
+            stale: false,
         }
     }
 }
@@ -333,6 +340,13 @@ impl SegmentLookup for Prefetched {
             .and_then(segment_id)
             .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
             .is_some_and(|answer| answer.failed)
+    }
+
+    fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
+        subject
+            .and_then(segment_id)
+            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+            .is_some_and(|answer| answer.stale)
     }
 }
 
@@ -495,6 +509,8 @@ impl Segments {
                 members: ArcSwap::from_pointee(None),
                 seen_version: Mutex::new(None),
                 loaded: Mutex::new(false),
+                failing: AtomicBool::new(false),
+                overdue: AtomicBool::new(false),
             },
         );
     }
@@ -692,9 +708,12 @@ impl Segments {
         // an unknown answer of a set that is missing (missingKey unknown) is healthy; one of a set that was never
         // loaded is a store error
         let failed = state == SegmentState::Unknown && !*lock(&snap.loaded);
+        let stale = !failed
+            && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
             state: resolve(snap.spec.on_error, state),
             failed,
+            stale,
         }
     }
 
@@ -902,6 +921,7 @@ impl Segments {
                 Answer {
                     state: resolve(seg.spec.on_error, state),
                     failed,
+                    stale: false,
                 },
             );
         }

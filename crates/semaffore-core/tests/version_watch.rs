@@ -17,7 +17,7 @@ use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
 use tokio::sync::watch;
 
 const SET: &str = "semaphore:segment:{s}";
@@ -109,6 +109,7 @@ async fn settled(waiter: &ManualWaiter, waits: u64) {
 
 struct Run {
     waiter: Arc<ManualWaiter>,
+    passes: Arc<Passes>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -116,16 +117,33 @@ struct Run {
 impl Run {
     async fn start(registry: &Arc<Registry>) -> Self {
         let waiter = Arc::new(ManualWaiter::new());
+        let passes = Arc::new(Passes::default());
         let (stop, stopped) = watch::channel(false);
         let task = {
-            let (registry, waiter) = (Arc::clone(registry), Arc::clone(&waiter));
+            let (registry, waiter, hook) =
+                (Arc::clone(registry), Arc::clone(&waiter), passes.hook());
             tokio::spawn(async move {
-                run_meta_watch("a", registry, waiter.as_ref(), stopped).await;
+                run_meta_watch(
+                    "a",
+                    registry,
+                    waiter.as_ref(),
+                    |_| Duration::ZERO,
+                    hook,
+                    stopped,
+                )
+                .await;
             })
         };
         settled(&waiter, 1).await;
-        let run = Self { waiter, stop, task };
-        run.advance(1).await; // the first tick arms the binding: its reads are an interval from here
+        let run = Self {
+            waiter,
+            passes,
+            stop,
+            task,
+        };
+        // the first tick arms the binding, with no spread: its first poll is due at once (`snapNext` and `lookupNext`
+        // start at 0), the next ones an interval later
+        run.advance(1).await;
         run
     }
 
@@ -135,6 +153,7 @@ impl Run {
             let next = self.waiter.waits().saturating_add(1);
             self.waiter.tick();
             settled(&self.waiter, next).await;
+            self.passes.idle().await;
         }
     }
 
@@ -226,12 +245,12 @@ async fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call
         .skip(built)
         .map(|(versions, _)| versions)
         .collect();
-    assert_eq!(calls.len(), 10, "one call for each due tick of the binding");
+    assert_eq!(calls.len(), 11, "one call for each due tick of the binding");
     let both = vec!["fast-ver".to_owned(), "slow-ver".to_owned()];
     let fast = vec!["fast-ver".to_owned()];
     for (at, call) in calls.iter().enumerate() {
-        // the slow group is due at 10 s: the tenth read of the fast one
-        let want = if at == 9 { &both } else { &fast };
+        // both groups are due at the first poll; the slow one again at 10 s: the eleventh read of the fast one
+        let want = if at == 0 || at == 10 { &both } else { &fast };
         assert_eq!(call, want, "read {}", at + 1);
     }
     run.end().await;
@@ -271,12 +290,12 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     run.advance(100).await;
     assert_eq!(
         reads_of(&store, "kf"),
-        10,
+        11,
         "the 1 s set is read each second"
     );
     assert_eq!(
         reads_of(&store, "kw"),
-        1,
+        2,
         "the 10 s set is not dragged to 1 s"
     );
     run.end().await;
@@ -290,17 +309,17 @@ async fn a_pass_between_two_reads_does_not_move_the_due_time() {
     let registry = Arc::new(Registry::new());
     let segments = publish(&registry, &setup(&store), LOOKUP_SLOW).await;
     let run = Run::start(&registry).await;
-    assert_eq!(reads_of(&store, "ver"), 0);
+    assert_eq!(reads_of(&store, "ver"), 1, "the first poll is not skipped");
     run.advance(15).await;
     // the flag pass publishes at every pass, changed or not
     republish(&registry, &segments);
     run.advance(4).await;
-    assert_eq!(reads_of(&store, "ver"), 0, "2 s is not due at 1.9 s");
+    assert_eq!(reads_of(&store, "ver"), 1, "2 s is not due at 1.9 s");
     republish(&registry, &segments);
     run.advance(1).await;
     assert_eq!(
         reads_of(&store, "ver"),
-        1,
+        2,
         "read at 2 s whatever was published"
     );
     run.end().await;
@@ -318,12 +337,16 @@ async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watch
         let run = Run::start(&registry).await;
         store.put_set(SET, &["alice", "bob"]);
         run.advance(49).await;
-        assert_eq!(segments.stats().snapshot_loads, 1, "{word}: 5 s is not due");
+        assert_eq!(
+            segments.stats().snapshot_loads,
+            2,
+            "{word}: the first poll pulled, 5 s is not due"
+        );
         run.advance(1).await;
-        assert_eq!(segments.stats().snapshot_loads, 2, "{word}: pulled at 5 s");
+        assert_eq!(segments.stats().snapshot_loads, 3, "{word}: pulled at 5 s");
         assert_eq!(ask(&segments, "s", "bob").await, Member, "{word}");
         run.advance(50).await;
-        assert_eq!(segments.stats().snapshot_loads, 3, "{word}: and again");
+        assert_eq!(segments.stats().snapshot_loads, 4, "{word}: and again");
         run.end().await;
     }
 }
@@ -419,5 +442,39 @@ async fn a_snapshot_failure_is_told_once_for_each_class() {
         Member,
         "the last good set answers"
     );
+    run.end().await;
+}
+
+/// Port of the status rule of semaphore `Holder.Answer` (`StatusStale` for `failing`, the last refresh failed) as
+/// `TestSegmentPassThatHangsIsReported` asserts it for the overdue set: the answers are still given from the held set
+/// and say STALE; a refresh that works ends it.
+#[tokio::test]
+async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_version("ver", "1");
+    let registry = Arc::new(Registry::new());
+    let segments = publish(&registry, &setup(&store), SNAPSHOT).await;
+    assert_eq!(segments.refresh().await, 0);
+    let run = Run::start(&registry).await;
+    let alice = serde_json::Value::String("alice".to_owned());
+    let stale = |segments: Arc<Segments>| {
+        let alice = alice.clone();
+        async move {
+            let got = segments.prefetch(&[("s", "alice")]).await;
+            (got.state("s", Some(&alice)), got.stale("s", Some(&alice)))
+        }
+    };
+    assert_eq!(stale(Arc::clone(&segments)).await, (Member, false));
+    store.set_down(true);
+    run.advance(10).await;
+    assert_eq!(
+        stale(Arc::clone(&segments)).await,
+        (Member, true),
+        "the held set answers, and says STALE"
+    );
+    store.set_down(false);
+    run.advance(10).await;
+    assert_eq!(stale(Arc::clone(&segments)).await, (Member, false));
     run.end().await;
 }

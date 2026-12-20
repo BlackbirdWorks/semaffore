@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use semaffore_config::FlagSets;
+use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
 use crate::loader::Loader;
@@ -440,46 +441,110 @@ pub async fn run_holder(
 /// `segmentVersionTick`).
 pub const META_TICK: Duration = Duration::from_millis(100);
 
+/// The deadline of one refresh of a snapshot set (semaphore `DefaultPullTimeout`): the bound of the hung rule.
+pub const PULL_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// How many pull deadlines a pass may go without ending before it is hung (semaphore `hungFactor`).
+const HUNG_FACTOR: u32 = 2;
+
+/// The pass of a connection that runs: the work (polled by the loop beside the tick) and the watcher time it started at.
+struct Running {
+    work: BoxFuture<'static, ()>,
+    since: Duration,
+    warned: bool,
+}
+
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
 /// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
-/// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads); each tick it takes the segments of
-/// the current snapshot, one binding for each flag set's segments, and reads the ones that are due, in order, with ONE
-/// call each. The due times are absolute and live with the segments ([`Segments::watch_due`]), so a reload that keeps
-/// the segments (a flag pass publishes at every pass) moves nothing and a reload that changes them starts their bindings
-/// afresh. A slow or failing read delays only this connection: the flag passes and the other connections have their own
-/// tasks.
+/// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads, and the time goes on while a read
+/// runs). Each tick it marks the sets that no refresh reached for three intervals (they answer STALE), and, when no
+/// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
+/// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
+/// connection and there is at most one pass for each connection. A pass that runs for more than twice
+/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`Segments`] object (one flag set's segments); a
+/// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
+/// ([`Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
+/// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
+/// ends (for a test or a metric).
 pub async fn run_meta_watch(
     connection: &str,
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
+    mut jitter: impl FnMut(Duration) -> Duration,
+    on_pass: Arc<dyn Fn(bool) + Send + Sync>,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut now = Duration::ZERO;
+    let mut running: Option<Running> = None;
+    let mut tick = waiter.wait(META_TICK);
     loop {
-        tokio::select! {
-            () = waiter.wait(META_TICK) => {}
-            _ = stop.changed() => {}
-        }
+        let ended = tokio::select! {
+            () = &mut tick => {
+                tick = waiter.wait(META_TICK);
+                false
+            }
+            _ = stop.changed() => false,
+            () = async {
+                match running.as_mut() {
+                    Some(pass) => pass.work.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            } => true,
+        };
         if *stop.borrow() {
+            // dropping the pass ends a read that hangs
             return;
+        }
+        if ended {
+            running = None;
+            continue;
         }
         now = now.saturating_add(META_TICK);
         let snapshot = registry.load();
         for state in snapshot.sets() {
-            let Some(handle) = &state.segments else {
-                continue;
-            };
-            let segments = handle.0.as_ref();
-            let due = segments.watch_due(connection, now);
-            if !due.snapshots && !due.lookups {
-                continue;
+            if let Some(handle) = &state.segments {
+                handle.0.watch_overdue(connection, now);
             }
-            // a stop ends a read that hangs
-            tokio::select! {
-                _ = segments.watch_pass(connection, due) => {}
-                _ = stop.changed() => return,
+        }
+        if running.is_none() {
+            let mut work = Vec::new();
+            for state in snapshot.sets() {
+                let Some(handle) = &state.segments else {
+                    continue;
+                };
+                let due = handle.0.watch_due(connection, now, &mut jitter);
+                if due.snapshots || due.lookups {
+                    work.push((Arc::clone(&handle.0), due));
+                }
             }
+            if !work.is_empty() {
+                on_pass(true);
+                let (name, done) = (connection.to_owned(), Arc::clone(&on_pass));
+                running = Some(Running {
+                    work: Box::pin(async move {
+                        for (segments, due) in work {
+                            let read = AssertUnwindSafe(segments.watch_pass(&name, due));
+                            if read.catch_unwind().await.is_err() {
+                                tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
+                            }
+                        }
+                        done(false);
+                    }),
+                    since: now,
+                    warned: false,
+                });
+            }
+        }
+        if let Some(pass) = &mut running
+            && !pass.warned
+            && now.saturating_sub(pass.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR)
+        {
+            pass.warned = true;
+            tracing::warn!(
+                connection = %connection,
+                "a segment pass is hung: a store call does not return, its sets go stale"
+            );
         }
     }
 }

@@ -417,3 +417,40 @@ impl Waiter for ManualWaiter {
         })
     }
 }
+
+/// Counts the passes of the watcher of the versions (`run_meta_watch`): the loop never waits for a pass, so a test that
+/// drives the ticks waits for the pass it caused instead of sleeping.
+#[derive(Debug, Default)]
+pub struct Passes {
+    started: AtomicU64,
+    ended: AtomicU64,
+}
+
+impl Passes {
+    /// The call for `run_meta_watch`: `true` when a pass starts, `false` when it ends.
+    #[must_use]
+    pub fn hook(self: &std::sync::Arc<Self>) -> std::sync::Arc<dyn Fn(bool) + Send + Sync> {
+        let passes = std::sync::Arc::clone(self);
+        std::sync::Arc::new(move |running| {
+            let counter = if running {
+                &passes.started
+            } else {
+                &passes.ended
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// How many passes started.
+    #[must_use]
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Let the loop run until every pass that started has ended.
+    pub async fn idle(&self) {
+        while self.ended.load(Ordering::SeqCst) < self.started.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    }
+}

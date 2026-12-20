@@ -226,8 +226,18 @@ fn spawn_meta_watchers(
         .map(|connection| {
             let registry = Arc::clone(registry);
             let stop = stopped.clone();
+            // the spread of the first poll of a binding: random in [0, limit), as semaphore `RandomSpread`
+            let mut spread = Spread::new(seed());
             tokio::spawn(async move {
-                run_meta_watch(&connection, registry, &TimerWaiter, stop).await;
+                run_meta_watch(
+                    &connection,
+                    registry,
+                    &TimerWaiter,
+                    move |limit| limit.mul_f64(spread.next_unit()),
+                    Arc::new(|_| {}),
+                    stop,
+                )
+                .await;
             })
         })
         .collect()

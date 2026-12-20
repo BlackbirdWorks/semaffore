@@ -97,6 +97,7 @@ async fn segment_rules_agree_with_semaphore() {
         let status = match got.segment_status {
             SegmentStatus::None => "",
             SegmentStatus::Healthy => "HEALTHY",
+            SegmentStatus::Stale => "STALE",
             SegmentStatus::StoreError => "STORE_ERROR",
         };
         reached += usize::from(got.segment_status != SegmentStatus::None);
