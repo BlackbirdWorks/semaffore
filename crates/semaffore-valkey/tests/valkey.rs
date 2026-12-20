@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::segments::StoreError;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
+use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, classify, slot_of};
 use serde_json::Value;
 
 // valkey 9.1
@@ -333,6 +334,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     let options = GlideOptions {
         cluster: false,
         read_from: Some(glide_read_from()),
+        read_only_endpoint: false,
     };
     let store = connect(
         &[primary.address(), replica.address()],
@@ -433,6 +435,7 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             &GlideOptions {
                 cluster: true,
                 read_from: None,
+                read_only_endpoint: false,
             },
         )
         .await;
@@ -537,4 +540,188 @@ async fn segments_without_ca(server: &Server) -> (SegmentState, bool) {
         DEFS,
     );
     state(&segments, "s", "alice").await
+}
+
+/// A primary and a replica of it. The replica is returned linked and caught up; only the primary is written to.
+async fn primary_and_replica(tag: &str) -> (Server, Server) {
+    let primary = Server::start(&format!("{tag}-primary")).await;
+    let port = primary.port.to_string();
+    let replica = Server::start_with(
+        &format!("{tag}-replica"),
+        free_port(),
+        &[
+            "--replicaof",
+            "127.0.0.1",
+            &port,
+            "--replica-read-only",
+            "yes",
+        ],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !replica
+        .cli(&["INFO", "replication"])
+        .contains("master_link_status:up")
+    {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (primary, replica)
+}
+
+/// Waits until the replica has acknowledged every write so far (`WAIT`, bounded by the server).
+fn replicated(primary: &Server) {
+    assert_eq!(
+        primary.cli(&["WAIT", "1", "10000"]),
+        "1",
+        "replica did not acknowledge"
+    );
+}
+
+async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
+    connect(
+        &[replica.address()],
+        ", timeouts: {io: 10s}",
+        &GlideOptions {
+            read_only_endpoint: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
+    let (primary, replica) = primary_and_replica("rows").await;
+    primary.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    primary.cli(&["SET", "semaphore:segment:k:alice", "1"]);
+    let snap = default_key("", "snap", semaffore_config::Layout::Set);
+    primary.cli(&["SADD", &snap, "alice"]);
+    primary.cli(&["SET", "snap-version", "1"]);
+    replicated(&primary);
+    let store = read_only(&replica).await;
+    let segments = segments(store.clone(), DEFS);
+    // lookup, both layouts
+    for (name, id, want) in [
+        ("s", "alice", SegmentState::Member),
+        ("s", "bob", SegmentState::NotMember),
+        ("k", "alice", SegmentState::Member),
+        ("k", "bob", SegmentState::NotMember),
+    ] {
+        assert_eq!(
+            state(&segments, name, id).await,
+            (want, false),
+            "{name} {id}"
+        );
+    }
+    // snapshot: loads, then follows a version change made on the primary
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::NotMember
+    );
+    primary.cli(&["SADD", &snap, "bob"]);
+    primary.cli(&["SET", "snap-version", "2"]);
+    replicated(&primary);
+    segments.refresh().await;
+    assert_eq!(
+        state(&segments, "snap", "bob").await.0,
+        SegmentState::Member
+    );
+    // (an id the cache has not seen) one evaluation with three segments is one round trip, one MULTI/EXEC (atomic unset is on), all on the replica
+    let before = (
+        replica.calls("smismember"),
+        replica.calls("exists"),
+        replica.calls("multi"),
+        replica.calls("exec"),
+    );
+    let trips = segments.stats().round_trips;
+    let got = segments
+        .prefetch(&[("s", "carol"), ("k", "carol"), ("gone", "carol")])
+        .await;
+    let subject = Value::String("carol".to_owned());
+    assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
+    assert_eq!(got.state("k", Some(&subject)), SegmentState::NotMember);
+    assert_eq!(segments.stats().round_trips - trips, 1);
+    let after = (
+        replica.calls("smismember"),
+        replica.calls("exists"),
+        replica.calls("multi"),
+        replica.calls("exec"),
+    );
+    assert_eq!(
+        (
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            after.3 - before.3
+        ),
+        (2, 2, 1, 1)
+    );
+    // the primary served no lookup
+    assert_eq!(
+        (primary.calls("smismember"), primary.calls("exists")),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retried() {
+    let (primary, replica) = primary_and_replica("write").await;
+    let store = read_only(&replica).await;
+    assert!(store.wait_up(Duration::from_secs(20)).await);
+    let before = replica.calls("sadd");
+    for _ in 0..3 {
+        assert_eq!(
+            store
+                .command(&["SADD", "semaphore:segment:s", "dora"])
+                .await,
+            Err(StoreError::ReadOnly)
+        );
+    }
+    // the client counted each refusal; a refused write is no call in the server stats and changes nothing
+    assert_eq!(store.read_only_refusals(), 3);
+    assert_eq!(
+        replica.calls("sadd") - before,
+        0,
+        "a refused write is not counted as a call"
+    );
+    assert_eq!(
+        replica.cli(&["SISMEMBER", "semaphore:segment:s", "dora"]),
+        "0"
+    );
+    assert_eq!(
+        primary.cli(&["SISMEMBER", "semaphore:segment:s", "dora"]),
+        "0"
+    );
+}
+
+#[test]
+fn classification_of_replies() {
+    for (err, want) in [
+        (
+            GlideError::Request("READONLY You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (
+            GlideError::Request("An error was signalled by the server: - ReadOnly: You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (
+            GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
+            StoreError::ReadOnly,
+        ),
+        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::Protocol),
+        (GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol),
+        (GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol),
+        (GlideError::Timeout("t".to_owned()), StoreError::Unavailable),
+        (GlideError::Connection("c".to_owned()), StoreError::Unavailable),
+    ] {
+        assert_eq!(classify(&err), want, "{err}");
+    }
 }

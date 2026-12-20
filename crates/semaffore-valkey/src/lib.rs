@@ -6,17 +6,19 @@
 //! valkey-go provider sends each set in a transaction of its own; the result is the same, with fewer calls when keys
 //! share a hash tag). Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. Reads are tried
 //! again on a failure (`retry.attempts`, default 3, no backoff). A write refused by a read-only replica is the typed
-//! [`StoreError::ReadOnly`], never retried. Errors and logs carry no key, member or credential.
+//! [`StoreError::ReadOnly`], never retried, logged once and counted. A read-only endpoint (a replica with no primary
+//! among the addresses, for example a Global Datastore secondary) is served by [`GlideOptions::read_only_endpoint`].
+//! Errors and logs carry no key, member or credential.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-pub use glide::ReadFrom;
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
-    GlideError, PipelineExt, ServerCredentials, TlsConfig, ValkeyValue, pipe,
+    PipelineExt, ServerCredentials, TlsConfig, ValkeyValue, pipe,
 };
+pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
 use semaffore_core::segments::{Command, Reply, Store, StoreError};
 use semaffore_core::source::BoxFuture;
@@ -71,6 +73,11 @@ pub struct GlideOptions {
     /// Where reads go: `None` is the primary only. A replica-only deployment (a Global Datastore secondary) needs
     /// a replica strategy.
     pub read_from: Option<ReadFrom>,
+    /// The address is a read-only endpoint (a replica, for example a Global Datastore secondary) with no primary
+    /// among the addresses. The standalone client then trusts the address as given (GLIDE `NodeDiscoveryMode::Static`)
+    /// instead of asking for a primary with `INFO REPLICATION`, and reads (also batches and `MULTI`/`EXEC` of read
+    /// commands) go to that node. Writes are refused by the server with `READONLY`.
+    pub read_only_endpoint: bool,
 }
 
 enum Client {
@@ -87,6 +94,8 @@ pub struct ValkeyStore {
     lookup_timeout: Duration,
     io_timeout: Duration,
     up: AtomicBool,
+    refused_logged: AtomicBool,
+    read_only_refusals: AtomicU64,
 }
 
 impl std::fmt::Debug for ValkeyStore {
@@ -145,9 +154,23 @@ fn key_of(command: &Command) -> &str {
     }
 }
 
-fn classify(err: &GlideError) -> StoreError {
+/// GLIDE words the server error as `... - ReadOnly: You can't write ...`; a raw reply or the reason of an aborted
+/// transaction keeps the server code `READONLY`.
+fn is_read_only(message: &str) -> bool {
+    message.contains("ReadOnly:") || message.contains("READONLY")
+}
+
+/// The [`StoreError`] of a client error.
+///
+/// A `READONLY` reply (a write sent to a replica, also as the reason of an
+/// aborted `MULTI`/`EXEC`) is [`StoreError::ReadOnly`]: a fault of the configuration that a retry cannot cure.
+/// Semaphore treats `READONLY` the same way (`exporter/kvusage` judge: the exporter stops writing and says so once).
+#[must_use]
+pub fn classify(err: &GlideError) -> StoreError {
     match err {
-        GlideError::Request(message) if message.starts_with("READONLY") => StoreError::ReadOnly,
+        GlideError::Request(message) | GlideError::ExecAbort(message) if is_read_only(message) => {
+            StoreError::ReadOnly
+        }
         GlideError::Timeout(_)
         | GlideError::Connection(_)
         | GlideError::Closing(_)
@@ -166,6 +189,7 @@ struct Link {
     ca: Option<Vec<u8>>,
     credentials: Option<ServerCredentials>,
     db: i64,
+    read_only_endpoint: bool,
 }
 
 impl Link {
@@ -204,6 +228,9 @@ impl Link {
             .connection_timeout(self.connect_timeout)
             .lazy_connect(true)
             .database_id(self.db);
+        if self.read_only_endpoint {
+            cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
+        }
         if self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
         }
@@ -237,6 +264,12 @@ impl ValkeyStore {
     ) -> Result<Self, ValkeyBuildError> {
         if conn.sentinel.is_some() {
             return Err(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
+        }
+        if options.cluster && options.read_only_endpoint {
+            return Err(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "a read-only endpoint in cluster mode (the cluster client reads replicas through readFrom)",
+            ));
         }
         if conn.addresses.is_empty() {
             return Err(ValkeyBuildError::NoAddress(name.to_owned()));
@@ -282,6 +315,7 @@ impl ValkeyStore {
             ca,
             credentials,
             db: i64::from(conn.db.unwrap_or(0)),
+            read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let client = if options.cluster {
@@ -303,6 +337,8 @@ impl ValkeyStore {
                 .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
             io_timeout,
             up: AtomicBool::new(true),
+            refused_logged: AtomicBool::new(false),
+            read_only_refusals: AtomicU64::new(0),
         })
     }
 
@@ -356,9 +392,26 @@ impl ValkeyStore {
         }
         match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(classify(&err)),
+            Ok(Err(err)) => Err(self.refusal(classify(&err))),
             Err(_) => Err(StoreError::Unavailable),
         }
+    }
+
+    /// How many writes the server has refused with `READONLY` (a counter for the operator, never a key or value).
+    #[must_use]
+    pub fn read_only_refusals(&self) -> u64 {
+        self.read_only_refusals.load(Ordering::Relaxed)
+    }
+
+    /// Counts a `READONLY` refusal and logs the first one: the endpoint is a replica, which is a configuration fault.
+    fn refusal(&self, err: StoreError) -> StoreError {
+        if err == StoreError::ReadOnly {
+            self.read_only_refusals.fetch_add(1, Ordering::Relaxed);
+            if !self.refused_logged.swap(true, Ordering::Relaxed) {
+                tracing::error!(connection = %self.name, "the valkey endpoint is read-only (a replica): writes need the endpoint of the primary; not retried");
+            }
+        }
+        err
     }
 
     fn note(&self, up: bool) {
