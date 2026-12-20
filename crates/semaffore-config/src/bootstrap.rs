@@ -1211,7 +1211,7 @@ fn valkey_key(base: &str, key: &str, errs: &mut Vec<ConfigError>) {
 
 impl Bootstrap {
     /// A `server` key that semaphore serves and semaffore does not is refused by its path, never ignored: an operator who
-    /// asked for TLS or a unix socket must not get a plain TCP listener. The text holds the path, never a value.
+    /// asked for a unix socket must not get a plain TCP listener. The text holds the path, never a value.
     fn refuse_unserved_server_keys(&self) -> Result<(), ConfigError> {
         let server = &self.server;
         for (set, key) in [
@@ -1223,16 +1223,147 @@ impl Bootstrap {
             }
         }
         for (index, listener) in server.listeners.iter().enumerate() {
-            if listener.tls.is_some() {
-                return Err(ConfigError::not_supported(format!(
-                    "server.listeners[{index}].tls"
-                )));
+            listener.validate_tls(&format!("server.listeners[{index}]"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
+const MAX_SELF_SIGNED_HOSTS: usize = 32;
+
+/// The longest DNS name of a certificate (`maxHostNameLength`).
+const MAX_HOST_NAME_BYTES: usize = 253;
+
+/// A DNS name of labels of at most 63 letters, digits and hyphens, with an optional wildcard first label (`hostNameRE`).
+fn valid_host_name(host: &str) -> bool {
+    if host.len() > MAX_HOST_NAME_BYTES {
+        return false;
+    }
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    !name.is_empty()
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+impl Secret {
+    fn is_set(&self) -> bool {
+        [&self.from_env, &self.from_env_b64, &self.from_file]
+            .iter()
+            .any(|v| v.is_some())
+    }
+}
+
+impl Listener {
+    /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
+    /// listener gives none), `h2c` is cleartext and refuses both. The first failure is returned, never a value.
+    fn validate_tls(&self, base: &str) -> Result<(), ConfigError> {
+        let with_h2 = self.protocols.contains(&Protocol::H2);
+        for (index, proto) in self.protocols.iter().enumerate() {
+            let path = format!("{base}.protocols[{index}]");
+            if let Some(first) = self.protocols.iter().position(|p| p == proto)
+                && first != index
+            {
+                return Err(ConfigError::invalid(
+                    path,
+                    format!("same protocol as protocols[{first}]"),
+                ));
             }
-            // `h2` is HTTP/2 over TLS, with a generated certificate when the listener gives none
-            if let Some(at) = listener.protocols.iter().position(|p| *p == Protocol::H2) {
-                return Err(ConfigError::not_supported(format!(
-                    "server.listeners[{index}].protocols[{at}]"
-                )));
+            if *proto == Protocol::H2c && (self.tls.is_some() || with_h2) {
+                return Err(ConfigError::invalid(
+                    path,
+                    "h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
+                ));
+            }
+        }
+        self.tls
+            .as_ref()
+            .map_or(Ok(()), |tls| tls.validate(&format!("{base}.tls")))
+    }
+}
+
+impl Tls {
+    fn validate(&self, base: &str) -> Result<(), ConfigError> {
+        let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
+            || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        let refs = self.cert.as_ref().is_some_and(Secret::is_set)
+            || self.key.as_ref().is_some_and(Secret::is_set);
+        if files && refs {
+            return Err(ConfigError::invalid(
+                base,
+                "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
+            ));
+        }
+        let cert_file = self.cert_file.as_deref().is_some_and(|f| !f.is_empty());
+        let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        if cert_file != key_file {
+            let missing = if cert_file { "keyFile" } else { "certFile" };
+            return Err(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "certFile and keyFile go together",
+            ));
+        }
+        let cert = self.cert.as_ref().is_some_and(Secret::is_set);
+        let key = self.key.as_ref().is_some_and(Secret::is_set);
+        if cert != key {
+            let missing = if cert { "key" } else { "cert" };
+            return Err(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "cert and key go together",
+            ));
+        }
+        for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
+            if let Some(secret) = secret {
+                let path = format!("{base}.{name}");
+                secret.check(&path)?;
+                if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
+                    return Err(ConfigError::invalid(
+                        path,
+                        "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
+                    ));
+                }
+            }
+        }
+        if let Some(self_signed) = &self.self_signed {
+            if files || refs {
+                return Err(ConfigError::invalid(
+                    format!("{base}.selfSigned"),
+                    "only without certFile, keyFile, cert and key",
+                ));
+            }
+            self_signed.validate(&format!("{base}.selfSigned.hosts"))?;
+        }
+        if let Some(version) = self.min_version.as_deref()
+            && !matches!(version, "1.2" | "1.3")
+        {
+            return Err(ConfigError::invalid(
+                format!("{base}.minVersion"),
+                "expected one of: 1.2, 1.3",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl SelfSigned {
+    fn validate(&self, path: &str) -> Result<(), ConfigError> {
+        if self.hosts.len() > MAX_SELF_SIGNED_HOSTS {
+            return Err(ConfigError::invalid(
+                path,
+                format!("expected at most {MAX_SELF_SIGNED_HOSTS} hosts"),
+            ));
+        }
+        for (index, host) in self.hosts.iter().enumerate() {
+            if host.parse::<std::net::IpAddr>().is_err() && !valid_host_name(host) {
+                return Err(ConfigError::invalid(
+                    format!("{path}[{index}]"),
+                    "expected a DNS name or an IP address",
+                ));
             }
         }
         Ok(())

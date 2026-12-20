@@ -1,0 +1,698 @@
+//! The certificate of a TLS listener: the pair of files (looked at again at an interval), the pair given as secrets
+//! (read once) or a generated self-signed certificate, and what `/info` says of it.
+//!
+//! Go to Rust map: `internal/relay/tlscert` (`Store`, `NewSelfSigned`, `NewStatic`) -> [`Identity`];
+//! `internal/relay/api/certregistry.go` -> [`CertRegistry`]; `model.ListenerInfo` -> [`ListenerInfo`].
+//!
+//! The Go store looks at the files from the handshake that finds the interval over; this one looks at them from a loop
+//! that [`Identity::keep_fresh`] runs on the injected waiter, so no handshake and no runtime thread waits for a disk.
+//! The observable rule is the same: a changed pair is served by the handshakes that come within about one interval, the
+//! open connections keep theirs, and a pair that does not load keeps the last good one.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt::{self, Write};
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use jiff::{SignedDuration, Timestamp};
+use rustls::crypto::aws_lc_rs::sign::any_supported_type;
+use rustls::pki_types::pem::{Error as PemError, PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use rustls::version::{TLS12, TLS13};
+use rustls::{ServerConfig, SupportedProtocolVersion};
+use semaffore_core::poll::Waiter;
+use semaffore_eval::Clock;
+use serde::Serialize;
+
+/// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a generated certificate is valid (`tlscert.Validity`).
+const VALIDITY_SECONDS: i64 = 365 * 24 * 60 * 60;
+/// How long before its end a generated certificate is replaced (`tlscert.RenewBefore`).
+const RENEW_BEFORE_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Subtracted from the start of the validity, to absorb the clock skew of the clients (`backdate`).
+const BACKDATE_SECONDS: i64 = 5 * 60;
+const COMMON_NAME: &str = "semaphore relay (self-signed)";
+const ORGANIZATION: &str = "Semaphore";
+const MAX_NAME_BYTES: usize = 253;
+
+/// Why a certificate could not be loaded or generated. No text holds key material.
+#[derive(Debug, thiserror::Error)]
+pub enum TlsError {
+    /// A file could not be read.
+    #[error("tls: cannot load the certificate: {what} file {path:?}: {source}")]
+    Read {
+        /// `certificate` or `key`.
+        what: &'static str,
+        /// The path of the file, as the file names it.
+        path: String,
+        /// The error of the system.
+        source: std::io::Error,
+    },
+    /// The files do not form a pair.
+    #[error("tls: cannot load the certificate: {cert:?} and {key:?} are not a valid pair: {fault}")]
+    Pair {
+        /// The certificate file.
+        cert: String,
+        /// The key file.
+        key: String,
+        /// What is wrong.
+        fault: PairFault,
+    },
+    /// The certificate and the key given as secrets do not form a pair.
+    #[error(
+        "tls: cannot load the certificate: \"tls.cert\" and \"tls.key\" are not a valid pair: {0}"
+    )]
+    Secrets(PairFault),
+    /// The self-signed certificate could not be made.
+    #[error("tls: cannot generate the certificate: {0}")]
+    Generate(&'static str),
+    /// The TLS configuration of the listener could not be built.
+    #[error("tls: cannot build the listener configuration: {0}")]
+    Config(rustls::Error),
+}
+
+/// What is wrong with a certificate and a key, without quoting either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairFault {
+    /// The certificate holds no PEM certificate block.
+    NoCertificate,
+    /// The certificate is not a valid PEM or X.509 certificate.
+    BadCertificate,
+    /// The key holds no PEM private key block.
+    NoKey,
+    /// The key is not a valid PEM private key.
+    BadKey,
+    /// The key is of a type that is not supported.
+    UnsupportedKey,
+    /// The key is not the key of the certificate.
+    Mismatch,
+}
+
+impl fmt::Display for PairFault {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::NoCertificate => "tls: failed to find any PEM data in certificate input",
+            Self::BadCertificate => "tls: failed to parse the certificate",
+            Self::NoKey => "tls: failed to find any PEM data in key input",
+            Self::BadKey => "tls: failed to parse private key",
+            Self::UnsupportedKey => "tls: unknown private key type",
+            Self::Mismatch => "tls: private key does not match public key",
+        })
+    }
+}
+
+/// Where the certificate of a listener comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Source {
+    /// A pair of PEM files, looked at again at an interval.
+    #[serde(rename = "files")]
+    Files,
+    /// A pair given as secrets, read once at the start.
+    #[serde(rename = "env")]
+    Env,
+    /// A certificate generated at the start and renewed before it ends.
+    #[serde(rename = "selfSigned")]
+    SelfSigned,
+}
+
+/// A text that never prints: the PEM of a private key.
+#[derive(Clone)]
+pub struct Redacted(Vec<u8>);
+
+impl Redacted {
+    /// Wrap the PEM text.
+    #[must_use]
+    pub const fn new(pem: Vec<u8>) -> Self {
+        Self(pem)
+    }
+}
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Redacted(..)")
+    }
+}
+
+/// The names of a generated certificate besides `localhost` and the loopback addresses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SelfSignedSpec {
+    /// The host of the address the listener binds.
+    pub bind_host: String,
+    /// `tls.selfSigned.hosts`.
+    pub hosts: Vec<String>,
+    /// The host name of the machine, when it could be read.
+    pub hostname: Option<String>,
+}
+
+/// The source of the certificate of one listener.
+#[derive(Debug, Clone)]
+pub enum CertSource {
+    /// `tls.certFile` and `tls.keyFile`.
+    Files {
+        /// The PEM certificate chain, the leaf first.
+        cert_file: PathBuf,
+        /// The PEM private key of the leaf.
+        key_file: PathBuf,
+    },
+    /// `tls.cert` and `tls.key`, resolved.
+    Pem {
+        /// The PEM certificate chain.
+        cert: Vec<u8>,
+        /// The PEM private key.
+        key: Redacted,
+    },
+    /// No file and no secret: a generated certificate.
+    SelfSigned(SelfSignedSpec),
+}
+
+/// What a listener needs to serve TLS.
+#[derive(Debug, Clone)]
+pub struct TlsSettings {
+    /// The role of the listener, `api` or `ops`: the name `/info` and the logs use.
+    pub name: String,
+    /// Where the certificate comes from.
+    pub source: CertSource,
+    /// `tls.minVersion: "1.3"`; TLS 1.2 is the lowest otherwise.
+    pub min_tls13: bool,
+    /// The protocol `h2` is on.
+    pub http2: bool,
+}
+
+/// What `/info` says of the certificate of a TLS listener: `model.ListenerInfo`. It never holds a private key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListenerInfo {
+    /// The start of the validity, UTC.
+    #[serde(rename = "notBefore")]
+    pub not_before: String,
+    /// The end of the validity, UTC.
+    #[serde(rename = "notAfter")]
+    pub not_after: String,
+    /// The role of the listener.
+    pub name: String,
+    /// Where the certificate comes from.
+    pub source: Source,
+    /// The SHA-256 of the DER certificate, in lower case hexadecimal.
+    #[serde(rename = "fingerprintSha256")]
+    pub fingerprint: String,
+    /// The PEM certificate, public part only; set for a generated certificate so that a client can pin it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub certificate: String,
+    /// The DNS names and the IP addresses of the certificate.
+    pub names: Option<Vec<String>>,
+}
+
+/// What `/info` says of the certificates, by listener name.
+#[derive(Debug, Default)]
+pub struct CertRegistry {
+    by_name: ArcSwap<BTreeMap<String, ListenerInfo>>,
+}
+
+impl CertRegistry {
+    /// Keep what `/info` says of one listener.
+    pub fn set(&self, info: &ListenerInfo) {
+        self.by_name.rcu(|map| {
+            let mut next = BTreeMap::clone(map);
+            next.insert(info.name.clone(), info.clone());
+            next
+        });
+    }
+
+    /// The listeners by name; empty when no listener serves TLS.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<ListenerInfo> {
+        self.by_name.load().values().cloned().collect()
+    }
+}
+
+struct Resolver(Arc<ArcSwap<CertifiedKey>>);
+
+impl fmt::Debug for Resolver {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Resolver")
+    }
+}
+
+impl ResolvesServerCert for Resolver {
+    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.load_full())
+    }
+}
+
+/// What [`Identity::keep_fresh`] watches.
+enum Watched {
+    Files {
+        cert_file: PathBuf,
+        key_file: PathBuf,
+        last: (Vec<u8>, Vec<u8>),
+    },
+    Static,
+    SelfSigned(SelfSignedSpec),
+}
+
+/// The certificate a listener serves now, and what keeps it fresh.
+pub struct Identity {
+    settings_name: String,
+    min_tls13: bool,
+    http2: bool,
+    current: Arc<ArcSwap<CertifiedKey>>,
+    watched: Watched,
+    registry: Arc<CertRegistry>,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Identity")
+            .field("name", &self.settings_name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Identity {
+    /// Read or generate the certificate once; what `/info` says of it is set in `registry`.
+    ///
+    /// # Errors
+    /// [`TlsError`] when a file cannot be read, the files do not form a pair, or the generation fails. The start ends.
+    pub async fn load(
+        settings: TlsSettings,
+        registry: Arc<CertRegistry>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Result<Self, TlsError> {
+        let (certified, watched) = match settings.source {
+            CertSource::Files {
+                cert_file,
+                key_file,
+            } => {
+                let (cert, key) = read_pair(&cert_file, &key_file).await?;
+                let certified = pair(&cert, &key).map_err(|fault| TlsError::Pair {
+                    cert: cert_file.display().to_string(),
+                    key: key_file.display().to_string(),
+                    fault,
+                })?;
+                let last = (cert, key);
+                (
+                    certified,
+                    Watched::Files {
+                        cert_file,
+                        key_file,
+                        last,
+                    },
+                )
+            }
+            CertSource::Pem { cert, key } => {
+                let certified = pair(&cert, &key.0).map_err(TlsError::Secrets)?;
+                (certified, Watched::Static)
+            }
+            CertSource::SelfSigned(spec) => {
+                let certified = generate(&spec, clock.now())?;
+                (certified, Watched::SelfSigned(spec))
+            }
+        };
+        let identity = Self {
+            settings_name: settings.name,
+            min_tls13: settings.min_tls13,
+            http2: settings.http2,
+            current: Arc::new(ArcSwap::from_pointee(certified)),
+            watched,
+            registry,
+            clock,
+        };
+        identity.publish();
+        if let (Watched::SelfSigned(_), Some(info)) = (&identity.watched, identity.registry_entry())
+        {
+            tracing::warn!(
+                listener = %identity.settings_name,
+                fingerprint_sha256 = %info.fingerprint,
+                names = ?info.names,
+                not_after = %info.not_after,
+                "listener serves a generated self-signed tls certificate: clients that do not pin it cannot verify the server"
+            );
+        }
+        Ok(identity)
+    }
+
+    /// Whether the protocol `h2` is on.
+    #[must_use]
+    pub const fn http2(&self) -> bool {
+        self.http2
+    }
+
+    const fn source(&self) -> Source {
+        match self.watched {
+            Watched::Files { .. } => Source::Files,
+            Watched::Static => Source::Env,
+            Watched::SelfSigned(_) => Source::SelfSigned,
+        }
+    }
+
+    fn registry_entry(&self) -> Option<ListenerInfo> {
+        let certified = self.current.load();
+        describe(&certified, &self.settings_name, self.source())
+    }
+
+    fn publish(&self) {
+        if let Some(info) = self.registry_entry() {
+            self.registry.set(&info);
+        }
+    }
+
+    /// The configuration of the listener: the lowest version, the protocols of ALPN in the order Go advertises them,
+    /// and the certificate that is current at each handshake.
+    ///
+    /// # Errors
+    /// [`TlsError::Config`] when the crypto provider refuses the protocol versions.
+    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let versions: &[&SupportedProtocolVersion] = if self.min_tls13 {
+            &[&TLS13]
+        } else {
+            &[&TLS13, &TLS12]
+        };
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .map_err(TlsError::Config)?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Resolver(Arc::clone(&self.current))));
+        config.alpn_protocols = if self.http2 {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        } else {
+            vec![b"http/1.1".to_vec()]
+        };
+        Ok(Arc::new(config))
+    }
+
+    /// Look at the files every `interval` (and renew a generated certificate that is due), until the future is dropped.
+    /// A pair that does not load keeps the last good one; the same bad content is told once. The lines hold no path and
+    /// no key material.
+    pub async fn keep_fresh(&self, waiter: &dyn Waiter, interval: Duration) -> Infallible {
+        let mut last = match &self.watched {
+            Watched::Files { last, .. } => Some(last.clone()),
+            Watched::Static | Watched::SelfSigned(_) => None,
+        };
+        loop {
+            if matches!(self.watched, Watched::Static) {
+                std::future::pending::<()>().await;
+            }
+            waiter.wait(interval).await;
+            match &self.watched {
+                Watched::Files {
+                    cert_file,
+                    key_file,
+                    ..
+                } => self.look(cert_file, key_file, &mut last).await,
+                Watched::SelfSigned(spec) => self.renew(spec),
+                Watched::Static => {}
+            }
+        }
+    }
+
+    async fn look(
+        &self,
+        cert_file: &PathBuf,
+        key_file: &PathBuf,
+        last: &mut Option<(Vec<u8>, Vec<u8>)>,
+    ) {
+        let Ok(mut content) = read_pair(cert_file, key_file).await else {
+            self.reload_failed("a certificate file cannot be read");
+            return;
+        };
+        if last.as_ref() == Some(&content) {
+            return;
+        }
+        let mut loaded = pair(&content.0, &content.1);
+        if loaded.is_err() {
+            // the two files are read one after the other: a swap between the reads gives a certificate of one
+            // generation and a key of the other; read once more before calling it a failure
+            let Ok(again) = read_pair(cert_file, key_file).await else {
+                self.reload_failed("a certificate file cannot be read");
+                return;
+            };
+            content = again;
+            loaded = pair(&content.0, &content.1);
+        }
+        match loaded {
+            Ok(certified) => {
+                *last = Some(content);
+                self.current.store(Arc::new(certified));
+                self.publish();
+                tracing::info!(listener = %self.settings_name, "tls certificate reloaded");
+            }
+            Err(fault) => {
+                // remembered, so that the same bad content is told once
+                *last = Some(content);
+                self.reload_failed(&fault.to_string());
+            }
+        }
+    }
+
+    fn reload_failed(&self, why: &str) {
+        tracing::warn!(
+            listener = %self.settings_name,
+            reason = why,
+            "tls certificate reload failed, keeping the last good one"
+        );
+    }
+
+    fn renew(&self, spec: &SelfSignedSpec) {
+        let now = self.clock.now();
+        let due = self
+            .registry_entry()
+            .and_then(|info| info.not_after.parse::<Timestamp>().ok())
+            .and_then(|end| {
+                end.checked_sub(SignedDuration::from_secs(RENEW_BEFORE_SECONDS))
+                    .ok()
+            });
+        if due.is_none_or(|due| now < due) {
+            return;
+        }
+        match generate(spec, now) {
+            Ok(certified) => {
+                self.current.store(Arc::new(certified));
+                self.publish();
+                if let Some(info) = self.registry_entry() {
+                    tracing::info!(
+                        listener = %self.settings_name,
+                        fingerprint_sha256 = %info.fingerprint,
+                        not_after = %info.not_after,
+                        "self-signed tls certificate renewed"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(
+                listener = %self.settings_name,
+                error = %error,
+                "self-signed tls certificate not renewed: the current one stays in use"
+            ),
+        }
+    }
+}
+
+async fn read_pair(
+    cert_file: &PathBuf,
+    key_file: &PathBuf,
+) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
+    let cert = tokio::fs::read(cert_file)
+        .await
+        .map_err(|source| TlsError::Read {
+            what: "certificate",
+            path: cert_file.display().to_string(),
+            source,
+        })?;
+    let key = tokio::fs::read(key_file)
+        .await
+        .map_err(|source| TlsError::Read {
+            what: "key",
+            path: key_file.display().to_string(),
+            source,
+        })?;
+    Ok((cert, key))
+}
+
+/// The pair of a PEM chain and a PEM key (PKCS#8, PKCS#1 or SEC1), checked: the key is the key of the leaf.
+fn pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<CertifiedKey, PairFault> {
+    let chain = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| PairFault::BadCertificate)?;
+    if chain.is_empty() {
+        return Err(PairFault::NoCertificate);
+    }
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| {
+        if matches!(error, PemError::NoItemsFound) {
+            PairFault::NoKey
+        } else {
+            PairFault::BadKey
+        }
+    })?;
+    let signing = any_supported_type(&key).map_err(|_| PairFault::UnsupportedKey)?;
+    let certified = CertifiedKey::new(chain, signing);
+    certified.keys_match().map_err(|_| PairFault::Mismatch)?;
+    describe(&certified, "", Source::Files).ok_or(PairFault::BadCertificate)?;
+    Ok(certified)
+}
+
+/// What `/info` says of the leaf of `certified`; none when the leaf does not parse.
+fn describe(certified: &CertifiedKey, name: &str, source: Source) -> Option<ListenerInfo> {
+    let der = certified.cert.first()?;
+    let (_, leaf) = x509_parser::parse_x509_certificate(der.as_ref()).ok()?;
+    let validity = leaf.validity();
+    let mut names = Vec::new();
+    let mut addresses = Vec::new();
+    if let Ok(Some(san)) = leaf.subject_alternative_name() {
+        for general in &san.value.general_names {
+            match general {
+                x509_parser::extensions::GeneralName::DNSName(dns) => names.push((*dns).to_owned()),
+                x509_parser::extensions::GeneralName::IPAddress(raw) => {
+                    if let Some(ip) = ip_of(raw) {
+                        addresses.push(ip.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    names.extend(addresses);
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der.as_ref());
+    let fingerprint = digest
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
+    Some(ListenerInfo {
+        not_before: Timestamp::from_second(validity.not_before.timestamp())
+            .ok()?
+            .to_string(),
+        not_after: Timestamp::from_second(validity.not_after.timestamp())
+            .ok()?
+            .to_string(),
+        name: name.to_owned(),
+        source,
+        fingerprint,
+        certificate: if source == Source::SelfSigned {
+            pem_of(der.as_ref())
+        } else {
+            String::new()
+        },
+        names: if names.is_empty() { None } else { Some(names) },
+    })
+}
+
+fn ip_of(raw: &[u8]) -> Option<IpAddr> {
+    if let Ok(v4) = <[u8; 4]>::try_from(raw) {
+        return Some(IpAddr::from(v4));
+    }
+    <[u8; 16]>::try_from(raw).ok().map(IpAddr::from)
+}
+
+/// The PEM of a certificate, as `pem.EncodeToMemory` writes it: 64 columns, a line feed after each line.
+fn pem_of(der: &[u8]) -> String {
+    let body = STANDARD.encode(der);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in body.as_bytes().chunks(64) {
+        out.push_str(&String::from_utf8_lossy(line));
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
+}
+
+/// `localhost`, the loopback addresses, the host name of the machine, the bind address and the extra hosts, without
+/// duplicates and without an unspecified address.
+fn names(spec: &SelfSignedSpec) -> (Vec<String>, Vec<IpAddr>) {
+    let mut dns = vec!["localhost".to_owned()];
+    let mut ips = vec![
+        IpAddr::from([127, 0, 0, 1]),
+        IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+    ];
+    let mut add = |host: &str| {
+        let host = host.trim();
+        if host.is_empty() {
+            return;
+        }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            if !ip.is_unspecified() && !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        } else if !dns.iter().any(|known| known == host) {
+            dns.push(host.to_owned());
+        }
+    };
+    // the host name and the bind address come from the machine and the file: a value that a certificate cannot hold is
+    // left out, it must not stop the start
+    if let Some(name) = spec.hostname.as_deref().map(str::trim)
+        && (name.parse::<IpAddr>().is_ok() || is_dns_name(name))
+    {
+        add(name);
+    }
+    let bind = spec.bind_host.trim();
+    if bind.parse::<IpAddr>().is_ok() || is_dns_name(bind) {
+        add(bind);
+    }
+    for host in &spec.hosts {
+        add(host);
+    }
+    (dns, ips)
+}
+
+/// A DNS name of labels of at most 63 letters, digits and hyphens.
+fn is_dns_name(host: &str) -> bool {
+    host.len() <= MAX_NAME_BYTES
+        && !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// A new self-signed certificate (ECDSA P-256, valid one year from five minutes before `now`).
+fn generate(spec: &SelfSignedSpec, now: Timestamp) -> Result<CertifiedKey, TlsError> {
+    let fail = |why: &'static str| TlsError::Generate(why);
+    let start = now
+        .as_second()
+        .checked_sub(BACKDATE_SECONDS)
+        .ok_or_else(|| fail("date"))?;
+    let end = now
+        .as_second()
+        .checked_add(VALIDITY_SECONDS)
+        .ok_or_else(|| fail("date"))?;
+    let (dns, ips) = names(spec);
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before =
+        time::OffsetDateTime::from_unix_timestamp(start).map_err(|_| fail("date"))?;
+    params.not_after = time::OffsetDateTime::from_unix_timestamp(end).map_err(|_| fail("date"))?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, COMMON_NAME);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::OrganizationName, ORGANIZATION);
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    for name in dns {
+        let name = rcgen::string::Ia5String::try_from(name).map_err(|_| fail("name"))?;
+        params.subject_alt_names.push(rcgen::SanType::DnsName(name));
+    }
+    for ip in ips {
+        params.subject_alt_names.push(rcgen::SanType::IpAddress(ip));
+    }
+    let key = rcgen::KeyPair::generate().map_err(|_| fail("key"))?;
+    let cert = params.self_signed(&key).map_err(|_| fail("certificate"))?;
+    let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let signing = any_supported_type(&private).map_err(|_| fail("key"))?;
+    Ok(CertifiedKey::new(vec![cert.der().clone()], signing))
+}

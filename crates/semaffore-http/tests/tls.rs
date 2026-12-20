@@ -1,0 +1,765 @@
+//! TLS listeners: certificates generated at test time, HTTPS over HTTP/1.1 and HTTP/2 by ALPN, the answer to plain HTTP,
+//! the handshake bound, reload of the files, `/info`, and the drain at shutdown. Go rows: `server_tls_test.go`,
+//! `tlscert_test.go`, `selfsigned_test.go`.
+
+#[cfg(test)]
+mod rows {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::routing::get;
+    use jiff::Timestamp;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use semaffore_eval::Clock;
+    use semaffore_http::listen::{TlsListener, serve_tls};
+    use semaffore_http::tls::{
+        CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
+        TlsSettings,
+    };
+    use semaffore_testhelpers::ManualWaiter;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{Notify, oneshot};
+
+    const BOUND: Duration = Duration::from_secs(20);
+
+    struct Authority {
+        key: rcgen::KeyPair,
+        params: rcgen::CertificateParams,
+        pem: String,
+    }
+
+    fn authority() -> Authority {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "semaffore test ca");
+        let pem = params.self_signed(&key).expect("ca").pem();
+        Authority { key, params, pem }
+    }
+
+    /// A leaf for localhost signed by the authority: the PEM chain and the PEM key.
+    fn leaf(authority: &Authority) -> (String, String) {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let issuer = rcgen::Issuer::new(authority.params.clone(), &authority.key);
+        let cert =
+            rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+                .expect("params")
+                .signed_by(&key, &issuer)
+                .expect("leaf");
+        (cert.pem(), key.serialize_pem())
+    }
+
+    struct Files {
+        dir: tempfile::TempDir,
+    }
+
+    impl Files {
+        fn new(cert: &str, key: &str) -> Self {
+            let files = Self {
+                dir: tempfile::tempdir().expect("tempdir"),
+            };
+            files.write(cert, key);
+            files
+        }
+
+        fn write(&self, cert: &str, key: &str) {
+            std::fs::write(self.cert(), cert).expect("cert");
+            std::fs::write(self.key(), key).expect("key");
+        }
+
+        fn cert(&self) -> std::path::PathBuf {
+            self.dir.path().join("tls.crt")
+        }
+
+        fn key(&self) -> std::path::PathBuf {
+            self.dir.path().join("tls.key")
+        }
+
+        fn source(&self) -> CertSource {
+            CertSource::Files {
+                cert_file: self.cert(),
+                key_file: self.key(),
+            }
+        }
+    }
+
+    struct FixedAt(AtomicI64);
+
+    impl Clock for FixedAt {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_second(self.0.load(Ordering::SeqCst)).expect("time")
+        }
+    }
+
+    fn clock() -> Arc<FixedAt> {
+        Arc::new(FixedAt(AtomicI64::new(Timestamp::now().as_second())))
+    }
+
+    fn settings(source: CertSource, http2: bool, min_tls13: bool) -> TlsSettings {
+        TlsSettings {
+            name: "api".to_owned(),
+            source,
+            min_tls13,
+            http2,
+        }
+    }
+
+    struct Running {
+        address: SocketAddr,
+        registry: Arc<CertRegistry>,
+        waiter: Arc<ManualWaiter>,
+        failures: Arc<AtomicU64>,
+        stop: Option<oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Running {
+        async fn stop(mut self) {
+            if let Some(stop) = self.stop.take() {
+                let _ = stop.send(());
+            }
+            tokio::time::timeout(BOUND, self.task)
+                .await
+                .expect("the listener ends")
+                .expect("task");
+        }
+    }
+
+    /// A handler that says when it is entered and waits to be released.
+    struct Gate {
+        entered: Notify,
+        release: Notify,
+    }
+
+    fn routes(gate: Option<Arc<Gate>>) -> Router {
+        Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .route(
+                "/slow",
+                get(move || {
+                    let gate = gate.clone();
+                    async move {
+                        if let Some(gate) = gate {
+                            gate.entered.notify_one();
+                            gate.release.notified().await;
+                        }
+                        "slow"
+                    }
+                }),
+            )
+    }
+
+    async fn start(
+        settings: TlsSettings,
+        handshake: Duration,
+        clock: Arc<FixedAt>,
+        gate: Option<Arc<Gate>>,
+    ) -> Running {
+        let registry = Arc::new(CertRegistry::default());
+        let identity = Identity::load(settings, Arc::clone(&registry), clock)
+            .await
+            .expect("identity");
+        let waiter = Arc::new(ManualWaiter::new());
+        let tls = TlsListener::new(identity, waiter.clone()).with_handshake_timeout(handshake);
+        let failures = tls.failures();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = serve_tls(listener, routes(gate), tls, async {
+                let _ = stopped.await;
+            })
+            .await;
+        });
+        Running {
+            address,
+            registry,
+            waiter,
+            failures,
+            stop: Some(stop),
+            task,
+        }
+    }
+
+    fn client(ca_pem: &str, address: SocketAddr, h1_only: bool) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+            .resolve("localhost", address);
+        if h1_only {
+            builder = builder.http1_only();
+        }
+        builder.build().expect("client")
+    }
+
+    fn client_with_max(
+        ca_pem: &str,
+        address: SocketAddr,
+        max: reqwest::tls::Version,
+    ) -> reqwest::Client {
+        reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+            .resolve("localhost", address)
+            .max_tls_version(max)
+            .build()
+            .expect("client")
+    }
+
+    async fn peer_certificate(address: SocketAddr, ca_pem: &str) -> Vec<u8> {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            roots.add(cert.expect("ca")).expect("root");
+        }
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let tcp = TcpStream::connect(address).await.expect("connect");
+        let tls = connector
+            .connect(ServerName::try_from("localhost").expect("name"), tcp)
+            .await
+            .expect("handshake");
+        tls.get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .map(|der| der.as_ref().to_vec())
+            .expect("peer certificate")
+    }
+
+    fn der_of(pem: &str) -> Vec<u8> {
+        CertificateDer::from_pem_slice(pem.as_bytes())
+            .expect("pem")
+            .as_ref()
+            .to_vec()
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        tokio::time::timeout(BOUND, async {
+            while !done() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"));
+    }
+
+    /// What the client offers.
+    enum Offer {
+        Default,
+        Http1Only,
+        MaxTls12,
+    }
+
+    #[tokio::test]
+    async fn https_answers_over_the_protocol_that_alpn_picks() {
+        struct Case {
+            name: &'static str,
+            http2: bool,
+            client: Offer,
+            min_tls13: bool,
+            want: Option<reqwest::Version>,
+        }
+        let cases = [
+            Case {
+                name: "h2 listener, h2 client",
+                http2: true,
+                client: Offer::Default,
+                min_tls13: false,
+                want: Some(reqwest::Version::HTTP_2),
+            },
+            Case {
+                name: "h2 listener, HTTP/1.1 client",
+                http2: true,
+                client: Offer::Http1Only,
+                min_tls13: false,
+                want: Some(reqwest::Version::HTTP_11),
+            },
+            Case {
+                name: "listener without h2, client offers h2",
+                http2: false,
+                client: Offer::Default,
+                min_tls13: false,
+                want: Some(reqwest::Version::HTTP_11),
+            },
+            Case {
+                name: "minimum version 1.3 refuses a TLS 1.2 client",
+                http2: true,
+                client: Offer::MaxTls12,
+                min_tls13: true,
+                want: None,
+            },
+            Case {
+                name: "default minimum accepts a TLS 1.2 client",
+                http2: true,
+                client: Offer::MaxTls12,
+                min_tls13: false,
+                want: Some(reqwest::Version::HTTP_2),
+            },
+        ];
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        for case in cases {
+            let files = Files::new(&cert, &key);
+            let running = start(
+                settings(files.source(), case.http2, case.min_tls13),
+                Duration::from_secs(10),
+                clock(),
+                None,
+            )
+            .await;
+            let client = match case.client {
+                Offer::MaxTls12 => client_with_max(
+                    &authority.pem,
+                    running.address,
+                    reqwest::tls::Version::TLS_1_2,
+                ),
+                Offer::Http1Only => client(&authority.pem, running.address, true),
+                Offer::Default => client(&authority.pem, running.address, false),
+            };
+            let got = client
+                .get(format!("https://localhost:{}/ping", running.address.port()))
+                .send()
+                .await;
+            match (got, case.want) {
+                (Ok(response), Some(version)) => {
+                    assert_eq!(response.version(), version, "{}", case.name);
+                    assert_eq!(response.status(), 200, "{}", case.name);
+                    assert_eq!(
+                        response.text().await.expect("body"),
+                        "pong",
+                        "{}",
+                        case.name
+                    );
+                }
+                (Err(_), None) => {}
+                (Ok(response), None) => panic!("{}: answered {}", case.name, response.status()),
+                (Err(error), Some(_)) => panic!("{}: {error:?}", case.name),
+            }
+            running.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_http_on_a_tls_listener_gets_the_answer_of_net_http() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(
+            settings(files.source(), false, false),
+            Duration::from_secs(10),
+            clock(),
+            None,
+        )
+        .await;
+        let mut stream = TcpStream::connect(running.address).await.expect("connect");
+        stream
+            .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .expect("write");
+        let mut answer = Vec::new();
+        tokio::time::timeout(BOUND, stream.read_to_end(&mut answer))
+            .await
+            .expect("closed")
+            .expect("read");
+        assert_eq!(
+            String::from_utf8_lossy(&answer),
+            "HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n"
+        );
+        until("the failure is counted", || {
+            running.failures.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_finishes_the_handshake_is_cut_and_counted() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(
+            settings(files.source(), true, false),
+            Duration::from_millis(100),
+            clock(),
+            None,
+        )
+        .await;
+        let mut stalled = TcpStream::connect(running.address).await.expect("connect");
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(BOUND, stalled.read_to_end(&mut rest))
+            .await
+            .expect("the server closes the connection");
+        assert!(matches!(read, Ok(0)), "{read:?}");
+        assert_eq!(running.failures.load(Ordering::Relaxed), 1);
+        // the accept loop is still up
+        let client = client(&authority.pem, running.address, false);
+        let answer = client
+            .get(format!("https://localhost:{}/ping", running.address.port()))
+            .send()
+            .await
+            .expect("answer");
+        assert_eq!(answer.status(), 200);
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn files_that_do_not_load_fail_the_start_with_their_class() {
+        struct Case {
+            name: &'static str,
+            cert: Option<String>,
+            key: Option<String>,
+            want: fn(&TlsError) -> bool,
+        }
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let (_, other_key) = leaf(&authority);
+        let cases = [
+            Case {
+                name: "no certificate file",
+                cert: None,
+                key: Some(key.clone()),
+                want: |e| {
+                    matches!(
+                        e,
+                        TlsError::Read {
+                            what: "certificate",
+                            ..
+                        }
+                    )
+                },
+            },
+            Case {
+                name: "no key file",
+                cert: Some(cert.clone()),
+                key: None,
+                want: |e| matches!(e, TlsError::Read { what: "key", .. }),
+            },
+            Case {
+                name: "certificate file without PEM",
+                cert: Some("not pem".to_owned()),
+                key: Some(key.clone()),
+                want: |e| {
+                    matches!(
+                        e,
+                        TlsError::Pair {
+                            fault: PairFault::NoCertificate,
+                            ..
+                        }
+                    )
+                },
+            },
+            Case {
+                name: "key file without PEM",
+                cert: Some(cert.clone()),
+                key: Some("not pem".to_owned()),
+                want: |e| {
+                    matches!(
+                        e,
+                        TlsError::Pair {
+                            fault: PairFault::NoKey,
+                            ..
+                        }
+                    )
+                },
+            },
+            Case {
+                name: "key of another certificate",
+                cert: Some(cert.clone()),
+                key: Some(other_key),
+                want: |e| {
+                    matches!(
+                        e,
+                        TlsError::Pair {
+                            fault: PairFault::Mismatch,
+                            ..
+                        }
+                    )
+                },
+            },
+        ];
+        for case in cases {
+            let dir = tempfile::tempdir().expect("dir");
+            let cert_file = dir.path().join("c.pem");
+            let key_file = dir.path().join("k.pem");
+            if let Some(text) = &case.cert {
+                std::fs::write(&cert_file, text).expect("cert");
+            }
+            if let Some(text) = &case.key {
+                std::fs::write(&key_file, text).expect("key");
+            }
+            let loaded = Identity::load(
+                settings(
+                    CertSource::Files {
+                        cert_file,
+                        key_file,
+                    },
+                    false,
+                    false,
+                ),
+                Arc::new(CertRegistry::default()),
+                clock(),
+            )
+            .await;
+            let error = loaded.expect_err(case.name);
+            assert!((case.want)(&error), "{}: {error}", case.name);
+            assert!(!error.to_string().contains("PRIVATE KEY"), "{}", case.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pair_given_as_secrets_is_served_and_reported_as_env() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let running = start(
+            settings(
+                CertSource::Pem {
+                    cert: cert.clone().into_bytes(),
+                    key: Redacted::new(key.into_bytes()),
+                },
+                true,
+                false,
+            ),
+            Duration::from_secs(10),
+            clock(),
+            None,
+        )
+        .await;
+        let listeners = running.registry.snapshot();
+        assert_eq!(listeners.len(), 1);
+        let json = serde_json::to_value(&listeners).expect("json");
+        assert_eq!(json[0]["source"], "env");
+        assert_eq!(json[0]["name"], "api");
+        assert!(json[0].get("certificate").is_none(), "{json}");
+        assert_eq!(
+            json[0]["names"],
+            serde_json::json!(["localhost", "127.0.0.1"])
+        );
+        assert_eq!(
+            peer_certificate(running.address, &authority.pem).await,
+            der_of(&cert)
+        );
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_changed_pair_is_served_by_the_next_handshakes_and_a_broken_one_keeps_the_last_good_one()
+     {
+        let authority = authority();
+        let (cert_a, key_a) = leaf(&authority);
+        let (cert_b, key_b) = leaf(&authority);
+        let files = Files::new(&cert_a, &key_a);
+        let running = start(
+            settings(files.source(), true, false),
+            Duration::from_secs(10),
+            clock(),
+            None,
+        )
+        .await;
+        let fingerprint = |running: &Running| running.registry.snapshot()[0].fingerprint.clone();
+        let first = fingerprint(&running);
+        assert_eq!(
+            peer_certificate(running.address, &authority.pem).await,
+            der_of(&cert_a)
+        );
+        until("the loop waits", || running.waiter.waits() == 1).await;
+        assert_eq!(running.waiter.delays(), vec![Duration::from_secs(30)]);
+
+        // a pair that is replaced
+        files.write(&cert_b, &key_b);
+        running.waiter.tick();
+        until("the pair is reloaded", || fingerprint(&running) != first).await;
+        let second = fingerprint(&running);
+        assert_eq!(
+            peer_certificate(running.address, &authority.pem).await,
+            der_of(&cert_b)
+        );
+
+        // a pair that does not load: the last good one stays, once for the same content
+        for broken in [
+            ("not pem", key_b.as_str()),
+            (cert_a.as_str(), key_b.as_str()),
+        ] {
+            files.write(broken.0, broken.1);
+            let waits = running.waiter.waits();
+            running.waiter.tick();
+            until("the look ends", || running.waiter.waits() > waits).await;
+            assert_eq!(fingerprint(&running), second);
+            assert_eq!(
+                peer_certificate(running.address, &authority.pem).await,
+                der_of(&cert_b)
+            );
+        }
+
+        // the same files again: nothing to do; then a good pair comes back
+        files.write(&cert_a, &key_a);
+        running.waiter.tick();
+        until("the first pair is back", || fingerprint(&running) == first).await;
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_generated_certificate_is_described_pinned_and_renewed_before_it_ends() {
+        let clock = clock();
+        let running = start(
+            settings(
+                CertSource::SelfSigned(SelfSignedSpec {
+                    bind_host: "127.0.0.1".to_owned(),
+                    hosts: vec!["relay.example.com".to_owned(), "10.1.2.3".to_owned()],
+                    hostname: Some("machine.internal".to_owned()),
+                }),
+                true,
+                false,
+            ),
+            Duration::from_secs(10),
+            Arc::clone(&clock),
+            None,
+        )
+        .await;
+        let info = running.registry.snapshot().remove(0);
+        assert_eq!(info.source, semaffore_http::tls::Source::SelfSigned);
+        assert_eq!(
+            info.names,
+            Some(
+                [
+                    "localhost",
+                    "machine.internal",
+                    "relay.example.com",
+                    "127.0.0.1",
+                    "::1",
+                    "10.1.2.3"
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+        // five minutes before the start, one year after it, UTC
+        let base = clock.0.load(Ordering::SeqCst);
+        let at = |seconds: i64| Timestamp::from_second(seconds).expect("time").to_string();
+        assert_eq!(info.not_before, at(base - 300));
+        assert_eq!(info.not_after, at(base + 365 * 24 * 3600));
+        assert_eq!(info.fingerprint.len(), 64);
+        assert!(
+            info.certificate
+                .starts_with("-----BEGIN CERTIFICATE-----\n")
+        );
+        assert!(info.certificate.ends_with("\n-----END CERTIFICATE-----\n"));
+        // a client that pins the certificate of /info reaches the listener
+        let pinned = client(&info.certificate, running.address, false);
+        let answer = pinned
+            .get(format!("https://localhost:{}/ping", running.address.port()))
+            .send()
+            .await
+            .expect("answer");
+        assert_eq!(answer.status(), 200);
+
+        // 30 days before the end the loop replaces it
+        clock.0.store(base + 336 * 24 * 3600, Ordering::SeqCst);
+        until("the loop waits", || running.waiter.waits() == 1).await;
+        running.waiter.tick();
+        until("the certificate is renewed", || {
+            running.registry.snapshot()[0].fingerprint != info.fingerprint
+        })
+        .await;
+        assert_eq!(
+            running.registry.snapshot()[0].not_before,
+            at(base + 336 * 24 * 3600 - 300)
+        );
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_lets_a_request_in_flight_finish_over_tls() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let gate = Arc::new(Gate {
+            entered: Notify::new(),
+            release: Notify::new(),
+        });
+        let running = start(
+            settings(files.source(), true, false),
+            Duration::from_secs(10),
+            clock(),
+            Some(Arc::clone(&gate)),
+        )
+        .await;
+        let client = client(&authority.pem, running.address, false);
+        let url = format!("https://localhost:{}/slow", running.address.port());
+        let request = tokio::spawn(async move { client.get(url).send().await?.text().await });
+        tokio::time::timeout(BOUND, gate.entered.notified())
+            .await
+            .expect("the handler is entered");
+        let Running { stop, task, .. } = running;
+        let _ = stop.expect("stop").send(());
+        let mut task = task;
+        // the listener does not end while the request is open
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut task)
+                .await
+                .is_err(),
+            "the listener ended with a request open"
+        );
+        gate.release.notify_one();
+        let body = tokio::time::timeout(BOUND, request)
+            .await
+            .expect("the request ends")
+            .expect("task")
+            .expect("answer");
+        assert_eq!(body, "slow");
+        tokio::time::timeout(BOUND, task)
+            .await
+            .expect("the listener ends")
+            .expect("task");
+    }
+
+    #[tokio::test]
+    async fn the_registry_of_a_listener_is_what_info_says() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(
+            settings(files.source(), false, false),
+            Duration::from_secs(10),
+            clock(),
+            None,
+        )
+        .await;
+        let json = serde_json::to_value(running.registry.snapshot()).expect("json");
+        let entry = &json[0];
+        let mut keys: Vec<&str> = entry
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "fingerprintSha256",
+                "name",
+                "names",
+                "notAfter",
+                "notBefore",
+                "source"
+            ]
+        );
+        assert_eq!(entry["source"], "files");
+        assert!(
+            entry["notAfter"].as_str().expect("time").ends_with('Z'),
+            "{entry}"
+        );
+        running.stop().await;
+    }
+}

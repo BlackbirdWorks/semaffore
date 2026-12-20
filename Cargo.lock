@@ -2653,6 +2653,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -2991,11 +2992,18 @@ dependencies = [
 name = "semaffore-http"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "futures-util",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
+ "rcgen",
+ "reqwest",
+ "rustls",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
@@ -3004,11 +3012,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http 0.7.1",
  "tower-service",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

@@ -18,7 +18,9 @@ use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
-use semaffore_http::server::{AppState, ops_router, router, serve};
+use semaffore_http::listen::{TlsListener, serve_any};
+use semaffore_http::server::{AppState, ops_router, router};
+use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings};
 use thiserror::Error;
@@ -83,7 +85,8 @@ impl RunError {
     }
 }
 
-struct WallClock;
+/// The wall clock, in UTC.
+pub struct WallClock;
 
 impl Clock for WallClock {
     fn now(&self) -> jiff::Timestamp {
@@ -208,8 +211,13 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    let bound = bind_all(&parts.address, parts.ops_address.as_deref()).await;
-    let (listener, ops_listener) = match bound {
+    let listeners = match bind_all(
+        &parts.address,
+        parts.ops_address.as_deref(),
+        (parts.main_tls, parts.ops_tls),
+    )
+    .await
+    {
         Ok(listeners) => listeners,
         Err(error) => {
             // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
@@ -255,15 +263,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let (signal_task, signal_rx, drain_rx) = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
     let gate = start_failure(failed_rx, signal_rx);
-    let both = serve_listeners(
-        Listeners {
-            main: (listener, parts.address.clone()),
-            ops: ops_listener.zip(parts.ops_address.clone()),
-        },
-        state,
-        drain_rx,
-        telemetry.tracer.clone(),
-    );
+    let both = serve_listeners(listeners, state, drain_rx, telemetry.tracer.clone());
     let outcome = tokio::select! {
         result = both => result,
         ended = first_start_end(gate, watchdog) => ended,
@@ -429,15 +429,31 @@ async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError
         })
 }
 
-/// Bind the main listener and, when the file defines one, the ops listener.
+/// What a start line says of a listener: TLS on or off, and the protocols it speaks.
+const fn protocols_of(tls: Option<&Identity>) -> (bool, &'static str) {
+    match tls {
+        None => (false, "http1"),
+        Some(identity) if identity.http2() => (true, "h2,http1"),
+        Some(_) => (true, "http1"),
+    }
+}
+
+/// Bind the main listener and, when the file defines one, the ops listener; each keeps its certificate.
 async fn bind_all(
     address: &str,
     ops_address: Option<&str>,
-) -> Result<(TcpListener, Option<TcpListener>), RunError> {
+    (main_tls, ops_tls): (Option<Identity>, Option<Identity>),
+) -> Result<Listeners, RunError> {
     let listener = bind("main", address).await?;
-    tracing::info!(address = %address, "listening");
-    let ops_listener = bind_ops(ops_address).await?;
-    Ok((listener, ops_listener))
+    let (tls, protocols) = protocols_of(main_tls.as_ref());
+    tracing::info!(address = %address, tls, protocols, "listening");
+    let ops = bind_ops(ops_address, ops_tls.as_ref()).await?;
+    Ok(Listeners {
+        main: (listener, address.to_owned(), main_tls),
+        ops: ops
+            .zip(ops_address)
+            .map(|(listener, address)| (listener, address.to_owned(), ops_tls)),
+    })
 }
 
 /// The check that a client's newer configuration asks for, on the real timer.
@@ -516,19 +532,23 @@ fn spawn_poller(
 }
 
 /// Bind the ops listener when the bootstrap file defines one.
-async fn bind_ops(address: Option<&str>) -> Result<Option<TcpListener>, RunError> {
+async fn bind_ops(
+    address: Option<&str>,
+    identity: Option<&Identity>,
+) -> Result<Option<TcpListener>, RunError> {
     let Some(address) = address else {
         return Ok(None);
     };
     let bound = bind("ops", address).await?;
-    tracing::info!(address = %address, "ops listening");
+    let (tls, protocols) = protocols_of(identity);
+    tracing::info!(address = %address, tls, protocols, "ops listening");
     Ok(Some(bound))
 }
 
 /// The bound listeners with their addresses, for the error text.
 struct Listeners {
-    main: (TcpListener, String),
-    ops: Option<(TcpListener, String)>,
+    main: (TcpListener, String, Option<Identity>),
+    ops: Option<(TcpListener, String, Option<Identity>)>,
 }
 
 /// Serve the main listener and, when there is one, the ops listener; both drain on the one signal. When either fails,
@@ -546,22 +566,24 @@ async fn serve_listeners(
             _ = halted.wait_for(|stop| *stop) => {}
         }
     };
-    let (main_listener, main_address) = listeners.main;
+    let (main_listener, main_address, main_tls) = listeners.main;
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
         let result = match tracer {
             Some(tracer) => {
-                serve(
+                serve_any(
                     main_listener,
                     Traced::new(router(state.clone()), tracer),
+                    main_tls.map(tls_listener),
                     stop_on(drain.clone(), halted.clone()),
                 )
                 .await
             }
             None => {
-                serve(
+                serve_any(
                     main_listener,
                     router(state.clone()),
+                    main_tls.map(tls_listener),
                     stop_on(drain.clone(), halted.clone()),
                 )
                 .await
@@ -573,13 +595,14 @@ async fn serve_listeners(
             source,
         })
     });
-    let Some((ops_listener, ops_address)) = listeners.ops else {
+    let Some((ops_listener, ops_address, ops_tls)) = listeners.ops else {
         return server.await;
     };
     let ops = Box::pin(async {
-        serve(
+        serve_any(
             ops_listener,
             ops_router(state.clone()),
+            ops_tls.map(tls_listener),
             stop_on(drain.clone(), halted.clone()),
         )
         .await
@@ -590,6 +613,11 @@ async fn serve_listeners(
         })
     });
     join_listeners(server, ops, &halt).await
+}
+
+/// The listener that serves TLS: the certificate files are looked at again every 30 seconds, on a timer.
+fn tls_listener(identity: Identity) -> TlsListener {
+    TlsListener::new(identity, Arc::new(TimerWaiter))
 }
 
 /// Run two listener futures to the end; the seam of `serve_listeners`, so a test can pass one that fails.
