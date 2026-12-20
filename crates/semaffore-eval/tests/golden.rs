@@ -51,9 +51,14 @@ fn text(line: &Value, field: &str) -> String {
 
 const NO: semaffore_rules::NoSegments = semaffore_rules::NoSegments;
 
-/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them.
+/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them. Zero is
+/// no bound.
 fn sample() -> Option<usize> {
-    std::env::var("SEMAFFORE_SAMPLE").ok()?.parse().ok()
+    std::env::var("SEMAFFORE_SAMPLE")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|rows| *rows > 0)
 }
 
 #[test]
@@ -149,8 +154,8 @@ fn golden_agrees_with_semaphore() {
         }
     }
     assert!(
-        sample().is_some() || total > 20_000,
-        "golden file too small: {total}"
+        total > 0 && (sample().is_some() || total > 20_000),
+        "golden file too small or no row compared: {total}"
     );
     assert_eq!(fields.len(), 9);
     assert!(

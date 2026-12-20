@@ -64,15 +64,21 @@ fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool)
     (format!("{got:?}"), ok)
 }
 
-/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them.
+/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them. Zero is
+/// no bound.
 fn sample() -> Option<usize> {
-    std::env::var("SEMAFFORE_SAMPLE").ok()?.parse().ok()
+    std::env::var("SEMAFFORE_SAMPLE")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|rows| *rows > 0)
 }
 
 #[test]
 fn go_corpus_rows() {
     let rows: Vec<Value> = serde_json::from_str(include_str!("go_corpus_rows.json")).unwrap();
     let mut failures = Vec::new();
+    let mut compared = 0_usize;
     for row in rows.iter().take(sample().unwrap_or(usize::MAX)) {
         let query = row["query"].as_str().unwrap();
         let attrs: Map<String, Value> = row["context"].as_object().unwrap().clone();
@@ -95,6 +101,7 @@ fn go_corpus_rows() {
         {
             continue;
         }
+        compared += 1;
         let ctx = EvalContext::new(&attrs, key.unwrap_or(""), false);
         let (got, ok) = row["states"].as_str().and_then(state_of).map_or_else(
             || plain_row(query, &ctx, &row["want"]),
@@ -107,6 +114,7 @@ fn go_corpus_rows() {
             ));
         }
     }
+    assert!(compared > 0, "no row was compared");
     assert!(
         failures.is_empty(),
         "{} of {} rows differ:\n{}",
