@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::PollSettings;
-use semaffore_core::ratelimit::{Limited, Monotonic};
+use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_file::FileSource;
@@ -93,14 +93,13 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 sources.insert(name.clone(), Arc::new(FileSource::new(path)));
             }
             Connection::S3(s3) => {
-                let source = S3Source::connect(name, s3).await?;
-                let source: Arc<dyn Source> = match s3.max_requests_per_second {
-                    Some(limit) if limit > 0 => {
-                        Arc::new(Limited::new(source, limit, Monotonic::start()))
-                    }
-                    _ => Arc::new(source),
-                };
-                sources.insert(name.clone(), source);
+                let mut source = S3Source::connect(name, s3).await?;
+                // the limit counts every page of a listing and every read of the connection
+                if let Some(limit) = s3.max_requests_per_second.filter(|l| *l > 0) {
+                    source = source
+                        .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
+                }
+                sources.insert(name.clone(), Arc::new(source));
             }
             Connection::Valkey(valkey) => {
                 // a Valkey connection serves segments, not flags

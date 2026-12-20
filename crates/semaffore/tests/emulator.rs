@@ -15,8 +15,8 @@ use aws_sdk_s3::primitives::ByteStream;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
-use semaffore_core::ratelimit::{Elapsed, Limited};
-use semaffore_core::source::Source;
+use semaffore_core::ratelimit::{Elapsed, Limit, Limited, REFUSED};
+use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
 use semaffore_s3::{S3Source, S3Stats};
@@ -187,10 +187,16 @@ async fn source_for(endpoint: &str, bucket: &str, connection_extra: &str) -> S3S
 }
 
 async fn rig(endpoint: &str, bucket: &str, page: usize) -> Rig {
+    Box::pin(rig_with(endpoint, bucket, page, "")).await
+}
+
+async fn rig_with(endpoint: &str, bucket: &str, page: usize, extra: &str) -> Rig {
     let file = credentials_file();
-    let bootstrap = bootstrap_for(endpoint, bucket, &file.path().display().to_string(), "");
+    let bootstrap = bootstrap_for(endpoint, bucket, &file.path().display().to_string(), extra);
     let parts = from_bootstrap(&bootstrap).await.unwrap();
-    let source = source_for(endpoint, bucket, "").await.with_page_size(page);
+    let source = source_for(endpoint, bucket, extra)
+        .await
+        .with_page_size(page);
     let counters = source.stats();
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     sources.insert("s3".to_owned(), Arc::new(source));
@@ -256,11 +262,17 @@ async fn first_load_unchanged_poll_and_one_changed_file() {
     assert!(rig.stats.lists() >= 3, "pagination: {}", rig.stats.lists());
     let before: Vec<_> = (0..5).map(|i| served(&rig, i).unwrap()).collect();
     let gets = rig.stats.gets();
+    let parsed = rig.loader.stats().queries_parsed;
     rig.loader.pass().await;
     assert_eq!(
         rig.stats.gets(),
         gets,
         "an unchanged poll downloads nothing"
+    );
+    assert_eq!(
+        rig.loader.stats().queries_parsed,
+        parsed,
+        "an unchanged poll parses nothing"
     );
     emulator.put(&bucket, "flags/f3.yaml", flags(99)).await;
     rig.loader.pass().await;
@@ -269,6 +281,7 @@ async fn first_load_unchanged_poll_and_one_changed_file() {
         gets + 1,
         "only the changed object is read"
     );
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     let after: Vec<_> = (0..5).map(|i| served(&rig, i).unwrap()).collect();
     for i in 0..5 {
         assert_eq!(before[i] != after[i], i == 3, "set {i}");
@@ -307,9 +320,15 @@ async fn broken_yaml_keeps_the_last_good_state() {
     rig.loader.pass().await;
     assert_eq!(
         served_flags(&rig, 0),
-        Some(good),
+        Some(good.clone()),
         "last good flags are served"
     );
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    // the file is repaired: the new content is served again
+    emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
+    rig.loader.pass().await;
+    assert_ne!(served_flags(&rig, 0), Some(good));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
 #[tokio::test]
@@ -323,6 +342,7 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     let report = rig.loader.pass().await;
     assert_eq!(report.failures, 1);
     assert_eq!(served_flags(&rig, 0), Some(good));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 #[tokio::test]
@@ -557,4 +577,122 @@ async fn a_transient_failure_is_retried_once_and_the_pass_succeeds() {
     );
     assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
     assert_eq!(flaky.stats.retries(), 1, "one retry counted");
+}
+
+/// A listing of five set files in pages of two takes three requests of the limit (one per page), and a listing that
+/// the limit stops resumes after its last good page (Go: `TestSource_Poll_RateLimitResumesFromTheLastPage`).
+#[tokio::test]
+async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
+    let (emulator, _bucket, _) = Box::pin(seeded("pages", 5)).await;
+    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let limit = Arc::new(Limit::new(2, Arc::new(Stepped(Arc::clone(&now)))));
+    let source = source_for(&emulator.endpoint, "bucket-pages", "")
+        .await
+        .with_page_size(2)
+        .with_limit(Arc::clone(&limit));
+    let stats = source.stats();
+    // the limit allows two requests: two pages are listed, the third is refused
+    let first = source.list("sets/").await;
+    assert!(
+        matches!(&first, Err(SourceError::Failed(text)) if text == REFUSED),
+        "{first:?}"
+    );
+    assert_eq!((stats.lists(), limit.refused()), (2, 1));
+    // a second later: one page is left, not three
+    *now.lock().unwrap() = Duration::from_secs(1);
+    let all = source.list("sets/").await.unwrap();
+    assert_eq!(all.len(), 5, "the pages of both listings, once each");
+    assert_eq!(stats.lists(), 3, "resumed after the last good page");
+    // reads share the limit: one token is left, then the bucket is empty
+    assert!(source.read("sets/s0.yaml").await.is_ok());
+    assert!(source.read("sets/s1.yaml").await.is_err());
+    assert_eq!(limit.refused(), 2);
+}
+
+/// `client.retryMode: adaptive` builds a working client that retries (Go: `TestFactory_Set_ClientSectionRefused`
+/// holds the refusal of an unknown value; the config tests hold ours).
+#[tokio::test]
+async fn adaptive_retry_mode_retries_a_transient_failure() {
+    let (emulator, _bucket, _) = Box::pin(seeded("adaptive", 2)).await;
+    let target = emulator.endpoint.trim_start_matches("http://").to_owned();
+    let (proxy, failed) = flaky_proxy(target).await;
+    let mut flaky = rig_with(
+        &proxy,
+        "bucket-adaptive",
+        2,
+        ", client: {retryMode: adaptive}",
+    )
+    .await;
+    let report = flaky.loader.pass().await;
+    assert!(failed.load(Ordering::Acquire));
+    assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
+    assert_eq!(flaky.stats.retries(), 1);
+}
+
+/// A proxy that answers 403 `AccessDenied` while `deny` is set and forwards to the emulator otherwise.
+async fn denying_proxy(target: String) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let deny = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&deny);
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let target = target.clone();
+            let flag = Arc::clone(&flag);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(n) = client.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                if flag.load(Ordering::Acquire) {
+                    let body = "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>";
+                    let answer = format!(
+                        "HTTP/1.1 403 Forbidden\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ =
+                        tokio::io::AsyncWriteExt::write_all(&mut client, answer.as_bytes()).await;
+                    return;
+                }
+                let Ok(mut upstream) = TcpStream::connect(&target).await else {
+                    return;
+                };
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut upstream, &head).await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    (address, deny)
+}
+
+/// Credentials denied from the start, then accepted (Go: the first pass fails and the relay is not ready, the next
+/// good pass makes it ready and serves the flags; nothing stops the loop).
+#[tokio::test]
+async fn denied_credentials_are_not_ready_until_they_are_accepted() {
+    let (emulator, _bucket, _) = Box::pin(seeded("denied", 2)).await;
+    let target = emulator.endpoint.trim_start_matches("http://").to_owned();
+    let (proxy, deny) = denying_proxy(target).await;
+    let mut denied = rig(&proxy, "bucket-denied", 2).await;
+    for _ in 0..3 {
+        let report = denied.loader.pass().await;
+        assert_eq!((report.sets, report.flags), (0, 0));
+        assert!(report.failures >= 1, "the denied listing is a failure");
+        assert_eq!(
+            denied.status.readiness(),
+            Readiness::NotReady("flag-source-unread")
+        );
+        assert!(served(&denied, 0).is_none());
+    }
+    deny.store(false, Ordering::Release);
+    let report = denied.loader.pass().await;
+    assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
+    assert_eq!(denied.status.readiness(), Readiness::Ready("serving"));
+    assert!(served(&denied, 1).is_some());
 }

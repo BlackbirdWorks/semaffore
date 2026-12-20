@@ -80,14 +80,8 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let parts = from_bootstrap(&bootstrap).await?;
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    for (name, store) in &parts.waits {
-        // `startup: wait`: the start fails at `startTimeout` when the store does not answer
-        if !store.wait_up(parts.start_timeout).await {
-            tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-            return Err(RunError::StartTimeout);
-        }
-        tracing::info!(connection = %name, connected = true, "segment store");
-    }
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
     let loader = Loader::new(
         parts.loader,
         parts.sources,
@@ -151,12 +145,28 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             }
         }
     };
+    let waits = parts.waits;
+    let wait_status = Arc::clone(&status);
+    let wait_timeout = parts.start_timeout;
+    // the start fails at `startTimeout` when a store does not answer; after that this never resolves
+    let gate = async move {
+        for (name, store) in &waits {
+            if !store.wait_up(wait_timeout).await {
+                tracing::error!(connection = %name, "segment store did not answer within startTimeout");
+                return Err(RunError::StartTimeout);
+            }
+            tracing::info!(connection = %name, connected = true, "segment store");
+        }
+        wait_status.waiting_for_connections(false);
+        std::future::pending::<Result<(), RunError>>().await
+    };
     let server = serve(listener, router(state), async move {
         let _ = drain_rx.await;
     });
     let outcome = tokio::select! {
         result = server => result.map_err(RunError::Listen),
         checked = watchdog => checked,
+        gated = gate => gated,
     };
     let _ = stop.send(true);
     signal_task.abort();
