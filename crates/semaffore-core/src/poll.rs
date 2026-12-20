@@ -8,7 +8,7 @@ use tokio::sync::watch;
 
 use crate::loader::Loader;
 use crate::source::BoxFuture;
-use crate::state::Registry;
+use crate::state::{Registry, Status};
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
@@ -120,6 +120,84 @@ impl Spread {
         self.0 ^= self.0 << 17;
         f64::from(u32::try_from(self.0 >> 32).unwrap_or(u32::MAX)) / f64::from(u32::MAX)
     }
+}
+
+/// A connection that the start waits for (`startup: wait`).
+pub trait Awaited: Send + Sync {
+    /// Resolves with `true` once the connection answers, or with `false` after `limit`.
+    fn wait_up(&self, limit: Duration) -> BoxFuture<'_, bool>;
+}
+
+/// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
+pub struct StartGate {
+    /// The connections that say `startup: wait`, by name.
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The longest wait for one connection (`startTimeout`).
+    pub limit: Duration,
+    /// The status that tells `waiting-for-connections`.
+    pub status: Arc<Status>,
+}
+
+/// Run the passes while the start waits for the connections of `startup: wait`.
+///
+/// As semaphore does, the passes and the wait run together: the first pass reads the flag sources while a connection
+/// is down, and `/readyz` needs both (`Readiness.Ready`: the reason of the flag sources until the first pull is
+/// complete, `waiting-for-connections` from then on, `firstPullWait`). A first pass that failed is not final: the poll
+/// loop goes on and the next pass reads again. Each connection is waited for at most `limit` (`startTimeout`); the
+/// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
+/// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
+///
+/// # Errors
+/// The name of the first connection that did not answer within `limit`.
+pub async fn run_after_connections(
+    gate: StartGate,
+    loader: Loader,
+    settings: PollSettings,
+    waiter: &dyn Waiter,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let StartGate {
+        waits,
+        limit,
+        status,
+    } = gate;
+    let mut passes = std::pin::pin!(run(loader, settings, waiter, spread, stop.clone()));
+    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, stop));
+    let mut waiting = true;
+    loop {
+        tokio::select! {
+            () = &mut passes => return Ok(()),
+            outcome = &mut connections, if waiting => {
+                outcome?;
+                status.waiting_for_connections(false);
+                waiting = false;
+            }
+        }
+    }
+}
+
+/// Wait for each connection in turn, at most `limit` for one; a stop ends the wait at once.
+async fn wait_for_connections(
+    waits: &[(String, Arc<dyn Awaited>)],
+    limit: Duration,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), String> {
+    for (name, store) in waits {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        tokio::select! {
+            up = store.wait_up(limit) => {
+                if !up {
+                    return Err(name.clone());
+                }
+            }
+            _ = stop.changed() => return Ok(()),
+        }
+        tracing::info!(connection = %name, connected = true, "segment store");
+    }
+    Ok(())
 }
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.

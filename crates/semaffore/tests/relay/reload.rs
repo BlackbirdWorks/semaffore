@@ -1,0 +1,1504 @@
+//! Reload rows over an in-memory source: readiness after a first read that failed, what a bad file tells and when, and
+//! a reload loop against evaluations (newest state wins, nothing mixes two generations).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once};
+
+use semaffore_core::evaluation::evaluate_one;
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::poll::{
+    Awaited, PollSettings, Spread, StartGate, Waiter, run_after_connections,
+};
+use semaffore_core::ratelimit::REFUSED;
+use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_eval::Context;
+use semaffore_http::server::{AppState, Settings, router, serve};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tracing_subscriber::fmt::MakeWriter;
+
+const KEY: &str = "reload-key";
+const TOLD: &str = "is not usable";
+
+/// A bucket in memory: put, delete, make reads fail, stop listings as the request limit does.
+#[derive(Default)]
+struct Mem {
+    files: Mutex<BTreeMap<String, (u64, Vec<u8>)>>,
+    stamp: AtomicU64,
+    gets: AtomicU64,
+    refuse_list: AtomicBool,
+    down: Mutex<BTreeSet<String>>,
+    fail_prefix: Mutex<Option<String>>,
+}
+
+impl Mem {
+    fn put(&self, key: &str, body: &str) {
+        let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
+        self.files
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), (stamp, body.as_bytes().to_vec()));
+    }
+
+    fn put_all(&self, files: &[(String, String)]) {
+        let mut map = self.files.lock().unwrap();
+        for (key, body) in files {
+            let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
+            map.insert(key.clone(), (stamp, body.as_bytes().to_vec()));
+        }
+    }
+
+    fn delete(&self, key: &str) {
+        self.files.lock().unwrap().remove(key);
+    }
+}
+
+impl Source for Mem {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            if self.refuse_list.load(Ordering::SeqCst) {
+                return Err(SourceError::Failed(REFUSED.to_owned()));
+            }
+            if self.fail_prefix.lock().unwrap().as_deref() == Some(prefix) {
+                return Err(SourceError::Failed("service".to_owned()));
+            }
+            Ok(self
+                .files
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, (stamp, body))| ObjectInfo {
+                    key: key.clone(),
+                    version: Version::new(stamp.to_string()),
+                    size: u64::try_from(body.len()).ok(),
+                })
+                .collect())
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            let down = self.down.lock().unwrap().contains(key);
+            if down {
+                return Err(SourceError::Failed("service".to_owned()));
+            }
+            let found = self.files.lock().unwrap().get(key).cloned();
+            let (stamp, body) = found.ok_or(SourceError::NotFound)?;
+            Ok(Object {
+                key: key.to_owned(),
+                version: Version::new(stamp.to_string()),
+                body,
+            })
+        })
+    }
+}
+
+struct Rig {
+    loader: Loader,
+    registry: Arc<Registry>,
+    status: Arc<Status>,
+}
+
+fn rig_over(mem: &Arc<Mem>) -> Rig {
+    let source: Arc<dyn Source> = mem.clone();
+    let cfg = LoaderConfig {
+        set_sources: vec![SetSource {
+            connection: "mem".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::clone(&registry),
+        Arc::clone(&status),
+    );
+    Rig {
+        loader,
+        registry,
+        status,
+    }
+}
+
+const SET: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n";
+
+fn flag_file(value: i64) -> String {
+    format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
+}
+
+thread_local! {
+    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
+}
+
+/// The lines of the test thread. One subscriber serves the whole test binary (a per-thread subscriber would let the
+/// callsite cache of another test decide what is seen) and hands each line to the sink of the thread that logged it.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+struct ToSink;
+
+impl Write for ToSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        SINK.with(|sink| {
+            if let Some(sink) = sink.borrow().as_ref() {
+                sink.0.lock().unwrap().extend_from_slice(buf);
+            }
+        });
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for ToSink {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        Self
+    }
+}
+
+impl Sink {
+    fn told(&self) -> usize {
+        self.count(TOLD)
+    }
+
+    fn count(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+fn capture() -> Sink {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(ToSink)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    });
+    let sink = Sink::default();
+    SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
+    sink
+}
+
+/// What a step does to the bucket before one pass.
+enum Step {
+    Put(&'static str, String),
+    Delete(&'static str),
+    Refuse(bool),
+}
+
+use Step::{Delete, Put, Refuse};
+
+const BROKEN: &str = "f: [not a flag";
+const BROKEN_OTHER: &str = "g: {also not";
+const NOT_FAILING: &str = "is not failing any more";
+const VALID_AGAIN: &str = "is valid again";
+const CAP_SUMMARY: &str = "more flag set files are not usable than this log names";
+
+fn put(key: &'static str, body: &str) -> Step {
+    Put(key, body.to_owned())
+}
+
+/// `TestLogs_BadFlagSetFilesAreToldOnceAReadIsComplete`, `TestLogs_ABadFlagSetFileIsToldOnceAfterItSettles` (invalid
+/// content and a missing file wait for a second complete pass), `problemKey` (a changed reason is told again) and
+/// `noteSetsValidAgain` / `noteRecoveredFiles` (one line when a problem ends).
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of rows")]
+async fn what_a_bad_file_tells_and_when() {
+    struct Row {
+        name: &'static str,
+        steps: Vec<Step>,
+        told: usize,
+        recovered: usize,
+        valid_again: usize,
+    }
+    let good = flag_file(1);
+    let rows = vec![
+        Row {
+            name: "broken stays broken over three polls",
+            steps: vec![
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+            ],
+            told: 1,
+            recovered: 0,
+            valid_again: 0,
+        },
+        Row {
+            name: "broken for one pass only is never told (settling)",
+            steps: vec![put("f.yaml", BROKEN), put("f.yaml", &good)],
+            told: 0,
+            recovered: 0,
+            valid_again: 0,
+        },
+        Row {
+            name: "broken, fixed, broken again: told again, one recovery line",
+            steps: vec![
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+                put("f.yaml", &good),
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+            ],
+            told: 2,
+            recovered: 1,
+            valid_again: 0,
+        },
+        Row {
+            name: "another reason of the same kind is told again",
+            steps: vec![
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN_OTHER),
+                put("f.yaml", BROKEN_OTHER),
+            ],
+            told: 2,
+            recovered: 1, // as semaphore's noteRecoveredFiles: the old key ends while the new one settles
+            valid_again: 0,
+        },
+        Row {
+            name: "a listing the limit stopped judges nobody",
+            steps: vec![
+                Refuse(true),
+                put("f.yaml", BROKEN),
+                Refuse(true),
+                Refuse(false),
+                Refuse(false),
+            ],
+            told: 1,
+            recovered: 0,
+            valid_again: 0,
+        },
+        Row {
+            name: "a problem that stays is not told again after a partial pass",
+            steps: vec![
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+                Refuse(true),
+                Refuse(false),
+            ],
+            told: 1,
+            recovered: 0,
+            valid_again: 0,
+        },
+        Row {
+            name: "missing then invalid is a new problem",
+            steps: vec![
+                Delete("f.yaml"),
+                Delete("f.yaml"),
+                put("f.yaml", BROKEN),
+                put("f.yaml", BROKEN),
+            ],
+            told: 2,
+            recovered: 1, // the same quirk
+            valid_again: 0,
+        },
+        Row {
+            name: "a missing file that comes back is one recovery",
+            steps: vec![Delete("f.yaml"), Delete("f.yaml"), put("f.yaml", &good)],
+            told: 1,
+            recovered: 1,
+            valid_again: 0,
+        },
+        Row {
+            name: "an invalid flag set file is told once and reported valid again",
+            steps: vec![
+                put("sets/s.yaml", "not: [a set"),
+                put("sets/s.yaml", "not: [a set"),
+                put("sets/s.yaml", SET),
+            ],
+            told: 1,
+            recovered: 0,
+            valid_again: 1,
+        },
+    ];
+    for row in rows {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SET);
+        mem.put("f.yaml", &good);
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(sink.told(), 0, "{}: a good start tells nothing", row.name);
+        let mut partial_told = None;
+        for step in row.steps {
+            match step {
+                Put(key, body) => mem.put(key, &body),
+                Delete(key) => mem.delete(key),
+                Refuse(on) => mem.refuse_list.store(on, Ordering::SeqCst),
+            }
+            rig.loader.pass().await;
+            if mem.refuse_list.load(Ordering::SeqCst) {
+                partial_told = Some(sink.told());
+            }
+        }
+        if row.name == "a listing the limit stopped judges nobody" {
+            assert_eq!(
+                partial_told,
+                Some(0),
+                "{}: no line before the read is complete",
+                row.name
+            );
+        }
+        let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+        assert_eq!(sink.told(), row.told, "{}: {all}", row.name);
+        assert_eq!(
+            sink.count(NOT_FAILING),
+            row.recovered,
+            "{}: {all}",
+            row.name
+        );
+        assert_eq!(
+            sink.count(VALID_AGAIN),
+            row.valid_again,
+            "{}: {all}",
+            row.name
+        );
+    }
+}
+
+/// `TestLogs_ManyBadFilesAreSummarised`, `TestLogs_FilesPastTheCapAreNamedWhenSlotsFree`,
+/// `TestLogs_AnUnchangedPassNamesNothingNew`: at most twenty files are named, one summary line says how many are not,
+/// an unchanged pass names nothing new, and a file past the cap is named when a slot is free.
+#[tokio::test]
+async fn many_bad_files_are_summarised_and_named_when_slots_free() {
+    const SETS: usize = 25;
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    for i in 0..SETS {
+        mem.put(
+            &format!("sets/s{i:02}.yaml"),
+            &format!("name: s{i:02}\napiKeys: [key-{i:02}]\nflags:\n  - key: f{i:02}.yaml\n"),
+        );
+        mem.put(&format!("f{i:02}.yaml"), &flag_file(1));
+    }
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    for i in 0..SETS {
+        mem.put(&format!("f{i:02}.yaml"), BROKEN);
+    }
+    rig.loader.pass().await;
+    assert_eq!(
+        sink.told(),
+        0,
+        "the first pass that sees a problem tells nothing"
+    );
+    rig.loader.pass().await;
+    assert_eq!(sink.told(), 20, "twenty are named");
+    assert_eq!(sink.count(CAP_SUMMARY), 1, "one summary line");
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(sink.told(), 20, "an unchanged pass names nothing new");
+    assert_eq!(sink.count(CAP_SUMMARY), 1, "the summary is not repeated");
+    for i in 0..3 {
+        mem.put(&format!("f{i:02}.yaml"), &flag_file(2));
+    }
+    rig.loader.pass().await;
+    assert_eq!(sink.count(NOT_FAILING), 3, "three recoveries");
+    assert_eq!(
+        sink.told(),
+        23,
+        "the three that were past the cap take the free slots at once"
+    );
+    assert_eq!(sink.count(CAP_SUMMARY), 2, "the summary says the new count");
+    rig.loader.pass().await;
+    assert_eq!(
+        sink.told(),
+        23,
+        "the last two stay unnamed while no slot is free"
+    );
+    assert_eq!(sink.count(CAP_SUMMARY), 2);
+}
+
+fn two_files() -> Vec<(&'static str, String)> {
+    vec![
+        ("sets/s.yaml", SET_AB.to_owned()),
+        ("a.yaml", named("fa", 1)),
+        ("b.yaml", named("fb", 1)),
+    ]
+}
+
+const SET_AB: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: a.yaml\n  - key: b.yaml\n";
+
+fn named(flag: &str, value: i64) -> String {
+    format!(
+        "{flag}:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n"
+    )
+}
+
+async fn value(rig: &Rig, flag: &str) -> Option<i64> {
+    value_in(rig, KEY, flag).await
+}
+
+async fn value_in(rig: &Rig, key: &str, flag: &str) -> Option<i64> {
+    let set = rig.registry.load().resolve(key)?;
+    let ctx = Context {
+        key: "user".to_owned(),
+        anonymous: false,
+        attributes: serde_json::Map::new(),
+    };
+    let clock = FixedClock("2025-06-15T12:00:00Z".parse().unwrap());
+    evaluate_one(&set, flag, &ctx, &clock)
+        .await
+        .and_then(|o| o.value)
+        .and_then(|v| v.as_i64())
+}
+
+/// A bad flag file holds only itself: the other files serve what they read now, a file that never loaded is left out,
+/// and the flag set fails as a whole only when none of its files is readable and valid now (it serves its last good
+/// version then, or nothing). `Consumer.variantOf` / `Consumer.serve`; `TestConsumer_Handle_FailedFileOfASet`,
+/// `TestFileStore_HalfWrittenFlagFileKeepsTheLastGoodVersion`, `TestFileStore_RemovedFlagFileKeepsTheLastGoodVersion`,
+/// `TestConsumer_Handle_ABadFlagSetFileThatWasNeverServedLeavesTheOthers`.
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of rows")]
+async fn a_bad_flag_file_holds_only_itself() {
+    struct Row {
+        name: &'static str,
+        first: Vec<(&'static str, String)>,
+        passes: Vec<Vec<Step>>,
+        want_a: Option<i64>,
+        want_b: Option<i64>,
+        want: Readiness,
+        recovered: usize,
+    }
+    let broken = |key| Put(key, BROKEN.to_owned());
+    let rows = vec![
+        Row {
+            name: "a changes to good while b breaks: new a, old b",
+            first: two_files(),
+            passes: vec![vec![Put("a.yaml", named("fa", 2)), broken("b.yaml")]],
+            want_a: Some(2),
+            want_b: Some(1),
+            want: Readiness::Ready("degraded"),
+            recovered: 0,
+        },
+        Row {
+            name: "first read with one of two files broken: the other serves",
+            first: vec![
+                ("sets/s.yaml", SET_AB.to_owned()),
+                ("a.yaml", named("fa", 1)),
+                ("b.yaml", BROKEN.to_owned()),
+            ],
+            passes: vec![],
+            want_a: Some(1),
+            want_b: None,
+            want: Readiness::Ready("degraded"),
+            recovered: 0,
+        },
+        Row {
+            name: "first read with every file broken: nothing is served, the relay is ready",
+            first: vec![
+                ("sets/s.yaml", SET_AB.to_owned()),
+                ("a.yaml", BROKEN.to_owned()),
+                ("b.yaml", BROKEN.to_owned()),
+            ],
+            passes: vec![],
+            want_a: None,
+            want_b: None,
+            want: Readiness::Ready("empty"),
+            recovered: 0,
+        },
+        Row {
+            name: "a broken file recovers: its new content, one recovery line",
+            first: two_files(),
+            passes: vec![
+                vec![broken("b.yaml")],
+                vec![broken("b.yaml")],
+                vec![Put("b.yaml", named("fb", 3))],
+            ],
+            want_a: Some(1),
+            want_b: Some(3),
+            want: Readiness::Ready("serving"),
+            recovered: 1,
+        },
+        Row {
+            name: "a file is deleted while another changes: old b stays, new a serves",
+            first: two_files(),
+            passes: vec![vec![Delete("b.yaml"), Put("a.yaml", named("fa", 2))]],
+            want_a: Some(2),
+            want_b: Some(1),
+            want: Readiness::Ready("degraded"),
+            recovered: 0,
+        },
+        Row {
+            name: "every file breaks after a good read: the last good version serves",
+            first: two_files(),
+            passes: vec![vec![broken("a.yaml"), Delete("b.yaml")]],
+            want_a: Some(1),
+            want_b: Some(1),
+            want: Readiness::Ready("degraded"),
+            recovered: 0,
+        },
+        Row {
+            name: "the only file is missing on a first read: nothing is served",
+            first: vec![("sets/s.yaml", SET_AB.to_owned())],
+            passes: vec![],
+            want_a: None,
+            want_b: None,
+            want: Readiness::Ready("empty"),
+            recovered: 0,
+        },
+    ];
+    for row in rows {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        for (key, body) in &row.first {
+            mem.put(key, body);
+        }
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        for edits in row.passes {
+            for step in edits {
+                match step {
+                    Put(key, body) => mem.put(key, &body),
+                    Delete(key) => mem.delete(key),
+                    Refuse(on) => mem.refuse_list.store(on, Ordering::SeqCst),
+                }
+            }
+            rig.loader.pass().await;
+        }
+        assert_eq!(value(&rig, "fa").await, row.want_a, "{}: a", row.name);
+        assert_eq!(value(&rig, "fb").await, row.want_b, "{}: b", row.name);
+        assert_eq!(rig.status.readiness(), row.want, "{}", row.name);
+        assert_eq!(sink.count(NOT_FAILING), row.recovered, "{}", row.name);
+    }
+}
+
+/// A flag file named by its key whose LISTING failed is not a missing object (the store was down): the other file
+/// serves, the relay is ready and degraded, and the next complete pass tells nothing about a missing file.
+#[tokio::test]
+async fn a_failed_listing_of_a_flag_file_is_not_a_missing_object() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    for (key, body) in two_files() {
+        mem.put(key, &body);
+    }
+    *mem.fail_prefix.lock().unwrap() = Some("a.yaml".to_owned());
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, None);
+    assert_eq!(value(&rig, "fb").await, Some(1));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(sink.count("does not exist"), 0);
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(1));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// `TestConsumer_Run_UnreadSources`: the listing works and every flag set file is refused by the store: not read, so
+/// not ready; one file of several unreadable: read. `TestConsumer_Handle_ABadFlagSetFileThatWasNeverServedLeavesTheOthers`:
+/// content that does not parse was read.
+#[tokio::test]
+async fn readiness_after_a_first_read_that_failed() {
+    // every flag set file is unreadable
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/a.yaml", SET);
+    mem.down.lock().unwrap().insert("sets/a.yaml".to_owned());
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(
+        rig.status.readiness(),
+        Readiness::NotReady("flag-source-unread")
+    );
+    // the store answers: ready and serving
+    mem.down.lock().unwrap().clear();
+    mem.put("f.yaml", &flag_file(1));
+    rig.loader.pass().await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    // one of two unreadable on a first read: read
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/a.yaml", SET);
+    mem.put(
+        "sets/b.yaml",
+        "name: b\napiKeys: [other-key]\nflags:\n  - key: f.yaml\n",
+    );
+    mem.put("f.yaml", &flag_file(1));
+    mem.down.lock().unwrap().insert("sets/b.yaml".to_owned());
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    // content that does not parse: read, nothing served
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/a.yaml", "not: [a set");
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
+}
+
+const FLAGS_PER_FILE: i64 = 5;
+const GENERATIONS: i64 = 300;
+const READERS: usize = 4;
+
+fn generation_files(generation: i64) -> Vec<(String, String)> {
+    ["a", "b"]
+        .iter()
+        .map(|file| {
+            let mut body = String::new();
+            for i in 0..FLAGS_PER_FILE {
+                let _ = writeln!(
+                    body,
+                    "{file}{i}:\n  variations: {{v: {generation}}}\n  defaultRule: {{name: d, variation: v}}"
+                );
+            }
+            (format!("{file}.yaml"), body)
+        })
+        .collect()
+}
+
+/// Reloads in a loop against the real HTTP routes (single and bulk) of a bound listener: every flag carries the
+/// generation, a bulk answer holds one generation (the handler resolves one snapshot per request), and no reader sees
+/// a generation older than one it already saw (newest wins).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reloads_against_http_requests_never_mix_or_go_back() {
+    let mem = Arc::new(Mem::default());
+    mem.put(
+        "sets/s.yaml",
+        "name: s\napiKeys: [reload-key]\nflags:\n  - key: a.yaml\n  - key: b.yaml\n",
+    );
+    mem.put_all(&generation_files(1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    let state = AppState {
+        registry: Arc::clone(&rig.registry),
+        status: Arc::clone(&rig.status),
+        clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
+        settings: Arc::new(Settings::default()),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, router(state), async move {
+        let _ = stopped.await;
+    }));
+    let done = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for _ in 0..READERS {
+        let (base, done) = (base.clone(), Arc::clone(&done));
+        readers.push(tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            let body = r#"{"context":{"targetingKey":"user"}}"#;
+            let (mut last, mut answers) = (0_i64, 0_u64);
+            loop {
+                let single: serde_json::Value = client
+                    .post(format!("{base}/ofrep/v1/evaluate/flags/a0"))
+                    .header("X-Api-Key", KEY)
+                    .header("Content-Type", "application/json")
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .bytes()
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))?;
+                let seen = single["value"].as_i64().ok_or("no single answer")?;
+                if seen < last {
+                    return Err(format!("single went back from {last} to {seen}"));
+                }
+                last = seen;
+                let bulk: serde_json::Value = client
+                    .post(format!("{base}/ofrep/v1/evaluate/flags"))
+                    .header("X-Api-Key", KEY)
+                    .header("Content-Type", "application/json")
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .bytes()
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))?;
+                let flags = bulk["flags"].as_array().ok_or("no bulk answer")?;
+                let generations: BTreeSet<i64> =
+                    flags.iter().filter_map(|f| f["value"].as_i64()).collect();
+                if flags.len() != 10 || generations.len() != 1 {
+                    return Err(format!("a bulk answer mixes generations: {generations:?}"));
+                }
+                let all = generations.iter().copied().next().unwrap_or_default();
+                if all < last {
+                    return Err(format!("bulk went back from {last} to {all}"));
+                }
+                last = all;
+                answers += 1;
+                // checked after a full round: a reader that starts after the last reload still answers once
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            Ok((last, answers))
+        }));
+    }
+    for generation in 2..=GENERATIONS {
+        mem.put_all(&generation_files(generation));
+        rig.loader.pass().await;
+        tokio::task::yield_now().await;
+    }
+    done.store(true, Ordering::Release);
+    for reader in readers {
+        let (last, answers) = reader.await.unwrap().unwrap();
+        assert!(answers > 0, "a reader answered");
+        assert!(last <= GENERATIONS);
+    }
+    assert_eq!(value(&rig, "b4").await, Some(GENERATIONS));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    let _ = stop.send(());
+    let _ = server.await;
+}
+
+/// A flag set file that is not usable now holds its flag set whole, even when a flag file of the set changes in the
+/// same pass: `Consumer.onSet` (a document that does not decode leaves no current version) and `Consumer.onUnreadable`
+/// (refused or unreadable) leave the unit without one, and `Consumer.choose` serves its last good version. A healthy
+/// flag set next to it keeps updating.
+#[tokio::test]
+async fn an_unusable_flag_set_file_holds_its_flag_set_whole() {
+    const OTHER: &str = "name: o\napiKeys: [other-key]\nflags:\n  - key: o.yaml\n";
+    const BAD_SET: &str = "name: s\napiKeys: [reload-key]\nflags: [not a list";
+    for (name, down) in [("invalid document", false), ("unreadable document", true)] {
+        let mem = Arc::new(Mem::default());
+        for (key, body) in two_files() {
+            mem.put(key, &body);
+        }
+        mem.put("sets/o.yaml", OTHER);
+        mem.put("o.yaml", &named("fo", 1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(1), "{name}");
+        if down {
+            mem.put("sets/s.yaml", &format!("{SET_AB}# touched\n"));
+            mem.down.lock().unwrap().insert("sets/s.yaml".to_owned());
+        } else {
+            mem.put("sets/s.yaml", BAD_SET);
+        }
+        mem.put("a.yaml", &named("fa", 2));
+        mem.put("o.yaml", &named("fo", 2));
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(1), "{name}: held whole");
+        assert_eq!(value(&rig, "fb").await, Some(1), "{name}");
+        assert_eq!(
+            value_in(&rig, "other-key", "fo").await,
+            Some(2),
+            "{name}: the other flag set serves its update"
+        );
+        mem.down.lock().unwrap().clear();
+        mem.put("sets/s.yaml", SET_AB);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(2), "{name}: valid again");
+    }
+}
+
+/// A `startup: wait` store that the test brings up (`up`), or that never answers (`never`).
+struct Switch {
+    up: watch::Receiver<bool>,
+    never: bool,
+}
+
+impl Awaited for Switch {
+    fn wait_up(&self, _: Duration) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            if self.never {
+                return false;
+            }
+            let mut up = self.up.clone();
+            up.wait_for(|up| *up).await.is_ok()
+        })
+    }
+}
+
+/// A waiter that the test drives: each tick releases one wait.
+struct Release(tokio::sync::Mutex<mpsc::Receiver<()>>);
+
+impl Waiter for Release {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.0.lock().await.recv().await;
+        })
+    }
+}
+
+/// The relay as `app::run` wires it: the loader and the poll loop with a start gate over the real status and registry,
+/// and the real routes on a bound listener. The test drives time through the store and the ticks only.
+struct Wired {
+    status: Arc<Status>,
+    registry: Arc<Registry>,
+    base: String,
+    up: watch::Sender<bool>,
+    tick: mpsc::Sender<()>,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<Result<(), String>>,
+    server: Option<oneshot::Sender<()>>,
+}
+
+fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: bool) -> Wired {
+    let (up, up_rx) = watch::channel(false);
+    let (tick, ticks) = mpsc::channel(4);
+    let (stop, stopped) = watch::channel(false);
+    status.waiting_for_connections(true);
+    let awaited: Arc<dyn Awaited> = Arc::new(Switch { up: up_rx, never });
+    let gate = StartGate {
+        waits: vec![("store".to_owned(), awaited)],
+        limit: Duration::from_secs(30),
+        status: Arc::clone(status),
+    };
+    let task = tokio::spawn(async move {
+        let waiter = Release(tokio::sync::Mutex::new(ticks));
+        run_after_connections(
+            gate,
+            loader,
+            PollSettings::default(),
+            &waiter,
+            Spread::new(7),
+            stopped,
+        )
+        .await
+    });
+    Wired {
+        status: Arc::clone(status),
+        registry: Arc::clone(registry),
+        base: String::new(),
+        up,
+        tick,
+        stop,
+        task,
+        server: None,
+    }
+}
+
+impl Wired {
+    async fn serve(mut self) -> Self {
+        let state = AppState {
+            registry: Arc::clone(&self.registry),
+            status: Arc::clone(&self.status),
+            clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
+            settings: Arc::new(Settings::default()),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        self.base = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel::<()>();
+        tokio::spawn(serve(listener, router(state), async move {
+            let _ = stopped.await;
+        }));
+        self.server = Some(stop);
+        self
+    }
+
+    async fn probe(&self, path: &str) -> (u16, String) {
+        let response = reqwest::Client::new()
+            .get(format!("{}{path}", self.base))
+            .send()
+            .await
+            .unwrap();
+        let code = response.status().as_u16();
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        let word = body["reason"]
+            .as_str()
+            .or_else(|| body["state"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        (code, word)
+    }
+
+    async fn passes(&self, at_least: u64) {
+        self.status
+            .subscribe()
+            .wait_for(|n| *n >= at_least)
+            .await
+            .unwrap();
+    }
+
+    /// The store comes up and the wait of the probes is cleared (a yield, never a sleep).
+    async fn bring_up(&self) {
+        self.up.send(true).unwrap();
+        while self.status.is_waiting() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn end(self) {
+        self.stop.send(true).unwrap();
+        assert_eq!(self.task.await.unwrap(), Ok(()));
+    }
+}
+
+fn wired_rig(mem: &Arc<Mem>) -> (Loader, Arc<Registry>, Arc<Status>) {
+    let rig = rig_over(mem);
+    (rig.loader, rig.registry, rig.status)
+}
+
+/// The start gate against the first pass (semaphore: `Readiness.Ready` and `firstPullWait`, `TestStartup_GatedConnection`
+/// row "before: waiting", `connectcheck.Gate`): the passes run while a `startup: wait` store is down, flags are loaded
+/// meanwhile, and `/readyz` says `waiting-for-connections` until the store answers.
+#[tokio::test]
+async fn a_wait_store_that_is_down_holds_readiness_while_the_flags_are_already_loaded() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET);
+    mem.put("f.yaml", &flag_file(1));
+    let (loader, registry, status) = wired_rig(&mem);
+    let wired = wire(loader, &registry, &status, false).serve().await;
+    wired.passes(1).await;
+    assert_eq!(
+        registry.load().resolve(KEY).map(|s| s.flags.len()),
+        Some(1),
+        "the flags are loaded while the store is down"
+    );
+    for (path, want) in [
+        ("/readyz", (503, "waiting-for-connections")),
+        ("/livez", (503, "waiting-for-connections")),
+        ("/startupz", (503, "waiting-for-connections")),
+    ] {
+        let (code, word) = wired.probe(path).await;
+        assert_eq!((code, word.as_str()), want, "{path}");
+    }
+    wired.bring_up().await;
+    assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));
+    assert_eq!(wired.probe("/livez").await.0, 200);
+    assert_eq!(wired.probe("/startupz").await.0, 200);
+    wired.end().await;
+}
+
+/// A source that cannot be read while the store is down: the reason of the flag source wins (`Readiness.Ready`: the
+/// wait is named only once the first pull is complete), and a failed first pass is retried by the poll loop, so the relay
+/// is ready after a later pass that reads (no ordering is needed).
+#[tokio::test]
+async fn a_failed_first_pass_is_retried_and_readiness_needs_both() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET);
+    mem.put("f.yaml", &flag_file(1));
+    *mem.fail_prefix.lock().unwrap() = Some("sets/".to_owned());
+    let (loader, registry, status) = wired_rig(&mem);
+    let wired = wire(loader, &registry, &status, false).serve().await;
+    wired.passes(1).await;
+    assert_eq!(
+        wired.probe("/readyz").await,
+        (503, "flag-source-unread".to_owned()),
+        "unread wins over the wait"
+    );
+    assert_eq!(wired.probe("/startupz").await.1, "waiting-for-connections");
+    wired.bring_up().await;
+    assert_eq!(
+        wired.probe("/readyz").await,
+        (503, "flag-source-unread".to_owned()),
+        "the store is up, the source still is not read"
+    );
+    *mem.fail_prefix.lock().unwrap() = None;
+    wired.tick.send(()).await.unwrap();
+    wired.passes(2).await;
+    assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));
+    assert_eq!(registry.load().resolve(KEY).map(|s| s.flags.len()), Some(1));
+    wired.end().await;
+}
+
+/// A store that never answers fails the start with its name (`connectcheck.Gate.Record`), the poll task ends, and a
+/// stop ends the wait at once (it is not left running until the limit).
+#[tokio::test]
+async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET);
+    mem.put("f.yaml", &flag_file(1));
+    let (loader, registry, status) = wired_rig(&mem);
+    let wired = wire(loader, &registry, &status, true);
+    assert_eq!(wired.task.await.unwrap(), Err("store".to_owned()));
+    assert!(!matches!(status.readiness(), Readiness::Ready(_)));
+    // a store that is still awaited when the stop comes: the task ends at once with no error
+    let (loader, registry, status) = wired_rig(&mem);
+    let wired = wire(loader, &registry, &status, false);
+    wired.passes(1).await;
+    wired.end().await;
+}
+
+const ENTRY_SET: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - prefix: ";
+
+/// A listing that fails is stood in for by the last listing of the SAME entry only: when the set file moves the entry
+/// to another prefix and the new prefix cannot be listed, the flags of the old prefix are not served.
+#[tokio::test]
+async fn a_failed_listing_does_not_reuse_the_listing_of_another_entry() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
+    mem.put("a/f.yaml", &named("fa", 1));
+    mem.put("b/f.yaml", &named("fb", 5));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(1));
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}b/\n"));
+    *mem.fail_prefix.lock().unwrap() = Some("b/".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(
+        value(&rig, "fa").await,
+        None,
+        "the old prefix is not served"
+    );
+    assert_eq!(value(&rig, "fb").await, None);
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fb").await, Some(5));
+    assert_eq!(value(&rig, "fa").await, None);
+}
+
+/// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
+/// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
+/// set is not versioned by the new object, so the pass that reads it gives another version.
+#[tokio::test]
+async fn the_version_follows_the_served_content_of_a_file() {
+    let mem = Arc::new(Mem::default());
+    for (key, body) in two_files() {
+        mem.put(key, &body);
+    }
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    let version = |rig: &Rig| rig.registry.load().resolve(KEY).map(|s| s.version.clone());
+    mem.put("a.yaml", &named("fa", 2));
+    mem.put("b.yaml", &named("fb", 5));
+    mem.down.lock().unwrap().insert("a.yaml".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(1), "old a stands in");
+    assert_eq!(value(&rig, "fb").await, Some(5));
+    let held = version(&rig);
+    mem.down.lock().unwrap().clear();
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(2), "a recovers");
+    assert_ne!(version(&rig), held, "the version changes with the content");
+}
+
+const SEGMENTS_SET: &str =
+    "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const STATIC_SEGMENTS: &str = "segments:\n  - name: beta\n    members: [alice]\n";
+
+fn segments_rig(mem: &Arc<Mem>) -> Rig {
+    let mut rig = rig_over(mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    rig
+}
+
+fn defines_beta(rig: &Rig) -> bool {
+    rig.registry
+        .load()
+        .resolve(KEY)
+        .and_then(|s| s.segments.clone())
+        .is_some_and(|h| h.0.defines("beta"))
+}
+
+fn segments_bucket() -> Arc<Mem> {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    mem
+}
+
+/// A segments file that the flag set names by its key and that is deleted keeps its last good document, as a flag
+/// file does (`Consumer.serve` falls back for any problem of a file, flag or segments).
+#[tokio::test]
+async fn a_deleted_segments_file_keeps_its_last_good_document() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig));
+    mem.delete("segs.yaml");
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig), "the segment is still defined");
+    assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+}
+
+/// A segments file that never loaded refuses the whole flag set, and the log says so: the flag set is not served, not
+/// "the other files are served" (`Consumer.variantOf` returns the first problem as the problem of the flag set file).
+#[tokio::test]
+async fn a_never_loaded_segments_file_is_told_as_the_whole_flag_set_not_served() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    assert_eq!(sink.told(), 1, "{all}");
+    assert!(
+        all.contains("the flag set is not served until the file is fixed"),
+        "{all}"
+    );
+    assert!(!all.contains("the other files of the flag set"), "{all}");
+    assert!(rig.registry.load().resolve(KEY).is_none(), "not served");
+}
+
+/// A segments listing that fails does not drop the documents it showed: when the listing is back and the document
+/// is unchanged but a read would fail, the cached document is used and the flag files keep updating (the flag set is
+/// not held for a document the relay already knows).
+#[tokio::test]
+async fn a_failed_segments_listing_keeps_the_known_documents() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    *mem.fail_prefix.lock().unwrap() = Some("segs.yaml".to_owned());
+    rig.loader.pass().await;
+    *mem.fail_prefix.lock().unwrap() = None;
+    mem.down.lock().unwrap().insert("segs.yaml".to_owned());
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
+    assert!(defines_beta(&rig));
+}
+
+/// A store that does not answer fails the start only while no signal has arrived: after SIGTERM the connection timeout
+/// does not cut the drain delay short (the gate never resolves, the end stays clean).
+#[tokio::test]
+async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
+    struct Row {
+        name: &'static str,
+        signalled: bool,
+        want_failure: bool,
+    }
+    let rows = [
+        Row {
+            name: "no signal: the start fails",
+            signalled: false,
+            want_failure: true,
+        },
+        Row {
+            name: "signal first: the drain is kept",
+            signalled: true,
+            want_failure: false,
+        },
+    ];
+    for row in rows {
+        let (failed_tx, failed_rx) = oneshot::channel::<String>();
+        let (signal_tx, signal_rx) = watch::channel(false);
+        if row.signalled {
+            signal_tx.send(true).unwrap();
+        }
+        failed_tx.send("store".to_owned()).unwrap();
+        let gate = tokio::spawn(semaffore::app::start_failure(failed_rx, signal_rx));
+        // the task runs on this thread: a few turns are enough for it to resolve when it does
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gate.is_finished(), row.want_failure, "{}", row.name);
+        if row.want_failure {
+            assert!(
+                matches!(
+                    gate.await.unwrap(),
+                    Err(semaffore::app::RunError::StartTimeout)
+                ),
+                "{}",
+                row.name
+            );
+        } else {
+            gate.abort();
+        }
+    }
+}
+
+/// The watchdog and a store that did not answer end the start in one poll: the log names the store.
+#[tokio::test]
+async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
+    let sink = capture();
+    let (failed_tx, failed_rx) = oneshot::channel::<String>();
+    let (_signal_tx, signal_rx) = watch::channel(false);
+    failed_tx.send("store-one".to_owned()).unwrap();
+    let gate = semaffore::app::start_failure(failed_rx, signal_rx);
+    let watchdog = std::future::ready(Err(semaffore::app::RunError::StartTimeout));
+    let ended = semaffore::app::first_start_end(gate, watchdog).await;
+    assert!(matches!(ended, Err(semaffore::app::RunError::StartTimeout)));
+    assert_eq!(sink.count("store-one"), 1);
+}
+
+const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const SNAPSHOT: &str =
+    "segments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
+const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
+
+/// A store that a segment needs is down at the first pass, which still loads the flags; the store comes up, the next
+/// pass reads the snapshot, and the relay is ready and answers from it.
+#[tokio::test]
+async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENT_SET);
+    mem.put("f.yaml", GATED);
+    mem.put("segs.yaml", SNAPSHOT);
+    let store = Arc::new(MemoryStore::new());
+    store.set_down(true);
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), store.clone());
+    let (loader, registry, status) = wired_rig(&mem);
+    let loader = loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    let wired = wire(loader, &registry, &status, false).serve().await;
+    wired.passes(1).await;
+    let answer = |user: &'static str| {
+        let url = format!("{}/ofrep/v1/evaluate/flags/gated", wired.base);
+        async move {
+            let body = format!("{{\"context\":{{\"userId\":\"{user}\"}}}}");
+            let reply = reqwest::Client::new()
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            let json: serde_json::Value =
+                serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+            json["variant"].as_str().map(str::to_owned)
+        }
+    };
+    assert!(
+        answer("alice").await.as_deref() != Some("a"),
+        "the snapshot is not loaded yet"
+    );
+    assert_eq!(wired.probe("/readyz").await.1, "waiting-for-connections");
+    store.set_down(false);
+    store.put_set(
+        &default_key("", "snap", semaffore_config::Layout::Set),
+        &["alice"],
+    );
+    store.put_version("snap-version", "1");
+    wired.bring_up().await;
+    wired.tick.send(()).await.unwrap();
+    wired.passes(2).await;
+    assert_eq!(wired.probe("/readyz").await, (200, "serving".to_owned()));
+    assert_eq!(answer("alice").await.as_deref(), Some("a"));
+    wired.end().await;
+}
+
+/// Refused content is judged once per version: a flag file or a segments file that never loaded and is invalid is not
+/// read again while it stays the same (semaphore: `TestSource_Poll_UnchangedObjectsAreNotRead`; the source reads an object once per version and
+/// the consumer judges the bytes, so three polls of unchanged bad content cost the three reads of the first).
+#[tokio::test]
+async fn unchanged_bad_content_that_never_loaded_is_read_once() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET_AB);
+    mem.put("a.yaml", &named("fa", 1));
+    mem.put("b.yaml", BROKEN);
+    let mut rig = rig_over(&mem);
+    for _ in 0..3 {
+        rig.loader.pass().await;
+    }
+    assert_eq!(mem.gets.load(Ordering::SeqCst), 3, "set file, a, b: once");
+    assert_eq!(value(&rig, "fa").await, Some(1));
+    // a change of the bad content is read again
+    mem.put("b.yaml", BROKEN_OTHER);
+    rig.loader.pass().await;
+    assert_eq!(mem.gets.load(Ordering::SeqCst), 4);
+    // the same for a segments file
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENT_SET);
+    mem.put("f.yaml", GATED);
+    mem.put("segs.yaml", BROKEN);
+    let store = Arc::new(MemoryStore::new());
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), store);
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    for _ in 0..3 {
+        rig.loader.pass().await;
+    }
+    assert_eq!(
+        mem.gets.load(Ordering::SeqCst),
+        3,
+        "set file, flags, segments: once"
+    );
+}
+
+/// `redact` keeps the class, the count and the first problem of a rule that is broken, and the line of a document that
+/// does not decode: a segments file that moves from one broken rule to another is told again, as `problemKey` does
+/// (`TestLogs_BadFlagSetFilesAreToldOnceAReadIsComplete`), and no value reaches the log.
+#[tokio::test]
+async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged() {
+    const SECRET_LOOKING: &str = "c2VjcmV0LWxvb2tpbmc=";
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENT_SET);
+    mem.put("f.yaml", GATED);
+    mem.put("segs.yaml", SNAPSHOT);
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    rig.loader.pass().await;
+    let value_text = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, SECRET_LOOKING).unwrap(),
+    )
+    .unwrap();
+    let bodies = [
+        format!("segments:\n  - {{name: \"{value_text}!\", members: [x]}}\n"),
+        "kind: Wrong\nsegments: []\n".to_owned(),
+        "segments: [not a list".to_owned(),
+    ];
+    for body in &bodies {
+        mem.put("segs.yaml", body);
+        // the first pass that sees a problem tells nothing, the second tells it
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+    }
+    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    assert_eq!(sink.told(), 3, "{all}");
+    assert!(
+        all.contains("1 problems, first problem: segments[0].name"),
+        "{all}"
+    );
+    assert!(
+        all.contains("first problem: kind: kind must be Segments"),
+        "{all}"
+    );
+    assert!(all.contains("decode error"), "{all}");
+    assert!(!all.contains(&value_text), "no value in the log: {all}");
+}
+
+/// A flag set file that becomes valid with other API keys while every flag file is invalid: the last good flags go
+/// under the new keys and the dropped key is free (`TestConsumer_LastGoodContentGoesUnderTheNewKeys`; sequence (viii)).
+#[tokio::test]
+async fn last_good_flags_go_under_the_new_keys_when_every_flag_file_breaks() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET_AB);
+    mem.put("a.yaml", &named("fa", 1));
+    mem.put("b.yaml", &named("fb", 1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(
+        rig.registry.load().resolve(KEY).map(|s| s.flags.len()),
+        Some(2)
+    );
+    mem.put(
+        "sets/s.yaml",
+        "name: s\napiKeys: [other-key]\nflags:\n  - key: a.yaml\n  - key: b.yaml\n",
+    );
+    mem.put("a.yaml", BROKEN);
+    mem.put("b.yaml", BROKEN);
+    rig.loader.pass().await;
+    let snapshot = rig.registry.load();
+    assert_eq!(
+        snapshot.resolve("other-key").map(|s| s.flags.len()),
+        Some(2)
+    );
+    assert!(snapshot.resolve(KEY).is_none(), "the dropped key is free");
+}
+
+/// (ix) One flag file cannot be read in the store while the other changes: the new a and the old b are served, the
+/// failure counts, and an unreadable file is told at once (`Consumer.serve` falls back for any problem of a file; no Go
+/// test pins the told-at-once of an unreadable file, `stillSettling` reads only invalid and missing).
+#[tokio::test]
+async fn a_transport_error_on_one_flag_file_while_another_changes() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET_AB);
+    mem.put("a.yaml", &named("fa", 1));
+    mem.put("b.yaml", &named("fb", 1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    mem.put("a.yaml", &named("fa", 2));
+    mem.put("b.yaml", &named("fb", 5));
+    mem.down.lock().unwrap().insert("b.yaml".to_owned());
+    let report = rig.loader.pass().await;
+    assert_eq!(report.failures, 1);
+    assert_eq!(value(&rig, "fa").await, Some(2), "a is new");
+    assert_eq!(value(&rig, "fb").await, Some(1), "b is the old one");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(sink.told(), 1, "told at once");
+    mem.down.lock().unwrap().clear();
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fb").await, Some(5));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// (x) What is SERVED across a partial pass and then a full one: the partial pass (the request limit stops the listing)
+/// keeps what was served; the full pass applies the change and holds the broken file.
+#[tokio::test]
+async fn what_is_served_across_a_partial_pass_and_then_a_full_one() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET_AB);
+    mem.put("a.yaml", &named("fa", 1));
+    mem.put("b.yaml", &named("fb", 1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    mem.put("a.yaml", &named("fa", 2));
+    mem.put("b.yaml", BROKEN);
+    mem.refuse_list.store(true, Ordering::SeqCst);
+    rig.loader.pass().await;
+    assert_eq!(
+        value(&rig, "fa").await,
+        Some(1),
+        "a partial pass keeps what was served"
+    );
+    assert_eq!(value(&rig, "fb").await, Some(1));
+    mem.refuse_list.store(false, Ordering::SeqCst);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "fa").await, Some(2), "the full pass applies a");
+    assert_eq!(value(&rig, "fb").await, Some(1), "and holds the old b");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+}
+
+/// Low 4: while a flag set file is unusable and held whole, a flag file of it that was failing and reads again is not
+/// told as recovered (`noteRecoveredFiles`, the `unt.cur == nil` branch); it is told when the flag set file is usable.
+#[tokio::test]
+async fn a_failing_file_of_a_held_flag_set_stays_failing_until_the_set_file_is_usable() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET_AB);
+    mem.put("a.yaml", &named("fa", 1));
+    mem.put("b.yaml", &named("fb", 1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    mem.put("b.yaml", BROKEN);
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(sink.told(), 1);
+    // the flag set file breaks, and b is fixed meanwhile
+    mem.put("sets/s.yaml", "not: [a set");
+    mem.put("b.yaml", &named("fb", 2));
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(sink.count(NOT_FAILING), 0, "held whole: b stays failing");
+    mem.put("sets/s.yaml", SET_AB);
+    rig.loader.pass().await;
+    assert_eq!(sink.count(NOT_FAILING), 1);
+    assert_eq!(value(&rig, "fb").await, Some(2));
+}

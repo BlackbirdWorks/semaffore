@@ -11,8 +11,8 @@ use semaffore_core::flush::{
     FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
 };
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
-use semaffore_core::poll::PollSettings;
-use semaffore_core::ratelimit::{Limited, Monotonic};
+use semaffore_core::poll::{Awaited, PollSettings};
+use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::segments::{SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
@@ -71,7 +71,7 @@ pub struct Parts {
     /// What the segments of every flag set are made from.
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
-    pub waits: Vec<(String, Arc<ValkeyStore>)>,
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
     /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
     pub read_only: Vec<String>,
     /// The usage flusher of the exporter, when the bootstrap file has one.
@@ -95,7 +95,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
-    let mut waits: Vec<(String, Arc<ValkeyStore>)> = Vec::new();
+    let mut waits: Vec<(String, Arc<dyn Awaited>)> = Vec::new();
     let mut read_only: Vec<String> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
@@ -107,14 +107,13 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 sources.insert(name.clone(), Arc::new(FileSource::new(path)));
             }
             Connection::S3(s3) => {
-                let source = S3Source::connect(name, s3).await?;
-                let source: Arc<dyn Source> = match s3.max_requests_per_second {
-                    Some(limit) if limit > 0 => {
-                        Arc::new(Limited::new(source, limit, Monotonic::start()))
-                    }
-                    _ => Arc::new(source),
-                };
-                sources.insert(name.clone(), source);
+                let mut source = S3Source::connect(name, s3).await?;
+                // the limit counts every page of a listing and every read of the connection
+                if let Some(limit) = s3.max_requests_per_second.filter(|l| *l > 0) {
+                    source = source
+                        .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
+                }
+                sources.insert(name.clone(), Arc::new(source));
             }
             Connection::Valkey(valkey) => {
                 // a Valkey connection serves segments, not flags
@@ -381,11 +380,12 @@ fn segment_setup(
 async fn valkey_store(
     name: &str,
     valkey: &semaffore_config::ValkeyConnection,
-    waits: &mut Vec<(String, Arc<ValkeyStore>)>,
+    waits: &mut Vec<(String, Arc<dyn Awaited>)>,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
     let store = Arc::new(ValkeyStore::connect(name, valkey).await?);
     if valkey.startup == Some(Startup::Wait) {
-        waits.push((name.to_owned(), Arc::clone(&store)));
+        let awaited: Arc<dyn Awaited> = store.clone();
+        waits.push((name.to_owned(), awaited));
     } else {
         // `startup: skip` (Go) does not wait for the store: the state is told when the first lookup sees it change
         tracing::info!(connection = %name, "segment store configured, not waited for");

@@ -859,6 +859,15 @@ impl Bootstrap {
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
             }
+            if let Connection::S3(s3) = connection
+                && let Some(mode) = s3.client.get("retryMode")
+                && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
+            {
+                return Err(ConfigError::invalid(
+                    format!("connections.{name}.client.retryMode"),
+                    "invalid client setting: expected standard or adaptive",
+                ));
+            }
             if let Connection::Valkey(valkey) = connection {
                 if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
                     return Err(ConfigError::invalid(

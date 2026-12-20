@@ -273,8 +273,9 @@ jobs:
       - name: Run the amd64 snapshot image (smoke test)
         run: |
           set -euo pipefail
-          image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -m1 '^ghcr.io/blackbirdworks/semaffore:staging-')
-          out=$(docker run --rm --platform linux/amd64 "$image" --version)
+          image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | .github/ci-scripts/snapshot-image.sh amd64)
+          docker image inspect "$image" > /dev/null || { echo "::error::$image is not in the local daemon"; exit 1; }
+          out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
           want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           [[ "$out" == *"$want"* ]] || { echo "::error::--version does not print $want"; exit 1; }
