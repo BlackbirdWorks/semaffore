@@ -20,7 +20,7 @@ builds:
     # The publish job of the release workflow compiles nothing: with SEMAFFORE_PREBUILT=<dir> the build step is
     # .github/ci-scripts/import-binary.sh, which puts the binary the build job compiled where GoReleaser looks for it.
     tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}.github/ci-scripts/import-binary.sh{{ else }}cargo{{ end }}'
-    command: '{{ if index .Env "SEMAFFORE_PREBUILT" }}import{{ else }}zigbuild{{ end }}'
+    command: zigbuild
     flags:
       - --release
       - --locked

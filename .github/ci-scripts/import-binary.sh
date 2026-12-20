@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stands in for `cargo zigbuild` in the publish job (SEMAFFORE_PREBUILT=<dir>, see .goreleaser.yaml): GoReleaser calls it
-# as `import-binary.sh import --target=<triple>[.<glibc>] ...` and then picks the binary up from
+# as `import-binary.sh zigbuild --target=<triple>[.<glibc>] ...` and then picks the binary up from
 # target/<triple>/release/semaffore. The binary is the one the build job compiled; nothing is compiled here.
 set -euo pipefail
 dir="${SEMAFFORE_PREBUILT:?SEMAFFORE_PREBUILT is not set}"
