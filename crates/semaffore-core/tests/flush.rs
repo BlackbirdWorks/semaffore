@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::usage::{UsageError, UsageLedger};
+use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageLedger};
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 use tokio::sync::watch;
 
@@ -180,4 +180,173 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 2);
     assert_eq!(sink.batches().len(), 0);
+}
+
+fn quick_retry() -> FlushSettings {
+    FlushSettings {
+        retry: RetrySettings {
+            max_attempts: 3,
+            initial_backoff: Duration::from_millis(1),
+            max_backoff: Duration::from_millis(2),
+            max_elapsed: Duration::from_secs(1),
+            on_exhausted: OnExhausted::Keep,
+        },
+        ..FlushSettings::default()
+    }
+}
+
+/// Go `resolve` / `settleEarlier`: a lost answer is never resent before the store is asked.
+#[tokio::test]
+async fn a_lost_answer_is_settled_by_the_marker_before_any_resend() {
+    struct Row {
+        name: &'static str,
+        applied: bool,
+        settlement: Settlement,
+        batches: usize,
+        written: i64,
+        dropped: i64,
+        owed: i64,
+    }
+    let rows = [
+        Row {
+            name: "applied and lost: not resent",
+            applied: true,
+            settlement: Settlement::Applied,
+            batches: 1,
+            written: 3,
+            dropped: 0,
+            owed: 0,
+        },
+        Row {
+            name: "not applied and lost: resent once",
+            applied: false,
+            settlement: Settlement::NotApplied,
+            batches: 1,
+            written: 3,
+            dropped: 0,
+            owed: 0,
+        },
+        Row {
+            name: "marker gone and old: not resent, counted as dropped",
+            applied: true,
+            settlement: Settlement::Expired,
+            batches: 1,
+            written: 0,
+            dropped: 3,
+            owed: 0,
+        },
+    ];
+    for row in rows {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(MemoryUsageSink::new());
+        let waiter = Arc::new(ManualWaiter::new());
+        let flusher = flusher(&ledger, &sink, quick_retry());
+        ledger.count("s", "a", 100);
+        ledger.count("s", "a", 101);
+        ledger.count("s", "a", 102);
+        if row.applied {
+            sink.apply_when_lost();
+        }
+        sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+        sink.settlements([row.settlement]);
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        assert_eq!(sink.settled(), 1, "{}", row.name);
+        assert_eq!(sink.batches().len(), row.batches, "{}", row.name);
+        assert_eq!(flusher.stats().written(), row.written, "{}", row.name);
+        assert_eq!(flusher.stats().dropped(), row.dropped, "{}", row.name);
+        assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
+        if row.settlement == Settlement::Applied {
+            assert_eq!(total(&sink, "s", "a"), 3, "{}: counted once", row.name);
+        }
+    }
+}
+
+/// The store cannot be asked: the chunk is parked, never resent, and settled first in the next flush.
+#[tokio::test]
+async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = flusher(&ledger, &sink, quick_retry());
+    ledger.count("s", "a", 100);
+    sink.apply_when_lost();
+    sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+    sink.settlements([Settlement::Unknown; 2]);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(sink.batches().len(), 1, "sent once");
+    assert_eq!(flusher.owed_count(), 1, "the count waits");
+    // still cannot be asked: nothing is sent, the ledger keeps what is new
+    ledger.count("s", "b", 200);
+    sink.settlements([Settlement::Unknown]);
+    flusher.flush(&*waiter).await;
+    assert_eq!(sink.batches().len(), 1);
+    // the store answers: the marker is there, the count is settled, the new count goes
+    sink.settlements([Settlement::Applied]);
+    flusher.flush(&*waiter).await;
+    assert_eq!(total(&sink, "s", "a"), 1, "counted once");
+    assert_eq!(total(&sink, "s", "b"), 1);
+    assert_eq!(flusher.owed_count(), 0);
+}
+
+/// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
+/// the hours it happened in.
+#[tokio::test]
+async fn owed_counts_keep_one_record_for_each_drain() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = ManualWaiter::new();
+    let flusher = flusher(&ledger, &sink, FlushSettings::default());
+    sink.script([Err(UsageError::ReadOnly); 3]);
+    for hour in 0..3_i64 {
+        let at = 1_000_000_i64.saturating_add(hour.saturating_mul(3600));
+        ledger.count("s", "a", at);
+        ledger.count("s", "a", at.saturating_add(5));
+        flusher.flush(&waiter).await;
+    }
+    flusher.flush(&waiter).await;
+    let mut got: Vec<(i64, i64)> = sink
+        .batches()
+        .concat()
+        .iter()
+        .map(|r| (r.last_used, r.count))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, vec![(1_000_005, 2), (1_003_605, 2), (1_007_205, 2)]);
+}
+
+/// Go drops the oldest events of its queue at `maxEventInMemory`; the counts of one flag are not all lost.
+#[tokio::test]
+async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let waiter = ManualWaiter::new();
+    let settings = FlushSettings {
+        max_in_memory: 4,
+        ..FlushSettings::default()
+    };
+    let flusher = flusher(&ledger, &sink, settings);
+    sink.script([Err(UsageError::ReadOnly); 3]);
+    for (at, flag) in [(100, "zz"), (200, "aa"), (300, "zz")] {
+        ledger.count("s", flag, at);
+        ledger.count("s", "mm", at);
+        flusher.flush(&waiter).await;
+    }
+    // 6 records were owed, 4 may stay: the two oldest (time 100) go, one count each
+    assert_eq!(flusher.stats().dropped(), 2);
+    flusher.flush(&waiter).await;
+    let mut got: Vec<(i64, String)> = sink
+        .batches()
+        .concat()
+        .iter()
+        .map(|r| (r.last_used, r.flag.clone()))
+        .collect();
+    got.sort_unstable();
+    let want: Vec<(i64, String)> = [(200, "aa"), (200, "mm"), (300, "mm"), (300, "zz")]
+        .iter()
+        .map(|(t, f)| (*t, (*f).to_owned()))
+        .collect();
+    assert_eq!(got, want);
 }

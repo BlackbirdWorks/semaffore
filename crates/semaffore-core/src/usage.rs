@@ -28,6 +28,10 @@ pub struct UsageRecord {
     pub last_used: i64,
 }
 
+/// One transaction whose answer was lost, as the sink names it (semaphore `kvusage` `attempt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AttemptId(pub u64);
+
 /// Why a sink did not take a batch.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum UsageError {
@@ -35,18 +39,48 @@ pub enum UsageError {
     /// configuration that a retry does not cure.
     #[error("the usage store is read-only")]
     ReadOnly,
-    /// The store could not be reached or did not answer.
+    /// The store could not be reached or did not answer, and nothing was applied (or the sink cannot tell: it wrote
+    /// no marker). The batch is sent again.
     #[error("the usage store is unavailable")]
     Unavailable,
     /// The store refused the batch for good.
     #[error("the usage store refused the batch")]
     Refused,
+    /// No answer came and the transaction may have been applied: ask [`UsageSink::settle`] before any resend.
+    #[error("the usage store did not answer; the batch may be applied")]
+    Lost(AttemptId),
+}
+
+/// What the store says about a transaction whose answer was lost (semaphore `kvusage` `resolve`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    /// The delivery marker holds the id of the attempt: the transaction was applied. It is not sent again.
+    Applied,
+    /// The marker is not there: the transaction was not applied. It is sent again.
+    NotApplied,
+    /// The marker is not there and is older than its safe age: it may have expired, so nobody can tell. The counts
+    /// are not sent again and are counted as dropped (`settleEarlier`: a double count is worse than a counted loss).
+    Expired,
+    /// The store could not be asked. The attempt stays open.
+    Unknown,
 }
 
 /// Where usage records go (semaphore `exporter.Exporter` of `UsageEvent`s).
 pub trait UsageSink: Send + Sync {
-    /// Write one batch of records. The batch is one flush: an adapter sends one transaction round trip per flag set.
-    fn export<'a>(&'a self, records: &'a [UsageRecord]) -> BoxFuture<'a, Result<(), UsageError>>;
+    /// Write one transaction: the records of one chunk, all of one flag set. `index` is the number of the chunk in its
+    /// flag set (0 for the first 500 flags in key order), which keeps the delivery marker of each chunk apart.
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>>;
+
+    /// Ask the store whether the transaction of a lost answer was applied, and close that attempt. A sink that never
+    /// answers [`UsageError::Lost`] needs nothing here.
+    fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        let _ = attempt;
+        Box::pin(async { Settlement::NotApplied })
+    }
 }
 
 #[derive(Debug, Default)]

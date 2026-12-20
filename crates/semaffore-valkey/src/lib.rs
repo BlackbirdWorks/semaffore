@@ -13,9 +13,11 @@
 pub mod usage;
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
     PipelineExt, ServerCredentials, TlsConfig, ValkeyValue, pipe,
@@ -82,6 +84,10 @@ pub struct GlideOptions {
     /// instead of asking for a primary with `INFO REPLICATION`, and reads (also batches and `MULTI`/`EXEC` of read
     /// commands) go to that node. Writes are refused by the server with `READONLY`.
     pub read_only_endpoint: bool,
+    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes one second, the default of the
+    /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
+    /// of one flush), because one transaction of 500 flags is about a thousand commands.
+    pub default_io_timeout: Option<Duration>,
 }
 
 enum Client {
@@ -92,7 +98,11 @@ enum Client {
 /// The segment store of one `type: valkey` connection on GLIDE.
 pub struct ValkeyStore {
     name: String,
-    client: Client,
+    client: ArcSwap<Client>,
+    /// What the client was made from, kept for a standalone connection with one address that is not yet known to be
+    /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
+    link: Option<Link>,
+    rebuild: tokio::sync::Mutex<()>,
     atomic: bool,
     attempts: u32,
     lookup_timeout: Duration,
@@ -100,7 +110,7 @@ pub struct ValkeyStore {
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
-    read_only: bool,
+    read_only: AtomicBool,
 }
 
 impl std::fmt::Debug for ValkeyStore {
@@ -172,9 +182,13 @@ fn is_read_only(message: &str) -> bool {
 pub const NO_PRIMARY: &str = "No primary node found";
 
 /// Does the error say that the endpoint has no primary?
+///
+/// At the connect it is a [`GlideError::Connection`]; on a lazy
+/// client that connects with its first request it is a [`GlideError::Request`] (`Standalone connect failed - IoError:
+/// Received error: No primary node found`). Both carry the one text.
 #[must_use]
 pub fn is_no_primary(err: &GlideError) -> bool {
-    matches!(err, GlideError::Connection(message) if message.contains(NO_PRIMARY))
+    matches!(err, GlideError::Connection(message) | GlideError::Request(message) if message.contains(NO_PRIMARY))
 }
 
 /// The [`StoreError`] of a client error.
@@ -193,6 +207,106 @@ pub fn classify(err: &GlideError) -> StoreError {
         | GlideError::Closing(_)
         | GlideError::CircuitBreaker(_) => StoreError::Unavailable,
         _ => StoreError::Protocol,
+    }
+}
+
+/// The reply of the server to a write or a single read, by its code (semaphore `exporter/kvusage` `judge.go`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// `READONLY`: the endpoint is a replica. The write is owed and not retried now (`readOnlyVerdict`).
+    ReadOnly,
+    /// A reply that Go drops for good (`refusedForGood`: `ERR`, `NOPERM`, `WRONGTYPE`), with the command the reply
+    /// names (`'set' command` in the text of a `NOPERM`), in lower case.
+    Refused {
+        /// The reply code.
+        code: String,
+        /// The command the reply names, if it does.
+        command: Option<String>,
+    },
+    /// Any other reply (`LOADING`, `MASTERDOWN`, `BUSY`, `TRYAGAIN`, `CLUSTERDOWN`, `OOM`, `EXECABORT`, a reply with no
+    /// code word): nothing was applied, the counts stay owed and are sent again.
+    Owed,
+    /// No answer: a timeout, a lost connection. The transaction may have been applied.
+    Lost,
+}
+
+/// The `kind` words of GLIDE 0.10 error texts and the server code each one stands for: the client keeps the code only
+/// in these words (`An error was signalled by the server: - PermissionDenied: ...`) or, for a code it does not know,
+/// as the first word of the text (`WRONGTYPE: Operation against ...`).
+const KIND_CODES: [(&str, &str); 13] = [
+    ("ResponseError", "ERR"),
+    ("ExecAbortError", "EXECABORT"),
+    ("BusyLoadingError", "LOADING"),
+    ("NoScriptError", "NOSCRIPT"),
+    ("Moved", "MOVED"),
+    ("Ask", "ASK"),
+    ("TryAgain", "TRYAGAIN"),
+    ("ClusterDown", "CLUSTERDOWN"),
+    ("CrossSlot", "CROSSSLOT"),
+    ("MasterDown", "MASTERDOWN"),
+    ("ReadOnly", "READONLY"),
+    ("NotBusy", "NOTBUSY"),
+    ("PermissionDenied", "NOPERM"),
+];
+
+/// `[A-Z][A-Z0-9_]{0,31}`, the code word of a reply (Go `replycode.valid`).
+fn is_code_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && word.len() <= 32
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The server code of an error reply in a GLIDE error, `None` for a transport error or a text with no code word
+/// (Go `replyCodeOf` / `NewReplyError`: a text with no code word is never `ERR`).
+#[must_use]
+pub fn reply_code(err: &GlideError) -> Option<String> {
+    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
+        return None;
+    };
+    if let Some((_, rest)) = message.split_once("signalled by the server: - ") {
+        let kind = rest.split(':').next()?;
+        return KIND_CODES
+            .iter()
+            .find(|(word, _)| *word == kind)
+            .map(|(_, code)| (*code).to_owned());
+    }
+    let word = message.split([':', ' ']).next()?;
+    is_code_word(word).then(|| word.to_owned())
+}
+
+/// The command a `NOPERM` text names: `... to run the 'set' command` gives `set`.
+fn named_command(message: &str) -> Option<String> {
+    let (before, _) = message.split_once("' command")?;
+    let (_, name) = before.rsplit_once('\'')?;
+    Some(name.to_ascii_lowercase())
+}
+
+/// Go `refusedForGood`.
+fn refused_for_good(code: &str) -> bool {
+    matches!(code, "NOPERM" | "WRONGTYPE" | "ERR")
+}
+
+/// The [`WriteError`] of a client error: the one table of the reply codes (Go `judge`, `refusedForGood`,
+/// `readOnlyVerdict`).
+#[must_use]
+pub fn classify_write(err: &GlideError) -> WriteError {
+    match err {
+        GlideError::Request(message) | GlideError::ExecAbort(message) => {
+            match reply_code(err).as_deref() {
+                Some("READONLY") => WriteError::ReadOnly,
+                Some(code) if refused_for_good(code) => WriteError::Refused {
+                    code: code.to_owned(),
+                    command: named_command(message),
+                },
+                _ if is_read_only(message) => WriteError::ReadOnly,
+                _ => WriteError::Owed,
+            }
+        }
+        GlideError::Timeout(_) | GlideError::Connection(_) | GlideError::Closing(_) => {
+            WriteError::Lost
+        }
+        _ => WriteError::Owed,
     }
 }
 
@@ -298,9 +412,10 @@ impl ValkeyStore {
             .map(|a| split_address(name, a))
             .collect::<Result<Vec<_>, _>>()?;
         let timeouts = conn.timeouts;
-        let io_timeout = timeouts
-            .and_then(|t| t.io)
-            .map_or(DEFAULT_IO_TIMEOUT, semaffore_config::Duration::get);
+        let io_timeout = timeouts.and_then(|t| t.io).map_or_else(
+            || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+            semaffore_config::Duration::get,
+        );
         let connect_timeout = timeouts
             .and_then(|t| t.connect)
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
@@ -336,18 +451,24 @@ impl ValkeyStore {
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
-        let (client, read_only) = if options.cluster {
+        let (client, read_only, link) = if options.cluster {
             (
                 Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?),
                 false,
+                None,
             )
         } else {
-            let (client, read_only) = Self::standalone_client(name, link).await?;
-            (Client::Standalone(client), read_only)
+            let (client, read_only) = Self::standalone_client(name, link.clone()).await?;
+            // one address that is not known to be read-only: a store that was down at the start may come up later as
+            // a replica-only endpoint, so the link is kept to look again when a request says so
+            let again = (!read_only && link.addresses.len() == 1).then_some(link);
+            (Client::Standalone(client), read_only, again)
         };
         Ok(Self {
             name: name.to_owned(),
-            client,
+            client: ArcSwap::from_pointee(client),
+            link,
+            rebuild: tokio::sync::Mutex::new(()),
             atomic: conn.atomic.unwrap_or(true),
             attempts: conn
                 .retry
@@ -361,7 +482,7 @@ impl ValkeyStore {
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
-            read_only,
+            read_only: AtomicBool::new(read_only),
         })
     }
 
@@ -397,10 +518,13 @@ impl ValkeyStore {
             return Ok((client, false));
         }
         if link.addresses.len() != 1 {
-            return Err(ValkeyBuildError::NotSupported(
-                name.to_owned(),
-                "several addresses with no primary among them (a read-only endpoint is one address)",
-            ));
+            // a store problem never stops the relay: during a failover every node of the list can be a replica for a
+            // moment, so the lazy client of before is kept and the lookups answer by their `onError`
+            tracing::warn!(connection = %name, "the valkey addresses have no primary among them: the store is served again when one is");
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, false));
         }
         let client = Box::pin(
             Link {
@@ -417,18 +541,58 @@ impl ValkeyStore {
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
     #[must_use]
-    pub const fn read_only_endpoint(&self) -> bool {
-        self.read_only
+    pub fn read_only_endpoint(&self) -> bool {
+        self.read_only.load(Ordering::Relaxed)
     }
 
+    async fn run_on(
+        client: &Client,
+        pipeline: &glide::pipeline::Pipeline,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        match client {
+            Client::Standalone(client) => pipeline.query_async(client).await,
+            Client::Cluster(client) => pipeline.query_async(client).await,
+        }
+    }
+
+    /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
+    /// [`NO_PRIMARY`] when the store comes up as a replica-only endpoint: that error, at this place only, makes the
+    /// client again in the static way (one address) and the request is sent once more.
     async fn run(
         &self,
         pipeline: &glide::pipeline::Pipeline,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        match &self.client {
-            Client::Standalone(client) => pipeline.query_async(client).await,
-            Client::Cluster(client) => pipeline.query_async(client).await,
+        let client = self.client.load_full();
+        let result = Self::run_on(&client, pipeline).await;
+        match result {
+            Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
+                Self::run_on(&self.client.load_full(), pipeline).await
+            }
+            other => other,
         }
+    }
+
+    /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
+    async fn to_static(&self, failed: &Arc<Client>) -> bool {
+        let Some(link) = &self.link else {
+            return false;
+        };
+        let _one = self.rebuild.lock().await;
+        if !Arc::ptr_eq(failed, &self.client.load_full()) {
+            // another request made it while this one waited
+            return self.read_only.load(Ordering::Relaxed);
+        }
+        let again = Link {
+            read_only_endpoint: true,
+            ..link.clone()
+        };
+        let Ok(client) = Box::pin(again.standalone(true)).await else {
+            return false;
+        };
+        self.client.store(Arc::new(Client::Standalone(client)));
+        self.read_only.store(true, Ordering::Relaxed);
+        tracing::info!(connection = %self.name, "the valkey connection is read-only: the endpoint has no primary");
+        true
     }
 
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
@@ -476,17 +640,17 @@ impl ValkeyStore {
         }
     }
 
-    /// Runs the commands as one `MULTI`/`EXEC` and returns the error classified (a write to a replica is
-    /// [`StoreError::ReadOnly`]). One round trip; not retried. The replies are dropped.
+    /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The replies are dropped. A reply is
+    /// judged by its code ([`WriteError`]); no answer in time is [`WriteError::Lost`].
     ///
     /// # Errors
-    /// [`StoreError`] when the transaction fails.
-    pub async fn transaction(&self, commands: &[Vec<String>]) -> Result<(), StoreError> {
+    /// [`WriteError`] when the transaction fails.
+    pub async fn transaction(&self, commands: &[Vec<String>]) -> Result<(), WriteError> {
         let mut pipeline = pipe();
         pipeline.atomic();
         for command in commands {
             let Some((name, rest)) = command.split_first() else {
-                return Err(StoreError::Protocol);
+                return Err(WriteError::Owed);
             };
             pipeline.cmd(name);
             for arg in rest {
@@ -495,9 +659,35 @@ impl ValkeyStore {
         }
         match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(self.refusal(classify(&err))),
-            Err(_) => Err(StoreError::Unavailable),
+            Ok(Err(err)) => Err(self.write_refusal(classify_write(&err))),
+            Err(_) => Err(WriteError::Lost),
         }
+    }
+
+    /// `GET` of one key: the value, or `None` for a missing key. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub async fn get(&self, key: &str) -> Result<Option<String>, WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("GET").arg(key);
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(values)) => match values.into_iter().next() {
+                Some(ValkeyValue::BulkString(bytes)) => {
+                    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+                }
+                _ => Ok(None),
+            },
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
+    fn write_refusal(&self, err: WriteError) -> WriteError {
+        if err == WriteError::ReadOnly {
+            self.refusal(StoreError::ReadOnly);
+        }
+        err
     }
 
     /// How many writes the server has refused with `READONLY` (a counter for the operator, never a key or value).
@@ -576,7 +766,7 @@ impl ValkeyStore {
 
     /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together.
     async fn values(&self, commands: &[Command]) -> Result<Vec<ValkeyValue>, StoreError> {
-        if !matches!(self.client, Client::Cluster(_)) {
+        if !matches!(*self.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             return self.batch_retry(&all).await;
         }

@@ -20,7 +20,7 @@ use semaffore_file::FileSource;
 use semaffore_http::server::Settings;
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = "0.0.0.0:1031";
@@ -192,6 +192,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     })
 }
 
+/// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the
+/// `Timeout` of the exporter that bounds a flush).
+const EXPORTER_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn unix_seconds() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -262,7 +266,11 @@ async fn usage_exporter(
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
         .map_err(|_| fail("keyPrefix must not hold a brace"))?;
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
-    let store = ValkeyStore::connect(connection, valkey).await?;
+    let options = GlideOptions {
+        default_io_timeout: Some(EXPORTER_TIMEOUT),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with(connection, valkey, &options).await?;
     let sink = ValkeyUsageSink::new(
         store,
         layout,

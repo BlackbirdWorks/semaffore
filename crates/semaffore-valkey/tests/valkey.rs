@@ -13,7 +13,7 @@ use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::segments::StoreError;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, classify, slot_of};
+use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
 
 // valkey 9.1
@@ -335,6 +335,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         cluster: false,
         read_from: Some(glide_read_from()),
         read_only_endpoint: false,
+        ..GlideOptions::default()
     };
     let store = connect(
         &[primary.address(), replica.address()],
@@ -436,6 +437,7 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
                 cluster: true,
                 read_from: None,
                 read_only_endpoint: false,
+                ..GlideOptions::default()
             },
         )
         .await;
@@ -726,9 +728,10 @@ fn classification_of_replies() {
     }
 }
 
-/// Two addresses and no primary among them: an error that says what is supported, never a guess.
+/// Two addresses and no primary among them (a failover window): the connection is made all the same, the relay
+/// starts, and the lookups answer by their `onError` until a primary is among the addresses.
 #[tokio::test]
-async fn several_addresses_with_no_primary_are_refused_with_a_message() {
+async fn several_addresses_with_no_primary_never_stop_the_start() {
     let main = Server::start("norole-main").await;
     let main_port = main.port.to_string();
     let one = Server::start_with(
@@ -745,17 +748,117 @@ async fn several_addresses_with_no_primary_are_refused_with_a_message() {
         &[],
     )
     .await;
-    let list = format!("\"{}\", \"{}\"", one.address(), two.address());
-    let yaml = format!("version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}]}}\n");
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
-    let err = ValkeyStore::connect("v", conn).await.unwrap_err();
+    let store = connect(
+        &[one.address(), two.address()],
+        ", timeouts: {io: 2s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(!store.read_only_endpoint());
+    let segments = segments(store, DEFS);
+    // `err-member` is `onError: member`, `err-unknown` is `onError: unknown`: the failure is told by the flag
+    let (_, failed) = state(&segments, "err-unknown", "alice").await;
     assert!(
-        err.to_string()
-            .contains("several addresses with no primary"),
-        "{err}"
+        failed,
+        "the lookup is a counted failure, not a start failure"
+    );
+}
+
+/// The store is down when the relay starts and comes up later as a replica-only endpoint: the lazy client is made
+/// again in the static way on the first request that says `No primary node found`, and the lookups work with no restart.
+#[tokio::test]
+async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_no_restart() {
+    let main = Server::start("late-main").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    main.cli(&["SADD", &key, "alice"]);
+    let port = free_port();
+    // nothing listens at `port` yet
+    let store = connect(
+        &[format!("127.0.0.1:{port}")],
+        ", timeouts: {io: 2s, connect: 1s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = segments(store.clone(), DEFS);
+    let (_, failed) = state(&segments, "err-unknown", "alice").await;
+    assert!(failed, "down at the start");
+    let main_port = main.port.to_string();
+    let replica = Server::start_with(
+        "late-replica",
+        port,
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    loop {
+        let (state, failed) = state(&segments, "s", "alice").await;
+        if !failed {
+            assert_eq!(state, SegmentState::Member);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the lookups never recovered");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(store.read_only_endpoint());
+}
+
+/// The reply texts as GLIDE 0.10 words them, from a real server (NOPERM through an ACL user, WRONGTYPE through a key
+/// of another type, ERR through an unknown command) and literals for what a test cannot provoke.
+#[tokio::test]
+async fn write_errors_are_classified_by_the_reply_code_of_a_real_server() {
+    let server = Server::start("write-codes").await;
+    server.cli(&["SET", "plain", "x"]);
+    server.cli(&["ACL", "SETUSER", "default", "-set"]);
+    let store = connect(
+        &[server.address()],
+        ", timeouts: {io: 5s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let command = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        store
+            .transaction(&[
+                command(&["HINCRBY", "h", "f", "1"]),
+                command(&["SET", "m", "v"])
+            ])
+            .await,
+        Err(WriteError::Refused {
+            code: "NOPERM".to_owned(),
+            command: Some("set".to_owned())
+        }),
+        "the marker command alone"
+    );
+    assert_eq!(server.cli(&["HGET", "h", "f"]), "", "nothing was applied");
+    assert_eq!(
+        store
+            .transaction(&[command(&["HINCRBY", "plain", "f", "1"])])
+            .await,
+        Err(WriteError::Refused {
+            code: "WRONGTYPE".to_owned(),
+            command: None
+        })
+    );
+    assert_eq!(
+        store.transaction(&[command(&["NOSUCHCOMMAND", "x"])]).await,
+        Err(WriteError::Refused {
+            code: "ERR".to_owned(),
+            command: None
+        })
+    );
+    server.cli(&["ACL", "SETUSER", "default", "-get"]);
+    assert_eq!(
+        store.get("plain").await,
+        Err(WriteError::Refused {
+            code: "NOPERM".to_owned(),
+            command: Some("get".to_owned())
+        })
     );
 }
 

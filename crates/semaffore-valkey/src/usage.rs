@@ -11,16 +11,17 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_core::segments::StoreError;
 use semaffore_core::source::BoxFuture;
-use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
+use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use thiserror::Error;
 
-use crate::ValkeyStore;
+use crate::{ValkeyStore, WriteError};
 
 /// The prefix of every key unless another is set (Go `layout.DefaultPrefix`).
 pub const DEFAULT_PREFIX: &str = "semaphore:usage";
@@ -127,6 +128,10 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 /// Life of a delivery marker (Go `markerTTL`).
 const MARKER_TTL_SECONDS: i64 = 7200;
+/// The age past which an absent marker proves nothing: `markerTTL` less ten minutes (Go `markerSafeAge`).
+const MARKER_SAFE_AGE_SECONDS: i64 = MARKER_TTL_SECONDS - 600;
+/// How long the exporter writes no marker after the store refused one (Go `markerRetryAfter`).
+const MARKER_RETRY_SECONDS: i64 = 600;
 
 fn secs(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
@@ -151,6 +156,30 @@ pub struct ValkeyUsageSink {
     now: Box<dyn Fn() -> i64 + Send + Sync>,
     instance: String,
     sequence: AtomicU64,
+    attempts: Mutex<HashMap<u64, Attempt>>,
+    markers: Mutex<MarkerState>,
+}
+
+/// One transaction whose answer was lost: the key and id of its marker and when it was sent (Go `attempt`).
+#[derive(Debug, Clone)]
+struct Attempt {
+    key: String,
+    id: String,
+    at: i64,
+}
+
+/// A delivery marker of one transaction.
+struct Marker {
+    key: String,
+    id: String,
+}
+
+/// Whether the store lets the exporter write and read its markers (Go `setRefused`, `getRefused`, `markerRetryAt`).
+#[derive(Debug, Default)]
+struct MarkerState {
+    set_refused: bool,
+    get_refused: bool,
+    retry_at: i64,
 }
 
 impl std::fmt::Debug for ValkeyUsageSink {
@@ -177,6 +206,8 @@ impl ValkeyUsageSink {
             now,
             instance: instance.to_owned(),
             sequence: AtomicU64::new(0),
+            attempts: Mutex::new(HashMap::new()),
+            markers: Mutex::new(MarkerState::default()),
         }
     }
 
@@ -189,7 +220,13 @@ impl ValkeyUsageSink {
     /// The commands of one chunk (Go `buildOps`): per bucket key in key order `HINCRBY` of each flag in flag order and
     /// `EXPIREAT`; `ZADD GT` of the last uses; with a last-use retention `ZREMRANGEBYSCORE -inf (cutoff` and `EXPIREAT`,
     /// else `PERSIST`; the marker `SET ... EX`.
-    fn commands(&self, flag_set: &str, records: &[UsageRecord], now: i64) -> Vec<Vec<String>> {
+    fn commands(
+        &self,
+        flag_set: &str,
+        records: &[UsageRecord],
+        now: i64,
+        marker: Option<&Marker>,
+    ) -> Vec<Vec<String>> {
         let mut buckets: BTreeMap<String, (i64, BTreeMap<&str, i64>)> = BTreeMap::new();
         let mut last: BTreeMap<&str, i64> = BTreeMap::new();
         for record in records.iter().filter(|r| r.count > 0) {
@@ -250,35 +287,187 @@ impl ValkeyUsageSink {
             let expire = now.saturating_add(secs(self.retention.last_used));
             ops.push(cmd(&["EXPIREAT", &last_key, &expire.to_string()]));
         }
-        let seq = self
-            .sequence
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        let id = format!("{}-{seq}", self.instance);
-        ops.push(cmd(&[
-            "SET",
-            &self.layout.marker_key(flag_set, &self.instance),
-            &id,
-            "EX",
-            &MARKER_TTL_SECONDS.to_string(),
-        ]));
+        if let Some(marker) = marker {
+            ops.push(cmd(&[
+                "SET",
+                &marker.key,
+                &marker.id,
+                "EX",
+                &MARKER_TTL_SECONDS.to_string(),
+            ]));
+        }
         ops
     }
 }
 
+impl ValkeyUsageSink {
+    /// A marker for chunk `index` of `flag_set`: a unique id on a key of its own; chunk 0 keeps the key of an unchunked
+    /// set, the others add `-<index>` (Go `newMarker`).
+    fn new_marker(&self, flag_set: &str, index: usize) -> Marker {
+        let seq = self
+            .sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let instance = if index > 0 {
+            format!("{}-{index}", self.instance)
+        } else {
+            self.instance.clone()
+        };
+        Marker {
+            key: self.layout.marker_key(flag_set, &instance),
+            id: format!("{}-{seq}", self.instance),
+        }
+    }
+
+    /// Go `markerDue`: markers are written unless the store refused one; then once in ten minutes to see if it still does.
+    fn marker_due(&self, now: i64) -> bool {
+        let mut state = self.markers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !(state.set_refused || state.get_refused) {
+            return true;
+        }
+        if now < state.retry_at {
+            return false;
+        }
+        state.retry_at = now.saturating_add(MARKER_RETRY_SECONDS);
+        true
+    }
+
+    /// Go `noteMarker`: the state of the marker commands; told once when it changes.
+    fn note_marker(&self, get: bool, refused: bool, now: i64) {
+        let mut state = self.markers.lock().unwrap_or_else(PoisonError::into_inner);
+        let was = state.set_refused || state.get_refused;
+        if !refused && !was {
+            return;
+        }
+        let flag = if get {
+            &mut state.get_refused
+        } else {
+            &mut state.set_refused
+        };
+        if *flag == refused {
+            return;
+        }
+        *flag = refused;
+        let now_refused = state.set_refused || state.get_refused;
+        if refused {
+            state.retry_at = now.saturating_add(MARKER_RETRY_SECONDS);
+        }
+        drop(state);
+        if now_refused == was {
+            return;
+        }
+        if now_refused {
+            tracing::warn!(
+                "the usage exporter runs without delivery markers: the user needs SET and GET on the key prefix; until then a count can be counted twice after a lost answer"
+            );
+        } else {
+            tracing::info!("the usage exporter writes its delivery markers again");
+        }
+    }
+
+    fn open_attempt(&self, marker: Marker, now: i64) -> AttemptId {
+        let seq = self
+            .sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        self.attempts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                seq,
+                Attempt {
+                    key: marker.key,
+                    id: marker.id,
+                    at: now,
+                },
+            );
+        AttemptId(seq)
+    }
+}
+
 impl UsageSink for ValkeyUsageSink {
-    fn export<'a>(&'a self, records: &'a [UsageRecord]) -> BoxFuture<'a, Result<(), UsageError>> {
+    /// One chunk as one transaction. A refusal is read by its reply code (Go `judge`): `ERR`, `NOPERM` and `WRONGTYPE`
+    /// are final, every other reply leaves the counts owed. A `NOPERM` that names the marker command (`SET`) sends the
+    /// chunk again without a marker (Go `resendUnmarked`). A lost answer is [`UsageError::Lost`] when a marker was
+    /// written, so that [`UsageSink::settle`] can tell whether it was applied.
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
         Box::pin(async move {
             let Some(first) = records.first() else {
                 return Ok(());
             };
-            let ops = self.commands(&first.flag_set, records, (self.now)());
-            match self.store.transaction(&ops).await {
+            let now = (self.now)();
+            let mut marker = self
+                .marker_due(now)
+                .then(|| self.new_marker(&first.flag_set, index));
+            let ops = self.commands(&first.flag_set, records, now, marker.as_ref());
+            let mut result = self.store.transaction(&ops).await;
+            if marker.is_some()
+                && matches!(&result, Err(WriteError::Refused { code, command })
+                    if code == "NOPERM" && command.as_deref() == Some("set"))
+            {
+                self.note_marker(false, true, now);
+                marker = None;
+                let plain = self.commands(&first.flag_set, records, now, None);
+                result = self.store.transaction(&plain).await;
+            } else if marker.is_some() && result.is_ok() {
+                self.note_marker(false, false, now);
+            }
+            match result {
                 Ok(()) => Ok(()),
-                Err(StoreError::ReadOnly) => Err(UsageError::ReadOnly),
-                Err(StoreError::Unavailable) => Err(UsageError::Unavailable),
-                Err(_) => Err(UsageError::Refused),
+                Err(WriteError::ReadOnly) => Err(UsageError::ReadOnly),
+                Err(WriteError::Refused { .. }) => Err(UsageError::Refused),
+                Err(WriteError::Owed) => Err(UsageError::Unavailable),
+                Err(WriteError::Lost) => Err(marker.map_or(UsageError::Unavailable, |marker| {
+                    UsageError::Lost(self.open_attempt(marker, now))
+                })),
             }
         })
+    }
+
+    /// Go `resolve`: `GET` of the marker key of the attempt; the id it holds means the transaction was applied.
+    fn settle(&self, attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async move {
+            let open = self
+                .attempts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&attempt.0)
+                .cloned();
+            let Some(open) = open else {
+                return Settlement::NotApplied;
+            };
+            let now = (self.now)();
+            let held = match self.store.get(&open.key).await {
+                Ok(held) => held,
+                Err(WriteError::Refused { code, .. }) if code == "NOPERM" => {
+                    self.note_marker(true, true, now);
+                    self.close(attempt);
+                    return Settlement::NotApplied;
+                }
+                Err(_) => return Settlement::Unknown,
+            };
+            self.note_marker(true, false, now);
+            self.close(attempt);
+            if held.as_deref() == Some(open.id.as_str()) {
+                Settlement::Applied
+            } else if now.saturating_sub(open.at) > MARKER_SAFE_AGE_SECONDS {
+                Settlement::Expired
+            } else {
+                Settlement::NotApplied
+            }
+        })
+    }
+}
+
+impl ValkeyUsageSink {
+    fn close(&self, attempt: AttemptId) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&attempt.0);
     }
 }

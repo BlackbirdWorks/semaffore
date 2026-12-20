@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
 use semaffore_core::segments::{Command, Reply, Store, StoreError, Ticker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
-use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
+use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,6 +191,12 @@ impl Source for FailingSource {
 pub struct MemoryUsageSink {
     batches: Mutex<Vec<Vec<UsageRecord>>>,
     script: Mutex<std::collections::VecDeque<Result<(), UsageError>>>,
+    /// The answers of `settle`, in order; `NotApplied` when empty.
+    settlements: Mutex<std::collections::VecDeque<Settlement>>,
+    /// The batches that were applied although the answer was lost (`Lost` in the script applies when it is listed
+    /// here by `applied_on_loss`).
+    applied_on_loss: std::sync::atomic::AtomicBool,
+    settled: AtomicU64,
 }
 
 impl MemoryUsageSink {
@@ -203,6 +209,23 @@ impl MemoryUsageSink {
     /// Answer the next calls with these results, in order.
     pub fn script(&self, answers: impl IntoIterator<Item = Result<(), UsageError>>) {
         lock(&self.script).extend(answers);
+    }
+
+    /// Answer the next `settle` calls with these, in order.
+    pub fn settlements(&self, answers: impl IntoIterator<Item = Settlement>) {
+        lock(&self.settlements).extend(answers);
+    }
+
+    /// A scripted `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
+    pub fn apply_when_lost(&self) {
+        self.applied_on_loss
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many times `settle` was asked.
+    #[must_use]
+    pub fn settled(&self) -> u64 {
+        self.settled.load(Ordering::SeqCst)
     }
 
     /// The batches received so far, in order.
@@ -226,11 +249,27 @@ impl MemoryUsageSink {
 }
 
 impl UsageSink for MemoryUsageSink {
-    fn export<'a>(&'a self, records: &'a [UsageRecord]) -> BoxFuture<'a, Result<(), UsageError>> {
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
         let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
-        if answer.is_ok() {
+        let lost_and_applied = matches!(answer, Err(UsageError::Lost(_)))
+            && self
+                .applied_on_loss
+                .load(std::sync::atomic::Ordering::SeqCst);
+        if answer.is_ok() || lost_and_applied {
             lock(&self.batches).push(records.to_vec());
         }
+        Box::pin(async move { answer })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        self.settled.fetch_add(1, Ordering::SeqCst);
+        let answer = lock(&self.settlements)
+            .pop_front()
+            .unwrap_or(Settlement::NotApplied);
         Box::pin(async move { answer })
     }
 }
