@@ -236,10 +236,22 @@ impl Snapshot {
 }
 
 /// The current snapshot, swapped atomically.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Registry {
     current: ArcSwap<Snapshot>,
     rule_failures: Arc<AtomicU64>,
+    /// Counts the published snapshots, so a task that waits can tell a reload.
+    published: watch::Sender<u64>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            current: ArcSwap::default(),
+            rule_failures: Arc::default(),
+            published: watch::channel(0).0,
+        }
+    }
 }
 
 impl Registry {
@@ -271,6 +283,14 @@ impl Registry {
     /// Publish a complete new snapshot.
     pub fn store(&self, snapshot: Snapshot) {
         self.current.store(Arc::new(snapshot));
+        self.published
+            .send_modify(|count| *count = count.saturating_add(1));
+    }
+
+    /// A receiver that changes each time a snapshot is published (a reload).
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.published.subscribe()
     }
 }
 
@@ -383,6 +403,12 @@ impl Status {
         } else {
             Readiness::Ready("serving")
         }
+    }
+
+    /// Has the first pass read every flag source (the start deadline of the flag sources concerns only this)?
+    #[must_use]
+    pub fn flag_sources_read(&self) -> bool {
+        self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
     }
 
     /// `/startupz`: the first pass has ended.

@@ -2952,6 +2952,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
+ "futures-util",
  "jiff",
  "semaffore-config",
  "semaffore-eval",
@@ -3061,6 +3062,8 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3068,16 +3071,21 @@ name = "semaffore-valkey"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "base64 0.22.1",
  "futures",
  "jiff",
  "rcgen",
+ "rustls",
+ "rustls-native-certs",
  "semaffore-config",
  "semaffore-core",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "valkey-glide",
 ]

@@ -9,31 +9,8 @@ use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
-use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::{ManualWaiter, capture_logs};
 use tokio::sync::watch;
-
-#[derive(Clone, Default)]
-struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    fn lines_with(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
 
 struct PanickingSink;
 
@@ -50,14 +27,7 @@ impl UsageSink for PanickingSink {
 /// The rows run on the one thread of `#[tokio::test]`, so the captured log sees the spawned tasks.
 #[tokio::test]
 async fn a_flusher_panic_is_told_once_and_does_not_reach_the_caller() {
-    let log = Log::default();
-    let writer = log.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish(),
-    );
+    let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
     let flusher = Arc::new(Flusher::new(
         "usage",

@@ -10,9 +10,10 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::{
-    Spread, StartGate, TimerWaiter, Waiter, run_after_connections, run_holder,
+    Awaited, CHECK_BOUND, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
+    run_after_connections, run_check_counted, run_holder, run_meta_watch,
 };
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, ops_router, router, serve};
@@ -49,9 +50,14 @@ pub enum RunError {
         /// The I/O error.
         source: std::io::Error,
     },
-    /// The flag sources were not all read inside `startTimeout`.
-    #[error("the flag sources were not read within the start timeout")]
+    /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
+    /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
+    #[error("the start failed: the start timeout is over and a flag source was never read")]
     StartTimeout,
+    /// A connection that the start waits for did not connect (`connectcheck.Gate.Record`): the text names the
+    /// connection, its kind and endpoint, the class and what to check.
+    #[error("the start failed: {0}")]
+    ConnectionFailed(String),
 }
 
 impl RunError {
@@ -159,6 +165,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
+    let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let loader = Loader::new(
         parts.loader,
         parts.sources,
@@ -174,6 +181,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     tracing::info!(address = %parts.address, "listening");
     let ops_listener = bind_ops(parts.ops_address.as_deref()).await?;
     let (stop, stopped) = watch::channel(false);
+    let watchers = spawn_meta_watchers(connections, &registry, &stopped);
     let holder_registry = Arc::clone(&registry);
     let holder_stop = stopped.clone();
     let holder = tokio::spawn(async move {
@@ -181,8 +189,12 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     });
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
-    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<String>();
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
+    let tally = Arc::new(Tally::new(
+        u32::try_from(parts.waits.len().saturating_add(parts.checks.len())).unwrap_or(u32::MAX),
+    ));
     let start_gate = StartGate {
+        tally: Arc::clone(&tally),
         waits: parts.waits,
         limit: parts.start_timeout,
         status: Arc::clone(&status),
@@ -197,10 +209,11 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
             stopped,
         )
         .await;
-        if let Err(name) = started {
-            let _ = failed_tx.send(name);
+        if let Err(failure) = started {
+            let _ = failed_tx.send(failure);
         }
     });
+    let checkers = spawn_checkers(parts.checks, &stop, &tally);
     let flusher = parts
         .flusher
         .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
@@ -210,18 +223,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         clock: Arc::new(WallClock),
         settings: Arc::new(parts.settings),
     };
-    let (signalled, signal_rx) = watch::channel(false);
-    let (drained, drain_rx) = watch::channel(false);
-    let status_for_signal = Arc::clone(&status);
-    let drain_delay = parts.drain_delay;
-    let signal_task = tokio::spawn(async move {
-        wait_for_signal().await;
-        status_for_signal.shutting_down();
-        let _ = signalled.send(true);
-        // keep serving while the load balancer notices `/readyz`
-        tokio::time::sleep(drain_delay).await;
-        let _ = drained.send(true);
-    });
+    let (signal_task, signal_rx, drain_rx) = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
     let gate = start_failure(failed_rx, signal_rx);
     let both = serve_listeners(
@@ -241,31 +243,148 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     signal_task.abort();
     let shutdown_timeout = parts.shutdown_timeout;
     // a fresh timeout for the end of the poller, not the cancelled signal context
-    let _ = tokio::time::timeout(parts.shutdown_timeout, poller).await;
-    let _ = tokio::time::timeout(parts.shutdown_timeout, holder).await;
-    if let Some(flusher) = flusher {
-        // the last flush: the listener is down, so every answer is counted
-        let _ = tokio::time::timeout(parts.shutdown_timeout, flusher).await;
-    }
+    let ended = Ended {
+        poller,
+        holder,
+        watchers,
+        checkers,
+        flusher,
+    };
+    ended.wait(parts.shutdown_timeout).await;
     // the listeners drained and the flusher ended: the last spans go out on a fresh bound, off the runtime
     telemetry.shutdown(shutdown_timeout).await;
     outcome
 }
 
+/// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
+/// `drain_delay`. Gives the task, the signalled channel and the drained channel.
+fn spawn_signal(
+    status: Arc<Status>,
+    drain_delay: Duration,
+) -> (JoinHandle<()>, watch::Receiver<bool>, watch::Receiver<bool>) {
+    let (signalled, signal_rx) = watch::channel(false);
+    let (drained, drain_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        wait_for_signal().await;
+        status.shutting_down();
+        let _ = signalled.send(true);
+        // keep serving while the load balancer notices `/readyz`
+        tokio::time::sleep(drain_delay).await;
+        let _ = drained.send(true);
+    });
+    (task, signal_rx, drain_rx)
+}
+
+/// The background tasks that end after the listeners.
+struct Ended {
+    poller: JoinHandle<()>,
+    holder: JoinHandle<()>,
+    watchers: Vec<JoinHandle<()>>,
+    checkers: Vec<JoinHandle<()>>,
+    flusher: Option<JoinHandle<()>>,
+}
+
+impl Ended {
+    /// Wait for each task, at most `bound` for each.
+    async fn wait(self, bound: Duration) {
+        let _ = tokio::time::timeout(bound, self.poller).await;
+        let _ = tokio::time::timeout(bound, self.holder).await;
+        for watcher in self.watchers {
+            let _ = tokio::time::timeout(bound, watcher).await;
+        }
+        for checker in self.checkers {
+            let _ = tokio::time::timeout(bound, checker).await;
+        }
+        if let Some(flusher) = self.flusher {
+            // the last flush: the listener is down, so every answer is counted
+            let _ = tokio::time::timeout(bound, flusher).await;
+        }
+    }
+}
+
+/// The versions and the metadata of the segment writer: one task for each connection, at the shortest `version.interval`
+/// of its segments (5 s by default), off the flag pass.
+fn spawn_meta_watchers(
+    connections: Vec<String>,
+    registry: &Arc<Registry>,
+    stopped: &watch::Receiver<bool>,
+) -> Vec<JoinHandle<()>> {
+    connections
+        .into_iter()
+        .map(|connection| {
+            let registry = Arc::clone(registry);
+            let stop = stopped.clone();
+            // the spread of the first poll of a binding: random in [0, limit), as semaphore `RandomSpread`
+            let mut spread = Spread::new(seed());
+            tokio::spawn(async move {
+                run_meta_watch(
+                    &connection,
+                    registry,
+                    &TimerWaiter,
+                    move |limit| limit.mul_f64(spread.next_unit()),
+                    Arc::new(|_| {}),
+                    stop,
+                )
+                .await;
+            })
+        })
+        .collect()
+}
+
+/// One task for each `startup: skip` connection: it checks the store beside the start and only reports.
+fn spawn_checkers(
+    checks: Vec<(String, Arc<dyn Awaited>)>,
+    stop: &watch::Sender<bool>,
+    tally: &Arc<Tally>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    checks
+        .into_iter()
+        .map(|(name, store)| {
+            let stopped = stop.subscribe();
+            let tally = Arc::clone(tally);
+            // the bound of a check that does not wait: the dial bound of the connection and the default bound
+            // (`storecheck.go`: `Bound: conn.dialBound + connectcheck.DefaultBound`)
+            let bound = store.target().dial_bound.saturating_add(CHECK_BOUND);
+            tokio::spawn(async move {
+                run_check_counted(&name, store.as_ref(), bound, &TimerWaiter, stopped, &tally)
+                    .await;
+            })
+        })
+        .collect()
+}
+
 /// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
+///
+/// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
+/// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
+/// ends the start at its own bound with its own text, so this deadline does not fall before it.
 async fn start_watchdog(
     status: Arc<Status>,
     mut signal_rx: watch::Receiver<bool>,
     deadline: Duration,
 ) -> Result<(), RunError> {
-    let ready = async {
-        while !matches!(status.readiness(), Readiness::Ready(_)) {
+    let read = async {
+        while !status.flag_sources_read() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
+    let gate_done = async {
+        while status.is_waiting() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     tokio::select! {
-        () = ready => std::future::pending::<Result<(), RunError>>().await,
-        () = tokio::time::sleep(deadline) => Err(RunError::StartTimeout),
+        () = read => std::future::pending::<Result<(), RunError>>().await,
+        () = async {
+            tokio::time::sleep(deadline).await;
+            gate_done.await;
+        } => {
+            // semaphore `Consumer.noteTimeout`: the one line of the bound
+            tracing::error!(
+                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+            );
+            Err(RunError::StartTimeout)
+        }
         _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
     }
 }
@@ -528,14 +647,14 @@ impl Telemetry {
 /// # Errors
 /// [`RunError::StartTimeout`] when a store did not answer and no signal arrived before.
 pub async fn start_failure(
-    failed: tokio::sync::oneshot::Receiver<String>,
+    failed: tokio::sync::oneshot::Receiver<StartFailed>,
     signal: watch::Receiver<bool>,
 ) -> Result<(), RunError> {
-    if let Ok(name) = failed.await
+    if let Ok(failure) = failed.await
         && !*signal.borrow()
     {
-        tracing::error!(connection = %name, "segment store did not answer within startTimeout");
-        return Err(RunError::StartTimeout);
+        tracing::error!(connection = %failure.name, error = failure.class.word(), "connection did not connect: the start fails");
+        return Err(RunError::ConnectionFailed(failure.text()));
     }
     std::future::pending::<Result<(), RunError>>().await
 }

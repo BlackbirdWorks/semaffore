@@ -108,6 +108,9 @@ pub enum SegmentStatus {
     None,
     /// Every lookup was answered.
     Healthy,
+    /// A lookup was answered from a set that is older than it should be (the last refresh failed, or none worked for
+    /// three intervals): the answers are used and the status says so (`StatusStale`).
+    Stale,
     /// A lookup could not be answered: the failure policy of its segment applied.
     StoreError,
 }
@@ -117,6 +120,7 @@ impl SegmentStatus {
     #[must_use]
     pub const fn reported(self) -> Option<&'static str> {
         match self {
+            Self::Stale => Some("STALE"),
             Self::StoreError => Some("STORE_ERROR"),
             Self::None | Self::Healthy => None,
         }
@@ -379,8 +383,16 @@ fn rule_matches(
             .iter()
             .zip(query.subjects(&eval_ctx))
             .any(|(term, subject)| segments.failed(&term.name, subject.as_ref()));
+        let stale = !failed
+            && query
+                .terms
+                .iter()
+                .zip(query.subjects(&eval_ctx))
+                .any(|(term, subject)| segments.stale(&term.name, subject.as_ref()));
         let now = if failed {
             SegmentStatus::StoreError
+        } else if stale {
+            SegmentStatus::Stale
         } else {
             SegmentStatus::Healthy
         };

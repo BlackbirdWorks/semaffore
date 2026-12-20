@@ -1131,7 +1131,12 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let handle = SegmentsHandle(Arc::new(setup.build(&definitions)));
+        let built = setup.build(&definitions);
+        built.declare_uses();
+        // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
+        // from then on, off the pass
+        Box::pin(built.follow_meta()).await;
+        let handle = SegmentsHandle(Arc::new(built));
         self.built_segments
             .insert(def.name.clone(), (key, handle.clone()));
         Some(handle)
@@ -1380,7 +1385,7 @@ impl Loader {
             if let Some(handle) = &state.segments {
                 let failed = handle.0.refresh().await;
                 if failed > 0 {
-                    tracing::warn!(flag_set = %state.name, failed, "snapshot segments could not be refreshed, keeping the last good sets");
+                    tracing::warn!(flag_set = %state.name, failed, "segments could not be refreshed (snapshot sets, or the metadata of lookup segments), keeping the last good state");
                 }
             }
         }

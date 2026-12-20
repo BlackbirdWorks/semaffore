@@ -24,8 +24,8 @@ use semaffore_testhelpers::FixedClock;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
-// gopherstack 1.10.3
-const IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:9cd6b3321aa64dad172f08b6b18263f234ee23ed92da0e064e4be8d57331447a";
+// gopherstack 1.10.4, the pin of every emulator target (semaffore_testhelpers)
+const IMAGE: &str = semaffore_testhelpers::GOPHERSTACK_IMAGE;
 const TENANT_KEY: &str = "tenant-key-word";
 const SECRET_WORD: &str = "dGVzdA==";
 
@@ -184,8 +184,12 @@ fn bootstrap_with_sources(
 
 /// A file with the emulator's word, for the static credentials (the secret is read from a file).
 fn credentials_file() -> tempfile::NamedTempFile {
+    credentials_file_with(&word())
+}
+
+fn credentials_file_with(value: &str) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), word()).unwrap();
+    std::fs::write(file.path(), value).unwrap();
     file
 }
 
@@ -219,7 +223,18 @@ async fn rig_with(endpoint: &str, bucket: &str, page: usize, extra: &str) -> Rig
 }
 
 async fn rig_sources(endpoint: &str, bucket: &str, page: usize, extra: &str, sources: &str) -> Rig {
-    let file = credentials_file();
+    Box::pin(rig_creds(endpoint, bucket, page, extra, sources, &word())).await
+}
+
+async fn rig_creds(
+    endpoint: &str,
+    bucket: &str,
+    page: usize,
+    extra: &str,
+    sources: &str,
+    secret: &str,
+) -> Rig {
+    let file = credentials_file_with(secret);
     let bootstrap = bootstrap_with_sources(
         endpoint,
         bucket,
@@ -228,8 +243,12 @@ async fn rig_sources(endpoint: &str, bucket: &str, page: usize, extra: &str, sou
         sources,
     );
     let parts = from_bootstrap(&bootstrap).await.unwrap();
-    let source = source_for(endpoint, bucket, extra)
+    let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
+        unreachable!()
+    };
+    let source = S3Source::connect("s3", conn)
         .await
+        .unwrap()
         .with_page_size(page);
     let counters = source.stats();
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
@@ -735,6 +754,77 @@ async fn denied_credentials_are_not_ready_until_they_are_accepted() {
     assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
     assert_eq!(denied.status.readiness(), Readiness::Ready("serving"));
     assert!(served(&denied, 1).is_some());
+}
+
+/// What the `tracing` events of a row said.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A denied pass (Go: the class of the failure is logged, the relay stays not ready, the login is never printed):
+/// the key id and the secret, whole or in part, are in no log line and in no error text. Credentials are built at run
+/// time from base64, the emulator does not check them (it cannot deny; the proxy does). At the default level (info).
+/// Known gap, not asserted here: at `debug` the AWS SDK prints the access key id of the credentials it signs with.
+#[tokio::test]
+async fn a_denied_pass_logs_no_credential_material() {
+    const KEY_B64: &str = "QUtJQURFTklFRDEyMzQ1Ng==";
+    let secret = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, KEY_B64).unwrap(),
+    )
+    .unwrap();
+    let (emulator, _bucket, _) = Box::pin(seeded("denylog", 1)).await;
+    let target = emulator.endpoint.trim_start_matches("http://").to_owned();
+    let (proxy, _deny) = denying_proxy(target).await;
+    let log = Log::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish(),
+    );
+    let mut denied = Box::pin(rig_creds(
+        &proxy,
+        "bucket-denylog",
+        2,
+        "",
+        "{connection: s3, prefix: sets/}",
+        &secret,
+    ))
+    .await;
+    let report = denied.loader.pass().await;
+    assert!(report.failures >= 1, "the denied listing is a failure");
+    assert_eq!(
+        denied.status.readiness(),
+        Readiness::NotReady("flag-source-unread")
+    );
+    let text = format!(
+        "{}{report:?}{:?}",
+        String::from_utf8_lossy(&log.0.lock().unwrap()),
+        denied.status.readiness()
+    );
+    for part in [&secret[..], &secret[..8], &secret[8..], &secret[4..12]] {
+        assert!(
+            !text.contains(part),
+            "credential fragment of {} bytes in: {}",
+            part.len(),
+            text.lines()
+                .find(|l| l.contains(part))
+                .and_then(|l| l.find(part).map(|i| l[i.saturating_sub(120)..i].to_owned()))
+                .unwrap_or_default()
+        );
+    }
 }
 
 fn flag_named(name: &str, value: i64) -> Vec<u8> {

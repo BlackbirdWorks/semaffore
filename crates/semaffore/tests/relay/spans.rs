@@ -80,6 +80,7 @@ async fn run(
         prefixes: BTreeMap::default(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
+        states: semaffore_core::segments::ConnStates::default(),
         max_id: 0,
     });
     prepared.loader.pass().await;

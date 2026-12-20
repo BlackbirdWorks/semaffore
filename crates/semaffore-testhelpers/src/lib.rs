@@ -1,5 +1,11 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
+mod logs;
+mod port;
+
+pub use logs::{LogCapture, capture_logs};
+pub use port::free_port;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -7,7 +13,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{Command, Reply, Store, StoreError, Ticker};
+use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker, WatchRead};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
@@ -23,6 +29,9 @@ pub struct MemoryStore {
     sets: Mutex<HashMap<String, HashSet<String>>>,
     keys: Mutex<HashSet<String>>,
     versions: Mutex<HashMap<String, String>>,
+    metas: Mutex<HashMap<String, MetaRead>>,
+    meta_calls: AtomicU64,
+    watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
@@ -51,6 +60,33 @@ impl MemoryStore {
     /// Sets the value of a version key.
     pub fn put_version(&self, key: &str, value: &str) {
         lock(&self.versions).insert(key.to_owned(), value.to_owned());
+    }
+
+    /// Sets what the metadata key answers (an absent key answers [`MetaRead::Absent`]).
+    pub fn put_meta(&self, key: &str, read: MetaRead) {
+        lock(&self.metas).insert(key.to_owned(), read);
+    }
+
+    /// Removes the metadata of a key.
+    pub fn remove_meta(&self, key: &str) {
+        lock(&self.metas).remove(key);
+    }
+
+    /// The number of calls that read metadata (one call carries every key).
+    #[must_use]
+    pub fn meta_calls(&self) -> u64 {
+        self.meta_calls.load(Ordering::SeqCst)
+    }
+
+    /// Removes a version key.
+    pub fn remove_version(&self, key: &str) {
+        lock(&self.versions).remove(key);
+    }
+
+    /// Every watcher call received, in order: the version keys and the metadata keys it carried (one call each).
+    #[must_use]
+    pub fn watched(&self) -> Vec<(Vec<String>, Vec<String>)> {
+        lock(&self.watched).clone()
     }
 
     /// Makes every following call fail (or work again).
@@ -127,6 +163,51 @@ impl Store for MemoryStore {
                 return Err(StoreError::Unavailable);
             }
             Ok(Some(lock(&self.sets).get(key).map_or(0, HashSet::len)))
+        })
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            if self.down.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
+            let metas = lock(&self.metas);
+            Ok(keys
+                .iter()
+                .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
+                .collect())
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            lock(&self.watched).push((versions.to_vec(), meta.to_vec()));
+            if !meta.is_empty() {
+                self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            if self.down.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
+            let tokens = lock(&self.versions);
+            let metas = lock(&self.metas);
+            Ok(WatchRead {
+                versions: versions
+                    .iter()
+                    .map(|key| Ok(tokens.get(key).cloned()))
+                    .collect(),
+                meta: meta
+                    .iter()
+                    .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
+                    .collect(),
+            })
         })
     }
 
@@ -298,6 +379,7 @@ impl UsageSink for MemoryUsageSink {
 pub struct ManualWaiter {
     permits: tokio::sync::Semaphore,
     waits: AtomicU64,
+    delays: Mutex<Vec<Duration>>,
 }
 
 impl Default for ManualWaiter {
@@ -313,12 +395,19 @@ impl ManualWaiter {
         Self {
             permits: tokio::sync::Semaphore::const_new(0),
             waits: AtomicU64::new(0),
+            delays: Mutex::new(Vec::new()),
         }
     }
 
     /// Let one wait resolve.
     pub fn tick(&self) {
         self.permits.add_permits(1);
+    }
+
+    /// The delay of every wait that was asked for, in order.
+    #[must_use]
+    pub fn delays(&self) -> Vec<Duration> {
+        lock(&self.delays).clone()
     }
 
     /// How many waits were asked for.
@@ -329,7 +418,8 @@ impl ManualWaiter {
 }
 
 impl Waiter for ManualWaiter {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        lock(&self.delays).push(delay);
         self.waits.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if let Ok(permit) = self.permits.acquire().await {
@@ -338,3 +428,50 @@ impl Waiter for ManualWaiter {
         })
     }
 }
+
+/// Counts the passes of the watcher of the versions (`run_meta_watch`): the loop never waits for a pass, so a test that
+/// drives the ticks waits for the pass it caused instead of sleeping.
+#[derive(Debug, Default)]
+pub struct Passes {
+    started: AtomicU64,
+    ended: AtomicU64,
+}
+
+impl Passes {
+    /// The call for `run_meta_watch`: `true` when a pass starts, `false` when it ends.
+    #[must_use]
+    pub fn hook(self: &std::sync::Arc<Self>) -> std::sync::Arc<dyn Fn(bool) + Send + Sync> {
+        let passes = std::sync::Arc::clone(self);
+        std::sync::Arc::new(move |running| {
+            let counter = if running {
+                &passes.started
+            } else {
+                &passes.ended
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// How many passes started.
+    #[must_use]
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Let the loop run until every pass that started has ended.
+    pub async fn idle(&self) {
+        while self.ended.load(Ordering::SeqCst) < self.started.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// The S3 emulator of the emulator tests: gopherstack 1.10.4, by digest. The one place that names it in code; the
+/// workflow `.github/workflows/ci.yaml` pulls the same digest (a test compares the two).
+pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302";
+
+/// The Go relay of the differential test: semaphore v1.11.0, by digest of the multi-arch index.
+///
+/// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
+/// and the digest in the `differential` job of the workflow (a test compares the two).
+pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:833e5fafbbff0e470da401bb8570e7eec3120aeb70c05331633d2f30f35e86b7";

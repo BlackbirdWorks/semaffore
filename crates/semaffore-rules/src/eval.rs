@@ -83,6 +83,11 @@ pub trait SegmentLookup {
         false
     }
 
+    /// Was the answer to this question given from a set that is older than it should be (semaphore `StatusStale`)?
+    fn stale(&self, _segment: &str, _subject: Option<&Value>) -> bool {
+        false
+    }
+
     /// Was this question put to the store (or the static members)? A missing or non-identifier subject, and a segment
     /// nobody defines, are answered without a lookup and leave the evaluation without a segment status, as in
     /// semaphore.

@@ -7,10 +7,12 @@
 
 mod build;
 mod lru;
+mod meta;
+mod probe;
 mod store;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -21,7 +23,9 @@ use serde_json::Value;
 
 pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
-pub use store::{Command, Reply, Store, StoreError};
+pub use meta::{ConnState, ConnStates, Due, Plan};
+pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
+pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
 use crate::trace::{Attr, Child, SpanKind, Trace};
 
@@ -29,6 +33,8 @@ use crate::trace::{Attr, Child, SpanKind, Trace};
 pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
 /// Most ids in one `SMISMEMBER`; more ids of a segment are several commands in the same round trip.
 pub const MAX_IDS_PER_COMMAND: usize = 1000;
+/// How often a version is read when the definition names no interval (semaphore `DefaultVersionInterval`).
+pub const DEFAULT_VERSION_INTERVAL: Duration = Duration::from_secs(5);
 /// Default longest id that is looked up.
 pub const DEFAULT_MAX_ID_BYTES: usize = 512;
 
@@ -61,6 +67,20 @@ pub fn default_key(prefix: &str, name: &str, layout: Layout) -> String {
         Layout::Keys => format!("{prefix}{name}:"),
         Layout::Set => format!("{prefix}{{{name}}}"),
     }
+}
+
+/// The key of the metadata hash of a segment: `<prefix>{<name>}:meta` (semaphore `redisproto.MetaKey`).
+///
+/// An empty prefix is [`DEFAULT_KEY_PREFIX`]. The name is the hash tag, so the metadata of a segment with the default key lands
+/// in the cluster slot of its set; for the keys layout it is outside the prefix of the member keys.
+#[must_use]
+pub fn meta_key(prefix: &str, name: &str) -> String {
+    let prefix = if prefix.is_empty() {
+        DEFAULT_KEY_PREFIX
+    } else {
+        prefix
+    };
+    format!("{prefix}{{{name}}}:meta")
 }
 
 /// The id as it is cached and looked up. `None` is an id that has no key (invalid UTF-8 is impossible in a Rust
@@ -107,6 +127,14 @@ pub struct LookupSpec {
     pub max_entries: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
+    /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
+    /// version or has no cache.
+    pub meta_key: Option<String>,
+    /// The version key the definition declares (`version.key`); `None` for a segment that has none or has no cache. The
+    /// relay reads it off the flag pass, every `interval`, and a changed value drops the cached answers.
+    pub version_key: Option<String>,
+    /// How often the declared version key is read (`version.interval`).
+    pub interval: Duration,
 }
 
 /// Counters that tests and later metrics read.
@@ -118,6 +146,7 @@ pub struct Stats {
     hits: AtomicU64,
     misses: AtomicU64,
     snapshot_loads: AtomicU64,
+    meta_reads: AtomicU64,
 }
 
 /// A copy of the counters.
@@ -135,6 +164,8 @@ pub struct StatsView {
     pub lru_misses: u64,
     /// Snapshots loaded.
     pub snapshot_loads: u64,
+    /// Calls that read the metadata of the segments of one connection (one call per connection and interval).
+    pub meta_reads: u64,
 }
 
 impl Stats {
@@ -146,6 +177,7 @@ impl Stats {
             lru_hits: self.hits.load(Ordering::Relaxed),
             lru_misses: self.misses.load(Ordering::Relaxed),
             snapshot_loads: self.snapshot_loads.load(Ordering::Relaxed),
+            meta_reads: self.meta_reads.load(Ordering::Relaxed),
         }
     }
 }
@@ -161,20 +193,22 @@ fn count_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// The client span of one call to a store (what the Valkey client library records in Go: a client span named after the
-/// commands, `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens and never the statement).
-fn client_span(
+/// The client span of one call to a store.
+///
+/// It is what the Valkey client library records in Go: a client span named after the
+/// commands, `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens and never the statement.
+pub fn client_span(
     trace: &Trace,
     system: Option<&'static str>,
     transactional: bool,
-    commands: &[Command],
+    commands: &[&Command],
 ) -> Child {
     let Some(system) = system.filter(|_| trace.is_on()) else {
         return Child::default();
     };
     let names: Vec<&str> = commands
         .iter()
-        .map(|command| match command {
+        .map(|command| match **command {
             Command::Members { .. } => "SMISMEMBER",
             Command::Exists { .. } => "EXISTS",
         })
@@ -203,7 +237,7 @@ fn client_span(
         .iter()
         .zip(&names)
         .map(|(command, name)| {
-            name.len().saturating_add(match command {
+            name.len().saturating_add(match *command {
                 Command::Members { key, ids } => ids
                     .iter()
                     .fold(key.len(), |sum, id| sum.saturating_add(id.len())),
@@ -227,6 +261,12 @@ struct LookupSegment {
     cache: Mutex<Lru>,
     held: ArcSwap<Option<HeldSet>>,
     hold_due: Mutex<Option<Duration>>,
+    /// The version token that was last applied from the metadata; `None` while the segment is not followed.
+    followed: Mutex<Option<String>>,
+    /// The generation of the cached answers: a change of version starts a new one (semaphore `segState.epoch`). It is
+    /// bumped and written under the lock of `cache`, so an answer that was asked in an older generation is told to its
+    /// evaluation and never cached (the newest change wins).
+    epoch: AtomicU64,
 }
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
@@ -273,6 +313,11 @@ pub struct SnapshotSpec {
     pub normalize: Normalize,
     /// Version rule.
     pub version: SnapshotVersion,
+    /// The metadata key that tells a change when the definition declares no version (rule [`SnapshotVersion::Always`]);
+    /// `None` when the definition declares one.
+    pub meta_key: Option<String>,
+    /// How often the declared version key ([`SnapshotVersion::Key`]) is read (`version.interval`).
+    pub interval: Duration,
 }
 
 struct SnapshotSegment {
@@ -280,6 +325,10 @@ struct SnapshotSegment {
     members: ArcSwap<Option<HashSet<String>>>,
     seen_version: Mutex<Option<String>>,
     loaded: Mutex<bool>,
+    /// The last refresh failed (`snap.failing`): the set answers STALE.
+    failing: AtomicBool,
+    /// No refresh worked for three intervals (`Holder.overdue`): the set answers STALE.
+    overdue: AtomicBool,
 }
 
 /// Every segment of the relay.
@@ -291,6 +340,29 @@ pub struct Segments {
     clock: Arc<dyn Ticker>,
     stats: Stats,
     max_id: usize,
+    meta: Mutex<MetaTable>,
+    /// What the binding of these segments on each connection keeps between two ticks of the watcher.
+    watch: Mutex<HashMap<String, meta::Watch>>,
+    /// The state of each connection, shared with every other flag set that uses it.
+    states: ConnStates,
+}
+
+/// What was read of the metadata of the segment writer, per segment.
+#[derive(Default)]
+struct MetaTable {
+    seen: HashMap<String, SdkMeta>,
+    /// Segments whose read of the last pass failed: `seen` is the last good read.
+    failed: HashSet<String>,
+    bad: HashSet<String>,
+}
+
+/// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaStatus {
+    /// What the writer recorded (the last good read).
+    pub meta: SdkMeta,
+    /// The last read of the metadata failed: the fields are the last good read (`STALE`).
+    pub stale: bool,
 }
 
 /// The answers of one prefetch, read by the rules engine.
@@ -339,6 +411,8 @@ impl Prefetched {
 struct Answer {
     state: SegmentState,
     failed: bool,
+    /// The answer comes from a set that is older than it should be (semaphore `StatusStale`).
+    stale: bool,
 }
 
 impl Answer {
@@ -346,6 +420,7 @@ impl Answer {
         Self {
             state,
             failed: false,
+            stale: false,
         }
     }
 }
@@ -372,6 +447,13 @@ impl SegmentLookup for Prefetched {
             .and_then(segment_id)
             .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
             .is_some_and(|answer| answer.failed)
+    }
+
+    fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
+        subject
+            .and_then(segment_id)
+            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+            .is_some_and(|answer| answer.stale)
     }
 }
 
@@ -417,6 +499,8 @@ struct Miss {
     segment: String,
     raw: String,
     id: String,
+    /// The generation of the segment when the miss was found.
+    epoch: u64,
 }
 
 /// Where the replies of the commands go.
@@ -438,6 +522,9 @@ impl Segments {
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
+            meta: Mutex::new(MetaTable::default()),
+            watch: Mutex::new(HashMap::new()),
+            states: ConnStates::default(),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
             } else {
@@ -452,9 +539,56 @@ impl Segments {
             .insert(name.to_owned(), members.into_iter().collect());
     }
 
+    /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
+    pub fn set_states(&mut self, states: ConnStates) {
+        self.states = states;
+    }
+
     /// Give a connection its store.
     pub fn add_store(&mut self, connection: &str, store: Arc<dyn Store>) {
         self.stores.insert(connection.to_owned(), store);
+    }
+
+    /// Tell each connection's store which commands the segments here need, for its start check (`Provider.Init` probes
+    /// what the segments of its connection use). A connection that no segment here uses is told nothing.
+    pub fn declare_uses(&self) {
+        let mut by_connection: HashMap<&str, Vec<ProbeSegment>> = HashMap::new();
+        for (name, lookup) in &self.lookups {
+            by_connection
+                .entry(lookup.spec.connection.as_str())
+                .or_default()
+                .push(ProbeSegment {
+                    name: name.clone(),
+                    layout: lookup.spec.layout,
+                    key: lookup.spec.key.clone(),
+                    missing: lookup.spec.missing,
+                    snapshot: false,
+                    version_key: None,
+                    meta_key: lookup.spec.meta_key.clone(),
+                });
+        }
+        for (name, snap) in &self.snapshots {
+            by_connection
+                .entry(snap.spec.connection.as_str())
+                .or_default()
+                .push(ProbeSegment {
+                    name: name.clone(),
+                    layout: Layout::Set,
+                    key: snap.spec.key.clone(),
+                    missing: snap.spec.missing,
+                    snapshot: true,
+                    version_key: match &snap.spec.version {
+                        SnapshotVersion::Key(key) => Some(key.clone()),
+                        _ => None,
+                    },
+                    meta_key: snap.spec.meta_key.clone(),
+                });
+        }
+        for (connection, segments) in by_connection {
+            if let Some(store) = self.stores.get(connection) {
+                store.declare(&ProbePlan::of(&segments));
+            }
+        }
     }
 
     /// Define a lookup segment.
@@ -467,6 +601,8 @@ impl Segments {
                 cache,
                 held: ArcSwap::from_pointee(None),
                 hold_due: Mutex::new(None),
+                followed: Mutex::new(None),
+                epoch: AtomicU64::new(0),
             },
         );
     }
@@ -480,6 +616,8 @@ impl Segments {
                 members: ArcSwap::from_pointee(None),
                 seen_version: Mutex::new(None),
                 loaded: Mutex::new(false),
+                failing: AtomicBool::new(false),
+                overdue: AtomicBool::new(false),
             },
         );
     }
@@ -544,35 +682,91 @@ impl Segments {
         self.snapshots.values().all(|snap| *lock(&snap.loaded))
     }
 
-    /// One poll of the snapshot segments: read the version, reload the set when it changed. A failure keeps the last
-    /// good set. Returns how many segments failed.
+    /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
+    /// the watcher). Returns how many segments failed.
     pub async fn refresh(&self) -> usize {
         let mut failed = 0_usize;
-        for snap in self.snapshots.values() {
-            if self.refresh_one(snap).await.is_err() {
+        for (name, snap) in &self.snapshots {
+            if self.refresh_one(name, snap).await.is_err() {
                 failed = failed.saturating_add(1);
             }
         }
         failed
     }
 
-    async fn refresh_one(&self, snap: &SnapshotSegment) -> Result<(), StoreError> {
+    /// The metadata of a segment as the last pass read it (`STALE` while the read of the last pass failed); `None`
+    /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
+    #[must_use]
+    pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
+        let table = lock(&self.meta);
+        table.seen.get(name).map(|meta| MetaStatus {
+            meta: meta.clone(),
+            stale: table.failed.contains(name),
+        })
+    }
+
+    /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
+    /// when the read of the last pass failed (what was read before is never a fresh token).
+    fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
+        // a connection that denies the read keeps no token (semaphore `disableMeta` clears the state of every segment
+        // of the provider): the set is read in full, also for a flag set that did not see the denial itself
+        if let Some(snap) = self.snapshots.get(name)
+            && self.states.of(&snap.spec.connection).is_off()
+        {
+            return Ok(None);
+        }
+        let table = lock(&self.meta);
+        if table.failed.contains(name) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(table.seen.get(name).and_then(SdkMeta::token))
+    }
+
+    /// Apply the version of the metadata to a lookup segment.
+    fn follow(seg: &LookupSegment, token: Option<String>) {
+        let mut followed = lock(&seg.followed);
+        if *followed == token {
+            return;
+        }
+        // a changed version (or a followed one that is gone) means a changed set: the answers are read again
+        *followed = token;
+        drop(followed);
+        let mut cache = lock(&seg.cache);
+        seg.epoch.fetch_add(1, Ordering::AcqRel);
+        cache.clear();
+        seg.held.store(Arc::new(None));
+        *lock(&seg.hold_due) = None;
+        drop(cache);
+    }
+
+    /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass`]).
+    async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
+        if *lock(&snap.loaded) {
+            return Ok(());
+        }
+        let version = match (&snap.spec.version, &snap.spec.meta_key) {
+            (SnapshotVersion::Key(key), _) => {
+                let Some(store) = self.stores.get(&snap.spec.connection) else {
+                    return Err(StoreError::Unavailable);
+                };
+                store.version(key).await?
+            }
+            (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
+            _ => None,
+        };
+        self.load_snapshot(snap, version).await
+    }
+
+    /// Read the set of a snapshot segment and keep it with the version it was read under. A failure keeps the last good set.
+    async fn load_snapshot(
+        &self,
+        snap: &SnapshotSegment,
+        version: Option<String>,
+    ) -> Result<(), StoreError> {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
-        let version = match &snap.spec.version {
-            SnapshotVersion::Key(key) => store.version(key).await?,
-            SnapshotVersion::Fixed | SnapshotVersion::Always => None,
-        };
-        let loaded = *lock(&snap.loaded);
-        let changed = match &snap.spec.version {
-            SnapshotVersion::Always => true,
-            SnapshotVersion::Fixed => !loaded,
-            SnapshotVersion::Key(_) => !loaded || *lock(&snap.seen_version) != version,
-        };
-        if !changed {
-            return Ok(());
-        }
         let set = store.members(&snap.spec.key).await?;
         bump(&self.stats.snapshot_loads, 1);
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
@@ -584,6 +778,8 @@ impl Segments {
         snap.members.store(Arc::new(held));
         *lock(&snap.seen_version) = version;
         *lock(&snap.loaded) = true;
+        // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
+        snap.failing.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -686,9 +882,12 @@ impl Segments {
         // an unknown answer of a set that is missing (missingKey unknown) is healthy; one of a set that was never
         // loaded is a store error
         let failed = state == SegmentState::Unknown && !*lock(&snap.loaded);
+        let old = !failed
+            && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
             state: resolve(snap.spec.on_error, state),
             failed,
+            stale: old,
         }
     }
 
@@ -716,6 +915,7 @@ impl Segments {
             segment: name.to_owned(),
             raw: raw.to_owned(),
             id,
+            epoch: seg.epoch.load(Ordering::Acquire),
         })
     }
 
@@ -756,7 +956,15 @@ impl Segments {
             if lock(&seg.hold_due).is_some_and(|due| now < due) {
                 continue;
             }
+            let epoch = seg.epoch.load(Ordering::Acquire);
             let read = self.read_whole(seg).await;
+            // checked and applied under the lock of the cache, where `follow` starts a new generation: a version
+            // change while the set was read means what was read is older than the change; it is dropped and the set
+            // is read again at the next step (`follow` cleared the due time)
+            let mut cache = lock(&seg.cache);
+            if seg.epoch.load(Ordering::Acquire) != epoch {
+                continue;
+            }
             *lock(&seg.hold_due) = Some(now.saturating_add(seg.hold_period()));
             match read {
                 Err(_) => {
@@ -770,13 +978,14 @@ impl Segments {
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
-                    lock(&seg.cache).clear();
+                    cache.clear();
                     seg.held.store(Arc::new(Some(HeldSet {
                         members,
                         read_at: now,
                     })));
                 }
             }
+            drop(cache);
         }
         failed
     }
@@ -816,15 +1025,7 @@ impl Segments {
             Some(store) if !commands.is_empty() => {
                 bump(&self.stats.round_trips, 1);
                 out.tally.store_calls = out.tally.store_calls.saturating_add(1);
-                let mut client =
-                    client_span(trace, store.system(), store.transactional(), &commands);
-                let reply = store.round_trip(&commands).await;
-                match &reply {
-                    Ok(_) => client.ok(),
-                    Err(error) if client.is_on() => client.fail(&error.to_string()),
-                    Err(_) => {}
-                }
-                drop(client);
+                let reply = store.round_trip_traced(&commands, trace).await;
                 if reply.is_err() {
                     out.tally.failed = true;
                 }
@@ -893,7 +1094,11 @@ impl Segments {
                 } else {
                     seg.spec.negative_ttl
                 };
-                lock(&seg.cache).put(&miss.id, state, now, ttl);
+                let mut cache = lock(&seg.cache);
+                // a version change since the lookup began: the answer is for this evaluation only
+                if seg.epoch.load(Ordering::Acquire) == miss.epoch {
+                    cache.put(&miss.id, state, now, ttl);
+                }
             }
             let failed =
                 state == SegmentState::Unknown && !absent.get(at).copied().unwrap_or(false);
@@ -902,6 +1107,7 @@ impl Segments {
                 Answer {
                     state: resolve(seg.spec.on_error, state),
                     failed,
+                    stale: false,
                 },
             );
         }

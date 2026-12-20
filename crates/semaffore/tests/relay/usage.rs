@@ -51,7 +51,7 @@ const CONTEXT: &str = r#"{"context":{"targetingKey":"someone"}}"#;
 #[tokio::test]
 async fn single_bulk_and_not_modified_answers_count_as_semaphore_does() {
     let ledger = Arc::new(UsageLedger::new());
-    let rig = rig_with(&ledger).await;
+    let rig = Box::pin(rig_with(&ledger)).await;
     // single: an answer, a disabled flag and an unknown flag (not usage)
     for _ in 0..3 {
         assert_eq!(

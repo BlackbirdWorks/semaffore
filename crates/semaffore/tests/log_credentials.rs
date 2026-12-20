@@ -24,6 +24,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 const KEY_ID: &str = "enFrZXlwcm9iZTA=";
 const SECRET: &str = "enFzZWNwcm9iZTE=";
 const PASSWORD: &str = "enFwYXNzcHJvYmUy";
+const USER: &str = "enF1c3Jwcm9iZTQ=";
 const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
 
 fn decode(text: &str) -> String {
@@ -152,17 +153,22 @@ async fn a_valkey_connect_logs_no_password() {
     let address = listener(b"-ERR refused\r\n", tx);
     let password = secret_file(PASSWORD);
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: probe, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n",
+        decode(USER),
         password.path().display()
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         unreachable!()
     };
-    let _ = tokio::time::timeout(Duration::from_secs(60), ValkeyStore::connect("v", conn)).await;
+    let made = tokio::time::timeout(Duration::from_secs(60), ValkeyStore::connect("v", conn)).await;
+    // the start check dials and probes too, when the client could be made
+    if let Ok(Ok(store)) = made {
+        let _ = tokio::time::timeout(Duration::from_secs(60), store.probe()).await;
+    }
     let request = rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(String::from_utf8_lossy(&request).contains(&decode(PASSWORD)));
-    assert_clean(&log.text(), &[&decode(PASSWORD)]);
+    assert_clean(&log.text(), &[&decode(PASSWORD), &decode(USER)]);
 }
 
 /// The relay binary with an OTLP header from the environment: the export reaches the listener with the header, and

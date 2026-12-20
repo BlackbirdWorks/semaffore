@@ -5,8 +5,8 @@
 #![cfg(test)]
 
 use std::process::Command as Process;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::wire::from_bootstrap;
@@ -17,7 +17,7 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, ManualWaiter};
+use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -48,53 +48,12 @@ impl Waiter for NoWait {
     }
 }
 
-/// What the `tracing` events of a row said, one line each.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    fn lines_with(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
-/// Capture the events of this thread (the rows run on one thread) until the guard drops.
-fn capture() -> (Log, tracing::subscriber::DefaultGuard) {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    (log, tracing::subscriber::set_default(subscriber))
-}
-
 fn docker(args: &[&str]) -> String {
     let out = Process::new("docker").args(args).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use semaffore_testhelpers::free_port;
 
 /// A Valkey container, removed on drop.
 struct Server {
@@ -387,7 +346,7 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
 
 #[tokio::test]
 async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_keeps_answering() {
-    let (log, _guard) = capture();
+    let log = capture_logs();
     let primary = Server::start("primary", None).await;
     let replica = Server::start("replica", Some(primary.port)).await;
     let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
@@ -447,7 +406,7 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
 /// written, with no marker, and the refusal is told once and not tried again at the next flush.
 #[tokio::test]
 async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
-    let (log, _guard) = capture();
+    let log = capture_logs();
     let server = Server::start("primary", None).await;
     assert_eq!(server.cli(&["ACL", "SETUSER", "default", "-set"]), "OK");
     let relay = Relay::start(server.port, AT).await;
@@ -661,7 +620,7 @@ async fn a_command_refused_inside_an_applied_transaction_drops_only_its_own_coun
         // uses (Go counts the refused counters only)
         (HOUR_KEY, "", "4", true, 0, 6),
     ] {
-        let (log, _guard) = capture();
+        let log = capture_logs();
         let server = Server::start("primary", None).await;
         assert_eq!(server.cli(&["SET", broken, "x"]), "OK");
         let relay = Relay::start(server.port, AT).await;

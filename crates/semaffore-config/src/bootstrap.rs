@@ -912,6 +912,11 @@ impl Bootstrap {
                 ));
             }
             if let Connection::Valkey(valkey) = connection {
+                if valkey.sentinel.is_some() {
+                    return Err(ConfigError::not_supported(format!(
+                        "connections.{name}.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses)"
+                    )));
+                }
                 if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
                     return Err(ConfigError::invalid(
                         format!("connections.{name}"),
