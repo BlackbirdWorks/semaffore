@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Tests of release-plan.sh and image-tags.sh against scratch data: scratch git repositories and fake lists of existing
+# tags. No registry, no network, nothing is published. Run from anywhere: .github/ci-scripts/test-release-scripts.sh
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pass=0
+failed=0
+
+ok() { pass=$((pass + 1)); echo "ok   $1"; }
+bad() { failed=$((failed + 1)); echo "FAIL $1"; }
+
+# --- image-tags.sh: the existing tags are a fake list ------------------------------------------------------------
+tags_case() { # name, tag, existing (space separated), expected (space separated)
+  local got
+  got=$(tr ' ' '\n' <<< "$3" | "$here/image-tags.sh" "$2" | tr '\n' ' ' | sed 's/ $//')
+  if [[ "$got" == "$4" ]]; then ok "image-tags: $1"; else bad "image-tags: $1 (got '$got', want '$4')"; fi
+}
+tags_case "first release" v1.0.0 "" "v1.0.0 v1.0 v1 latest"
+tags_case "newer minor" v1.1.0 "v1.0.0 v1.0 v1 latest" "v1.1.0 v1.1 v1 latest"
+tags_case "newer major" v2.0.0 "v1.1.0 v1.1 v1 latest" "v2.0.0 v2.0 v2 latest"
+tags_case "patch of the newest line" v1.1.1 "v1.0.0 v1.1.0" "v1.1.1 v1.1 v1 latest"
+tags_case "patch of an older minor never moves v1 or latest" v1.0.1 "v1.0.0 v1.1.0 v1.1 v1 latest" "v1.0.1 v1.0"
+tags_case "patch of an older major moves its own v1 but not latest" v1.2.1 "v1.2.0 v2.0.0 latest" "v1.2.1 v1.2 v1"
+tags_case "older patch than the highest of its line" v1.0.1 "v1.0.2" "v1.0.1"
+tags_case "pre-release moves nothing" v0.2.0-rc.1 "v0.1.0 v0.1 v0 latest" "v0.2.0-rc.1"
+tags_case "pre-release of a first release" v1.0.0-rc.1 "" "v1.0.0-rc.1"
+tags_case "rerun with the tag already present" v1.0.0 "v1.0.0 v1.0 v1 latest" "v1.0.0 v1.0 v1 latest"
+tags_case "staging tags, pre-releases and junk are ignored" v1.0.1 "staging-1.0.0-77 v1.0.0 v9.9.9-rc.1 v1.0.0-rc.1 latest foo" "v1.0.1 v1.0 v1 latest"
+tags_case "versions compare as numbers, not text" v1.10.0 "v1.9.0 v1.2.0" "v1.10.0 v1.10 v1 latest"
+if "$here/image-tags.sh" v1.0.0-rc.1-x < /dev/null > /dev/null 2>&1; then bad "image-tags: bad suffix accepted"; else ok "image-tags: bad suffix refused"; fi
+
+# --- release-plan.sh: scratch repositories -----------------------------------------------------------------------
+git_q() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+
+# A repository whose main has two commits with the crate version $1; origin is a bare copy and the clone has
+# refs/remotes/origin/main, as the checkout of the workflow (full history) has.
+make_repo() { # dir, version
+  local dir=$1 origin="$1.origin"
+  git_q init -q -b main "$origin.src"
+  printf '[workspace.package]\nversion = "%s"\n' "$2" > "$origin.src/Cargo.toml"
+  git_q -C "$origin.src" add Cargo.toml
+  git_q -C "$origin.src" commit -q -m one
+  git_q clone -q --bare "$origin.src" "$origin"
+  git_q clone -q "$origin" "$dir"
+}
+
+plan_case() { # name, expected (ok|fail), dir, event, ref, dry_run
+  local dir=$3 out
+  out=$(mktemp -p "$work")
+  if (cd "$dir" && EVENT_NAME=$4 REF=$5 INPUT_DRY_RUN=$6 GITHUB_OUTPUT="$out" "$here/release-plan.sh" > "$out.log" 2>&1); then
+    [[ "$2" == ok ]] && ok "plan: $1" || bad "plan: $1 (accepted, wanted a refusal)"
+  else
+    [[ "$2" == fail ]] && ok "plan: $1" || { bad "plan: $1 (refused: $(tail -n 1 "$out.log"))"; }
+  fi
+  PLAN_OUT=$out
+}
+want_output() { # name, key=value
+  if grep -qx "$2" "$PLAN_OUT"; then ok "plan: $1 ($2)"; else bad "plan: $1 (missing $2 in: $(tr '\n' ' ' < "$PLAN_OUT"))"; fi
+}
+
+make_repo "$work/r1" 0.1.0
+plan_case "first release creates the tag" ok "$work/r1" workflow_dispatch refs/heads/main false
+want_output "first release" create-tag=true
+want_output "first release" tag=v0.1.0
+plan_case "dry run from a side branch" ok "$work/r1" workflow_dispatch refs/heads/feature true
+want_output "dry run" dry-run=true
+want_output "dry run" create-tag=false
+plan_case "release from a side branch" fail "$work/r1" workflow_dispatch refs/heads/feature false
+plan_case "release from a tag ref" fail "$work/r1" workflow_dispatch refs/tags/v0.1.0 false
+plan_case "pushed tag event" fail "$work/r1" push refs/tags/v0.1.0 false
+
+git_q -C "$work/r1" tag v0.1.0
+plan_case "rerun with the tag on this commit" ok "$work/r1" workflow_dispatch refs/heads/main false
+want_output "rerun" create-tag=false
+git_q -C "$work/r1" commit -q --allow-empty -m two
+git_q -C "$work/r1" push -q origin main
+plan_case "tag on another commit" fail "$work/r1" workflow_dispatch refs/heads/main false
+
+make_repo "$work/r2" 0.2.0-rc.1
+plan_case "pre-release version" ok "$work/r2" workflow_dispatch refs/heads/main false
+want_output "pre-release" tag=v0.2.0-rc.1
+make_repo "$work/r3" 0.2.0-beta
+plan_case "unknown suffix" fail "$work/r3" workflow_dispatch refs/heads/main false
+
+# A commit that is not on main.
+git_q -C "$work/r1" checkout -q -b side
+git_q -C "$work/r1" commit -q --allow-empty -m side
+plan_case "commit not on main" fail "$work/r1" workflow_dispatch refs/heads/main false
+
+echo "$pass passed, $failed failed"
+[[ "$failed" -eq 0 ]]

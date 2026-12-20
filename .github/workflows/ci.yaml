@@ -247,6 +247,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Test the release scripts (version plan, image tags never backwards)
+        run: .github/ci-scripts/test-release-scripts.sh
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
       - name: Install syft (SBOMs)

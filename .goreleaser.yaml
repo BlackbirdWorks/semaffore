@@ -80,10 +80,10 @@ dockers_v2:
       - release/THIRD_PARTY_LICENSES.txt
     images:
       - ghcr.io/blackbirdworks/semaffore
-    # Only the immutable tag is pushed here; `latest`, `vX` and `vX.Y` move in the last job of the release workflow,
-    # after the verification, and only for a stable version.
+    # Only a staging tag is pushed here, clearly not a version. The release workflow signs, attests and verifies the
+    # digest, and only then gives it `vX.Y.Z` (and, for a stable version, `vX.Y`, `vX` and `latest`, never backwards).
     tags:
-      - "v{{ .Version }}"
+      - 'staging-{{ .Version }}-{{ envOrDefault "GITHUB_RUN_ID" "local" }}'
     platforms:
       - linux/amd64
       - linux/arm64
@@ -128,5 +128,5 @@ release:
   # A tag with a pre-release suffix (v0.1.0-rc.1) is published as a GitHub pre-release.
   prerelease: auto
   # Created as a draft: the last job of the release workflow publishes it after the signatures and attestations were
-  # verified. The image is pushed at once under its immutable tag.
+  # verified. The image is pushed under a staging tag only.
   draft: true
