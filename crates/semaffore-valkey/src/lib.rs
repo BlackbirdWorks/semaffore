@@ -96,6 +96,7 @@ pub struct ValkeyStore {
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
+    read_only: bool,
 }
 
 impl std::fmt::Debug for ValkeyStore {
@@ -160,6 +161,18 @@ fn is_read_only(message: &str) -> bool {
     message.contains("ReadOnly:") || message.contains("READONLY")
 }
 
+/// What GLIDE 0.10.0 says when no address of a standalone connection is a primary.
+///
+/// The client exposes no error kind for it (the error is a [`GlideError::Connection`] with this text), so the text is
+/// matched here, in this one place; a row against a real replica pins it to the version.
+pub const NO_PRIMARY: &str = "No primary node found";
+
+/// Does the error say that the endpoint has no primary?
+#[must_use]
+pub fn is_no_primary(err: &GlideError) -> bool {
+    matches!(err, GlideError::Connection(message) if message.contains(NO_PRIMARY))
+}
+
 /// The [`StoreError`] of a client error.
 ///
 /// A `READONLY` reply (a write sent to a replica, also as the reason of an
@@ -180,6 +193,7 @@ pub fn classify(err: &GlideError) -> StoreError {
 }
 
 /// What a client is made from.
+#[derive(Clone)]
 struct Link {
     addresses: Vec<(String, u16)>,
     read_from: ReadFrom,
@@ -218,7 +232,7 @@ impl Link {
         GlideClusterClient::connect(cfg).await
     }
 
-    async fn standalone(self) -> Result<GlideClient, GlideError> {
+    async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
         let Some(((host, port), _)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
@@ -226,7 +240,7 @@ impl Link {
             .read_from(self.read_from)
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
-            .lazy_connect(true)
+            .lazy_connect(lazy)
             .database_id(self.db);
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
@@ -318,10 +332,14 @@ impl ValkeyStore {
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
-        let client = if options.cluster {
-            Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?)
+        let (client, read_only) = if options.cluster {
+            (
+                Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?),
+                false,
+            )
         } else {
-            Client::Standalone(Box::pin(link.standalone()).await.map_err(|_| broken())?)
+            let (client, read_only) = Self::standalone_client(name, link).await?;
+            (Client::Standalone(client), read_only)
         };
         Ok(Self {
             name: name.to_owned(),
@@ -339,7 +357,60 @@ impl ValkeyStore {
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
+            read_only,
         })
+    }
+
+    /// The standalone client of a link. A link that is not read-only is connected at once, so that an endpoint with
+    /// no primary (GLIDE: [`NO_PRIMARY`]) is told apart: with exactly one address the client is made again in the
+    /// static way (a read-only endpoint, for example a Global Datastore secondary) and one info line says so. Any
+    /// other failure to connect leaves the lazy client of before: a store that is down never stops the relay.
+    async fn standalone_client(
+        name: &str,
+        link: Link,
+    ) -> Result<(GlideClient, bool), ValkeyBuildError> {
+        let broken = || ValkeyBuildError::Client(name.to_owned());
+        if link.read_only_endpoint {
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, true));
+        }
+        let Err(err) = Box::pin(link.clone().standalone(false)).await else {
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, false));
+        };
+        if !is_no_primary(&err) {
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, false));
+        }
+        if link.addresses.len() != 1 {
+            return Err(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "several addresses with no primary among them (a read-only endpoint is one address)",
+            ));
+        }
+        let client = Box::pin(
+            Link {
+                read_only_endpoint: true,
+                ..link
+            }
+            .standalone(true),
+        )
+        .await
+        .map_err(|_| broken())?;
+        tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
+        Ok((client, true))
+    }
+
+    /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
+    #[must_use]
+    pub const fn read_only_endpoint(&self) -> bool {
+        self.read_only
     }
 
     async fn run(

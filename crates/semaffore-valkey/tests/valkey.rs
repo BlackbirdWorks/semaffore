@@ -725,3 +725,80 @@ fn classification_of_replies() {
         assert_eq!(classify(&err), want, "{err}");
     }
 }
+
+/// Two addresses and no primary among them: an error that says what is supported, never a guess.
+#[tokio::test]
+async fn several_addresses_with_no_primary_are_refused_with_a_message() {
+    let main = Server::start("norole-main").await;
+    let main_port = main.port.to_string();
+    let one = Server::start_with(
+        "norole-one",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let two = Server::start_with(
+        "norole-two",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let list = format!("\"{}\", \"{}\"", one.address(), two.address());
+    let yaml = format!("version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}]}}\n");
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    let err = ValkeyStore::connect("v", conn).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("several addresses with no primary"),
+        "{err}"
+    );
+}
+
+/// The text GLIDE gives for an endpoint with no primary is matched in one place; this pins it to the GLIDE version
+/// (a replica as the only seed) and checks the plain connect of a replica ends in the read-only state, with reads
+/// served.
+#[tokio::test]
+async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
+    let main = Server::start("ro-main").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    main.cli(&["SADD", &key, "alice"]);
+    let main_port = main.port.to_string();
+    let replica = Server::start_with(
+        "ro-replica",
+        free_port(),
+        &["--replicaof", "127.0.0.1", &main_port],
+        &[],
+    )
+    .await;
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
+        assert!(Instant::now() < deadline, "replica did not sync");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // the raw client error of the seed: a Connection error with the pinned text
+    let eager = glide::GlideClient::connect(glide::GlideClientConfiguration::with_address(
+        "127.0.0.1".to_owned(),
+        replica.port,
+    ))
+    .await;
+    let Err(raw) = eager else {
+        panic!("GLIDE connected a replica-only seed in the standard way")
+    };
+    assert!(semaffore_valkey::is_no_primary(&raw), "{raw}");
+    // the plain options: found, read-only, serving
+    let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
+    assert!(store.read_only_endpoint());
+    let segments = segments(store.clone(), DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    // a primary is not read-only
+    let plain = main.store().await;
+    assert!(!plain.read_only_endpoint());
+}

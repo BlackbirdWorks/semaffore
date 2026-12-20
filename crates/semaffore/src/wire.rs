@@ -64,6 +64,8 @@ pub struct Parts {
     pub segment_setup: SegmentSetup,
     /// The stores of the `startup: wait` connections: the start waits for each of them.
     pub waits: Vec<(String, Arc<ValkeyStore>)>,
+    /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
+    pub read_only: Vec<String>,
 }
 
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
@@ -83,6 +85,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut waits: Vec<(String, Arc<ValkeyStore>)> = Vec::new();
+    let mut read_only: Vec<String> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -108,6 +111,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
                 let store = valkey_store(name, valkey, &mut waits).await?;
+                if store.read_only_endpoint() {
+                    read_only.push(name.clone());
+                }
                 if let Some(prefix) = valkey.key_prefix.clone() {
                     prefixes.insert(name.clone(), prefix);
                 }
@@ -135,12 +141,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         connection: String::new(),
     });
     let server = &bootstrap.server;
-    let address = server
-        .listeners
-        .iter()
-        .find(|l| l.role.unwrap_or(Role::Api) == Role::Api)
-        .and_then(|l| l.address.clone())
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned());
+    let address = api_address(bootstrap);
     let defaults = Settings::default();
     let settings = Settings {
         max_body_bytes: server
@@ -174,7 +175,18 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
         segment_setup: segment_setup(bootstrap, stores, prefixes),
         waits,
+        read_only,
     })
+}
+
+fn api_address(bootstrap: &Bootstrap) -> String {
+    bootstrap
+        .server
+        .listeners
+        .iter()
+        .find(|l| l.role.unwrap_or(Role::Api) == Role::Api)
+        .and_then(|l| l.address.clone())
+        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned())
 }
 
 fn segment_setup(
