@@ -15,7 +15,7 @@ semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 jiff.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["fs", "time", "sync"] }
+tokio = { version = "1", features = ["fs", "macros", "time", "sync"] }
 tracing = "0.1"
 
 [features]
@@ -27,7 +27,7 @@ rcgen = "0.14"
 semaffore-rules = { path = "../semaffore-rules" }
 serde_json.workspace = true
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

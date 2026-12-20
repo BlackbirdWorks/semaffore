@@ -124,7 +124,9 @@ pub fn is_denied(err: &GlideError) -> bool {
         || message.contains("unknown subcommand")
 }
 
-/// Does the error refuse `MULTI` or `EXEC` themselves? Semaphore reads the denial only from the replies of `MULTI` and
+/// Does the error refuse `MULTI` or `EXEC` themselves?
+///
+/// Semaphore reads the denial only from the replies of `MULTI` and
 /// `EXEC` (`transport.go` `transaction`); a refused queued command (a lookup command the user may not run) is that
 /// lookup's error. GLIDE hands over the first error reply of the transaction, so the command the text names tells which
 /// reply it was.
@@ -202,6 +204,30 @@ impl Transaction {
     }
 }
 
+/// The claim of one try of the refused transaction: the try is counted when it ends, and the claim is given back when
+/// it ended with no answer (a panic).
+struct Claim {
+    tx: Arc<Transaction>,
+    settled: bool,
+}
+
+impl Claim {
+    /// The try has its answer: it is counted, and the claim is kept for the schedule to settle.
+    fn settle(&mut self) {
+        self.settled = true;
+        self.tx.tries.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.tx.tries.fetch_add(1, Ordering::Relaxed);
+            self.tx.probing.store(false, Ordering::Release);
+        }
+    }
+}
+
 enum Client {
     Standalone(GlideClient),
     Cluster(GlideClusterClient),
@@ -210,21 +236,60 @@ enum Client {
 /// The segment store of one `type: valkey` connection on GLIDE.
 pub struct ValkeyStore {
     name: String,
-    client: ArcSwap<Client>,
+    endpoint: Arc<Endpoint>,
     /// What the client was made from, kept for a standalone connection with one address that is not yet known to be
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
-    rebuild: tokio::sync::Mutex<()>,
     tx: Arc<Transaction>,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The look for a primary that did not end within [`DISCOVERY_BOUND`] and goes on; ended with the store.
+    late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     attempts: u32,
     lookup_timeout: Duration,
     io_timeout: Duration,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
+}
+
+/// A look for a primary that is still going on.
+type Probe =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<GlideClient, GlideError>> + Send>>;
+
+/// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
+/// primary.
+struct Endpoint {
+    client: ArcSwap<Client>,
     read_only: AtomicBool,
+    rebuild: tokio::sync::Mutex<()>,
+}
+
+impl Endpoint {
+    /// Swap in a static client. `failed` is the client a request found without a primary (`None` for the late look).
+    /// False when the client cannot be made.
+    async fn to_static(&self, link: &Link, name: &str, failed: Option<&Arc<Client>>) -> bool {
+        let _one = self.rebuild.lock().await;
+        let moved = failed.map_or_else(
+            || self.read_only.load(Ordering::Relaxed),
+            |failed| !Arc::ptr_eq(failed, &self.client.load_full()),
+        );
+        if moved {
+            // another request, or the late look, made it while this one waited
+            return self.read_only.load(Ordering::Relaxed);
+        }
+        let again = Link {
+            read_only_endpoint: true,
+            ..link.clone()
+        };
+        let Ok(client) = Box::pin(again.standalone(true)).await else {
+            return false;
+        };
+        self.client.store(Arc::new(Client::Standalone(client)));
+        self.read_only.store(true, Ordering::Relaxed);
+        tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
+        true
+    }
 }
 
 impl Drop for ValkeyStore {
@@ -235,6 +300,14 @@ impl Drop for ValkeyStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(task) = task {
+            task.abort();
+        }
+        let late = self
+            .late
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = late {
             task.abort();
         }
     }
@@ -555,17 +628,7 @@ impl ValkeyStore {
             ),
             None => None,
         };
-        let credentials = if conn.password.is_some() {
-            let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
-                .await
-                .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
-            Some(match conn.username.as_deref().filter(|u| !u.is_empty()) {
-                Some(user) => ServerCredentials::username_password(user, password),
-                None => ServerCredentials::password(password),
-            })
-        } else {
-            None
-        };
+        let credentials = Self::credentials(name, conn).await?;
         let link = Link {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
@@ -578,6 +641,7 @@ impl ValkeyStore {
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
+        let mut watch = None;
         let (client, read_only, link) = if options.cluster {
             (
                 Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?),
@@ -585,17 +649,26 @@ impl ValkeyStore {
                 None,
             )
         } else {
-            let (client, read_only) = Self::standalone_client(name, link.clone()).await?;
+            let (client, read_only, late) = Self::standalone_client(name, link.clone()).await?;
+            watch = late;
             // one address that is not known to be read-only: a store that was down at the start may come up later as
             // a replica-only endpoint, so the link is kept to look again when a request says so
             let again = (!read_only && link.addresses.len() == 1).then_some(link);
             (Client::Standalone(client), read_only, again)
         };
+        let endpoint = Arc::new(Endpoint {
+            client: ArcSwap::from_pointee(client),
+            read_only: AtomicBool::new(read_only),
+            rebuild: tokio::sync::Mutex::new(()),
+        });
+        // the look for a primary that is still going on is finished in the background: a reply of no primary then
+        // makes the endpoint read-only, as it would have at the start
+        let late = Self::spawn_look(watch, link.as_ref(), &endpoint, name);
         Ok(Self {
             name: name.to_owned(),
-            client: ArcSwap::from_pointee(client),
+            endpoint,
             link,
-            rebuild: tokio::sync::Mutex::new(()),
+            late: Mutex::new(late),
             tx: Arc::new(Transaction {
                 on: AtomicBool::new(conn.atomic.unwrap_or(true)),
                 explicit: conn.atomic.is_some(),
@@ -619,8 +692,50 @@ impl ValkeyStore {
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
-            read_only: AtomicBool::new(read_only),
         })
+    }
+
+    /// The credentials of the connection: none without a password.
+    async fn credentials(
+        name: &str,
+        conn: &ValkeyConnection,
+    ) -> Result<Option<ServerCredentials>, ValkeyBuildError> {
+        if conn.password.is_none() {
+            return Ok(None);
+        }
+        let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
+            .await
+            .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
+        Ok(Some(
+            match conn.username.as_deref().filter(|u| !u.is_empty()) {
+                Some(user) => ServerCredentials::username_password(user, password),
+                None => ServerCredentials::password(password),
+            },
+        ))
+    }
+
+    fn spawn_look(
+        watch: Option<Probe>,
+        link: Option<&Link>,
+        endpoint: &Arc<Endpoint>,
+        name: &str,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let (probe, link) = watch.zip(link)?;
+        Some(tokio::spawn(Self::finish_look(
+            probe,
+            Arc::clone(endpoint),
+            link.clone(),
+            name.to_owned(),
+        )))
+    }
+
+    /// The end of a look for a primary that outlasted [`DISCOVERY_BOUND`].
+    async fn finish_look(probe: Probe, endpoint: Arc<Endpoint>, link: Link, name: String) {
+        if let Err(err) = probe.await
+            && is_no_primary(&err)
+        {
+            endpoint.to_static(&link, &name, None).await;
+        }
     }
 
     /// The standalone client of a link. A link that is not read-only is connected at once, so that an endpoint with
@@ -630,29 +745,40 @@ impl ValkeyStore {
     async fn standalone_client(
         name: &str,
         link: Link,
-    ) -> Result<(GlideClient, bool), ValkeyBuildError> {
+    ) -> Result<(GlideClient, bool, Option<Probe>), ValkeyBuildError> {
         let broken = || ValkeyBuildError::Client(name.to_owned());
         if link.read_only_endpoint {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, true));
+            return Ok((client, true, None));
         }
         // the look for a primary never holds the start for the connect timeout of a store that is down: Go's `skip`
-        // does not wait for the store at all, so the look is bounded and the lazy client takes over
-        let probe =
-            tokio::time::timeout(DISCOVERY_BOUND, Box::pin(link.clone().standalone(false))).await;
-        let Ok(Err(err)) = probe else {
+        // does not wait for the store at all. The bound only ends the wait of the start; it never decides the mode: a
+        // look that is still going on is finished in the background, and a reply of no primary then makes the
+        // endpoint read-only
+        let mut probe: Probe = Box::pin(link.clone().standalone(false));
+        let outcome = tokio::select! {
+            outcome = &mut probe => Some(outcome),
+            () = tokio::time::sleep(DISCOVERY_BOUND) => None,
+        };
+        let Some(outcome) = outcome else {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, Some(probe)));
+        };
+        let Err(err) = outcome else {
+            let client = Box::pin(link.standalone(true))
+                .await
+                .map_err(|_| broken())?;
+            return Ok((client, false, None));
         };
         if !is_no_primary(&err) {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, None));
         }
         if link.addresses.len() != 1 {
             // a store problem never stops the relay: during a failover every node of the list can be a replica for a
@@ -661,7 +787,7 @@ impl ValkeyStore {
             let client = Box::pin(link.standalone(true))
                 .await
                 .map_err(|_| broken())?;
-            return Ok((client, false));
+            return Ok((client, false, None));
         }
         let client = Box::pin(
             Link {
@@ -673,13 +799,13 @@ impl ValkeyStore {
         .await
         .map_err(|_| broken())?;
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
-        Ok((client, true))
+        Ok((client, true, None))
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
     #[must_use]
     pub fn read_only_endpoint(&self) -> bool {
-        self.read_only.load(Ordering::Relaxed)
+        self.endpoint.read_only.load(Ordering::Relaxed)
     }
 
     /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
@@ -720,11 +846,11 @@ impl ValkeyStore {
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        let client = self.client.load_full();
+        let client = self.endpoint.client.load_full();
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
-                Self::run_on(&self.client.load_full(), pipeline, inline).await
+                Self::run_on(&self.endpoint.client.load_full(), pipeline, inline).await
             }
             other => other,
         }
@@ -735,22 +861,9 @@ impl ValkeyStore {
         let Some(link) = &self.link else {
             return false;
         };
-        let _one = self.rebuild.lock().await;
-        if !Arc::ptr_eq(failed, &self.client.load_full()) {
-            // another request made it while this one waited
-            return self.read_only.load(Ordering::Relaxed);
-        }
-        let again = Link {
-            read_only_endpoint: true,
-            ..link.clone()
-        };
-        let Ok(client) = Box::pin(again.standalone(true)).await else {
-            return false;
-        };
-        self.client.store(Arc::new(Client::Standalone(client)));
-        self.read_only.store(true, Ordering::Relaxed);
-        tracing::info!(connection = %self.name, "the valkey connection is read-only: the endpoint has no primary");
-        true
+        self.endpoint
+            .to_static(link, &self.name, Some(failed))
+            .await
     }
 
     /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
@@ -907,16 +1020,21 @@ impl ValkeyStore {
         if !self.tx.claim() {
             return;
         }
-        let client = self.client.load_full();
+        let client = self.endpoint.client.load_full();
         let tx = Arc::clone(&self.tx);
         let name = self.name.clone();
         let limit = self.io_timeout;
         let task = tokio::spawn(async move {
+            // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
+            let mut guard = Claim {
+                tx: Arc::clone(&tx),
+                settled: false,
+            };
             let mut pipeline = pipe();
             pipeline.atomic();
             pipeline.cmd("EXISTS").arg(TX_PROBE_KEY);
             let answer = tokio::time::timeout(limit, Self::run_on(&client, &pipeline, false)).await;
-            tx.tries.fetch_add(1, Ordering::Relaxed);
+            guard.settle();
             if matches!(answer, Ok(Ok(_))) {
                 tx.restored(&name);
             } else {
@@ -992,7 +1110,7 @@ impl ValkeyStore {
 
     /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together.
     async fn values(&self, commands: &[Command]) -> Result<Vec<ValkeyValue>, StoreError> {
-        if !matches!(*self.client.load_full(), Client::Cluster(_)) {
+        if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             return self.batch_retry(&all).await;
         }
@@ -1226,6 +1344,20 @@ impl Store for ValkeyStore {
     }
 }
 
+/// The shape that Go's `time.Parse(time.RFC3339Nano, ...)` accepts: `T` between date and time, and `Z` or `+hh:mm`.
+fn is_rfc3339(text: &str) -> bool {
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return false;
+    }
+    if text.ends_with('Z') {
+        return true;
+    }
+    text.len()
+        .checked_sub(6)
+        .and_then(|at| text.get(at..))
+        .is_some_and(|tail| tail.starts_with(['+', '-']) && tail.as_bytes().get(3) == Some(&b':'))
+}
+
 /// One `HMGET` reply of [`META_FIELDS`] as the metadata it holds (semaphore `redisproto.DecodeMetaReply`): none of the
 /// fields is absent; only the pending mark is a segment written for the first time; the version, the time, the layout
 /// and the mode must all be there and well formed (the count of members is optional), or the hash is bad.
@@ -1284,7 +1416,11 @@ fn decode_meta(value: &ValkeyValue) -> MetaRead {
     let Ok(version) = version.parse::<i64>() else {
         return MetaRead::Bad;
     };
-    let Ok(updated) = updated.parse::<jiff::Timestamp>() else {
+    // Go reads `time.RFC3339Nano`: a `T`, then `Z` or an offset with a colon; jiff takes more forms than that
+    let Some(updated) = is_rfc3339(updated)
+        .then(|| updated.parse::<jiff::Timestamp>().ok())
+        .flatten()
+    else {
         return MetaRead::Bad;
     };
     let members = match members {

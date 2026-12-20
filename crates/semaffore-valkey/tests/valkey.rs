@@ -1341,3 +1341,124 @@ async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
     );
     assert!(!store.transaction_enabled());
 }
+
+/// A TCP proxy to `target` that holds the first connection it gets for `delay` before it connects: the look for a
+/// primary of a client behind it takes longer than the bound.
+struct SlowFirst {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SlowFirst {
+    async fn start(target: u16, delay: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut first = true;
+            while let Ok((mut client, _)) = listener.accept().await {
+                let wait = if std::mem::take(&mut first) {
+                    delay
+                } else {
+                    Duration::ZERO
+                };
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    if let Ok(mut server) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                    {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+            }
+        });
+        Self { port, task }
+    }
+}
+
+impl Drop for SlowFirst {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
+    let (primary, replica) = primary_and_replica("slow-look").await;
+    primary.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    replicated(&primary);
+    let slow = SlowFirst::start(
+        replica.port,
+        semaffore_valkey::DISCOVERY_BOUND + Duration::from_secs(2),
+    )
+    .await;
+    let began = Instant::now();
+    let store = connect(
+        &[format!("127.0.0.1:{}", slow.port)],
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    // the start is not held for the look: it ends at the bound, and the endpoint is not known to be read-only yet
+    let held = began.elapsed();
+    assert!(
+        held < semaffore_valkey::DISCOVERY_BOUND + Duration::from_secs(2),
+        "the start waited for the look: {held:?}"
+    );
+    assert!(!store.read_only_endpoint());
+    // the look goes on and reports no primary: the endpoint becomes read-only with no request at all
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !store.read_only_endpoint() {
+        assert!(Instant::now() < deadline, "never became read-only");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let segments = segments(store, DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+}
+
+#[tokio::test]
+async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
+    let server = Server::start("meta-time").await;
+    let store = server.store().await;
+    let key = meta_key_of("t");
+    let fields = |at: &str| {
+        server.cli(&[
+            "HSET",
+            &key,
+            "version",
+            "1",
+            "updatedAt",
+            at,
+            "layout",
+            "set",
+            "mode",
+            "snapshot",
+        ]);
+    };
+    for (at, found) in [
+        ("2026-12-20T10:00:00Z", true),
+        ("2026-12-20T10:00:00.123456789+01:00", true),
+        ("2026-12-20 10:00:00Z", false),
+        ("2026-12-20t10:00:00Z", false),
+        ("2026-12-20T10:00:00z", false),
+        ("2026-12-20T10:00:00+0100", false),
+        ("2026-12-20T10:00:00", false),
+    ] {
+        fields(at);
+        let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
+        assert_eq!(
+            matches!(
+                read.first(),
+                Some(semaffore_core::segments::MetaRead::Found(_))
+            ),
+            found,
+            "{at}"
+        );
+    }
+}
