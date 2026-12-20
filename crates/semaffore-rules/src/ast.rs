@@ -1,5 +1,6 @@
 //! The typed tree of a parsed query.
 
+use crate::jsonlogic::JsonLogic;
 use crate::version::Version;
 
 /// An attribute path: `a.b.c` is `["a", "b", "c"]`.
@@ -99,6 +100,8 @@ pub enum Node {
     },
     /// `path in segment("name")`; the index is into [`Query::terms`].
     Segment(usize),
+    /// A JSON Logic document (compiled once); its `inSegment` terms are in [`Query::terms`].
+    JsonLogic(Box<JsonLogic>),
 }
 
 /// A parsed query.

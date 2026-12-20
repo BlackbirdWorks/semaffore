@@ -25,6 +25,13 @@ pub enum EvalError {
     /// An operator the type of the literal does not support (`x gt true`, `x co 1`): semaphore fails the query.
     #[error("Invalid operation on the type")]
     InvalidOperation,
+    /// A JSON Logic document that cannot be applied to the context (an operator given an argument of the wrong shape).
+    #[error("jsonlogic: the rule cannot be applied to the context")]
+    JsonLogic,
+    /// A JSON Logic evaluation that needed more work than the limit allows (steps of array operators, bytes of
+    /// text). The Go library has no such limit.
+    #[error("jsonlogic: the rule needs more work than the limit allows")]
+    JsonLogicLimit,
 }
 
 /// Membership of the subject in a segment, as the store answers it.
@@ -379,6 +386,9 @@ impl Query {
                 }
                 Ok(Match::of(compare(left, *op, value).unwrap_or(false)))
             }
+            Node::JsonLogic(compiled) => compiled.evaluate(ctx, &mut |index| {
+                self.node(&Node::Segment(index), ctx, segments, invalid)
+            }),
             Node::Segment(index) => {
                 let Some(term) = self.terms.get(*index) else {
                     return Ok(Match::Unknown);

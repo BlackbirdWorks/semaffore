@@ -28,6 +28,7 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
 use crate::ratelimit::REFUSED;
+use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version};
 use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
@@ -992,32 +993,22 @@ impl Loader {
                 }
             }
         }
-        let digest = Sha1::digest(versions.join("\n").as_bytes());
-        let version = crate::text::hex(digest.get(..8).unwrap_or_default());
+        let version = crate::text::hex(
+            Sha1::digest(versions.join("\n").as_bytes())
+                .get(..8)
+                .unwrap_or_default(),
+        );
         let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
             .iter()
             .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
             .filter(|(_, terms)| !terms.is_empty())
             .collect();
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
-        if let Some(handle) = &segments
-            && !handle.0.is_empty()
-        {
-            // as semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each
-            for (flag, flag_terms) in &terms {
-                for term in flag_terms {
-                    if !handle.0.defines(&term.name)
-                        && self.warned_undefined.insert((
-                            def.name.clone(),
-                            flag.clone(),
-                            term.name.clone(),
-                        ))
-                    {
-                        tracing::warn!(flag_set = %def.name, flag = %flag, segment = %term.name, "the rule uses a segment that is not defined: it matches nobody");
-                    }
-                }
-            }
-        }
+        self.warn_undefined(def, segments.as_ref(), &terms);
+        let failures = Arc::new(RuleFailureLog::new(
+            &flags,
+            self.registry.rule_failure_counter(),
+        ));
         FlagSetState {
             name: def.name.clone(),
             api_keys: def.api_keys.clone(),
@@ -1027,6 +1018,32 @@ impl Loader {
             terms,
             segments,
             flag_segments: BTreeMap::new(),
+            failures,
+        }
+    }
+
+    /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each.
+    fn warn_undefined(
+        &mut self,
+        def: &SetDef,
+        segments: Option<&SegmentsHandle>,
+        terms: &BTreeMap<String, Vec<SegmentTerm>>,
+    ) {
+        let Some(handle) = segments.filter(|handle| !handle.0.is_empty()) else {
+            return;
+        };
+        for (flag, flag_terms) in terms {
+            for term in flag_terms {
+                if !handle.0.defines(&term.name)
+                    && self.warned_undefined.insert((
+                        def.name.clone(),
+                        flag.clone(),
+                        term.name.clone(),
+                    ))
+                {
+                    tracing::warn!(flag_set = %def.name, flag = %flag, segment = %term.name, "the rule uses a segment that is not defined: it matches nobody");
+                }
+            }
         }
     }
 
