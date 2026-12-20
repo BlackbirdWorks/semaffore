@@ -32,6 +32,48 @@ pub enum Reply {
     Exists(bool),
 }
 
+/// What the segment writer recorded about a segment (`HMGET` of the metadata hash, semaphore `redisproto.Meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkMeta {
+    /// The counter of the changes; `None` for a hash that only carries the pending mark (written the first time).
+    pub version: Option<i64>,
+    /// The time of the last change, UTC, as the writer wrote it.
+    pub updated_at: Option<String>,
+    /// The number of members after the last change; `None` when the writer did not count them.
+    pub members: Option<i64>,
+    /// A change is begun and not yet announced.
+    pub pending: bool,
+}
+
+impl SdkMeta {
+    /// The version token: the counter and the time of the change as one opaque string, so a hash that is deleted and
+    /// written again with the same counter is still a change (semaphore `valkeysegment.metaVersion`).
+    #[must_use]
+    pub fn token(&self) -> Option<String> {
+        let version = self.version?;
+        Some(
+            self.updated_at
+                .as_ref()
+                .map_or_else(|| format!("m:{version}"), |at| format!("m:{version}:{at}")),
+        )
+    }
+}
+
+/// What one metadata key answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaRead {
+    /// No hash: the segment is written by hand.
+    Absent,
+    /// A hash that was read.
+    Found(SdkMeta),
+    /// A hash that cannot be decoded, or a key of another kind: read as absent, told once.
+    Bad,
+    /// The user may not read it (`NOPERM`, unknown command).
+    Denied,
+    /// The read of this key failed.
+    Failed,
+}
+
 /// A store failure. It carries no key, id or credential.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StoreError {
@@ -65,6 +107,15 @@ pub trait Store: Send + Sync {
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
         let _ = key;
         Box::pin(async { Ok(None) })
+    }
+
+    /// Read the metadata of the segments `keys` (one `HMGET` each) in ONE call, the replies in the order of the keys.
+    /// A store with no metadata answers every key as absent.
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move { Ok(vec![MetaRead::Absent; keys.len()]) })
     }
 
     /// Read a version key (`GET`); `None` when it does not exist.

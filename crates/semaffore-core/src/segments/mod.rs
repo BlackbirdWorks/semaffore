@@ -9,7 +9,7 @@ mod build;
 mod lru;
 mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use serde_json::Value;
 
 pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
-pub use store::{Command, Reply, Store, StoreError};
+pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
 
 /// The key prefix of a segment that names no key.
 pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
@@ -59,6 +59,20 @@ pub fn default_key(prefix: &str, name: &str, layout: Layout) -> String {
         Layout::Keys => format!("{prefix}{name}:"),
         Layout::Set => format!("{prefix}{{{name}}}"),
     }
+}
+
+/// The key of the metadata hash of a segment: `<prefix>{<name>}:meta` (semaphore `redisproto.MetaKey`).
+///
+/// An empty prefix is [`DEFAULT_KEY_PREFIX`]. The name is the hash tag, so the metadata of a segment with the default key lands
+/// in the cluster slot of its set; for the keys layout it is outside the prefix of the member keys.
+#[must_use]
+pub fn meta_key(prefix: &str, name: &str) -> String {
+    let prefix = if prefix.is_empty() {
+        DEFAULT_KEY_PREFIX
+    } else {
+        prefix
+    };
+    format!("{prefix}{{{name}}}:meta")
 }
 
 /// The id as it is cached and looked up. `None` is an id that has no key (invalid UTF-8 is impossible in a Rust
@@ -105,6 +119,9 @@ pub struct LookupSpec {
     pub max_entries: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
+    /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
+    /// version or has no cache.
+    pub meta_key: Option<String>,
 }
 
 /// Counters that tests and later metrics read.
@@ -116,6 +133,7 @@ pub struct Stats {
     hits: AtomicU64,
     misses: AtomicU64,
     snapshot_loads: AtomicU64,
+    meta_reads: AtomicU64,
 }
 
 /// A copy of the counters.
@@ -133,6 +151,8 @@ pub struct StatsView {
     pub lru_misses: u64,
     /// Snapshots loaded.
     pub snapshot_loads: u64,
+    /// Calls that read the metadata of the segments of one connection (one call per connection and interval).
+    pub meta_reads: u64,
 }
 
 impl Stats {
@@ -144,6 +164,7 @@ impl Stats {
             lru_hits: self.hits.load(Ordering::Relaxed),
             lru_misses: self.misses.load(Ordering::Relaxed),
             snapshot_loads: self.snapshot_loads.load(Ordering::Relaxed),
+            meta_reads: self.meta_reads.load(Ordering::Relaxed),
         }
     }
 }
@@ -157,6 +178,8 @@ struct LookupSegment {
     cache: Mutex<Lru>,
     held: ArcSwap<Option<HeldSet>>,
     hold_due: Mutex<Option<Duration>>,
+    /// The version token that was last applied from the metadata; `None` while the segment is not followed.
+    followed: Mutex<Option<String>>,
 }
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
@@ -203,6 +226,9 @@ pub struct SnapshotSpec {
     pub normalize: Normalize,
     /// Version rule.
     pub version: SnapshotVersion,
+    /// The metadata key that tells a change when the definition declares no version (rule [`SnapshotVersion::Always`]);
+    /// `None` when the definition declares one.
+    pub meta_key: Option<String>,
 }
 
 struct SnapshotSegment {
@@ -221,6 +247,32 @@ pub struct Segments {
     clock: Arc<dyn Ticker>,
     stats: Stats,
     max_id: usize,
+    meta: Mutex<MetaTable>,
+}
+
+/// What was read of the metadata of the segment writer, per segment.
+#[derive(Default)]
+struct MetaTable {
+    seen: HashMap<String, SdkMeta>,
+    /// Segments whose read of the last pass failed: `seen` is the last good read.
+    failed: HashSet<String>,
+    bad: HashSet<String>,
+    /// Set while the store denies the read: when the next try is due and the wait after a failed one.
+    off: Option<(Duration, Duration)>,
+}
+
+/// First wait before the read of the metadata is tried again after a denial, and the longest wait (as semaphore
+/// `recheck`).
+const META_RECHECK_FIRST: Duration = Duration::from_mins(1);
+const META_RECHECK_MAX: Duration = Duration::from_mins(15);
+
+/// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaStatus {
+    /// What the writer recorded (the last good read).
+    pub meta: SdkMeta,
+    /// The last read of the metadata failed: the fields are the last good read (`STALE`).
+    pub stale: bool,
 }
 
 /// The answers of one prefetch, read by the rules engine.
@@ -333,6 +385,7 @@ impl Segments {
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
+            meta: Mutex::new(MetaTable::default()),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
             } else {
@@ -362,6 +415,7 @@ impl Segments {
                 cache,
                 held: ArcSwap::from_pointee(None),
                 hold_due: Mutex::new(None),
+                followed: Mutex::new(None),
             },
         );
     }
@@ -432,26 +486,186 @@ impl Segments {
     /// One poll of the snapshot segments: read the version, reload the set when it changed. A failure keeps the last
     /// good set. Returns how many segments failed.
     pub async fn refresh(&self) -> usize {
-        let mut failed = 0_usize;
-        for snap in self.snapshots.values() {
-            if self.refresh_one(snap).await.is_err() {
+        let mut failed = self.refresh_meta().await;
+        for (name, snap) in &self.snapshots {
+            if self.refresh_one(name, snap).await.is_err() {
                 failed = failed.saturating_add(1);
             }
         }
         failed
     }
 
-    async fn refresh_one(&self, snap: &SnapshotSegment) -> Result<(), StoreError> {
+    /// The metadata of a segment as the last pass read it (`STALE` while the read of the last pass failed); `None`
+    /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
+    #[must_use]
+    pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
+        let table = lock(&self.meta);
+        table.seen.get(name).map(|meta| MetaStatus {
+            meta: meta.clone(),
+            stale: table.failed.contains(name),
+        })
+    }
+
+    /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
+    /// when the read of the last pass failed (what was read before is never a fresh token).
+    fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
+        let table = lock(&self.meta);
+        if table.failed.contains(name) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(table.seen.get(name).and_then(SdkMeta::token))
+    }
+
+    /// One read of the metadata of every segment that follows it: ONE call for each connection, whatever the number
+    /// of segments. Applies the versions to the lookup segments (a changed version drops the cached answers and the
+    /// held set, as semaphore `Resolver.SetVersion`; a followed version that is gone drops them once,
+    /// `forgetOn`). Returns how many lookup segments could not be read.
+    async fn refresh_meta(&self) -> usize {
+        let now = self.clock.elapsed();
+        if lock(&self.meta).off.is_some_and(|(due, _)| now < due) {
+            return 0;
+        }
+        let mut by_connection: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for (name, snap) in &self.snapshots {
+            if let (SnapshotVersion::Always, Some(key)) = (&snap.spec.version, &snap.spec.meta_key)
+            {
+                by_connection
+                    .entry(snap.spec.connection.as_str())
+                    .or_default()
+                    .push((name.as_str(), key.as_str()));
+            }
+        }
+        for (name, seg) in &self.lookups {
+            if let Some(key) = &seg.spec.meta_key {
+                by_connection
+                    .entry(seg.spec.connection.as_str())
+                    .or_default()
+                    .push((name.as_str(), key.as_str()));
+            }
+        }
+        let mut seen: HashMap<String, SdkMeta> = HashMap::new();
+        let mut failed: HashSet<String> = HashSet::new();
+        let mut bad: HashSet<String> = HashSet::new();
+        let mut denied = false;
+        let previous = std::mem::take(&mut lock(&self.meta).seen);
+        for (connection, mut segs) in by_connection {
+            segs.sort_unstable();
+            let Some(store) = self.stores.get(connection) else {
+                failed.extend(segs.iter().map(|(name, _)| (*name).to_owned()));
+                continue;
+            };
+            let keys: Vec<String> = segs.iter().map(|(_, key)| (*key).to_owned()).collect();
+            bump(&self.stats.meta_reads, 1);
+            let reads = match store.metadata(&keys).await {
+                Ok(reads) if reads.len() == keys.len() => reads,
+                _ => {
+                    failed.extend(segs.iter().map(|(name, _)| (*name).to_owned()));
+                    continue;
+                }
+            };
+            for ((name, _), read) in segs.iter().zip(reads) {
+                match read {
+                    MetaRead::Absent => {}
+                    MetaRead::Found(meta) => {
+                        seen.insert((*name).to_owned(), meta);
+                    }
+                    MetaRead::Bad => {
+                        bad.insert((*name).to_owned());
+                    }
+                    MetaRead::Denied => denied = true,
+                    MetaRead::Failed => {
+                        failed.insert((*name).to_owned());
+                    }
+                }
+            }
+        }
+        // a failed read keeps what was read before
+        for name in &failed {
+            if let Some(meta) = previous.get(name) {
+                seen.insert(name.clone(), meta.clone());
+            }
+        }
+        {
+            let mut table = lock(&self.meta);
+            if denied {
+                Self::deny_meta(&mut table, now);
+                return 0;
+            }
+            if table.off.take().is_some() {
+                tracing::info!(
+                    "the user may read the metadata of the segment writer again: it is followed again"
+                );
+            }
+            for name in &bad {
+                if !table.bad.contains(name) {
+                    tracing::warn!(segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
+                }
+            }
+            table.seen = seen;
+            table.failed.clone_from(&failed);
+            table.bad = bad;
+        }
+        let mut unread = 0_usize;
+        for (name, seg) in &self.lookups {
+            if seg.spec.meta_key.is_none() {
+                continue;
+            }
+            match self.meta_version(name) {
+                Err(_) => unread = unread.saturating_add(1),
+                Ok(token) => Self::follow(seg, token),
+            }
+        }
+        unread
+    }
+
+    /// The store denies the read of the metadata: the following is off, with one warning, and tried again at one
+    /// minute, then at twice the wait up to 15 minutes.
+    fn deny_meta(table: &mut MetaTable, now: Duration) {
+        let wait = if let Some((_, wait)) = table.off {
+            wait.saturating_mul(2).min(META_RECHECK_MAX)
+        } else {
+            {
+                tracing::warn!(
+                    "the user may not read the metadata of the segment writer (HMGET): it is not followed; a snapshot segment with no version is read in full at every refresh and a lookup segment keeps its cached answers until their time-to-live; the relay tries again after one minute, then at twice the wait up to 15 minutes"
+                );
+                META_RECHECK_FIRST
+            }
+        };
+        *table = MetaTable {
+            off: Some((now.saturating_add(wait), wait)),
+            ..MetaTable::default()
+        };
+    }
+
+    /// Apply the version of the metadata to a lookup segment.
+    fn follow(seg: &LookupSegment, token: Option<String>) {
+        let mut followed = lock(&seg.followed);
+        if *followed == token {
+            return;
+        }
+        // a changed version (or a followed one that is gone) means a changed set: the answers are read again
+        *followed = token;
+        drop(followed);
+        lock(&seg.cache).clear();
+        seg.held.store(Arc::new(None));
+        *lock(&seg.hold_due) = None;
+    }
+
+    async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
-        let version = match &snap.spec.version {
-            SnapshotVersion::Key(key) => store.version(key).await?,
-            SnapshotVersion::Fixed | SnapshotVersion::Always => None,
+        let version = match (&snap.spec.version, &snap.spec.meta_key) {
+            (SnapshotVersion::Key(key), _) => store.version(key).await?,
+            // no declared version: the metadata of the writer tells a change; with none the set is read every time
+            (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
+            _ => None,
         };
         let loaded = *lock(&snap.loaded);
         let changed = match &snap.spec.version {
-            SnapshotVersion::Always => true,
+            SnapshotVersion::Always => {
+                version.is_none() || !loaded || *lock(&snap.seen_version) != version
+            }
             SnapshotVersion::Fixed => !loaded,
             SnapshotVersion::Key(_) => !loaded || *lock(&snap.seen_version) != version,
         };

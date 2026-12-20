@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{Command, Reply, Store, StoreError, Ticker};
+use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
@@ -23,6 +23,8 @@ pub struct MemoryStore {
     sets: Mutex<HashMap<String, HashSet<String>>>,
     keys: Mutex<HashSet<String>>,
     versions: Mutex<HashMap<String, String>>,
+    metas: Mutex<HashMap<String, MetaRead>>,
+    meta_calls: AtomicU64,
     down: AtomicBool,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
@@ -51,6 +53,22 @@ impl MemoryStore {
     /// Sets the value of a version key.
     pub fn put_version(&self, key: &str, value: &str) {
         lock(&self.versions).insert(key.to_owned(), value.to_owned());
+    }
+
+    /// Sets what the metadata key answers (an absent key answers [`MetaRead::Absent`]).
+    pub fn put_meta(&self, key: &str, read: MetaRead) {
+        lock(&self.metas).insert(key.to_owned(), read);
+    }
+
+    /// Removes the metadata of a key.
+    pub fn remove_meta(&self, key: &str) {
+        lock(&self.metas).remove(key);
+    }
+
+    /// The number of calls that read metadata (one call carries every key).
+    #[must_use]
+    pub fn meta_calls(&self) -> u64 {
+        self.meta_calls.load(Ordering::SeqCst)
     }
 
     /// Makes every following call fail (or work again).
@@ -118,6 +136,23 @@ impl Store for MemoryStore {
                 return Err(StoreError::Unavailable);
             }
             Ok(Some(lock(&self.sets).get(key).map_or(0, HashSet::len)))
+        })
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            if self.down.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
+            let metas = lock(&self.metas);
+            Ok(keys
+                .iter()
+                .map(|key| metas.get(key).cloned().unwrap_or(MetaRead::Absent))
+                .collect())
         })
     }
 

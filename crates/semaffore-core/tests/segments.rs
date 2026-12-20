@@ -23,6 +23,7 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: OnError) -> L
         negative_ttl: Duration::from_secs(5),
         max_entries: 10,
         hold: false,
+        meta_key: None,
     }
 }
 
@@ -273,6 +274,7 @@ async fn static_snapshot_normalisation_and_undefined() {
             on_error: OnError::Unknown,
             normalize: Normalize::None,
             version: SnapshotVersion::Key("ver".to_owned()),
+            meta_key: None,
         },
     );
     assert!(!segments.snapshots_ready());

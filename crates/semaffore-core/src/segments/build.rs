@@ -10,6 +10,7 @@ use semaffore_config::{
 
 use super::{
     LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Store, Ticker, default_key,
+    meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -96,6 +97,8 @@ impl SegmentSetup {
                     Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
                     _ => SnapshotVersion::Always,
                 };
+                let meta_key =
+                    (version == SnapshotVersion::Always).then(|| meta_key(prefix, &def.name));
                 segments.add_snapshot(
                     &def.name,
                     SnapshotSpec {
@@ -105,6 +108,7 @@ impl SegmentSetup {
                         on_error,
                         normalize: Normalize::None,
                         version,
+                        meta_key,
                     },
                 );
             }
@@ -126,6 +130,13 @@ impl SegmentSetup {
                     .unwrap_or(DEFAULT_ENTRIES);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
+                // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
+                let declares = def
+                    .version
+                    .as_ref()
+                    .is_some_and(|v| v.key.is_some() || v.value.is_some());
+                let meta_key =
+                    (!declares && enabled && entries > 0).then(|| meta_key(prefix, &def.name));
                 segments.add_lookup(
                     &def.name,
                     LookupSpec {
@@ -139,6 +150,7 @@ impl SegmentSetup {
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },
                         hold,
+                        meta_key,
                     },
                 );
             }

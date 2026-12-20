@@ -14,8 +14,9 @@ pub mod usage;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use glide::{
@@ -24,7 +25,7 @@ use glide::{
 };
 pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
-use semaffore_core::segments::{Command, Reply, Store, StoreError};
+use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, Store, StoreError};
 use semaffore_core::source::BoxFuture;
 use thiserror::Error;
 
@@ -44,6 +45,22 @@ const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 pub const DISCOVERY_BOUND: Duration = Duration::from_secs(1);
 /// Default read attempts.
 const DEFAULT_ATTEMPTS: u32 = 3;
+/// First wait before a refused transaction is tried again, then twice the wait up to [`TX_RECHECK_MAX`] (semaphore
+/// `recheck`).
+const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
+/// Longest wait between tries of a refused transaction.
+const TX_RECHECK_MAX: Duration = Duration::from_mins(15);
+/// The key the one-command transaction of a try reads; it need not exist.
+const TX_PROBE_KEY: &str = "semaffore-transaction-probe";
+/// The fields a reader asks of the metadata hash (semaphore `redisproto.MetaReadFields`).
+const META_FIELDS: [&str; 6] = [
+    "version",
+    "updatedAt",
+    "members",
+    "layout",
+    "mode",
+    "pending",
+];
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
 
@@ -88,6 +105,82 @@ pub struct GlideOptions {
     /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
     /// of one flush), because one transaction of 500 flags is about a thousand commands.
     pub default_io_timeout: Option<Duration>,
+    /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
+    pub transaction_recheck: Option<Duration>,
+}
+
+/// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
+///
+/// A `NOPERM`, a command or subcommand the server does not know, or an `EXEC` aborted because of a `NOPERM`. No other error says anything of
+/// the permissions of the user.
+#[must_use]
+pub fn is_denied(err: &GlideError) -> bool {
+    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
+        return false;
+    };
+    reply_code(err).as_deref() == Some("NOPERM")
+        || message.contains("NOPERM")
+        || message.contains("unknown command")
+        || message.contains("unknown subcommand")
+}
+
+/// Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
+struct Transaction {
+    on: AtomicBool,
+    /// `atomic` was set in the connection: a refusal is an error, never a fallback.
+    explicit: bool,
+    first_wait: Duration,
+    epoch: Instant,
+    due_ms: AtomicU64,
+    wait_ms: AtomicU64,
+    probing: AtomicBool,
+    tries: AtomicU64,
+}
+
+impl Transaction {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn arm(&self, wait: Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.wait_ms.store(ms, Ordering::Relaxed);
+        self.due_ms
+            .store(self.now_ms().saturating_add(ms), Ordering::Relaxed);
+    }
+
+    /// The transaction is refused: off, one warning, the first try after the first wait.
+    fn disable(&self, name: &str) {
+        if self.on.swap(false, Ordering::Relaxed) {
+            self.arm(self.first_wait);
+            tracing::warn!(connection = %name, "the valkey user has no MULTI or EXEC permission (+multi +exec), so the segment lookups run without a transaction: the existence of a set and the membership of an id are not read at one instant; grant the permissions or set atomic to false; the relay tries again after one minute, then at twice the wait up to 15 minutes, and goes back to the transaction when it is allowed");
+        }
+    }
+
+    /// Is a try due? The one caller that gets true makes it.
+    fn claim(&self) -> bool {
+        !self.on.load(Ordering::Relaxed)
+            && !self.explicit
+            && self.now_ms() >= self.due_ms.load(Ordering::Relaxed)
+            && self
+                .probing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+    }
+
+    fn failed(&self) {
+        let wait = Duration::from_millis(self.wait_ms.load(Ordering::Relaxed))
+            .saturating_mul(2)
+            .min(TX_RECHECK_MAX);
+        self.arm(wait);
+        self.probing.store(false, Ordering::Release);
+    }
+
+    fn restored(&self, name: &str) {
+        self.on.store(true, Ordering::Relaxed);
+        self.probing.store(false, Ordering::Release);
+        tracing::info!(connection = %name, "the valkey user may run MULTI and EXEC again: the segment lookups run in a transaction again");
+    }
 }
 
 enum Client {
@@ -103,7 +196,9 @@ pub struct ValkeyStore {
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
     rebuild: tokio::sync::Mutex<()>,
-    atomic: bool,
+    tx: Arc<Transaction>,
+    /// The task of the last try of the transaction; ended with the store.
+    retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
     attempts: u32,
     lookup_timeout: Duration,
     io_timeout: Duration,
@@ -111,6 +206,19 @@ pub struct ValkeyStore {
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
     read_only: AtomicBool,
+}
+
+impl Drop for ValkeyStore {
+    fn drop(&mut self) {
+        let task = self
+            .retry
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
 }
 
 impl std::fmt::Debug for ValkeyStore {
@@ -469,7 +577,17 @@ impl ValkeyStore {
             client: ArcSwap::from_pointee(client),
             link,
             rebuild: tokio::sync::Mutex::new(()),
-            atomic: conn.atomic.unwrap_or(true),
+            tx: Arc::new(Transaction {
+                on: AtomicBool::new(conn.atomic.unwrap_or(true)),
+                explicit: conn.atomic.is_some(),
+                first_wait: options.transaction_recheck.unwrap_or(TX_RECHECK_FIRST),
+                epoch: Instant::now(),
+                due_ms: AtomicU64::new(0),
+                wait_ms: AtomicU64::new(0),
+                probing: AtomicBool::new(false),
+                tries: AtomicU64::new(0),
+            }),
+            retry: Mutex::new(None),
             attempts: conn
                 .retry
                 .and_then(|r| r.attempts)
@@ -750,9 +868,52 @@ impl ValkeyStore {
         }
     }
 
-    fn batch(&self, commands: &[&Command]) -> glide::pipeline::Pipeline {
+    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_denied`]).
+    #[must_use]
+    pub fn transaction_enabled(&self) -> bool {
+        self.tx.on.load(Ordering::Relaxed)
+    }
+
+    /// How many tries of the refused transaction have ended (never part of an evaluation's round trip).
+    #[must_use]
+    pub fn transaction_tries(&self) -> u64 {
+        self.tx.tries.load(Ordering::Relaxed)
+    }
+
+    /// When the transaction is off for a refusal and a try is due, the one caller that claims it starts it in the
+    /// background and goes on at once: no evaluation waits for the try or pays its round trip (semaphore
+    /// `startRetryTx`). The try is one lookup command in `MULTI`/`EXEC`; it is back on when the command runs, any other
+    /// reply leaves it off until the next try.
+    fn start_retry(&self) {
+        if !self.tx.claim() {
+            return;
+        }
+        let client = self.client.load_full();
+        let tx = Arc::clone(&self.tx);
+        let name = self.name.clone();
+        let limit = self.io_timeout;
+        let task = tokio::spawn(async move {
+            let mut pipeline = pipe();
+            pipeline.atomic();
+            pipeline.cmd("EXISTS").arg(TX_PROBE_KEY);
+            let answer = tokio::time::timeout(limit, Self::run_on(&client, &pipeline, false)).await;
+            tx.tries.fetch_add(1, Ordering::Relaxed);
+            if matches!(answer, Ok(Ok(_))) {
+                tx.restored(&name);
+            } else {
+                tx.failed();
+            }
+        });
+        let mut slot = self
+            .retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(task);
+    }
+
+    fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
         let mut pipeline = pipe();
-        if self.atomic {
+        if transaction {
             pipeline.atomic();
         }
         for command in commands {
@@ -770,9 +931,22 @@ impl ValkeyStore {
 
     /// One attempt of one batch.
     async fn once(&self, commands: &[&Command]) -> Result<Vec<ValkeyValue>, StoreError> {
-        let pipeline = self.batch(commands);
+        self.start_retry();
+        let transaction = self.tx.on.load(Ordering::Relaxed);
+        let pipeline = Self::batch(commands, transaction);
         match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
             Ok(Ok(values)) => Ok(values),
+            // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
+            // transaction (this once; the next calls go out plain), so that no evaluation fails for it
+            Ok(Err(err)) if transaction && !self.tx.explicit && is_denied(&err) => {
+                self.tx.disable(&self.name);
+                let pipeline = Self::batch(commands, false);
+                match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
+                    Ok(Ok(values)) => Ok(values),
+                    Ok(Err(err)) => Err(classify(&err)),
+                    Err(_) => Err(StoreError::Unavailable),
+                }
+            }
             Ok(Err(err)) => Err(classify(&err)),
             Err(_) => Err(StoreError::Unavailable),
         }
@@ -964,6 +1138,43 @@ impl Store for ValkeyStore {
         })
     }
 
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
+            let mut pipeline = pipe();
+            for key in keys {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+                Ok(Ok(values)) if values.len() == keys.len() => {
+                    self.note(true);
+                    Ok(values.iter().map(decode_meta).collect())
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move {
             let mut pipeline = pipe();
@@ -994,4 +1205,80 @@ impl Store for ValkeyStore {
             }
         })
     }
+}
+
+/// One `HMGET` reply of [`META_FIELDS`] as the metadata it holds (semaphore `redisproto.DecodeMetaReply`): none of the
+/// fields is absent; only the pending mark is a segment written for the first time; the version, the time, the layout
+/// and the mode must all be there and well formed (the count of members is optional), or the hash is bad.
+fn decode_meta(value: &ValkeyValue) -> MetaRead {
+    let items = match value {
+        ValkeyValue::ServerError(err) => {
+            let detail = err.details().unwrap_or_default();
+            return match err.err_code() {
+                "WRONGTYPE" => MetaRead::Bad,
+                "NOPERM" => MetaRead::Denied,
+                _ if detail.contains("unknown command")
+                    || detail.contains("unknown subcommand") =>
+                {
+                    MetaRead::Denied
+                }
+                _ => MetaRead::Failed,
+            };
+        }
+        ValkeyValue::Array(items) if items.len() == META_FIELDS.len() => items,
+        _ => return MetaRead::Bad,
+    };
+    let mut fields: Vec<Option<String>> = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            ValkeyValue::Nil => fields.push(None),
+            ValkeyValue::BulkString(bytes) => {
+                fields.push(Some(String::from_utf8_lossy(bytes).into_owned()));
+            }
+            _ => return MetaRead::Bad,
+        }
+    }
+    let [version, updated, members, layout, mode, pending] = fields.as_slice() else {
+        return MetaRead::Bad;
+    };
+    let pending = pending.is_some();
+    if version.is_none()
+        && updated.is_none()
+        && members.is_none()
+        && layout.is_none()
+        && mode.is_none()
+    {
+        return if pending {
+            MetaRead::Found(SdkMeta {
+                version: None,
+                updated_at: None,
+                members: None,
+                pending,
+            })
+        } else {
+            MetaRead::Absent
+        };
+    }
+    let (Some(version), Some(updated), Some(_), Some(_)) = (version, updated, layout, mode) else {
+        return MetaRead::Bad;
+    };
+    let Ok(version) = version.parse::<i64>() else {
+        return MetaRead::Bad;
+    };
+    let Ok(updated) = updated.parse::<jiff::Timestamp>() else {
+        return MetaRead::Bad;
+    };
+    let members = match members {
+        Some(text) => match text.parse::<i64>() {
+            Ok(count) => Some(count),
+            Err(_) => return MetaRead::Bad,
+        },
+        None => None,
+    };
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some(updated.to_string()),
+        members,
+        pending,
+    })
 }

@@ -1107,3 +1107,195 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
         "7"
     );
 }
+
+const META_DEFS: &str = "segments:
+  - {name: a, connection: v, mode: snapshot}
+  - {name: b, connection: v, mode: snapshot}
+  - {name: l, connection: v, mode: lookup, lru: {hold: false}}
+";
+
+fn meta_key_of(name: &str) -> String {
+    semaffore_core::segments::meta_key("", name)
+}
+
+fn announce(server: &Server, name: &str, version: &str) {
+    server.cli(&[
+        "HSET",
+        &meta_key_of(name),
+        "version",
+        version,
+        "updatedAt",
+        "2026-12-20T10:00:00Z",
+        "layout",
+        "set",
+        "mode",
+        "snapshot",
+        "members",
+        "1",
+    ]);
+}
+
+#[tokio::test]
+async fn the_metadata_of_all_segments_is_one_pipelined_call_and_a_new_version_pulls() {
+    let server = Server::start("meta").await;
+    for name in ["a", "b", "l"] {
+        server.cli(&[
+            "SADD",
+            &default_key("", name, semaffore_config::Layout::Set),
+            "alice",
+        ]);
+        announce(&server, name, "1");
+    }
+    let segments = segments(server.store().await, META_DEFS);
+    let (hmget, multi) = (server.calls("hmget"), server.calls("multi"));
+    assert_eq!(segments.refresh().await, 0);
+    // three keys, ONE call of the relay; no transaction around the reads
+    assert_eq!(segments.stats().meta_reads, 1);
+    assert_eq!(server.calls("hmget") - hmget, 3);
+    assert_eq!(server.calls("multi"), multi);
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    let status = segments.meta_of("a").unwrap();
+    assert_eq!(
+        (status.meta.version, status.meta.members),
+        (Some(1), Some(1))
+    );
+    assert!(!status.stale);
+    // the same version: nothing is pulled, and the lookup keeps its cached answer without a call
+    server.cli(&[
+        "SADD",
+        &default_key("", "a", semaffore_config::Layout::Set),
+        "bob",
+    ]);
+    assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
+    let trips = segments.stats().round_trips;
+    segments.refresh().await;
+    assert_eq!(segments.stats().snapshot_loads, 2);
+    assert_eq!(state(&segments, "l", "alice").await.0, SegmentState::Member);
+    assert_eq!(segments.stats().round_trips, trips);
+    assert_eq!(
+        state(&segments, "a", "bob").await.0,
+        SegmentState::NotMember
+    );
+    // announce a new version of `a` and of the lookup `l`: `a` pulls, `l` asks the store again
+    announce(&server, "a", "2");
+    server.cli(&[
+        "SREM",
+        &default_key("", "l", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    announce(&server, "l", "2");
+    segments.refresh().await;
+    assert_eq!(segments.stats().snapshot_loads, 3);
+    assert_eq!(state(&segments, "a", "bob").await.0, SegmentState::Member);
+    assert_eq!(
+        state(&segments, "l", "alice").await.0,
+        SegmentState::NotMember
+    );
+    assert_eq!(segments.stats().round_trips, trips + 1);
+    // a key of another kind is read as no metadata; the snapshot is then read at every refresh
+    server.cli(&["DEL", &meta_key_of("b")]);
+    server.cli(&["SET", &meta_key_of("b"), "x"]);
+    let loads = segments.stats().snapshot_loads;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segments.meta_of("b"), None);
+}
+
+#[tokio::test]
+async fn a_user_without_hmget_turns_the_following_off() {
+    let server = Server::start("meta-denied").await;
+    let key = default_key("", "a", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    announce(&server, "a", "1");
+    server.cli(&["ACL", "SETUSER", "default", "-hmget"]);
+    let segments = segments(server.store().await, META_DEFS);
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    // off: no second read; the snapshot is read in full at each refresh
+    let loads = segments.stats().snapshot_loads;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(segments.stats().meta_reads, 1);
+    // both snapshots (`a` and `b`) are read again
+    assert_eq!(segments.stats().snapshot_loads, loads + 2);
+    assert_eq!(segments.meta_of("a"), None);
+    assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
+}
+
+#[tokio::test]
+async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again() {
+    let server = Server::start("no-multi").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice", "bob", "carol"]);
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let options = GlideOptions {
+        transaction_recheck: Some(Duration::from_millis(50)),
+        ..GlideOptions::default()
+    };
+    let store = connect(&[server.address()], "", &options).await;
+    assert!(store.transaction_enabled());
+    let segments = segments(Arc::clone(&store), DEFS);
+    // the first evaluation: refused once, answered by the plain call, the transaction is off
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    assert!(!store.transaction_enabled());
+    // from now on ONE plain call per evaluation: one SMISMEMBER on the server, no MULTI
+    let (smis, multi) = (server.calls("smismember"), server.calls("multi"));
+    let trips = segments.stats().round_trips;
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::Member, false)
+    );
+    assert_eq!(
+        state(&segments, "s", "zed").await,
+        (SegmentState::NotMember, false)
+    );
+    assert_eq!(segments.stats().round_trips, trips + 2);
+    assert_eq!(server.calls("smismember") - smis, 2);
+    assert_eq!(server.calls("multi"), multi);
+    // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
+    server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    let mut n = 0_u32;
+    while !store.transaction_enabled() {
+        assert!(
+            Instant::now() < deadline,
+            "the transaction was not restored"
+        );
+        n += 1;
+        assert_eq!(
+            state(&segments, "s", &format!("x{n}")).await,
+            (SegmentState::NotMember, false)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(store.transaction_tries() >= 1);
+    let (multi, exec) = (server.calls("multi"), server.calls("exec"));
+    assert_eq!(
+        state(&segments, "s", "carol").await,
+        (SegmentState::Member, false)
+    );
+    assert_eq!(
+        (server.calls("multi") - multi, server.calls("exec") - exec),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_atomic_never_falls_back() {
+    let server = Server::start("explicit-atomic").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+    let store = server.store_with(", atomic: true").await;
+    let segments = segments(Arc::clone(&store), DEFS);
+    // the lookup fails (store error: onError notMember, told as failed) and the transaction stays asked for
+    let (got, failed) = state(&segments, "s", "alice").await;
+    assert_eq!((got, failed), (SegmentState::NotMember, true));
+    assert!(store.transaction_enabled());
+}
