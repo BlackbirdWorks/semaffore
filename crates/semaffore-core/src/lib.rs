@@ -10,6 +10,7 @@
 
 pub mod evaluation;
 pub mod flush;
+pub mod lanes;
 pub mod loader;
 pub mod poll;
 pub mod ratelimit;
@@ -19,6 +20,7 @@ pub mod secret;
 pub mod segments;
 pub mod source;
 pub mod state;
+pub mod supervisor;
 pub mod text;
 pub mod trace;
 pub mod usage;

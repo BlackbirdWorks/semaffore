@@ -62,21 +62,41 @@ impl Log {
     }
 }
 
-/// The relay's own filter at `trace`, on one global subscriber (the clients log from threads of their own).
-fn captured() -> &'static Log {
-    static LOG: OnceLock<Log> = OnceLock::new();
+/// What the relay's own filter at `trace` lets through, and (`everything`) what an unfiltered subscriber would have
+/// written, on one global subscriber (the clients log from threads of their own).
+struct Captured {
+    log: Log,
+    everything: Log,
+}
+
+fn captured_both() -> &'static Captured {
+    static LOG: OnceLock<Captured> = OnceLock::new();
     LOG.get_or_init(|| {
-        let log = Log::default();
+        let captured = Captured {
+            log: Log::default(),
+            everything: Log::default(),
+        };
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
-                    .with_writer(log.clone())
+                    .with_writer(captured.log.clone())
                     .with_ansi(false)
                     .with_filter(semaffore::app::log_filter(tracing::Level::TRACE)),
             )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(captured.everything.clone())
+                    .with_ansi(false)
+                    .with_filter(tracing_subscriber::filter::LevelFilter::TRACE),
+            )
             .init();
-        log
+        captured
     })
+}
+
+/// The relay's own filter at `trace`.
+fn captured() -> &'static Log {
+    &captured_both().log
 }
 
 fn assert_clean(text: &str, words: &[&str]) {
@@ -102,7 +122,8 @@ fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
     address
 }
 
-/// An OTLP/HTTP answer of a collector: 200, JSON, one rejected span with `text` as the message.
+/// An OTLP/HTTP answer of a collector: 200, JSON (the exporter of this build decodes JSON: the OpenTelemetry crates of
+/// the Valkey client turn `http-json` on, and it is the default protocol), one rejected span with `text` as the message.
 fn partial_success_reply(text: &str) -> &'static [u8] {
     let body =
         format!("{{\"partialSuccess\":{{\"rejectedSpans\":1,\"errorMessage\":\"{text}\"}}}}");
@@ -246,7 +267,8 @@ fn an_otlp_export_logs_no_header_value() {
 /// the export and waits for the answer: nothing is waited for by time.
 #[test]
 fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
-    let log = captured();
+    let captured = captured_both();
+    let log = &captured.log;
     let (tx, rx) = mpsc::channel();
     let address = listener(partial_success_reply(&decode(COLLECTOR_TEXT)), tx);
     let settings = semaffore_otel::Settings {
@@ -267,5 +289,10 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
     tracer.shutdown(Duration::from_secs(10)).unwrap();
     let request = rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(!request.is_empty(), "the collector got the export");
+    // the fixture does reach the library's warning: without the filter the collector text is in the log
+    assert!(
+        captured.everything.text().contains(&decode(COLLECTOR_TEXT)),
+        "the partial success did not reach the exporter's warning"
+    );
     assert_clean(&log.text(), &[&decode(COLLECTOR_TEXT)]);
 }

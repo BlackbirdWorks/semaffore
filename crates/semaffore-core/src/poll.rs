@@ -13,6 +13,7 @@ use crate::loader::Loader;
 use crate::refresh::Places;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
+pub use crate::supervisor::run_lanes;
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
@@ -115,6 +116,13 @@ impl Spread {
         } else {
             seed
         })
+    }
+
+    /// A generator of its own for another lane: the lanes of a relay do not share one phase.
+    #[must_use]
+    pub fn fork(&mut self) -> Self {
+        self.next_unit();
+        Self::new(self.0.rotate_left(23) ^ 0xA5A5_A5A5_5A5A_5A5A)
     }
 
     /// The next number in `[0, 1]`.
@@ -361,7 +369,7 @@ pub async fn run_after_connections(
     gate: StartGate,
     loader: Loader,
     settings: PollSettings,
-    waiter: &dyn Waiter,
+    waiter: Arc<dyn Waiter>,
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) -> Result<(), StartFailed> {
@@ -376,10 +384,10 @@ pub async fn run_after_connections_refreshable(
     gate: StartGate,
     loader: Loader,
     settings: PollSettings,
-    waiter: &dyn Waiter,
+    waiter: Arc<dyn Waiter>,
     spread: Spread,
     stop: watch::Receiver<bool>,
-    places: Option<&Places>,
+    places: Option<Arc<Places>>,
 ) -> Result<(), StartFailed> {
     let StartGate {
         waits,
@@ -390,19 +398,25 @@ pub async fn run_after_connections_refreshable(
     let mut passes = std::pin::pin!(run_refreshable(
         loader,
         settings,
-        waiter,
+        Arc::clone(&waiter),
         spread,
         stop.clone(),
-        places
+        places.clone()
     ));
-    let mut connections = std::pin::pin!(wait_for_connections(&waits, limit, waiter, stop, &tally));
+    let mut connections = std::pin::pin!(wait_for_connections(
+        &waits,
+        limit,
+        waiter.as_ref(),
+        stop,
+        &tally
+    ));
     let mut waiting = true;
     loop {
         tokio::select! {
             () = &mut passes => return Ok(()),
             outcome = &mut connections, if waiting => {
                 if let Err(name) = outcome {
-                    if let Some(places) = places {
+                    if let Some(places) = &places {
                         places.stop();
                     }
                     return Err(name);
@@ -469,77 +483,49 @@ async fn wait_for_connections(
 pub async fn run(
     loader: Loader,
     settings: PollSettings,
-    waiter: &dyn Waiter,
+    waiter: Arc<dyn Waiter>,
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) {
     run_refreshable(loader, settings, waiter, spread, stop, None).await;
 }
 
+/// The shortest bound of one pass (semaphore `minPassTimeout`).
+const MIN_PASS_TIMEOUT: Duration = Duration::from_mins(5);
+/// How many intervals a pass may take at most (semaphore `passTimeoutPolls`).
+const PASS_TIMEOUT_POLLS: u32 = 5;
+
+impl PollSettings {
+    /// The bound of the reading of one pass: the larger of five minutes and five intervals (semaphore
+    /// `Config.PassTimeout`). A pass that runs longer is abandoned and counts as failed, so a place that hangs delays
+    /// nobody and itself only until the bound.
+    #[must_use]
+    pub fn pass_timeout(&self) -> Duration {
+        MIN_PASS_TIMEOUT.max(self.interval.saturating_mul(PASS_TIMEOUT_POLLS))
+    }
+}
+
 /// [`run`] with the checks that clients ask for (`server.configSync`).
 ///
-/// A pass of a place runs at once when a call of `places` asks for one. The first pass and the passes of the schedule never wait for the interval of a place, and cover every place; an asked
-/// pass covers its own place and does not move the next scheduled pass, which stays counted from the end of the last full pass.
+/// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).
 pub async fn run_refreshable(
-    mut loader: Loader,
+    loader: Loader,
     settings: PollSettings,
-    waiter: &dyn Waiter,
-    mut spread: Spread,
-    mut stop: watch::Receiver<bool>,
-    places: Option<&Places>,
+    waiter: Arc<dyn Waiter>,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+    places: Option<Arc<Places>>,
 ) {
-    let mut failures: u32 = 0;
-    loop {
-        if let Some(places) = places {
-            places.begin_all();
-        }
-        let report = Box::pin(loader.pass()).await;
-        if let Some(places) = places {
-            places.end_all(loader.place_failures());
-        }
-        failures = if report.failures > 0 {
-            failures.saturating_add(1)
-        } else {
-            0
-        };
-        let delay = settings.delay(failures, spread.next_unit());
-        // The interval is counted from the end of the full pass: an asked pass never pushes the scheduled deadline later,
-        // so steady asks for one place cannot starve the scheduled reads of the others.
-        let due = tokio::time::Instant::now()
-            .checked_add(delay)
-            .unwrap_or_else(tokio::time::Instant::now);
-        let mut wait = delay;
-        loop {
-            tokio::select! {
-                () = waiter.wait(wait) => break,
-                () = async {
-                    match places {
-                        Some(places) => places.asked().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    if let Some(places) = places {
-                        for place in places.asked_places() {
-                            places.begin(place);
-                            Box::pin(loader.pass_place(Some(place))).await;
-                            places.end(place, loader.place_failures());
-                        }
-                    }
-                    wait = due.saturating_duration_since(tokio::time::Instant::now());
-                }
-                _ = stop.changed() => break,
-            }
-            if *stop.borrow() {
-                break;
-            }
-        }
-        if *stop.borrow() {
-            if let Some(places) = places {
-                places.stop();
-            }
-            return;
-        }
-    }
+    run_lanes(
+        loader,
+        settings,
+        (waiter, Arc::new(TimerWaiter)),
+        spread,
+        stop,
+        places,
+        None,
+    )
+    .await;
 }
 
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).

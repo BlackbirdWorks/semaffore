@@ -110,15 +110,16 @@ impl Sync {
         let (stop, stopped) = watch::channel(false);
         let mut tasks = Vec::new();
         if poll {
-            let waiter = Arc::clone(&schedule);
+            let waiter: Arc<dyn Waiter> = schedule.clone();
+            let places = Arc::clone(&places);
             tasks.push(tokio::spawn(async move {
                 run_refreshable(
                     loader,
                     PollSettings::default(),
-                    &*waiter,
+                    waiter,
                     Spread::new(1),
                     stopped,
-                    Some(&*places),
+                    Some(places),
                 )
                 .await;
             }));

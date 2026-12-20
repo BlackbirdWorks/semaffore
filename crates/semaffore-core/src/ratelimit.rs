@@ -85,11 +85,12 @@ impl Limit {
     /// # Errors
     /// [`SourceError::Failed`] with [`REFUSED`] when none is left.
     pub fn take(&self) -> Result<(), SourceError> {
-        let now = self.clock.elapsed();
         let mut bucket = self
             .bucket
             .lock()
             .map_err(|_| SourceError::Failed("limit".to_owned()))?;
+        // read under the lock: a caller with a later reading never moves `last` back for one with an earlier one
+        let now = self.clock.elapsed();
         // a clock that steps backward adds nothing and takes nothing
         if let Some(gap) = now.checked_sub(bucket.last).filter(|g| !g.is_zero()) {
             bucket.tokens = self
