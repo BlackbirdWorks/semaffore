@@ -97,7 +97,7 @@ pub enum AdminKey {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Auth {
     /// Admin keys.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub admin_keys: Vec<AdminKey>,
 }
 
@@ -106,13 +106,13 @@ pub struct Auth {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Evaluation {
     /// Merged into the context of every evaluation (user data by nature).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub context_enrichment: BTreeMap<String, Value>,
     /// Added to the enrichment under the key `env`.
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub environment: Option<String>,
     /// Keeps `semaphore_cacheable` out of the OFREP metadata.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub disable_semaphore_metadata: bool,
 }
 
@@ -122,7 +122,8 @@ pub struct Evaluation {
 pub enum Startup {
     /// Fail the start at `startTimeout` when the connection is not up.
     Wait,
-    /// Only check; never block the start.
+    /// Only check; never block the start (also written as the empty string, which semaphore reads as unset).
+    #[serde(alias = "")]
     Skip,
 }
 
@@ -223,7 +224,7 @@ pub struct S3Connection {
     /// Response checksum validation.
     pub response_checksum_validation: Option<ChecksumMode>,
     /// Path-style addressing.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub path_style: bool,
     /// Startup mode.
     pub startup: Option<Startup>,
@@ -327,7 +328,7 @@ pub struct ValkeyConnection {
     /// Password reference.
     pub password: Option<Secret>,
     /// Flag files held in keys.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub flag_files: Vec<RedisFlagFile>,
     /// Sentinel.
     pub sentinel: Option<StoreSentinel>,
@@ -339,7 +340,7 @@ pub struct ValkeyConnection {
     /// Blocking pipeline size.
     pub blocking_pipeline: Option<i64>,
     /// One client only.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub force_single_client: bool,
 }
 
@@ -385,10 +386,10 @@ pub struct DefaultFlagSet {
     /// Flag files.
     pub sources: Vec<FlagEntry>,
     /// Segments files.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub segments: Vec<FlagEntry>,
     /// Plain string API keys; none means public.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub api_keys: Vec<ApiKey>,
 }
 
@@ -416,6 +417,7 @@ pub struct FlagSets {
     /// Object budget of one source per look.
     pub max_objects: Option<i64>,
     /// Sources.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub sources: Vec<FlagSetSource>,
 }
 
@@ -480,7 +482,7 @@ pub struct SegmentResolver {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Segments {
     /// Wait for the stores at start.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub wait_for_stores: bool,
     /// Cache defaults.
     pub lru: Option<LruSettings>,
@@ -604,12 +606,15 @@ pub struct ConfigSync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Server {
+    /// `inProcessEvaluation`: only `false` is read (a `true` or a block is refused as not supported before this).
+    #[serde(default)]
+    pub in_process_evaluation: Option<bool>,
     /// Unix socket of the api.
     pub unix_socket_path: Option<String>,
     /// Octal mode of the socket (default `0660`).
     pub unix_socket_mode: Option<String>,
     /// Listeners.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub listeners: Vec<Listener>,
     /// Shutdown.
     pub shutdown: Option<Shutdown>,
@@ -624,7 +629,7 @@ pub struct Server {
     /// Send the version headers (default true).
     pub version_header: Option<bool>,
     /// Hide the banner.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub hide_banner: bool,
 }
 
@@ -729,12 +734,12 @@ pub struct Tracing {
     /// Sampler.
     pub sampler: Option<Sampler>,
     /// Paths that start no span.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub skip_paths: Vec<String>,
     /// Span attributes.
     pub span_attributes: Option<SpanAttributes>,
     /// Trust the trace context of the caller.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub trusted_caller: bool,
 }
 
@@ -751,18 +756,50 @@ impl Tracing {
             }
         }
         if let Some(endpoint) = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty())
-            && !valid_otlp_endpoint(endpoint)
+            && let Some(reason) = otlp_endpoint_problem(endpoint)
         {
             return Err(ConfigError::invalid(
                 "observability.tracing.otlpEndpoint",
-                "expected an http or https URL with a host and no user name or password",
+                reason,
             ));
         }
         Ok(())
     }
 }
 
-fn valid_otlp_endpoint(endpoint: &str) -> bool {
+/// The `endpoint` rule of semaphore (`pkgs/validate`): a URL (it has `://`) is an http or https URL with a host and no
+/// user name or password; anything else is a `host:port` without credentials, the port written in plain digits.
+fn otlp_endpoint_problem(endpoint: &str) -> Option<&'static str> {
+    if endpoint.contains("://") {
+        return if valid_otlp_url(endpoint) {
+            None
+        } else {
+            Some("expected an http or https URL with a host and no user name or password")
+        };
+    }
+    if endpoint.contains('@') {
+        return Some("credentials in the address are not allowed");
+    }
+    let plain_port = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (port == "0" || !port.starts_with('0'))
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    };
+    match endpoint.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && plain_port(port)
+                && (host.starts_with('[') && host.ends_with(']')
+                    || !host.contains([':', '[', ']'])) =>
+        {
+            None
+        }
+        _ => Some("expected host:port"),
+    }
+}
+
+fn valid_otlp_url(endpoint: &str) -> bool {
     let Some(rest) = endpoint
         .strip_prefix("http://")
         .or_else(|| endpoint.strip_prefix("https://"))
@@ -899,7 +936,7 @@ pub struct Bootstrap {
     #[serde(default)]
     pub connections: BTreeMap<String, Connection>,
     /// Exporters by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub exporters: BTreeMap<String, Exporter>,
     /// Directory for the optional disk cache.
     pub cache_dir: Option<String>,
@@ -912,16 +949,16 @@ pub struct Bootstrap {
     /// Segments settings.
     pub segments: Option<Segments>,
     /// Server.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub server: Server,
     /// Observability.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub observability: Observability,
     /// Evaluation.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub evaluation: Evaluation,
     /// Auth.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub auth: Auth,
     /// Schema version, must be 2.
     pub version: i64,

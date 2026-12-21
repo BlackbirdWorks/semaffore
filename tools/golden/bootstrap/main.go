@@ -21,7 +21,7 @@ import (
 
 type row struct {
 	Name  string `json:"name"`
-	Doc   string `json:"doc,omitempty"`
+	Doc   *string `json:"doc,omitempty"`
 	Op    string `json:"op,omitempty"`
 	Path  []any  `json:"path,omitempty"`
 	Value any    `json:"value,omitempty"`
@@ -98,8 +98,8 @@ func apply(doc any, op string, path []any, value any) any {
 }
 
 func render(base any, r row) string {
-	if r.Doc != "" {
-		return r.Doc
+	if r.Doc != nil {
+		return *r.Doc
 	}
 	if r.Op == "none" {
 		out, _ := json.Marshal(base)

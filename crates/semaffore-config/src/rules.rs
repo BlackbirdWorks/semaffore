@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration as Std;
 
+use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
 
 use crate::bootstrap::{
@@ -106,6 +107,18 @@ pub fn strict_opt_string<'de, D: Deserializer<'de>>(
         }
     }
     deserializer.deserialize_any(Text)
+}
+
+/// A section or list that may be written as `null`, which semaphore's reader takes as unset.
+///
+/// # Errors
+/// The deserializer's error for a value of another type.
+pub fn null_default<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: serde::Deserialize<'de> + Default,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 fn filled(text: Option<&str>) -> bool {

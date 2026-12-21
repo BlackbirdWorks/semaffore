@@ -19,8 +19,17 @@ fn tracing_keys_table() {
             "    otlpEndpoint: \"https://collector.example:4318/base\"\n    serviceName: relay\n    skipPaths: [\"/\", \"/internal/*\"]\n",
             None,
         ),
+        ("    otlpEndpoint: \"collector:4317\"\n", None),
         (
-            "    otlpEndpoint: \"collector:4317\"\n",
+            "    otlpEndpoint: \"collector:04317\"\n",
+            Some("observability.tracing.otlpEndpoint"),
+        ),
+        (
+            "    otlpEndpoint: \"collector:+4317\"\n",
+            Some("observability.tracing.otlpEndpoint"),
+        ),
+        (
+            "    otlpEndpoint: \"user@collector:4317\"\n",
             Some("observability.tracing.otlpEndpoint"),
         ),
         (
