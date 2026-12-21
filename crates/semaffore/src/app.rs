@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 
 use crate::reload;
 use crate::wire::{WireError, from_bootstrap};
@@ -487,8 +488,10 @@ fn spawn_reload(
                 _ = stop.wait_for(|stopped| *stopped) => return,
                 _ = signalled.wait_for(|signalled| *signalled) => return,
             }
-            // the read runs as a task of its own, so a panic in it is caught here and the next SIGHUP still reloads
-            let job = tokio::spawn({
+            // the read runs as a task of its own, so a panic in it is caught here and the next SIGHUP still reloads;
+            // the set owns it: a stop below or an abort of this task drops the set, which aborts the read
+            let mut job = JoinSet::new();
+            job.spawn({
                 let (config, overrides, running) = (
                     Arc::clone(&config),
                     Arc::clone(&overrides),
@@ -496,15 +499,20 @@ fn spawn_reload(
                 );
                 async move { reload::read_again(&config, &overrides, &running).await }
             });
-            let read = match job.await {
-                Ok(read) => read,
-                Err(ended) if ended.is_panic() => {
+            let ended = tokio::select! {
+                ended = job.join_next() => ended,
+                _ = stop.wait_for(|stopped| *stopped) => return,
+                _ = signalled.wait_for(|signalled| *signalled) => return,
+            };
+            let read = match ended {
+                Some(Ok(read)) => read,
+                Some(Err(ended)) if ended.is_panic() => {
                     tracing::error!(
                         "the reload of the bootstrap file panicked, the relay keeps its settings"
                     );
                     continue;
                 }
-                Err(_) => return,
+                Some(Err(_)) | None => return,
             };
             match read {
                 Ok(reload::Outcome::Unchanged) => {

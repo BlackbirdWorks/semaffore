@@ -51,26 +51,42 @@ fn text(line: &Value, field: &str) -> String {
 
 const NO: semaffore_rules::NoSegments = semaffore_rules::NoSegments;
 
-/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them. Zero is
-/// no bound.
+/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
+/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
+/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
 fn sample() -> Option<usize> {
-    std::env::var("SEMAFFORE_SAMPLE")
-        .ok()?
-        .parse()
+    let set = std::env::var("SEMAFFORE_SAMPLE")
         .ok()
+        .and_then(|rows| rows.parse().ok());
+    set.or_else(|| cfg!(miri).then_some(300))
         .filter(|rows| *rows > 0)
+}
+
+/// Every `step`th row, so that the sample spreads over the whole corpus (the rows are grouped by flag or by case).
+fn step(total: usize) -> usize {
+    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+}
+
+/// The line number of a context is its id.
+fn read_context(lines: &[&str], id: u64) -> Option<(String, Map<String, Value>)> {
+    let line = lines.get(usize::try_from(id).ok()?)?;
+    let v: Value = serde_json::from_str(line).ok()?;
+    (v.get("id").and_then(Value::as_u64) == Some(id)).then_some(())?;
+    let attrs = v
+        .get("attrs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Some((text(&v, "key"), attrs))
 }
 
 #[test]
 fn golden_agrees_with_semaphore() {
     let flags = Flags::from_yaml(FLAGS).unwrap().0;
     let queries = Queries::for_flags(flags.values());
+    // the line number of a context is its id; a context is read when a row asks for it, so a sample parses few
+    let context_lines: Vec<&str> = CONTEXTS.lines().collect();
     let mut contexts: BTreeMap<u64, (String, Map<String, Value>)> = BTreeMap::new();
-    for line in CONTEXTS.lines() {
-        let v: Value = serde_json::from_str(line).unwrap();
-        let attrs = v["attrs"].as_object().cloned().unwrap_or_default();
-        contexts.insert(v["id"].as_u64().unwrap(), (text(&v, "key"), attrs));
-    }
     let fields = [
         "variation",
         "value",
@@ -85,11 +101,15 @@ fn golden_agrees_with_semaphore() {
     let mut bad: BTreeMap<&str, usize> = BTreeMap::new();
     let mut samples: Vec<String> = Vec::new();
     let mut total = 0_usize;
-    for line in EVALS.lines().take(sample().unwrap_or(usize::MAX)) {
+    let evals: Vec<&str> = EVALS.lines().collect();
+    for line in evals.iter().step_by(step(evals.len())) {
         total += 1;
         let want: Value = serde_json::from_str(line).unwrap();
         let name = text(&want, "flag");
-        let (key, attrs) = &contexts[&want["ctx"].as_u64().unwrap()];
+        let id = want["ctx"].as_u64().unwrap();
+        let (key, attrs) = contexts
+            .entry(id)
+            .or_insert_with(|| read_context(&context_lines, id).unwrap());
         let mut attributes = attrs.clone();
         let mut sem = Map::new();
         sem.insert("currentDateTime".into(), want["time"].clone());

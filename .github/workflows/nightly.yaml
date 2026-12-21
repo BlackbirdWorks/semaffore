@@ -15,7 +15,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Miri on the pure crates: the golden and corpus tests read a bounded sample (SEMAFFORE_SAMPLE rows).
+  # Miri on the pure crates: the golden and corpus tests read a spread sample (every Nth row, about 300 rows; under Miri that is the default, SEMAFFORE_SAMPLE changes it).
   miri:
     name: miri
     runs-on: ubuntu-24.04
