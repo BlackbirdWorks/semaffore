@@ -173,6 +173,22 @@ async fn evaluation_and_authentication_status_paths() {
             r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#,
         ),
         row(
+            "null body, single",
+            one,
+            with_key(tenant.clone()),
+            "null",
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request.","reason":"ERROR","key":"bool-flag"}"#,
+        ),
+        row(
+            "null body, bulk",
+            all,
+            with_key(tenant.clone()),
+            "null",
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request."}"#,
+        ),
+        row(
             "json api media type",
             one,
             vec![

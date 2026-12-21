@@ -197,8 +197,9 @@ async fn read_context(
     if bytes.is_empty() {
         return Ok(None);
     }
-    serde_json::from_slice::<Request>(&bytes)
-        .map(|r| r.context)
+    // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
+    serde_json::from_slice::<Option<Request>>(&bytes)
+        .map(|request| request.and_then(|r| r.context))
         .map_err(|_| ReadError::Bad)
 }
 
