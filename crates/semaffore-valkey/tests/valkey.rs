@@ -2776,18 +2776,23 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
     assert_eq!(waiter.delays(), vec![Duration::from_secs(1)]);
 }
 
-/// A waiter that panics on its first wait and then waits a short while, as a dial that panics once.
-struct PanicOnce {
-    panicked: std::sync::atomic::AtomicBool,
+/// A waiter whose first `left` waits panic, in the call of `wait` itself or in the future it returns; the later ones
+/// wait a short while.
+struct Panics {
+    left: std::sync::atomic::AtomicU32,
+    in_call: bool,
 }
 
-impl Waiter for PanicOnce {
+impl Waiter for Panics {
     fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        let first = !self
-            .panicked
-            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+        let panics = self
+            .left
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        assert!(!(panics && self.in_call), "the call of wait panics");
         Box::pin(async move {
-            assert!(!first, "the dial panics once");
+            assert!(!panics, "the wait panics");
             tokio::time::sleep(Duration::from_millis(20)).await;
         })
     }
@@ -2797,34 +2802,57 @@ impl Waiter for PanicOnce {
 /// (AGENTS.md rule 19).
 #[tokio::test]
 async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
-    let port = free_port();
-    let store = connect_timed(
-        &[format!("127.0.0.1:{port}")],
-        "2s",
-        "",
-        &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(PanicOnce {
-                panicked: std::sync::atomic::AtomicBool::new(false),
-            }))),
-            ..GlideOptions::default()
-        },
-    )
-    .await;
-    let segments = segments(store, ONE_SET);
-    assert_eq!(
-        state(&segments, "s", "alice").await,
-        (SegmentState::Unknown, true)
-    );
-    let server = Server::start_with("after-panic", port, &[], &[]).await;
-    let key = default_key("", "s", semaffore_config::Layout::Set);
-    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
-    let began = Instant::now();
-    let mut answer = (SegmentState::Unknown, true);
-    while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(10) {
-        answer = state(&segments, "s", "alice").await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    struct Case {
+        name: &'static str,
+        panics: u32,
+        in_call: bool,
     }
-    assert_eq!(answer, (SegmentState::Member, false));
+    // two panics of the call: the wait of the try, then the wait that follows its panic
+    let cases = [
+        Case {
+            name: "after-panic",
+            panics: 1,
+            in_call: false,
+        },
+        Case {
+            name: "after-call-panic",
+            panics: 2,
+            in_call: true,
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let store = connect_timed(
+            &[format!("127.0.0.1:{port}")],
+            "2s",
+            "",
+            &GlideOptions {
+                retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(Panics {
+                    left: std::sync::atomic::AtomicU32::new(case.panics),
+                    in_call: case.in_call,
+                }))),
+                ..GlideOptions::default()
+            },
+        )
+        .await;
+        let segments = segments(store, ONE_SET);
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "{}",
+            case.name
+        );
+        let server = Server::start_with(case.name, port, &[], &[]).await;
+        let key = default_key("", "s", semaffore_config::Layout::Set);
+        assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
+        let began = Instant::now();
+        let mut answer = (SegmentState::Unknown, true);
+        while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(10) {
+            answer = state(&segments, "s", "alice").await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(answer, (SegmentState::Member, false), "{}", case.name);
+    }
 }
 
 /// The one wait of the first dial is spent once, though a request's own deadline (the I/O timeout, shorter than the

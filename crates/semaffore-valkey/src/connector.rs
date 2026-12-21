@@ -219,7 +219,7 @@ impl Dial {
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));
                     // the retry delay holds after a panic too; a waiter that panics as well gets a plain sleep, so no
                     // path redials without a pause
-                    if AssertUnwindSafe(self.waiter.wait(self.retry))
+                    if AssertUnwindSafe(async { self.waiter.wait(self.retry).await })
                         .catch_unwind()
                         .await
                         .is_err()
