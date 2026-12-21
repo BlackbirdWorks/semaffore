@@ -229,15 +229,48 @@ pub struct ValkeyTimeouts {
     pub io: Option<Duration>,
 }
 
-/// Retry of a store read.
+/// The `retry` block of a Valkey connection (semaphore `StoreRetry`).
+///
+/// Both keys are checked as semaphore checks them,
+/// and for a Valkey connection, whose only reader here is the segment store, the block does one thing: it turns the
+/// network retry of a lookup on or off. A lookup that failed on the network is sent again, after a pause of `2^n`
+/// microseconds up to one second, until its `lookupTimeout` runs out; this holds only without a transaction
+/// (`atomic: false`), because a `MULTI`/`EXEC` batch is never sent again. Neither key sets a count or a pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StoreRetry {
-    /// Attempts, 0 to 10 (default 3).
+    /// 0 to 10, refused outside it. `0` turns the network retry off; any other value, or no value, turns it on. The
+    /// number itself is not used: the `lookupTimeout` bounds the tries.
     pub attempts: Option<u8>,
-    /// Backoff between attempts.
+    /// Up to 10 s, refused above it. Accepted and not used: the pause between two tries is fixed (see above).
     pub backoff: Option<Duration>,
 }
+
+impl StoreRetry {
+    fn problems(&self, connection: &str) -> Vec<ConfigError> {
+        let path = format!("connections.{connection}.retry");
+        let mut errs = Vec::new();
+        if self.attempts.is_some_and(|n| n > MAX_RETRY_ATTEMPTS) {
+            errs.push(ConfigError::invalid(
+                format!("{path}.attempts"),
+                "at most 10",
+            ));
+        }
+        if self.backoff.is_some_and(|b| b.get() > MAX_RETRY_BACKOFF) {
+            errs.push(ConfigError::invalid(
+                format!("{path}.backoff"),
+                "at most 10s",
+            ));
+        }
+        errs
+    }
+}
+
+/// Most attempts the `retry` block of a connection accepts.
+const MAX_RETRY_ATTEMPTS: u8 = 10;
+
+/// Longest backoff the `retry` block of a connection accepts.
+const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Sentinel settings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -954,6 +987,7 @@ impl Bootstrap {
                 {
                     errs.push(err);
                 }
+                errs.extend(valkey.retry.iter().flat_map(|retry| retry.problems(name)));
             }
         }
         let entries = self

@@ -3,22 +3,23 @@
 
 #![cfg(test)]
 
+use std::time::Duration;
+
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
-use semaffore_valkey::DISCOVERY_BOUND;
 
 #[tokio::test(start_paused = true)]
-async fn a_store_that_is_down_holds_the_start_for_no_more_than_the_discovery_bound() {
+async fn a_store_that_is_down_holds_the_start_for_no_time() {
     // 192.0.2.1 is a documentation address (TEST-NET-1): nothing answers there
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"192.0.2.1:6379\"]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
     let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
-    // the connection is built twice (as a segment store and as the exporter's own client), each look bounded
     let waited = started.elapsed();
-    assert!(
-        waited <= DISCOVERY_BOUND.saturating_mul(2),
-        "the start waited {waited:?} for a store that is down"
+    assert_eq!(
+        waited,
+        Duration::ZERO,
+        "the start waited for a store that is down"
     );
     assert!(
         parts.waits.is_empty(),
@@ -29,16 +30,16 @@ async fn a_store_that_is_down_holds_the_start_for_no_more_than_the_discovery_bou
 /// A refused connection (nothing listens on the port; GLIDE keeps trying inside its connect) is held to the same bound,
 /// and the relay still starts.
 #[tokio::test(start_paused = true)]
-async fn a_store_that_refuses_the_connection_is_held_to_the_same_bound_and_does_not_stop_the_start()
-{
+async fn a_store_that_refuses_the_connection_holds_the_start_for_no_time() {
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
     let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
     let waited = started.elapsed();
-    assert!(
-        waited <= DISCOVERY_BOUND.saturating_mul(2),
-        "waited {waited:?}"
+    assert_eq!(
+        waited,
+        Duration::ZERO,
+        "the start waited for a refused store"
     );
     assert!(parts.waits.is_empty());
     assert!(

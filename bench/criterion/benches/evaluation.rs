@@ -69,7 +69,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
     ));
     let flags = must(Flags::from_yaml(flags_yaml)).0;
     let queries = Queries::for_flags(flags.values());
-    let terms = flags
+    let terms: std::collections::BTreeMap<_, _> = flags
         .iter()
         .filter_map(|(key, flag)| {
             let found = queries.segment_terms(flag);
