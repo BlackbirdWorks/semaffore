@@ -25,6 +25,8 @@ struct Script {
     queued: Option<String>,
     /// The reply to `EXEC` itself.
     exec: Option<String>,
+    /// When set, `element` is the reply only of the lookups whose key holds this text.
+    only_key: Option<&'static str>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -43,13 +45,18 @@ impl Drop for Fake {
 
 impl Fake {
     async fn start() -> Self {
+        Self::start_as(false).await
+    }
+
+    /// With `cluster` the fake says it is one node of a cluster that owns every slot.
+    async fn start_as(cluster: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let script = Shared::default();
         let shared = Arc::clone(&script);
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(serve(socket, Arc::clone(&shared)));
+                tokio::spawn(serve(socket, Arc::clone(&shared), cluster.then_some(port)));
             }
         });
         Self { port, script, task }
@@ -118,7 +125,22 @@ fn is_lookup(words: &[String]) -> bool {
     )
 }
 
-async fn serve(mut socket: TcpStream, shared: Shared) {
+/// `CLUSTER SLOTS` of a cluster of one node that owns all the slots.
+fn slots_of(port: u16) -> String {
+    format!(
+        "*1\r\n*3\r\n:0\r\n:16383\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+        "0".repeat(40)
+    )
+}
+
+/// Is the reply of `script` meant for this command?
+fn scripted(script: &Script, words: &[String]) -> bool {
+    script
+        .only_key
+        .is_none_or(|part| words.get(1).is_some_and(|key| key.contains(part)))
+}
+
+async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
     let mut aborted = false;
@@ -141,7 +163,17 @@ async fn serve(mut socket: TcpStream, shared: Shared) {
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
             let reply = match name.as_str() {
-                "HELLO" => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
+                "CLUSTER" if cluster.is_some() => cluster.map_or_else(String::new, slots_of),
+                "HELLO" => {
+                    let mode = if cluster.is_some() {
+                        "$7\r\ncluster"
+                    } else {
+                        "$10\r\nstandalone"
+                    };
+                    format!(
+                        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
+                    )
+                }
                 "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
                 "PING" => "+PONG\r\n".to_owned(),
                 "MULTI" => {
@@ -154,12 +186,13 @@ async fn serve(mut socket: TcpStream, shared: Shared) {
                     if let Some(raw) = script.exec {
                         raw
                     } else if aborted {
-                        "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+                        "-EXECABORT Transaction discarded because of previous errors.\r\n"
+                            .to_owned()
                     } else {
                         let body: String = items
                             .iter()
                             .map(|w| match (&script.element, is_lookup(w)) {
-                                (Some(raw), true) => raw.clone(),
+                                (Some(raw), true) if scripted(&script, w) => raw.clone(),
                                 _ => usual(w),
                             })
                             .collect();
@@ -167,9 +200,13 @@ async fn serve(mut socket: TcpStream, shared: Shared) {
                     }
                 }
                 _ => match (&mut queued, is_lookup(&words)) {
-                    (Some(items), true) => queue(items, words, script.queued.as_ref(), &mut aborted),
-                    (None, true) => script.element.unwrap_or_else(|| usual(&words)),
-                    (_, false) => usual(&words),
+                    (Some(items), true) => {
+                        queue(items, words, script.queued.as_ref(), &mut aborted)
+                    }
+                    (None, true) if scripted(&script, &words) => {
+                        script.element.unwrap_or_else(|| usual(&words))
+                    }
+                    (None, true) | (_, false) => usual(&words),
                 },
             };
             if socket.write_all(reply.as_bytes()).await.is_err() {
@@ -194,6 +231,25 @@ async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
     )
 }
 
+async fn store_in_cluster(port: u16, extra: &str) -> Arc<ValkeyStore> {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s{extra}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    Arc::new(
+        ValkeyStore::connect_with("v", conn, &options)
+            .await
+            .unwrap(),
+    )
+}
+
 fn segments(store: Arc<ValkeyStore>) -> Segments {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
@@ -208,6 +264,7 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
     let yaml = "segments:
   - {name: beta, connection: v, mode: lookup, onError: unknown}
   - {name: flags, connection: v, mode: lookup, layout: keys, onError: unknown}
+  - {name: gamma, connection: v, mode: lookup, onError: unknown}
 ";
     setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
 }
@@ -363,4 +420,33 @@ async fn a_server_that_is_down_fails_every_lookup() {
     let (seen, failed) = ask(&segments, &wanted).await;
     assert_eq!(seen, all(&wanted, (SegmentState::Unknown, true)));
     assert!(failed, "the tally");
+}
+
+/// Go `isMalformed` and `read`: a reply that is no reply of its command on the batch of one hash slot of a cluster
+/// fails every lookup of the call, also the ones of the other slots that answered whole (a failed node fails only its
+/// own). A stream that does not parse is not a row here: the GLIDE cluster client ends that connection and reports a
+/// lost connection (`channel closed`), which cannot be told from a node that is down.
+#[tokio::test]
+async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call() {
+    let wanted = [("beta", "alice"), ("gamma", "alice")];
+    for extra in [", atomic: false", ", atomic: true"] {
+        let fake = Fake::start_as(true).await;
+        let segments = segments(store_in_cluster(fake.port, extra).await);
+        fake.set(Script {
+            element: Some("+OK\r\n".to_owned()),
+            only_key: Some("beta"),
+            ..Script::default()
+        });
+        let (seen, failed) = ask(&segments, &wanted).await;
+        assert_eq!(seen, all(&wanted, (SegmentState::Unknown, true)), "{extra}");
+        assert!(failed, "{extra}: the tally");
+        fake.set(Script::default());
+        let (seen, failed) = ask(&segments, &wanted).await;
+        assert_eq!(
+            seen,
+            all(&wanted, (SegmentState::Member, false)),
+            "{extra}: the next call reads the store again"
+        );
+        assert!(!failed, "{extra}: healed tally");
+    }
 }

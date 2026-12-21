@@ -27,9 +27,25 @@ async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
+/// A store that takes a connection and closes it at once: every send fails fast with a lost connection.
+async fn closing() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            drop(socket);
+        }
+    });
+    (port, task)
+}
+
 async fn store(port: u16, extra: &str) -> ValkeyStore {
+    store_within(port, "100ms", extra).await
+}
+
+async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeyStore {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 100ms{extra}}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: {lookup_timeout}{extra}}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -108,6 +124,76 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
             "{name}: {got:?}"
         );
         assert!(took <= Duration::from_millis(100), "{name}: took {took:?}");
+    }
+}
+
+/// What the retry of the connection does with a store that is down (valkey-go `DoMulti`: a batch is read again after a
+/// network error only when every command of it is a read, and `MULTI` and `EXEC` are not, so a transaction answers at
+/// once and only the plain batch is tried again until the deadline). Rows: `retry` block present or absent, `atomic`
+/// on (the default) or off; the sends are counted by the store, the time is the paused clock.
+#[tokio::test]
+async fn a_store_that_is_down_is_tried_again_only_for_a_batch_without_a_transaction() {
+    struct Row {
+        name: &'static str,
+        extra: &'static str,
+        again: bool,
+    }
+    let rows = [
+        Row {
+            name: "no retry block, default atomic",
+            extra: "",
+            again: false,
+        },
+        Row {
+            name: "no retry block, atomic true",
+            extra: ", atomic: true",
+            again: false,
+        },
+        Row {
+            name: "no retry block, atomic false",
+            extra: ", atomic: false",
+            again: false,
+        },
+        Row {
+            name: "retry block, default atomic",
+            extra: ", retry: {attempts: 3}",
+            again: false,
+        },
+        Row {
+            name: "retry block, atomic true",
+            extra: ", atomic: true, retry: {attempts: 3}",
+            again: false,
+        },
+        Row {
+            name: "retry block, atomic false",
+            extra: ", atomic: false, retry: {attempts: 3}",
+            again: true,
+        },
+        Row {
+            name: "retry block with attempts 0, atomic false",
+            extra: ", atomic: false, retry: {attempts: 0}",
+            again: false,
+        },
+    ];
+    for row in rows {
+        let (port, server) = closing().await;
+        let store = store_within(port, "3s", row.extra).await;
+        let commands = [Command::Members {
+            key: "k".to_owned(),
+            ids: vec!["alice".to_owned()],
+        }];
+        let got = store.round_trip(&commands).await;
+        server.abort();
+        assert!(
+            matches!(got, Err(StoreError::Unavailable)),
+            "{}: {got:?}",
+            row.name
+        );
+        if row.again {
+            assert!(store.lookup_sends() > 1, "{}: one send only", row.name);
+        } else {
+            assert_eq!(store.lookup_sends(), 1, "{}", row.name);
+        }
     }
 }
 
