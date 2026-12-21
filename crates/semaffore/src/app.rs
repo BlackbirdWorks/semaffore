@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
 
+use crate::describe;
+
 use crate::reload;
 use crate::wire::{WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
@@ -70,6 +72,9 @@ pub enum RunError {
     /// A second SIGTERM or SIGINT ended the shutdown at once (semaphore `hardStop`): the exit code is 1.
     #[error("shutdown: stopped hard by a second signal")]
     HardStop,
+    /// A background task outlived the shutdown bound and was aborted.
+    #[error("the background tasks of the relay did not stop within the shutdown bound")]
+    TasksNotStopped,
 }
 
 impl RunError {
@@ -276,6 +281,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
         Arc::clone(&status),
     );
     let mut settings = parts.settings;
+    settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap)));
     settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
     let poller = spawn_poller(
         Pass {
@@ -396,14 +402,16 @@ async fn finish(
         bound,
     } = shutdown;
     let rest = async {
-        ended.wait(bound).await;
-        // the listeners drained and the flusher ended: the last spans go out on a fresh bound, off the runtime
+        tracing::info!("shutdown: the background tasks are stopping");
+        let joined = ended.wait(bound).await;
+        // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
+        tracing::info!("shutdown: the exporters are stopping");
         telemetry.shutdown(bound).await;
+        joined
     };
-    let cut = tokio::select! {
-        () = rest => false,
-        _ = hard.wait_for(|hard| *hard) => true,
-    };
+    let (cut, joined) = cut_by_hard_stop(rest, &mut hard)
+        .await
+        .map_or((true, true), |all| (false, all));
     signal_task.abort();
     if cut || *hard.borrow() {
         tracing::error!(
@@ -411,7 +419,22 @@ async fn finish(
         );
         return Err(RunError::HardStop);
     }
+    if !joined && outcome.is_ok() {
+        // semaphore `errLoopsNotStopped`: a loop that outlived the bound is an error of the shutdown
+        return Err(RunError::TasksNotStopped);
+    }
     outcome
+}
+
+/// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none.
+pub async fn cut_by_hard_stop<T>(
+    stage: impl std::future::Future<Output = T>,
+    hard: &mut watch::Receiver<bool>,
+) -> Option<T> {
+    tokio::select! {
+        done = stage => Some(done),
+        _ = hard.wait_for(|hard| *hard) => None,
+    }
 }
 
 /// What the signal task tells: the first signal, the end of the drain delay, and the second signal.
@@ -550,21 +573,45 @@ struct Ended {
 }
 
 impl Ended {
-    /// Wait for each task, at most `bound` for each.
-    async fn wait(self, bound: Duration) {
-        let _ = tokio::time::timeout(bound, self.poller).await;
-        let _ = tokio::time::timeout(bound, self.holder).await;
-        for watcher in self.watchers {
-            let _ = tokio::time::timeout(bound, watcher).await;
-        }
-        for checker in self.checkers {
-            let _ = tokio::time::timeout(bound, checker).await;
-        }
-        if let Some(flusher) = self.flusher {
+    /// Wait for every task, all of them within one `bound` (semaphore `joinLoops`: one deadline for the loops). A task
+    /// that is still running when the bound passes is aborted and awaited, so nothing of it runs once the telemetry
+    /// stage starts. Returns whether every task ended by itself.
+    async fn wait(self, bound: Duration) -> bool {
+        let deadline = deadline_in(bound);
+        let tasks = [self.poller, self.holder]
+            .into_iter()
+            .chain(self.watchers)
+            .chain(self.checkers)
             // the last flush: the listener is down, so every answer is counted
-            let _ = tokio::time::timeout(bound, flusher).await;
+            .chain(self.flusher);
+        let mut all = true;
+        for task in tasks {
+            all &= join_until(task, deadline).await;
         }
+        all
     }
+}
+
+/// Wait for `task` at most `bound`; a task still running then is aborted and awaited, so it does not run on.
+///
+/// Returns whether the task ended by itself.
+pub async fn join_bounded(task: JoinHandle<()>, bound: Duration) -> bool {
+    join_until(task, deadline_in(bound)).await
+}
+
+fn deadline_in(bound: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(bound).unwrap_or(now)
+}
+
+async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) -> bool {
+    if tokio::time::timeout_at(deadline, &mut task).await.is_ok() {
+        return true;
+    }
+    tracing::warn!("shutdown: a background task did not stop within the bound and was aborted");
+    task.abort();
+    let _ = task.await;
+    false
 }
 
 /// The versions and the metadata of the segment writer: one task for each connection, at the shortest `version.interval`
@@ -904,11 +951,10 @@ pub fn spawn_flusher(
     waiter: Arc<dyn Waiter>,
     stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    let task = tokio::spawn(async move { flusher.run(&*waiter, stop).await });
+    // one task, no inner one: an abort of this handle drops the flusher with it
     tokio::spawn(async move {
-        if let Err(ended) = task.await
-            && ended.is_panic()
-        {
+        let run = std::panic::AssertUnwindSafe(flusher.run(&*waiter, stop));
+        if futures_util::FutureExt::catch_unwind(run).await.is_err() {
             tracing::error!("the usage flusher panicked: usage counts are no longer written");
         }
     })
