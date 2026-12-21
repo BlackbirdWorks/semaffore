@@ -265,6 +265,7 @@ pub async fn run_with(
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
+    let held = held_stores(&parts);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -309,10 +310,7 @@ pub async fn run_with(
         failed_tx,
     );
     let checkers = spawn_checkers(parts.checks, &stop, &tally);
-    let flusher = parts
-        .flusher
-        .clone()
-        .map(|flusher| start_flusher(flusher, &stop));
+    let flusher = start_flusher(parts.flusher.as_ref(), &stop);
     let state = AppState {
         registry,
         status: Arc::clone(&status),
@@ -342,6 +340,7 @@ pub async fn run_with(
         watchers,
         checkers,
         flusher,
+        held,
     };
     finish(
         outcome,
@@ -396,6 +395,16 @@ fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
     {
         flusher.set_tracer(Arc::clone(tracer));
     }
+}
+
+/// The stores with a start-up check: the shutdown closes the tasks they own.
+fn held_stores(parts: &crate::wire::Parts) -> Vec<Arc<dyn Awaited>> {
+    parts
+        .waits
+        .iter()
+        .chain(&parts.checks)
+        .map(|(_, store)| Arc::clone(store))
+        .collect()
 }
 
 /// What the end of the run waits for.
@@ -673,13 +682,14 @@ struct Flushing {
     flusher: Arc<Flusher>,
 }
 
-fn start_flusher(flusher: Arc<Flusher>, stop: &watch::Sender<bool>) -> Flushing {
+fn start_flusher(flusher: Option<&Arc<Flusher>>, stop: &watch::Sender<bool>) -> Option<Flushing> {
+    let flusher = Arc::clone(flusher?);
     let task = spawn_flusher(
         Arc::clone(&flusher),
         Arc::new(TimerWaiter),
         stop.subscribe(),
     );
-    Flushing { task, flusher }
+    Some(Flushing { task, flusher })
 }
 
 /// Aborts the tasks it holds when it is dropped.
@@ -700,6 +710,8 @@ struct Ended {
     watchers: Vec<JoinHandle<()>>,
     checkers: Vec<JoinHandle<()>>,
     flusher: Option<Flushing>,
+    /// The stores whose own tasks end here (a Valkey connection's dial task).
+    held: Vec<Arc<dyn Awaited>>,
 }
 
 impl Ended {
@@ -712,7 +724,7 @@ impl Ended {
         let flushing = self
             .flusher
             .map(|flushing| (flushing.task, flushing.flusher));
-        stop_tasks(flushing, tasks, remaining).await
+        stop_tasks(flushing, tasks, self.held, remaining).await
     }
 }
 
@@ -721,7 +733,8 @@ impl Ended {
 /// The usage exporter drains first, in a window of its own (its `drainTimeout`, `drainEvents`), which takes nothing from the timeout; a flush that outlives the window is cut with
 /// a warning and the exit code stays what the rest of the shutdown made it. The other `tasks` are then joined all
 /// within `remaining`, the part of the timeout the servers left (`joinLoops`); a task still running then is aborted
-/// and awaited, so nothing of it runs once the telemetry stage starts. Returns whether every task ended by itself.
+/// and awaited, so nothing of it runs once the telemetry stage starts. The `held` stores are closed after the loops,
+/// within the same bound. Returns whether every task ended by itself.
 ///
 /// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
 ///
@@ -733,12 +746,13 @@ impl Ended {
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
 /// let ends = tokio::spawn(async {});
-/// assert!(stop_tasks(None, vec![ends], Duration::from_secs(1)).await);
+/// assert!(stop_tasks(None, vec![ends], Vec::new(), Duration::from_secs(1)).await);
 /// # });
 /// ```
 pub async fn stop_tasks(
     flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
+    held: Vec<Arc<dyn Awaited>>,
     remaining: Duration,
 ) -> bool {
     let _owner = AbortOnDrop(
@@ -766,6 +780,10 @@ pub async fn stop_tasks(
     let mut all = true;
     for task in tasks {
         all &= join_until(task, deadline).await;
+    }
+    // after the loops: nothing of the relay asks a store any more; on what is left of the same bound
+    for store in held {
+        let _ = tokio::time::timeout_at(deadline, store.close()).await;
     }
     if all {
         tracing::info!("shutdown: core stopped, events flushed and state written");

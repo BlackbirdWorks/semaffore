@@ -299,7 +299,7 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
             Vec::new()
         };
         let started = tokio::time::Instant::now();
-        let all = stop_tasks(Some((task, flusher)), tasks, case.remaining).await;
+        let all = stop_tasks(Some((task, flusher)), tasks, Vec::new(), case.remaining).await;
         assert_eq!(
             (written.load(Ordering::SeqCst), all, started.elapsed()),
             case.want,

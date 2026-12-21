@@ -206,7 +206,10 @@ async fn a_valkey_connect_logs_no_password() {
     if let Ok(Ok(store)) = made {
         let _ = tokio::time::timeout(Duration::from_secs(60), store.probe()).await;
     }
-    let request = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    // the relay's own dial may connect first and send nothing: the request of the client is the first with bytes
+    let request = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(30)).ok())
+        .find(|seen| !seen.is_empty())
+        .unwrap();
     assert!(String::from_utf8_lossy(&request).contains(&decode(PASSWORD)));
     assert_clean(&log.text(), &[&decode(PASSWORD), &decode(USER)]);
 }
