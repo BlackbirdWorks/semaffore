@@ -72,7 +72,7 @@ pub enum SourceError {
     #[error("object key is not allowed")]
     BadKey,
     /// The object is larger than [`MAX_OBJECT_BYTES`].
-    #[error("object is too large")]
+    #[error("the object is over the limit")]
     TooLarge,
     /// The store failed; the text is the kind of the failure.
     #[error("source failed: {0}")]

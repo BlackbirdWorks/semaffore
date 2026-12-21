@@ -698,7 +698,42 @@ impl Loader {
         );
     }
 
-    fn judge_read_error(&mut self, err: &SourceError) -> (ProblemKind, String) {
+    /// An oversized flag set file is refused like an unusable one, the store is not in trouble (semaphore). The flag
+    /// set keeps what it served.
+    fn refuse_oversized_set(
+        &mut self,
+        id: ObjectId,
+        info: &ObjectInfo,
+        previous: Option<Arc<SetFile>>,
+        failures: &mut usize,
+    ) -> Option<Arc<SetFile>> {
+        let first = self
+            .set_files
+            .get(&id)
+            .is_none_or(|c| c.refused.as_ref() != Some(&info.version));
+        if first {
+            *failures = failures.saturating_add(1);
+            self.refusal_failures = self.refusal_failures.saturating_add(1);
+        }
+        let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
+        let kept = previous.is_some();
+        self.refusals.insert(id.clone(), reason.clone());
+        self.note_set(&id, ProblemKind::Oversized, reason, kept);
+        if kept {
+            self.set_read = SetRead::Held;
+        }
+        self.set_files.insert(
+            id,
+            CachedSetFile {
+                version: info.version.clone(),
+                file: previous.clone(),
+                refused: Some(info.version.clone()),
+            },
+        );
+        previous
+    }
+
+    fn judge_read_error(&mut self, err: &SourceError, limit: u64) -> (ProblemKind, String) {
         if matches!(err, SourceError::Failed(text) if text == REFUSED) {
             // stopped by the request limit: the pass is partial, nobody is judged
             self.incomplete = true;
@@ -708,7 +743,12 @@ impl Loader {
         } else {
             ProblemKind::Unreadable
         };
-        (kind, err.to_string())
+        // semaphore: `the object is over N bytes`
+        let reason = match err {
+            SourceError::TooLarge => format!("the object is over {limit} bytes"),
+            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => err.to_string(),
+        };
+        (kind, reason)
     }
 
     fn note_listing_failure(&mut self, err: &SourceError) {
@@ -787,7 +827,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                let problem = self.judge_read_error(&err);
+                let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, "segments", &id, problem, kept);
                 self.no_segments |= !kept;
                 return previous;
@@ -877,6 +917,9 @@ impl Loader {
         let source = Arc::clone(self.sources.get(connection)?);
         let object = match fetch(source.as_ref(), info, MAX_SET_FILE_BYTES).await {
             Ok(object) => object,
+            Err(SourceError::TooLarge) => {
+                return self.refuse_oversized_set(id, info, previous, failures);
+            }
             Err(SourceError::NotFound) => {
                 self.note_set(
                     &id,
@@ -888,7 +931,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                let (kind, reason) = self.judge_read_error(&err);
+                let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 self.note_set(&id, kind, reason, kept);
                 self.set_read = SetRead::StoreFailed { held: kept };
                 return previous;
@@ -985,7 +1028,10 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                let problem = self.judge_read_error(&err);
+                if err == SourceError::TooLarge {
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                }
+                let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, "flags", &id, problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
