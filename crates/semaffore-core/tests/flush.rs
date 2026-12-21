@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
@@ -562,4 +563,57 @@ async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
         flusher.run(&ManualWaiter::new(), stopped).await;
         assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
     }
+}
+
+/// A sink that loses the answer of the write, and then cannot say what happened or does not answer at all.
+#[derive(Default)]
+struct LostAnswer {
+    hangs: AtomicBool,
+    answers: AtomicBool,
+}
+
+impl UsageSink for LostAnswer {
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async { Err(UsageError::Lost(AttemptId(1))) })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            if self.hangs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.answers.load(Ordering::SeqCst) {
+                Settlement::Applied
+            } else {
+                Settlement::Unknown
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(LostAnswer::default());
+    let waiter = Arc::new(ManualWaiter::new());
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+    ledger.count("s", "a", 100);
+    waiter.tick();
+    waiter.tick();
+    flusher.flush(&*waiter).await;
+    assert_eq!(flusher.owed_count(), 1, "parked");
+
+    sink.hangs.store(true, Ordering::SeqCst);
+    let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
+    assert!(cut.is_err(), "the settlement never ends");
+    assert_eq!(flusher.owed_count(), 1, "still owed after the cut");
+
+    sink.hangs.store(false, Ordering::SeqCst);
+    sink.answers.store(true, Ordering::SeqCst);
+    flusher.flush(&*waiter).await;
+    assert_eq!(flusher.owed_count(), 0, "settled by the next flush");
 }

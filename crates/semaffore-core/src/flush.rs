@@ -313,26 +313,38 @@ impl Flusher {
     /// The chunks whose answer was lost in an earlier flush: ask the store before anything of their flag set is sent.
     /// Returns the flag sets that still cannot be settled: those send nothing in this flush, the others do.
     async fn settle_parked(&self) -> BTreeSet<String> {
-        let parked =
-            std::mem::take(&mut *self.parked.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut open = Vec::new();
+        // a chunk leaves `parked` only with its answer: a flush cut while the store is asked still owes it
+        let asked: Vec<(AttemptId, String)> = self
+            .parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|chunk| (chunk.attempt, chunk.flag_set.clone()))
+            .collect();
         let mut blocked = BTreeSet::new();
-        for chunk in parked {
-            match self.sink.settle(chunk.attempt).await {
+        for (attempt, flag_set) in asked {
+            let settlement = self.sink.settle(attempt).await;
+            if settlement == Settlement::Unknown {
+                blocked.insert(flag_set);
+                continue;
+            }
+            let Some(chunk) = self.unpark(attempt) else {
+                continue;
+            };
+            match settlement {
                 Settlement::Applied => self.accepted(&chunk.records),
                 Settlement::Expired => self.unconfirmed(&chunk.records),
                 Settlement::NotApplied => self.keep(&chunk.records),
-                Settlement::Unknown => {
-                    blocked.insert(chunk.flag_set.clone());
-                    open.push(chunk);
-                }
+                Settlement::Unknown => {}
             }
         }
-        self.parked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(open);
         blocked
+    }
+
+    fn unpark(&self, attempt: AttemptId) -> Option<Parked> {
+        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = parked.iter().position(|chunk| chunk.attempt == attempt)?;
+        Some(parked.remove(at))
     }
 
     fn accepted(&self, records: &[UsageRecord]) {
