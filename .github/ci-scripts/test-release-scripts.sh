@@ -214,26 +214,34 @@ cat > "$work/fakebin/docker" <<'FAKE'
 # buildx imagetools inspect ... --raw: the index in $FAKE_INDEX. run ... --platform P ...: prints the version of P.
 if [[ "$1" == buildx ]]; then cat "$FAKE_INDEX"; exit 0; fi
 echo "$*" >> "$FAKE_LOG"
-plat=""
-while [[ $# -gt 0 ]]; do [[ "$1" == --platform ]] && plat="$2"; shift; done
+plat=""; ref=""
+while [[ $# -gt 0 ]]; do [[ "$1" == --platform ]] && plat="$2"; [[ "$1" == *@sha256:* ]] && ref="$1"; shift; done
+# The classic image store of the runner holds one image per reference: a second platform under the same one is refused.
+if grep -qxF "$ref" "$FAKE_REFS" 2>/dev/null; then
+  echo "docker: cannot overwrite digest ${ref#*@}" >&2
+  exit 125
+fi
+echo "$ref" >> "$FAKE_REFS"
 var="FAKE_VER_${plat#linux/}"
 echo "${!var}"
 FAKE
 chmod +x "$work/fakebin/docker"
-export FAKE_LOG="$work/fake.log"
+export FAKE_LOG="$work/fake.log" FAKE_REFS="$work/fake.refs"
 ref=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'c%.0s' {1..64})
+# Every manifest gets its own digest (the letter by position), as in a real index.
 idx() { # platforms as os/arch[/variant], space separated
-  local p os arch variant out=""
+  local p os arch variant out="" n=0 letters=abdefghijklm
   for p in $1; do
     IFS=/ read -r os arch variant <<< "$p"
-    out+="{\"platform\":{\"os\":\"$os\",\"architecture\":\"$arch\"${variant:+,\"variant\":\"$variant\"}}},"
+    out+="{\"digest\":\"sha256:$(printf "${letters:$n:1}%.0s" {1..64})\",\"platform\":{\"os\":\"$os\",\"architecture\":\"$arch\"${variant:+,\"variant\":\"$variant\"}}},"
+    n=$((n + 1))
   done
   printf '{"manifests":[%s]}' "${out%,}"
 }
 run_fake() { # name, expected (ok|fail), amd64 version, arm64 version, script and its arguments after the fake docker env
   local name=$1 expect=$2 status=0
   shift 2
-  : > "$FAKE_LOG"
+  : > "$FAKE_LOG"; : > "$FAKE_REFS"
   (export DOCKER="$work/fakebin/docker" FAKE_VER_amd64=$1 FAKE_VER_arm64=$2; shift 2; "$@" > "$work/fake.out" 2>&1) || status=$?
   if [[ "$expect" == ok && "$status" == 0 ]] || [[ "$expect" == fail && "$status" != 0 ]]; then ok "$name"; else bad "$name (status $status: $(tail -n 1 "$work/fake.out"))"; fi
 }
@@ -266,6 +274,25 @@ idx "linux/amd64 linux/arm64" > "$work/index.json"
 FAKE_INDEX="$work/index.json" run_fake "verify-image: both are run" ok "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-image.sh" "$ref" 1.2.3
 if grep -q -- '--platform linux/arm64' "$FAKE_LOG" && grep -q -- '--platform linux/amd64' "$FAKE_LOG"; then ok "verify-image: runs amd64 and arm64"; else bad "verify-image: a platform was not run"; fi
 
+# Real shape of an index: amd64, arm64 and two attestation manifests (unknown/unknown). Digests: amd64 a, arm64 b,
+# attestations d and e. Each platform must be run by ITS digest, the index digest (c) never, nothing twice.
+idx "linux/amd64 linux/arm64 unknown/unknown unknown/unknown" > "$work/index.json"
+FAKE_INDEX="$work/index.json" run_fake "verify-image: index with attestations, per-platform digests" ok "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-image.sh" "$ref" 1.2.3
+amd=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'a%.0s' {1..64}); arm=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'b%.0s' {1..64})
+if grep -qxF "$amd" "$FAKE_REFS" && grep -qxF "$arm" "$FAKE_REFS" && [[ "$(wc -l < "$FAKE_REFS")" -eq 2 ]]; then ok "verify-image: each platform is run by its own manifest digest"; else bad "verify-image: wrong references run: $(tr '\n' ' ' < "$FAKE_REFS")"; fi
+if grep -qF "$ref" "$FAKE_REFS"; then bad "verify-image: the index digest was run"; else ok "verify-image: the index digest is never run"; fi
+# The old form (two runs by the index digest) is refused by the fake with the real error text.
+: > "$FAKE_REFS"
+DOCKER="$work/fakebin/docker" FAKE_VER_amd64=x FAKE_VER_arm64=x "$work/fakebin/docker" run --rm --platform linux/amd64 "$ref" --version > /dev/null
+if err=$(DOCKER="$work/fakebin/docker" FAKE_VER_amd64=x FAKE_VER_arm64=x "$work/fakebin/docker" run --rm --platform linux/arm64 "$ref" --version 2>&1) \
+  || [[ "$err" != "docker: cannot overwrite digest sha256:$(printf 'c%.0s' {1..64})" ]]; then bad "verify-image: the old form was not refused ($err)"; else ok "verify-image: the old form (index digest twice) fails with 'cannot overwrite digest'"; fi
+FAKE_INDEX="$work/index.json" run_fake "verify-image: arm64 version mismatch with per-platform digests" fail "semaffore 1.2.3" "semaffore 0.1.0" "$here/verify-image.sh" "$ref" 1.2.3
+idx "linux/amd64 linux/arm64 unknown/unknown unknown/unknown" > "$work/index.json"
+FAKE_INDEX="$work/index.json" run_fake "platform-digest: amd64" ok "" "" "$here/platform-digest.sh" "$ref" linux/amd64
+got=$(FAKE_INDEX="$work/index.json" DOCKER="$work/fakebin/docker" "$here/platform-digest.sh" "$ref" linux/arm64)
+[[ "$got" == "$arm" ]] && ok "platform-digest: arm64 resolves to its own manifest, not an attestation" || bad "platform-digest: arm64 got '$got'"
+idx "linux/amd64 unknown/unknown" > "$work/index.json"
+if msg=$(FAKE_INDEX="$work/index.json" DOCKER="$work/fakebin/docker" "$here/platform-digest.sh" "$ref" linux/arm64 2>&1); then bad "platform-digest: missing platform accepted"; elif [[ "$msg" == *"no single manifest for linux/arm64"* ]]; then ok "platform-digest: missing platform fails with a clear message"; else bad "platform-digest: unclear message '$msg'"; fi
 mkarchive() { # dir, name, files (space separated, relative paths)
   mkdir -p "$1" "$work/a.src"
   rm -rf "$work/a.src" && mkdir -p "$work/a.src"
@@ -278,8 +305,13 @@ va() { # name, expected, dir, amd64 version, arm64 version
 }
 good="semaffore_1.2.3_Linux_x86_64.tar.gz"; goodarm="semaffore_1.2.3_Linux_arm64.tar.gz"
 mkarchive "$work/ar1" $good "semaffore LICENSE"; mkarchive "$work/ar1" $goodarm "semaffore LICENSE"
+idx "linux/amd64 linux/arm64 unknown/unknown unknown/unknown" > "$work/index.json"; export FAKE_INDEX="$work/index.json"
 va "both archives report the tag" ok "$work/ar1" "semaffore 1.2.3" "semaffore 1.2.3"
 if grep -q -- '--platform linux/arm64 --entrypoint /archive/' "$FAKE_LOG" && grep -q -- '--platform linux/amd64 --entrypoint /archive/' "$FAKE_LOG"; then ok "verify-archives: runs both binaries"; else bad "verify-archives: a binary was not run"; fi
+idx "linux/amd64 linux/arm64 unknown/unknown unknown/unknown" > "$work/index.json"
+FAKE_INDEX="$work/index.json" run_fake "verify-archives: per-platform digests accepted by the one-image-per-reference store" ok "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-archives.sh" "$work/ar1" "$ref" 1.2.3
+if grep -qxF "$amd" "$FAKE_REFS" && grep -qxF "$arm" "$FAKE_REFS" && ! grep -qF "$ref" "$FAKE_REFS"; then ok "verify-archives: binaries run in the image of their platform's own digest"; else bad "verify-archives: wrong references run"; fi
+
 va "the arm64 binary reports another version" fail "$work/ar1" "semaffore 1.2.3" "semaffore 0.1.0"
 va "the amd64 binary reports another version" fail "$work/ar1" "semaffore 0.1.0" "semaffore 1.2.3"
 mkarchive "$work/ar2" $good "semaffore"
