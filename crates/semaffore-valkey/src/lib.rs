@@ -77,6 +77,8 @@ pub const RECONNECT_STRATEGY: BackoffStrategy = BackoffStrategy {
     exponent_base: 2,
     jitter_percent: None,
 };
+/// How long the dial of the relay may take to tell that a store never reached refuses the connection.
+const DIAL_FIRST: Duration = Duration::from_millis(50);
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
 
@@ -278,6 +280,9 @@ pub struct ValkeyStore {
     /// What the connection is, for the text of a failed start.
     target: semaffore_core::poll::Target,
     up: AtomicBool,
+    /// Has the last request that ended been answered? False until the first one is: a store that was never reached is
+    /// asked by the dial of the relay first ([`DIAL_FIRST`]).
+    reached: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
     sends: AtomicU64,
@@ -896,6 +901,7 @@ impl ValkeyStore {
             io_timeout,
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
+            reached: AtomicBool::new(false),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
             sends: AtomicU64::new(0),
@@ -1040,6 +1046,11 @@ impl ValkeyStore {
         inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         let client = self.endpoint.client.load_full();
+        if let Client::Standalone(_) = *client
+            && self.refused_at_once().await
+        {
+            return Err(GlideError::Connection("connection refused".to_owned()));
+        }
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
             Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
@@ -1047,6 +1058,23 @@ impl ValkeyStore {
             }
             other => other,
         }
+    }
+
+    /// Is the store known to refuse the connection (or its name not to resolve) right now? GLIDE answers a request on
+    /// a lazy client that cannot connect only after its own connect retries (0.65 s with the settings of the relay),
+    /// where valkey-go fails at once with the refusal and the relay does not wait for a store that is not there. Only a
+    /// store never reached, or last seen down, is asked; a dial that is not answered within [`DIAL_FIRST`] is left to the client.
+    async fn refused_at_once(&self) -> bool {
+        if self.reached.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(dial) = &self.dial else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(DIAL_FIRST, dial.class()).await,
+            Ok(Some(Class::Refused | Class::Dns))
+        )
     }
 
     /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
@@ -1347,6 +1375,7 @@ impl ValkeyStore {
     }
 
     fn note(&self, up: bool) {
+        self.reached.store(up, Ordering::Relaxed);
         if self.up.swap(up, Ordering::Relaxed) != up {
             if up {
                 tracing::info!(connection = %self.name, "segment store reachable");
