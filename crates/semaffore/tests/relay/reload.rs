@@ -1306,6 +1306,28 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
+/// A segments file that no longer decodes keeps its last good document, and the readiness stays `serving` on every
+/// pass: a refused file is not a source in trouble (the flag files and the flag set files behave so).
+#[tokio::test]
+async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    mem.put("segs.yaml", "segments: [not, a, document]");
+    for pass in 1..=3 {
+        rig.loader.pass().await;
+        assert!(
+            defines_beta(&rig),
+            "pass {pass}: the segment is still defined"
+        );
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "pass {pass}"
+        );
+    }
+}
+
 /// A segments file that never loaded refuses the whole flag set, and the log says so: the flag set is not served, not
 /// "the other files are served" (`Consumer.variantOf` returns the first problem as the problem of the flag set file).
 #[tokio::test]

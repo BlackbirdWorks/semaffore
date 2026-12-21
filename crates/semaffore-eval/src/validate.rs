@@ -131,6 +131,15 @@ pub fn validate_flags(flags: &Flags) -> Vec<FlagFinding> {
 ///
 /// The checks of the flag model ([`validate_flags`]) and the checks of `flagspec.ValidateFlags` on the scheduled steps
 /// of each flag, which the flag model does not make.
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::validate_flag_file;
+///
+/// let flags = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
+/// assert!(validate_flag_file(&flags).is_empty());
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[must_use]
 pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
     let mut out = Vec::new();

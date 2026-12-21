@@ -101,7 +101,7 @@ def run(relay, work, out, port):
         for _ in range(100):
             time.sleep(0.2)
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz")
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=10)
                 break
             except urllib.error.HTTPError:
                 break
@@ -116,7 +116,7 @@ def run(relay, work, out, port):
             req.add_header("Content-Type", "application/json")
             req.add_header("X-API-Key", f"key-{i}-abcdefgh")
             try:
-                r = urllib.request.urlopen(req)
+                r = urllib.request.urlopen(req, timeout=30)
                 return r.status, json.loads(r.read())
             except urllib.error.HTTPError as e:
                 return e.code, None
