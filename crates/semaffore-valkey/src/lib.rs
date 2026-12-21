@@ -33,7 +33,7 @@ use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
+use semaffore_core::trace::{Child, Trace};
 use thiserror::Error;
 
 /// `COUNT` hint of each `SSCAN` page.
@@ -1408,6 +1408,19 @@ impl ValkeyStore {
         pipeline
     }
 
+    /// Ends the status of a client span by the replies: an error reply of one command fails it (the text of the
+    /// error is not recorded), as valkey-go's client span does for a command that answered with an error.
+    fn settle(span: &mut Child, values: &[ValkeyValue]) {
+        if values
+            .iter()
+            .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+        {
+            span.fail("a command answered with an error");
+        } else {
+            span.ok();
+        }
+    }
+
     /// One attempt of one batch.
     async fn once(
         &self,
@@ -1423,7 +1436,7 @@ impl ValkeyStore {
         let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await;
         match first {
             Ok(Ok(values)) => {
-                span.ok();
+                Self::settle(&mut span, &values);
                 Ok(values)
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
@@ -1437,7 +1450,7 @@ impl ValkeyStore {
                 self.sends.fetch_add(1, Ordering::Relaxed);
                 match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await {
                     Ok(Ok(values)) => {
-                        plain.ok();
+                        Self::settle(&mut plain, &values);
                         Ok(values)
                     }
                     Ok(Err(err)) => {

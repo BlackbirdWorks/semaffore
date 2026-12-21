@@ -1616,8 +1616,8 @@ async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_tran
 }
 
 /// Go reconnects on the next lookup, with no pause of its own: after an outage long enough for the default backoff of
-/// the client to have grown (seconds), the first lookups after the store is back are answered within a fraction of a
-/// second, not after the library's wait.
+/// the client to have grown (seconds), the first lookups after the store is back are answered within one lookup timeout,
+/// not after the library's wait.
 #[tokio::test]
 async fn the_first_lookups_after_an_outage_are_answered_at_once() {
     let port = free_port();
@@ -1634,6 +1634,7 @@ async fn the_first_lookups_after_an_outage_are_answered_at_once() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     let back = Server::start_with("outage-back", port, &[], &[]).await;
     back.cli(&["SADD", &key, "dora"]);
+    let began = tokio::time::Instant::now();
     let mut got = (SegmentState::NotMember, true);
     for _ in 0..20 {
         got = state(&segments, "s", "dora").await;
@@ -1642,10 +1643,12 @@ async fn the_first_lookups_after_an_outage_are_answered_at_once() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(
-        got,
-        (SegmentState::Member, false),
-        "not answered within a second"
+    assert_eq!(got, (SegmentState::Member, false), "never answered");
+    // the bound the code holds: one lookup timeout (2 s of the fixture), far under the seconds of the library's wait
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "answered after {:?}, not within one lookup timeout",
+        began.elapsed()
     );
 }
 

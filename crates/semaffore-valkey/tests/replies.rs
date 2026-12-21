@@ -83,6 +83,10 @@ fn parse(buffer: &[u8]) -> Option<(Vec<String>, usize)> {
             return None;
         }
         used = used.checked_add(len)?.checked_add(2)?;
+        // the payload is whole only with its terminator
+        if used > buffer.len() {
+            return None;
+        }
         words.push(word.to_owned());
     }
     Some((words, used))
@@ -295,6 +299,22 @@ fn all(wanted: &[(&'static str, &'static str)], state: (SegmentState, bool)) -> 
 
 /// Go `TestProvider_ErrorRepliesAreNeverAnAnswer`: each of the seven error replies, as the reply of a command alone,
 /// of a command queued in a transaction, and of `EXEC`; no lookup is answered, and the next call reads the store again.
+/// A command split by a TCP read is whole only with the terminator of its last payload.
+#[test]
+fn a_command_is_whole_only_with_its_last_terminator() {
+    let whole = b"*1\r\n$4\r\nPING\r\n";
+    let rows: [(&[u8], Option<usize>); 5] = [
+        (b"*1\r\n$4\r\nPING", None),
+        (b"*1\r\n$4\r\nPING\r", None),
+        (b"*1\r\n$4\r\nPI", None),
+        (whole, Some(whole.len())),
+        (b"*1\r\n$4\r\nPING\r\n*1\r\n", Some(whole.len())),
+    ];
+    for (bytes, used) in rows {
+        assert_eq!(parse(bytes).map(|(_, used)| used), used, "{bytes:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_error_reply_is_never_an_answer() {
     let replies = [
