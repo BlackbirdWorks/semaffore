@@ -12,4 +12,4 @@ pub use engine::{
     Clock, Context, ErrorCode, Outcome, Reason, RuleFailure, SegmentStatus, evaluate,
 };
 pub use queries::Queries;
-pub use validate::{FindingKind, FlagFinding, validate_flags};
+pub use validate::{FindingKind, FlagFinding, validate_flag_file, validate_flags};

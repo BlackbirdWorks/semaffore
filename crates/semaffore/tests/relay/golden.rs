@@ -11,6 +11,27 @@ const FLAGS: &str = include_str!("../../../semaffore-eval/tests/golden/flags.yam
 const CONTEXTS: &str = include_str!("../../../semaffore-eval/tests/golden/contexts.jsonl");
 const EVALS: &str = include_str!("../../../semaffore-eval/tests/golden/eval.jsonl");
 
+/// The flag of the engine fixture that the loader refuses: a step with a negative percentage, which semaphore's
+/// `ValidateFlags` refuses (the engine alone, which the fixture was made with, does not check it).
+const REFUSED: &str = "scheduled-split";
+
+/// The flag file without the flag the loader refuses (the whole file is refused with it).
+fn served_flags() -> String {
+    let (head, rest) = FLAGS
+        .split_once(&format!("\n{REFUSED}:\n"))
+        .unwrap_or((FLAGS, ""));
+    let tail = rest
+        .split_once("\nscheduled-disable:\n")
+        .map_or("", |(_, tail)| tail);
+    format!("{head}\nscheduled-disable:\n{tail}")
+}
+
+/// The rows of the fixture for the flags the loader serves.
+fn served_evals() -> impl Iterator<Item = &'static str> {
+    let refused = format!("\"flag\":\"{REFUSED}\"");
+    EVALS.lines().filter(move |line| !line.contains(&refused))
+}
+
 fn reason(engine: &str) -> &str {
     match engine {
         "DEFAULT" => "TARGETING_MATCH",
@@ -72,7 +93,7 @@ async fn rig() -> Rig {
                 "flagsets/golden.yaml",
                 "name: golden\nflags:\n  - key: golden-flags.yaml\n".to_owned(),
             ),
-            ("golden-flags.yaml", FLAGS.to_owned()),
+            ("golden-flags.yaml", served_flags()),
         ],
         "",
     )
@@ -84,7 +105,7 @@ async fn single_evaluations_agree_with_the_golden_file() {
     let rig = Box::pin(rig()).await;
     let contexts = contexts();
     let (mut compared, mut bad) = (0_usize, Vec::new());
-    for line in EVALS.lines().step_by(23) {
+    for line in served_evals().step_by(23) {
         let want: Value = serde_json::from_str(line).unwrap();
         let flag = want["flag"].as_str().unwrap();
         let (key, attrs) = &contexts[&want["ctx"].as_u64().unwrap()];
@@ -141,7 +162,7 @@ async fn bulk_evaluations_agree_with_the_golden_file() {
     let rig = Box::pin(rig()).await;
     let contexts = contexts();
     let mut groups: BTreeMap<(u64, String), Vec<Value>> = BTreeMap::new();
-    for line in EVALS.lines() {
+    for line in served_evals() {
         let want: Value = serde_json::from_str(line).unwrap();
         groups
             .entry((

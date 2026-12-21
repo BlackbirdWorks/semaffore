@@ -20,21 +20,62 @@ fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
         .map_or_else(Vec::new, |s| s.flags.keys().cloned().collect())
 }
 
+/// One invalid flag refuses the whole flag file (`flagcheck.Error`); the only file of the flag set is gone with it, so
+/// the set is absent (its key answers 401). `onError: bogus` is not a finding and serves everything.
 #[tokio::test]
-async fn a_bad_flag_drops_only_itself() {
-    let broken = format!(
-        "{FLAGS_A}broken-flag:\n  variations: {{a: 1, b: \"text\"}}\n  defaultRule: {{name: d, variation: a}}\n"
-    );
-    let files = vec![
-        ("flagsets/tenant.yaml", tenant_set()),
-        ("flags-a.yaml", broken),
+async fn one_invalid_flag_refuses_the_whole_file() {
+    struct Case {
+        name: &'static str,
+        bad: &'static str,
+        want_flags: usize,
+    }
+    let cases = [
+        Case {
+            name: "default rule names an unknown variation",
+            bad: "{variations: {a: 1, b: 2}, defaultRule: {variation: zzz}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "variations of mixed types",
+            bad: "{variations: {a: 1, b: \"x\"}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a query that does not parse",
+            bad: "{variations: {a: 1, b: 2}, targeting: [{query: 'size gt 10 and', variation: b}], defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a null variation",
+            bad: "{variations: {a: 1, b: ~}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "trackEvents that is not a boolean",
+            bad: "{trackEvents: maybe, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a flag-level onError is not a key of the flag and is not rejected",
+            bad: "{onError: bogus, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
+            want_flags: 10,
+        },
     ];
-    let rig = Rig::start(&files, "").await;
-    let flags = flags_of(&rig, TENANT);
-    assert!(flags.contains(&"bool-flag".to_owned()));
-    assert!(!flags.contains(&"broken-flag".to_owned()));
-    assert_eq!(flags.len(), 9);
-    rig.stop().await;
+    for case in cases {
+        let broken = format!("{FLAGS_A}broken-flag: {}\n", case.bad);
+        let files = vec![
+            ("flagsets/tenant.yaml", tenant_set()),
+            ("flags-a.yaml", broken),
+        ];
+        let rig = Rig::start(&files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_flags,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -105,7 +146,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
         Some(9)
     );
     assert!(snapshot.resolve(&decode("b3RoZXI=")).is_none());
-    assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(prepared.status.readiness(), Readiness::Ready("serving"));
 }
 
 #[tokio::test]
@@ -270,4 +311,173 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
         "a changed file parses its own queries"
     );
     rig.stop().await;
+}
+
+/// `pass.go`: a prefix listing skips a key that ends in `/` and a key whose name starts with a dot, for flag set files
+/// and for flag files; a key that is named is read (`contains`).
+#[tokio::test]
+async fn a_hidden_key_of_a_prefix_listing_is_not_read() {
+    struct Case {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        want_tenant: usize,
+    }
+    let by_prefix = |flags_entry: &str| format!("apiKeys: [{}]\nflags:\n  - {flags_entry}\n", "k1");
+    let _ = by_prefix;
+    let cases = [
+        Case {
+            name: "a dot set file under the set prefix",
+            files: vec![
+                ("flagsets/.tenant.yaml", tenant_set()),
+                ("flags-a.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 0,
+        },
+        Case {
+            name: "a dot flag file under a flag prefix",
+            files: vec![
+                (
+                    "flagsets/tenant.yaml",
+                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
+                ),
+                ("fl/.hidden.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 0,
+        },
+        Case {
+            name: "a visible flag file under a flag prefix",
+            files: vec![
+                (
+                    "flagsets/tenant.yaml",
+                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
+                ),
+                ("fl/shown.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 9,
+        },
+    ];
+    for case in cases {
+        let rig = Rig::start(&case.files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_tenant,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+}
+
+/// `pass_test.go`: "a flag set file over its limit" (1 MiB, the set is not served) and "a flag file over its limit"
+/// (16 MiB, a 10 MiB file is served).
+#[tokio::test]
+async fn set_files_and_flag_files_have_their_own_limits() {
+    struct Case {
+        name: &'static str,
+        set_padding: usize,
+        flag_padding: usize,
+        want_flags: usize,
+    }
+    const MIB: usize = 1 << 20;
+    let cases = [
+        Case {
+            name: "a flag set file over its limit",
+            set_padding: 2 * MIB,
+            flag_padding: 0,
+            want_flags: 0,
+        },
+        Case {
+            name: "a flag set file under its limit",
+            set_padding: MIB / 2,
+            flag_padding: 0,
+            want_flags: 9,
+        },
+        Case {
+            name: "a flag file of 10 MiB is under its limit",
+            set_padding: 0,
+            flag_padding: 10 * MIB,
+            want_flags: 9,
+        },
+        Case {
+            name: "a flag file over its limit",
+            set_padding: 0,
+            flag_padding: 17 * MIB,
+            want_flags: 0,
+        },
+    ];
+    for case in cases {
+        let set = format!("{}# {}\n", tenant_set(), "x".repeat(case.set_padding));
+        let flags = format!("{FLAGS_A}# {}\n", "x".repeat(case.flag_padding));
+        let files = vec![("flagsets/tenant.yaml", set), ("flags-a.yaml", flags)];
+        let rig = Rig::start(&files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_flags,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+}
+
+/// `consumer_test.go` "a bad flag set name is invalid", and `flagspec.validateAPIKeys`: an invalid or reserved name and
+/// an empty or repeated API key make the flag set file a problem of that file.
+#[tokio::test]
+async fn invalid_names_and_api_keys_refuse_the_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        set: String,
+        want_flags: usize,
+    }
+    let flags = "flags:\n  - key: flags-a.yaml\n";
+    let cases = [
+        Case {
+            name: "a bad flag set name is invalid",
+            file: "flagsets/tenant.yaml",
+            set: format!("name: Bad_Name!\napiKeys: [k1]\n{flags}"),
+            want_flags: 0,
+        },
+        Case {
+            name: "the name default is reserved",
+            file: "flagsets/tenant.yaml",
+            set: format!("name: default\napiKeys: [k1]\n{flags}"),
+            want_flags: 0,
+        },
+        Case {
+            name: "a bad file stem without a name",
+            file: "flagsets/Tenant_X.yaml",
+            set: format!("apiKeys: [k1]\n{flags}"),
+            want_flags: 0,
+        },
+        Case {
+            name: "a duplicate API key",
+            file: "flagsets/tenant.yaml",
+            set: format!("apiKeys: [k1, k1]\n{flags}"),
+            want_flags: 0,
+        },
+        Case {
+            name: "an empty API key",
+            file: "flagsets/tenant.yaml",
+            set: format!("apiKeys: [\"\", k1]\n{flags}"),
+            want_flags: 0,
+        },
+        Case {
+            name: "a valid file",
+            file: "flagsets/tenant.yaml",
+            set: format!("apiKeys: [k1]\n{flags}"),
+            want_flags: 9,
+        },
+    ];
+    for case in cases {
+        let files = vec![(case.file, case.set), ("flags-a.yaml", FLAGS_A.to_owned())];
+        let rig = Rig::start(&files, "").await;
+        let served = rig
+            .registry
+            .load()
+            .resolve("k1")
+            .map_or(0, |s| s.flags.len());
+        assert_eq!(served, case.want_flags, "{}", case.name);
+        rig.stop().await;
+    }
 }

@@ -8,6 +8,7 @@ use serde_norway::Value;
 
 use crate::date::UtcTime;
 use crate::error::ConfigError;
+mod yamltree;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -84,8 +85,10 @@ pub struct ScheduledStep {
     /// Version.
     pub version: Option<String>,
     /// Variations (flag values, free by nature).
+    #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting.
+    #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
     pub bucketing_key: Option<String>,
@@ -94,6 +97,7 @@ pub struct ScheduledStep {
     /// Experimentation.
     pub experimentation: Option<Experimentation>,
     /// Metadata (user data by nature).
+    #[serde(default, deserialize_with = "metadata_values")]
     pub metadata: Option<BTreeMap<String, Value>>,
 }
 
@@ -122,8 +126,10 @@ pub struct Flag {
     /// Converter.
     pub converter: Option<String>,
     /// Variation values by name (flag values, free by nature).
+    #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting rules.
+    #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
     pub bucketing_key: Option<String>,
@@ -134,6 +140,7 @@ pub struct Flag {
     /// Experimentation window.
     pub experimentation: Option<Experimentation>,
     /// Metadata (user data by nature).
+    #[serde(default, deserialize_with = "metadata_values")]
     pub metadata: Option<BTreeMap<String, Value>>,
     /// Span attributes.
     pub span_attributes: Option<FlagSpanAttributes>,
@@ -150,6 +157,62 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Ok(serde_norway::from_str(text)?)
+        let tree = yamltree::Tree::parse(text)?;
+        Ok(yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new())))
     }
+}
+
+/// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
+/// null has no rules).
+fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Rule>>, D::Error> {
+    Ok(Option::<Vec<Option<Rule>>>::deserialize(deserializer)?
+        .map(|items| items.into_iter().flatten().collect()))
+}
+
+/// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).
+fn variation_values<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    named_values::<D, false>(deserializer)
+}
+
+/// The metadata of a flag or a step: the deserializer reads each value as metadata (a timestamp is no string).
+fn metadata_values<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    named_values::<D, true>(deserializer)
+}
+
+fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    struct Variations<const METADATA: bool>(BTreeMap<String, Value>);
+    impl<'de, const METADATA: bool> Deserialize<'de> for Variations<METADATA> {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct VariationsVisitor<const METADATA: bool>;
+            impl<'de, const METADATA: bool> serde::de::Visitor<'de> for VariationsVisitor<METADATA> {
+                type Value = Variations<METADATA>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a map")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Variations<METADATA>, A::Error> {
+                    let mut out = BTreeMap::new();
+                    while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                        out.insert(name, value);
+                    }
+                    Ok(Variations(out))
+                }
+            }
+            let name = if METADATA {
+                yamltree::METADATA
+            } else {
+                yamltree::VARIATIONS
+            };
+            deserializer.deserialize_struct(name, &[], VariationsVisitor::<METADATA>)
+        }
+    }
+    Ok(Option::<Variations<METADATA>>::deserialize(deserializer)?.map(|v| v.0))
 }

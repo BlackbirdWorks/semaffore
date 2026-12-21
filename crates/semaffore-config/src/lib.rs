@@ -15,7 +15,7 @@ mod setfile;
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::*;
 pub use date::{UtcTime, parse_current_date_time};
-pub use error::{ConfigError, YamlError};
+pub use error::{ConfigError, ReadFault, YamlError};
 pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
     ScheduledStep,
