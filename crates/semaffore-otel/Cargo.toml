@@ -7,13 +7,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace", "metrics", "internal-logs"] }
-opentelemetry-otlp = { version = "=0.32.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics"] }
-opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
 async-trait = "0.1"
 bytes = "1"
 http = "1"
-opentelemetry-http = { version = "=0.32.0", default-features = false, features = ["reqwest-blocking"] }
+opentelemetry-http = { version = "=0.33.1", default-features = false, features = ["reqwest-blocking"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
@@ -25,7 +25,7 @@ tracing = "0.1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = "0.23"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["trace", "metrics", "testing"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "testing"] }
 
 [lints]
 workspace = true
