@@ -35,7 +35,6 @@ fn only_a_key_that_nothing_applies_is_named() {
                 "connections.v.maxRequestsPerSecond",
                 "connections.v.pipelining",
                 "connections.v.blockingPipeline",
-                "connections.v.forceSingleClient",
             ],
         },
         Case {

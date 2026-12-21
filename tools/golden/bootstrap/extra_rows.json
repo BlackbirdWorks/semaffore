@@ -69,5 +69,148 @@
    "maxRequestsPerSecond"
   ],
   "value": 10
+ },
+ {
+  "name": "valkey forceSingleClient one address",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "forceSingleClient": true
+  }
+ },
+ {
+  "name": "valkey forceSingleClient two addresses",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379",
+    "h:6380"
+   ],
+   "forceSingleClient": true
+  }
+ },
+ {
+  "name": "valkey forceSingleClient null",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "forceSingleClient": null
+  }
+ },
+ {
+  "name": "valkey db with one address",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "db": 1
+  }
+ },
+ {
+  "name": "valkey db with two addresses",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379",
+    "h:6380"
+   ],
+   "db": 1
+  }
+ },
+ {
+  "name": "valkey two addresses",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379",
+    "h:6380"
+   ]
+  }
+ },
+ {
+  "name": "valkey cluster is no key of a valkey connection",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "cluster": true
+  }
+ },
+ {
+  "name": "valkey client cluster options",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "client": {
+    "ClusterOption": {
+     "MaxMovedRedirections": 3
+    }
+   }
+  }
+ },
+ {
+  "name": "valkey client shuffleInit",
+  "op": "set",
+  "path": [
+   "connections",
+   "v"
+  ],
+  "value": {
+   "type": "valkey",
+   "addresses": [
+    "h:6379"
+   ],
+   "client": {
+    "shuffleInit": true
+   }
+  }
  }
 ]

@@ -47,10 +47,6 @@ pub fn keys(bootstrap: &Bootstrap) -> Vec<String> {
                     format!("{base}.blockingPipeline"),
                 );
                 note(
-                    valkey.force_single_client,
-                    format!("{base}.forceSingleClient"),
-                );
-                note(
                     valkey.retry.is_some_and(|r| r.backoff.is_some()),
                     format!("{base}.retry.backoff"),
                 );

@@ -2,9 +2,9 @@
 //! `Store` port.
 //!
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
-//! semaphore). On a cluster the commands are grouped by hash slot, one batch per slot, all sent at once (semaphore's
-//! valkey-go provider sends each set in a transaction of its own; the result is the same, with fewer calls when keys
-//! share a hash tag). Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
+//! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
+//! check their key is one `MULTI`/`EXEC`, and every other command goes in one plain batch that the client splits by
+//! node, as semaphore sends them. Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
 //! and the batch has no transaction (`atomic: false`): valkey-go never sends `MULTI`/`EXEC` again. The count and the
 //! backoff of the block are not used; the pause is fixed and the one `lookupTimeout` deadline of the call ends the tries. A write refused by a read-only replica is the typed
@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use futures::{FutureExt, StreamExt};
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
@@ -37,6 +38,7 @@ use semaffore_core::trace::{Child, Trace};
 use thiserror::Error;
 
 mod connector;
+mod topology;
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
@@ -81,6 +83,8 @@ pub const RECONNECT_STRATEGY: BackoffStrategy = BackoffStrategy {
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
+/// The most batches of one cluster call in flight at once (semaphore `MaxClusterConcurrency`).
+const MAX_CLUSTER_CONCURRENCY: usize = 16;
 
 /// A Valkey connection that cannot be built.
 #[derive(Debug, Error)]
@@ -108,8 +112,8 @@ pub enum ValkeyBuildError {
 /// Deployment settings that the bootstrap does not carry (yet).
 #[derive(Debug, Clone, Default)]
 pub struct GlideOptions {
-    /// Use the cluster client (a cluster-mode deployment). Several addresses alone are a standalone primary plus
-    /// replicas.
+    /// Use the cluster client without asking the server. When unset, the server is asked at the connect whether it is
+    /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
     pub cluster: bool,
     /// Where reads go: `None` is the primary only. A replica-only deployment (a Global Datastore secondary) needs
     /// a replica strategy.
@@ -905,7 +909,7 @@ impl ValkeyStore {
             name: name.to_owned(),
             link: dialing,
             probe,
-            cluster: options.cluster,
+            topology: topology::Topology::of(conn, options),
             bound: connect_timeout,
             retry: CONNECT_RETRY,
             waiter: options.waiter(),
@@ -1236,7 +1240,7 @@ impl ValkeyStore {
         // one transaction for each hash slot on a cluster, as the lookups send them (semaphore `probeTransaction` goes
         // through the same `do`); all sent together
         let groups = if matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
-            slot_groups(&commands)
+            slot_groups(&paired(&commands))
         } else {
             vec![commands]
         };
@@ -1478,11 +1482,12 @@ impl ValkeyStore {
     async fn once(
         &self,
         commands: &[&Command],
+        plain: bool,
         trace: &Trace,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         self.start_retry();
-        let transaction = self.tx.on.load(Ordering::Relaxed);
+        let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
         self.sends.fetch_add(1, Ordering::Relaxed);
@@ -1535,13 +1540,14 @@ impl ValkeyStore {
     async fn batch_retry(
         &self,
         commands: &[&Command],
+        plain: bool,
         trace: &Trace,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let mut last = Failure::Batch(StoreError::Unavailable);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
-            match self.once(commands, trace, deadline).await {
+            match self.once(commands, plain, trace, deadline).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1555,7 +1561,7 @@ impl ValkeyStore {
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
             if !self.read_retry
-                || self.tx.on.load(Ordering::Relaxed)
+                || (!plain && self.tx.on.load(Ordering::Relaxed))
                 || self.phases.now() != connector::Phase::Up
             {
                 break;
@@ -1567,11 +1573,11 @@ impl ValkeyStore {
         Err(last)
     }
 
-    /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together. A
-    /// failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes of the
-    /// group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a malformed stream
-    /// on any batch, a group that answered the wrong number of replies: semaphore `isMalformed`, `ErrProtocol`) or the
-    /// failure of the one batch of a standalone call.
+    /// The values of all commands, in order: one batch, or on a cluster the batches of [`cluster_groups`] sent
+    /// together. A failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes
+    /// of the group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a malformed
+    /// stream on any batch, a group that answered the wrong number of replies: semaphore `isMalformed`, `ErrProtocol`)
+    /// or the failure of the one batch of a standalone call.
     async fn values(
         &self,
         commands: &[Command],
@@ -1579,27 +1585,37 @@ impl ValkeyStore {
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
+        // which client serves the call is known once the connection is made; a failure to make it is told by the send
+        let _ = self.phases.ready().await;
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
-                .batch_retry(&all, trace, deadline)
+                .batch_retry(&all, false, trace, deadline)
                 .await
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
         }
-        let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
-        for (index, command) in commands.iter().enumerate() {
-            groups
-                .entry(slot_of(key_of(command)))
-                .or_default()
-                .push(index);
-        }
-        let calls = groups.values().map(|indexes| async move {
+        let groups = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
+        let mut calls = Vec::with_capacity(groups.len());
+        for (plain, indexes) in &groups {
             let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            self.batch_retry(&chosen, trace, deadline).await
-        });
-        let answers = futures::future::join_all(calls).await;
-        merge_groups(commands.len(), groups.into_values().zip(answers))
+            let plain = *plain;
+            calls.push(
+                async move { self.batch_retry(&chosen, plain, trace, deadline).await }.boxed(),
+            );
+        }
+        // at most this many at once, so a call with many slots never opens one batch for each together
+        let answers: Vec<_> = futures::stream::iter(calls)
+            .buffered(MAX_CLUSTER_CONCURRENCY)
+            .collect()
+            .await;
+        merge_groups(
+            commands.len(),
+            groups
+                .iter()
+                .map(|(_, indexes)| indexes.clone())
+                .zip(answers),
+        )
     }
 
     /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
@@ -1865,6 +1881,51 @@ impl Store for ValkeyStore {
             }
         })
     }
+}
+
+/// The batches of a lookup call on a cluster (semaphore `groupsOf`), each with whether it is sent without a
+/// transaction and the places of its commands: with `transaction`, one `MULTI`/`EXEC` for each hash slot of the sets
+/// that check their key (`EXISTS` and `SMISMEMBER` of one key), and one plain batch for every other command; without
+/// it, one plain batch of everything, which the client splits by node.
+fn cluster_groups(commands: &[Command], transaction: bool) -> Vec<(bool, Vec<usize>)> {
+    let kinds = |exists: bool| -> HashSet<&str> {
+        commands
+            .iter()
+            .filter(|c| matches!(c, Command::Exists { .. }) == exists)
+            .map(key_of)
+            .collect()
+    };
+    let (checked, members) = (kinds(true), kinds(false));
+    let mut slots: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    let mut plain = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        let key = key_of(command);
+        if transaction && checked.contains(key) && members.contains(key) {
+            slots.entry(slot_of(key)).or_default().push(index);
+        } else {
+            plain.push(index);
+        }
+    }
+    let mut groups: Vec<(bool, Vec<usize>)> = slots.into_values().map(|g| (false, g)).collect();
+    if !plain.is_empty() {
+        groups.push((true, plain));
+    }
+    groups
+}
+
+/// The probe commands that the lookups send in a transaction on a cluster: the `EXISTS` and `SMISMEMBER` of one key
+/// (semaphore `probeTransaction` sends the others plain, and they were probed so already).
+fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
+    let has = |name: &str, key: Option<&String>| {
+        commands
+            .iter()
+            .any(|c| c.first().is_some_and(|w| w == name) && c.get(1) == key)
+    };
+    commands
+        .iter()
+        .filter(|c| has("EXISTS", c.get(1)) && has("SMISMEMBER", c.get(1)))
+        .cloned()
+        .collect()
 }
 
 /// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
