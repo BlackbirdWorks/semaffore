@@ -1349,6 +1349,20 @@ impl ValkeyStore {
         }
     }
 
+    /// `SET` of one key with no expiry. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("SET").arg(key).arg(value);
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
     fn write_refusal(&self, err: WriteError) -> WriteError {
         if err == WriteError::ReadOnly {
             self.refusal(StoreError::ReadOnly);
