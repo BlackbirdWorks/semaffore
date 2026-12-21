@@ -281,6 +281,12 @@ FAKE_INDEX="$work/index.json" run_fake "verify-image: index with attestations, p
 amd=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'a%.0s' {1..64}); arm=ghcr.io/blackbirdworks/semaffore@sha256:$(printf 'b%.0s' {1..64})
 if grep -qxF "$amd" "$FAKE_REFS" && grep -qxF "$arm" "$FAKE_REFS" && [[ "$(wc -l < "$FAKE_REFS")" -eq 2 ]]; then ok "verify-image: each platform is run by its own manifest digest"; else bad "verify-image: wrong references run: $(tr '\n' ' ' < "$FAKE_REFS")"; fi
 if grep -qF "$ref" "$FAKE_REFS"; then bad "verify-image: the index digest was run"; else ok "verify-image: the index digest is never run"; fi
+pairing() { # label: every run of a platform used that platform's own digest, never the other one
+  if grep -F -- '--platform linux/amd64' "$FAKE_LOG" | grep -qF "$amd" && grep -F -- '--platform linux/arm64' "$FAKE_LOG" | grep -qF "$arm" \
+    && ! grep -F -- '--platform linux/amd64' "$FAKE_LOG" | grep -qF "$arm" && ! grep -F -- '--platform linux/arm64' "$FAKE_LOG" | grep -qF "$amd"; then
+    ok "$1: amd64 runs the amd64 digest and arm64 the arm64 digest"; else bad "$1: a platform was run with the other platform's digest"; fi
+}
+pairing "verify-image"
 # The old form (two runs by the index digest) is refused by the fake with the real error text.
 : > "$FAKE_REFS"
 DOCKER="$work/fakebin/docker" FAKE_VER_amd64=x FAKE_VER_arm64=x "$work/fakebin/docker" run --rm --platform linux/amd64 "$ref" --version > /dev/null
@@ -311,6 +317,7 @@ if grep -q -- '--platform linux/arm64 --entrypoint /archive/' "$FAKE_LOG" && gre
 idx "linux/amd64 linux/arm64 unknown/unknown unknown/unknown" > "$work/index.json"
 FAKE_INDEX="$work/index.json" run_fake "verify-archives: per-platform digests accepted by the one-image-per-reference store" ok "semaffore 1.2.3" "semaffore 1.2.3" "$here/verify-archives.sh" "$work/ar1" "$ref" 1.2.3
 if grep -qxF "$amd" "$FAKE_REFS" && grep -qxF "$arm" "$FAKE_REFS" && ! grep -qF "$ref" "$FAKE_REFS"; then ok "verify-archives: binaries run in the image of their platform's own digest"; else bad "verify-archives: wrong references run"; fi
+pairing "verify-archives"
 
 va "the arm64 binary reports another version" fail "$work/ar1" "semaffore 1.2.3" "semaffore 0.1.0"
 va "the amd64 binary reports another version" fail "$work/ar1" "semaffore 0.1.0" "semaffore 1.2.3"
