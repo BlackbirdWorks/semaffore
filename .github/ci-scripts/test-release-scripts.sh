@@ -296,7 +296,7 @@ va "no archive" fail "$work/ar6" "semaffore 1.2.3" "semaffore 1.2.3"
 # --- cleanup-staging.sh, create-tag.sh and release-outcome.sh: a fake gh, no network, nothing is written ----------
 # The fake gh answers from files in $FAKE_GH_DIR: <name>.out (stdout), <name>.err (stderr), <name>.rc (status, default 0).
 # Names: list (GET .../versions), del (DELETE .../versions/<id>), pkg (DELETE the package), tagobj (POST git/tags),
-# mkref (POST git/refs), getref (GET git/ref/tags/<tag>), gettag (GET git/tags/<sha>). Every call is logged.
+# del<id> (one version, before del), mkref (POST git/refs), getref (GET git/ref/tags/<tag>), gettag (GET git/tags/<sha>). Every call is logged.
 cat > "$work/fakebin/gh" <<'FAKE'
 #!/usr/bin/env bash
 method=GET endpoint=""
@@ -313,12 +313,13 @@ while [[ $i -lt ${#args[@]} ]]; do
 done
 case "$method $endpoint" in
   "GET "*/versions) name=list ;;
-  "DELETE "*/versions/*) name=del ;;
+  "DELETE "*/versions/*) name=del; id=${endpoint##*/}; compgen -G "$FAKE_GH_DIR/del$id.*" > /dev/null && name=del$id ;;
   "DELETE "*/packages/container/*) name=pkg ;;
   "POST "*/git/tags) name=tagobj ;;
   "POST "*/git/refs) name=mkref ;;
   "GET "*/git/ref/tags/*) name=getref ;;
   "GET "*/git/tags/*) name=gettag ;;
+  "GET /orgs/"*) name=org ;;
   *) echo "fake gh: unexpected call $method $endpoint" >&2; exit 99 ;;
 esac
 echo "$method $endpoint" >> "$FAKE_GH_DIR/calls"
@@ -343,7 +344,8 @@ check() { if "$@"; then ok "$CHECK_NAME"; else bad "$CHECK_NAME"; fi; }
 
 export OWNER=BlackbirdWorks PACKAGE=semaffore STAGING=staging-0.1.0-7
 vbase="/orgs/$OWNER/packages/container/$PACKAGE"
-v() { printf '{"id":%s,"metadata":{"container":{"tags":%s}}}' "$1" "$2"; }
+dg() { printf 'sha256:%064d' "$1"; }
+v() { printf '{"id":%s,"name":"%s","metadata":{"container":{"tags":%s}}}' "$1" "$(dg "$1")" "$2"; }
 only="[$(v 1 '["staging-0.1.0-7"]'),$(v 2 '[]'),$(v 3 '[]')]"
 other="[$(v 1 '["staging-0.1.0-7"]'),$(v 4 '["v0.0.9"]')]"
 nf='gh: Not Found (HTTP 404)'
@@ -351,8 +353,15 @@ last='gh: You cannot delete the last tagged version of a package. You must delet
 
 gh_case "no package" ok cleanup-staging.sh 'list.out={"message":"Not Found"}' "list.err=$nf" list.rc=1
 CHECK_NAME="cleanup-staging: no package deletes nothing"; check not_called "DELETE $vbase"
-gh_case "no such version" ok cleanup-staging.sh "list.out=$other" "list.out=[$(v 4 '["v0.0.9"]'),$(v 5 '["staging-0.1.0-6"]')]"
-CHECK_NAME="cleanup-staging: no such version deletes nothing"; check not_called "DELETE $vbase/versions/4"
+gh_case "404 and the owner cannot be read" fail cleanup-staging.sh 'list.out={"message":"Not Found"}' "list.err=$nf" list.rc=1 "org.err=$nf" org.rc=1
+CHECK_NAME="cleanup-staging: 404 with an unreadable owner reads the owner and deletes nothing"; check called "GET /orgs/$OWNER"
+gh_case "no such version" ok cleanup-staging.sh "list.out=[$(v 4 '["v0.0.9"]'),$(v 5 '["staging-0.1.0-6"]')]"
+CHECK_NAME="cleanup-staging: no such version deletes nothing"; check bash -c '! grep -q DELETE "$1"' _ "$FAKE_GH_DIR/calls"
+sg="sha256-$(printf '%064d' 1)"
+gh_case "signature versions of the staging digest go too" ok cleanup-staging.sh "list.out=[$(v 1 '["staging-0.1.0-7"]'),$(v 8 "[\"$sg.sig\"]"),$(v 9 "[\"$sg.att\"]"),$(v 10 "[\"$sg.sig\",\"v0.0.9\"]"),$(v 11 '["sha256-'"$(printf '%064d' 2)"'.sig"]')]"
+CHECK_NAME="cleanup-staging: signature versions of the digest deleted, a tagged or foreign one kept"
+check bash -c 'grep -qx "DELETE '"$vbase"'/versions/8" "$1" && grep -qx "DELETE '"$vbase"'/versions/9" "$1" && grep -qx "DELETE '"$vbase"'/versions/1" "$1" && ! grep -qE "versions/(10|11)$" "$1"' _ "$FAKE_GH_DIR/calls"
+gh_case "last tagged version, only signature tags besides" ok cleanup-staging.sh "list.out=[$(v 1 '["staging-0.1.0-7"]'),$(v 8 "[\"$sg.sig\"]")]" "del1.err=$last" del1.rc=1
 gh_case "deleted" ok cleanup-staging.sh "list.out=$other"
 CHECK_NAME="cleanup-staging: the staging version is deleted, the tagged one is not"
 check bash -c 'grep -qx "DELETE '"$vbase"'/versions/1" "$1" && ! grep -q "versions/4" "$1"' _ "$FAKE_GH_DIR/calls"
@@ -378,6 +387,9 @@ gh_case "tag object refused" fail create-tag.sh "tagobj.err=gh: refusing to allo
 grep -q 'push the signed tag by hand' "$work/gh.out" && ok "create-tag: refusal names the fallback" || bad "create-tag: refusal without the fallback"
 CHECK_NAME="create-tag: no ref after a refused tag object"; check not_called "POST repos/$REPO/git/refs"
 gh_case "ref refused" fail create-tag.sh "${good[@]}" "mkref.err=gh: Reference already exists (HTTP 422)" mkref.rc=1
+CHECK_NAME="create-tag: a tag that appeared during the run says to start again, not to push by hand"; check bash -c 'grep -q "appeared during the run" "$1" && ! grep -q "by hand" "$1"' _ "$work/gh.out"
+gh_case "ref refused (permission)" fail create-tag.sh "${good[@]}" "mkref.err=gh: Forbidden (HTTP 403)" mkref.rc=1
+CHECK_NAME="create-tag: another refusal keeps the by-hand fallback"; check grep -q "by hand" "$work/gh.out"
 gh_case "no sha returned" fail create-tag.sh 'tagobj.out={}'
 gh_case "the ref is another object" fail create-tag.sh "tagobj.out={\"sha\":\"$tagsha\"}" "getref.out={\"object\":{\"type\":\"commit\",\"sha\":\"$tagsha\"}}" "gettag.out={\"object\":{\"sha\":\"$COMMIT\"}}"
 gh_case "the tag points elsewhere" fail create-tag.sh "tagobj.out={\"sha\":\"$tagsha\"}" "getref.out={\"object\":{\"type\":\"tag\",\"sha\":\"$tagsha\"}}" "gettag.out={\"object\":{\"sha\":\"$tagsha\"}}"

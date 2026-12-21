@@ -28,7 +28,7 @@ tag_sha=$(jq -r '.sha // empty' <<< "$created")
 
 : > "$err"
 gh api -X POST "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$tag_sha" < /dev/null > /dev/null 2> "$err" \
-  || refuse "creating the ref refs/tags/$TAG was refused"
+  || { grep -qi 'already exists' "$err" && mismatch "tag $TAG appeared during the run (reference already exists): start the run again, the plan reuses it"; refuse "creating the ref refs/tags/$TAG was refused"; }
 
 # Read back: the ref is the annotated tag object made above, and that tag points at the planned commit.
 ref=$(gh api "repos/$REPO/git/ref/tags/$TAG" < /dev/null)

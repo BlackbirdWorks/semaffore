@@ -46,6 +46,14 @@ name: Release
 # `git push` of the tag is refused for the workflow token ("refusing to allow a GitHub App to create or update workflow
 # .github/workflows/release.yaml without workflows permission"). If the API refuses it too, the job fails with the
 # fallback: push a signed tag by hand on the planned commit and start the run again; the plan then reuses that tag.
+# Every job that checks out code checks out exactly the commit of the plan (`needs.plan.outputs.commit`, the commit the
+# run was started on); `build` also asserts `git rev-parse HEAD` equals it, so a `main` that moved after the dispatch
+# never changes what is built, tagged or attested. The version compiled in is the plan's (SEMAFFORE_VERSION), and
+# `verify` checks that the image and every archive binary report it.
+# Staging cleanup of a failed run removes the staging version and the signature versions tagged from its digest; it
+# leaves the untagged per-platform manifests of the staging index and GitHub's own attestation records (operator note:
+# they are unreachable by tag; delete them by hand if wanted). On a first release that fails at `verify`, the package
+# itself may be deleted (it held nothing else): its visibility and repository link set by hand must be set again.
 # Every job whose `if` must hold when an ancestor job was skipped (`create-tag` is skipped on a repeated run) names a
 # status function: without one GitHub adds success(), which is false when any ancestor was skipped. The last job
 # (`outcome`) fails a real release that neither published nor failed.
@@ -202,6 +210,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install the release tools
@@ -249,10 +258,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Always build from the trusted default branch in this privileged release workflow.
-          ref: refs/heads/main
+          # Exactly the commit the plan chose (the tag, the release checkout and the attestations name it): never the
+          # tip of main, which may have moved since the dispatch.
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
       - name: Build the binaries (nothing is archived, signed or published here)
@@ -689,6 +704,7 @@ jobs:
       - name: Checkout repository (the script of .github/ci-scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.commit }} # empty when the plan failed: then the dispatch commit
           persist-credentials: false
       - name: Fail a run that did not publish and did not fail
         env:
