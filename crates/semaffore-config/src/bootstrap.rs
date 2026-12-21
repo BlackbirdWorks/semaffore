@@ -8,6 +8,7 @@ use serde_norway::Value;
 
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
+use crate::overrides::Overrides;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 
 /// The only schema version of the bootstrap file.
@@ -986,10 +987,29 @@ impl Bootstrap {
     /// [`ConfigError::NotSupported`] for a key semaphore knows and semaffore does not implement, a YAML error for a
     /// syntax, unknown key or type problem, [`ConfigError::Invalid`] for a broken rule.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        Self::from_yaml_with(text, &Overrides::default())
+    }
+
+    /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
+    /// `bootstrap.Parse`): a value from there that is refused names its source in the error.
+    ///
+    /// # Errors
+    /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
+    pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
         let tree: Value = serde_norway::from_str(text)?;
         refuse_out_of_scope(&tree)?;
-        let parsed: Self = serde_norway::from_str(text)?;
-        parsed.validate()?;
+        let mut parsed: Self = serde_norway::from_str(text)?;
+        let (mut errs, sources) = overrides.apply(&mut parsed);
+        match parsed.validate() {
+            Ok(()) => {}
+            Err(ConfigError::Many(many)) => errs.extend(many),
+            Err(one) => errs.push(one),
+        }
+        let errs = errs
+            .into_iter()
+            .map(|error| error.naming(&sources))
+            .collect();
+        ConfigError::collect(errs)?;
         if !parsed.has_flag_sources() {
             return Err(ConfigError::invalid(
                 "flagSets",
