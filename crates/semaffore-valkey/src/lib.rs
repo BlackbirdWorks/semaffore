@@ -143,6 +143,20 @@ impl GlideOptions {
 }
 
 /// The [`Waiter`] of the connection's retries, shared.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_valkey::{GlideOptions, RetryWaiter};
+///
+/// let options = GlideOptions {
+///     retry_waiter: Some(RetryWaiter(Arc::new(TimerWaiter))),
+///     ..GlideOptions::default()
+/// };
+/// assert!(options.retry_waiter.is_some());
+/// ```
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
 
@@ -341,6 +355,22 @@ impl Endpoint {
         self.read_only.store(true, Ordering::Relaxed);
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
         true
+    }
+}
+
+impl ValkeyStore {
+    /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
+    /// the connection has ended; one still dialling is cancelled.
+    async fn close(&self) {
+        let task = self
+            .late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 
@@ -858,10 +888,17 @@ impl ValkeyStore {
             rebuild: tokio::sync::Mutex::new(()),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
+        // with several seeds the client tries each of them: a look at the first address alone would call a live
+        // store down
+        let probe = if dialing.addresses.len() == 1 {
+            dial.clone()
+        } else {
+            None
+        };
         let connector = connector::spawn(connector::Dial {
             name: name.to_owned(),
             link: dialing,
-            probe: dial.clone(),
+            probe,
             cluster: options.cluster,
             bound: connect_timeout,
             retry: CONNECT_RETRY,
@@ -1629,6 +1666,10 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 
     fn target(&self) -> semaffore_core::poll::Target {
         self.target.clone()
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(Self::close(self))
     }
 }
 

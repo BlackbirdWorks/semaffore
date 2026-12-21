@@ -1,11 +1,10 @@
 //! The whole relay (bootstrap, wiring, loader, router) started while its Valkey store refuses every connection, with a
 //! lookup segment in use: the relay is ready at once and answers the evaluation by the `onError` of the segment, as
 //! semaphore does with `startup: skip`, the default.
-#![cfg(feature = "emulator")]
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
@@ -17,8 +16,9 @@ use tokio::net::TcpListener;
 
 const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}\n  defaultRule: {name: default, variation: b}\n";
 
-/// The bound of the start and of the first answer: semaphore takes about 0.05 s, the relay used to take 0.65 to 1 s.
-const BOUND: Duration = Duration::from_millis(300);
+/// Only a guard against a hang: the lookup timeout below is longer, so an answer that waited for the dial would end in
+/// this timeout and fail.
+const HANG_GUARD: Duration = Duration::from_secs(20);
 
 #[tokio::test]
 async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first_answer() {
@@ -41,10 +41,9 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     // nothing listens on a port that was free a moment ago
     let port = free_port();
     let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 60s}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
         dir.path().display(),
     );
-    let started = Instant::now();
     let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
         .await
         .unwrap();
@@ -71,32 +70,23 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
         let _ = stopped.await;
     }));
     let http = reqwest::Client::new();
-    let mut ready = false;
-    while started.elapsed() < Duration::from_secs(10) {
-        let probe = http.get(format!("{base}/readyz")).send().await.unwrap();
-        if probe.status() == 200 {
-            ready = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(ready, "the relay never became ready");
-    let answer = http
-        .post(format!("{base}/ofrep/v1/evaluate/flags/gated"))
-        .header("Content-Type", "application/json")
-        .body(r#"{"context":{"userId":"alice"}}"#)
-        .send()
-        .await
-        .unwrap();
-    let took = started.elapsed();
+    // the pass has ended: with `startup: skip` the relay is ready without the store
+    let probe = http.get(format!("{base}/readyz")).send().await.unwrap();
+    assert_eq!(probe.status(), 200, "the relay is not ready");
+    let answer = tokio::time::timeout(
+        HANG_GUARD,
+        http.post(format!("{base}/ofrep/v1/evaluate/flags/gated"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"context":{"userId":"alice"}}"#)
+            .send(),
+    )
+    .await
+    .expect("the first answer waited for the dial")
+    .unwrap();
     assert_eq!(answer.status(), 200);
     let body: serde_json::Value = serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
     // the segment answers by its onError (not a member), as semaphore does: the default rule
     assert_eq!(body["value"], "B");
-    assert!(
-        took < BOUND,
-        "ready and first answer took {took:?}, more than {BOUND:?}"
-    );
     let _ = stop.send(());
     let _ = task.await;
 }

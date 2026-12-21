@@ -5,12 +5,13 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::FutureExt;
 use semaffore_core::poll::{Class, Waiter};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::{Client, Endpoint, GlideError, Link, is_no_primary};
 
@@ -36,7 +37,9 @@ pub(super) enum Phase {
 )]
 pub(super) struct Phases {
     tx: watch::Sender<Phase>,
-    gave_up: AtomicBool,
+    /// When the first request began to wait: the one wait of semaphore (`gaveUp`) is spent at `began + wait`, whatever
+    /// deadline of its own cut a request short before.
+    began: OnceLock<Instant>,
     wait: Duration,
     /// Why the last dial failed, for the class of a request that is refused (semaphore `check.lastDial`).
     last: arc_swap::ArcSwapOption<GlideError>,
@@ -47,7 +50,7 @@ impl Phases {
     pub(super) fn new(wait: Duration) -> Self {
         Self {
             tx: watch::Sender::new(Phase::Dialing),
-            gave_up: AtomicBool::new(false),
+            began: OnceLock::new(),
             wait,
             last: arc_swap::ArcSwapOption::empty(),
         }
@@ -93,12 +96,9 @@ impl Phases {
     /// lookup timeout at most; a request that finds the wait spent, or the first dial failed, is refused at once.
     pub(super) async fn ready(&self) -> Result<(), GlideError> {
         let phase = match self.now() {
-            Phase::Dialing if !self.gave_up.load(Ordering::Relaxed) => {
-                let phase = self.settled(self.wait).await;
-                if phase == Phase::Dialing {
-                    self.gave_up.store(true, Ordering::Relaxed);
-                }
-                phase
+            Phase::Dialing => {
+                let spent = self.began.get_or_init(Instant::now).elapsed();
+                self.settled(self.wait.saturating_sub(spent)).await
             }
             other => other,
         };
@@ -130,23 +130,14 @@ pub(super) struct Dial {
     pub(super) phases: Arc<Phases>,
 }
 
-/// Starts the task. It ends when the connection is made, or when the store is dropped (which aborts it).
+/// Starts the task. It ends when the connection is made, or when the store closes it (`ValkeyStore::close`) or is
+/// dropped (which aborts it).
 #[expect(
     clippy::redundant_pub_crate,
     reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
 )]
 pub(super) fn spawn(dial: Dial) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let name = dial.name.clone();
-        let phases = Arc::clone(&dial.phases);
-        if Box::pin(AssertUnwindSafe(dial.run()).catch_unwind())
-            .await
-            .is_err()
-        {
-            tracing::error!(connection = %name, "the valkey dial task panicked: the connection is not dialled again");
-            phases.fail(GlideError::Timeout("the dial task panicked".to_owned()));
-        }
-    })
+    tokio::spawn(dial.run())
 }
 
 impl Dial {
@@ -177,29 +168,46 @@ impl Dial {
         .await
     }
 
+    /// One try and, after a failure, the wait for the next; true when the connection is made.
+    async fn step(&self) -> bool {
+        let made = self.attempt().await;
+        let err = match made {
+            Ok(Ok(client)) => {
+                self.endpoint.client.store(Arc::new(client));
+                self.phases.set(Phase::Up);
+                return true;
+            }
+            // a replica-only endpoint (one address): the client in the static way is the connection
+            Ok(Err(err))
+                if is_no_primary(&err)
+                    && self.link.addresses.len() == 1
+                    && self.endpoint.to_static(&self.link, &self.name, None).await =>
+            {
+                self.phases.set(Phase::Up);
+                return true;
+            }
+            Ok(Err(err)) => err,
+            Err(_) => GlideError::Timeout("the dial did not end in time".to_owned()),
+        };
+        self.phases.fail(err);
+        self.waiter.wait(self.retry).await;
+        false
+    }
+
+    /// A panic in a try is logged and counts as a failed dial; the task goes on (semaphore: `panicguard.Call` in
+    /// `connect`, the loop dials again on the next tick).
     async fn run(self) {
         loop {
-            let made = self.attempt().await;
-            let err = match made {
-                Ok(Ok(client)) => {
-                    self.endpoint.client.store(Arc::new(client));
-                    self.phases.set(Phase::Up);
-                    return;
+            match Box::pin(AssertUnwindSafe(self.step()).catch_unwind()).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(_) => {
+                    tracing::error!(connection = %self.name, "the valkey dial panicked: the connection is dialled again");
+                    self.phases
+                        .fail(GlideError::Timeout("the dial panicked".to_owned()));
+                    tokio::task::yield_now().await;
                 }
-                // a replica-only endpoint (one address): the client in the static way is the connection
-                Ok(Err(err))
-                    if is_no_primary(&err)
-                        && self.link.addresses.len() == 1
-                        && self.endpoint.to_static(&self.link, &self.name, None).await =>
-                {
-                    self.phases.set(Phase::Up);
-                    return;
-                }
-                Ok(Err(err)) => err,
-                Err(_) => GlideError::Timeout("the dial did not end in time".to_owned()),
-            };
-            self.phases.fail(err);
-            self.waiter.wait(self.retry).await;
+            }
         }
     }
 }

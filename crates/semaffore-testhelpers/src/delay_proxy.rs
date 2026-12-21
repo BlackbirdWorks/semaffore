@@ -7,6 +7,19 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
 /// A listener in front of a store (or in place of one). Dropping it closes the listener and every connection.
+///
+/// # Examples
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// use std::time::Duration;
+/// use semaffore_testhelpers::DelayProxy;
+///
+/// let proxy = DelayProxy::start(None, Duration::ZERO).await.unwrap();
+/// assert_eq!(proxy.accepted(), 0);
+/// assert!(proxy.address().ends_with(&proxy.port().to_string()));
+/// # });
+/// ```
 pub struct DelayProxy {
     port: u16,
     accepted: Arc<AtomicU64>,

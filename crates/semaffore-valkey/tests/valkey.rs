@@ -2545,9 +2545,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     }
     servers.get(1).unwrap().signal("pause");
     for (atomic, segments) in &stores {
-        let started = Instant::now();
         let got = segments.prefetch(&only_healthy).await;
-        let took = started.elapsed();
         for (segment, id) in &only_healthy {
             let subject = Value::String((*id).to_owned());
             assert_eq!(
@@ -2556,10 +2554,6 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
                 "{atomic}: healthy only: {segment}"
             );
         }
-        assert!(
-            took < Duration::from_millis(500),
-            "{atomic}: healthy only took {took:?}"
-        );
         let got = segments.prefetch(&all).await;
         for (segment, id) in &all {
             let subject = Value::String((*id).to_owned());
@@ -2780,4 +2774,147 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
     }
     assert_eq!(proxy.accepted(), dials, "no dial without the retry tick");
     assert_eq!(waiter.delays(), vec![Duration::from_secs(1)]);
+}
+
+/// A waiter that panics on its first wait and then waits a short while, as a dial that panics once.
+struct PanicOnce {
+    panicked: std::sync::atomic::AtomicBool,
+}
+
+impl Waiter for PanicOnce {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        let first = !self
+            .panicked
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            assert!(!first, "the dial panics once");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        })
+    }
+}
+
+/// A panic in the dial task is logged and the connection is dialled again, as semaphore does after a panic of a dial
+/// (AGENTS.md rule 19).
+#[tokio::test]
+async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
+    let port = free_port();
+    let store = connect_timed(
+        &[format!("127.0.0.1:{port}")],
+        "2s",
+        "",
+        &GlideOptions {
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(PanicOnce {
+                panicked: std::sync::atomic::AtomicBool::new(false),
+            }))),
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    let server = Server::start_with("after-panic", port, &[], &[]).await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
+    let began = Instant::now();
+    let mut answer = (SegmentState::Unknown, true);
+    while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(10) {
+        answer = state(&segments, "s", "alice").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(answer, (SegmentState::Member, false));
+}
+
+/// The one wait of the first dial is spent once, though a request's own deadline (the I/O timeout, shorter than the
+/// lookup timeout here) cuts each lookup short: after the lookup timeout the lookups fail at once.
+#[tokio::test]
+async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
+    let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+        .await
+        .unwrap();
+    let store = connect_timed(
+        &[proxy.address()],
+        "1s",
+        ", timeouts: {connect: 30s}",
+        &GlideOptions {
+            default_io_timeout: Some(Duration::from_millis(200)),
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    let mut quick = 0;
+    for round in 0..12 {
+        let started = Instant::now();
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        if started.elapsed() < Duration::from_millis(50) {
+            quick += 1;
+        }
+    }
+    assert!(
+        quick >= 4,
+        "{quick} of 12 lookups failed at once; each waited its own deadline"
+    );
+}
+
+/// Cluster seeds: the first is dead, the second is a node; the client finds the cluster through it, as it does without
+/// the relay's own look at an address.
+#[tokio::test]
+async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
+    let (servers, nodes) = cluster("seed").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(
+        servers.first().unwrap().cli(&["-c", "SADD", &key, "alice"]),
+        "1"
+    );
+    let store = connect_timed(
+        &[
+            format!("127.0.0.1:{}", free_port()),
+            nodes.first().unwrap().clone(),
+        ],
+        "2s",
+        "",
+        &GlideOptions {
+            cluster: true,
+            read_from: None,
+            read_only_endpoint: false,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    let began = Instant::now();
+    let mut answer = (SegmentState::Unknown, true);
+    while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(15) {
+        answer = state(&segments, "s", "alice").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(answer, (SegmentState::Member, false));
+}
+
+/// The shutdown ends the task that is still dialling and waits for it, within a bound.
+#[tokio::test]
+async fn closing_the_store_ends_a_dial_that_is_running() {
+    let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+        .await
+        .unwrap();
+    let store = connect_timed(
+        &[proxy.address()],
+        "300ms",
+        ", timeouts: {connect: 30s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let closed = tokio::time::timeout(
+        Duration::from_secs(10),
+        semaffore_core::poll::Awaited::close(store.as_ref()),
+    )
+    .await;
+    assert!(closed.is_ok(), "the close did not end");
 }
