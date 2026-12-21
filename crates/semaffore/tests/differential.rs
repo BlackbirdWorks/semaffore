@@ -47,7 +47,13 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
-        &["body/malformed-json", "body/array", "bulk/malformed"],
+        &[
+            "body/malformed-json",
+            "body/array",
+            "body/repeated-context-kind",
+            "bulk/malformed",
+            "bulk/array",
+        ],
         &["headers", "body"],
         "matches Go main, differs from the pinned v1.11.0: errorDetails of a body that cannot be read is `code=400, message=Bad Request` on Go main unless the debug level exposes the decoder text (`helper.ErrorText`); the pinned release appends the parser text; plus the header skew below",
     ),
@@ -193,6 +199,34 @@ nested-flag:
   targeting:
     - {name: pro, query: 'user.plan eq "pro" and user.address.country eq "NL"', variation: pro}
   defaultRule: {name: default, variation: other}
+float-list-flag:
+  variations: {on: [3, 1.0, 2.5, 1e21, 1e-7, -0.0], off: []}
+  defaultRule: {name: default, variation: on}
+float-object-flag:
+  variations: {on: {whole: 1.0, half: 1.5, big: 1e21, nested: {list: [2.0, "z"]}}, off: {}}
+  defaultRule: {name: default, variation: on}
+escape-flag:
+  variations: {on: "al\"pha<>&\u2028x\u2029y", off: ""}
+  defaultRule: {name: default, variation: on}
+multiline-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - {name: quoted, query: "n eq \"a\nb\"", variation: hit}
+  defaultRule: {name: default, variation: miss}
+multiline-block-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - name: quoted
+      query: |
+        n co "a
+        b"
+      variation: hit
+  defaultRule: {name: default, variation: miss}
+multiline-join-flag:
+  variations: {hit: hit, miss: miss}
+  targeting:
+    - {name: joined, query: "x eq 1 and\ny eq 1", variation: hit}
+  defaultRule: {name: default, variation: miss}
 snap-flag:
   variations: {in: true, out: false}
   targeting:
@@ -227,7 +261,7 @@ struct Case {
     method: &'static str,
     path: String,
     headers: Vec<(String, String)>,
-    body: Option<String>,
+    body: Option<Vec<u8>>,
     inm: Inm,
 }
 
@@ -254,14 +288,20 @@ impl Case {
     fn json(mut self, body: &str) -> Self {
         self.headers
             .push(("Content-Type".into(), "application/json".into()));
-        self.body = Some(body.to_owned());
+        self.body = Some(body.as_bytes().to_vec());
         self
     }
     fn raw(mut self, content_type: Option<&str>, body: &str) -> Self {
         if let Some(ct) = content_type {
             self.headers.push(("Content-Type".into(), ct.to_owned()));
         }
-        self.body = Some(body.to_owned());
+        self.body = Some(body.as_bytes().to_vec());
+        self
+    }
+    fn bytes(mut self, body: &[u8]) -> Self {
+        self.headers
+            .push(("Content-Type".into(), "application/json".into()));
+        self.body = Some(body.to_vec());
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -449,6 +489,122 @@ fn corpus() -> Vec<Case> {
                 "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
                 "x".repeat(70_000)
             )),
+        ev("float/list", "float-list-flag", r#"{"targetingKey":"u1"}"#),
+        ev(
+            "float/in-object",
+            "float-object-flag",
+            r#"{"targetingKey":"u1"}"#,
+        ),
+        ev(
+            "string/html-and-line-separator-escapes",
+            "escape-flag",
+            r#"{"targetingKey":"u1"}"#,
+        ),
+        ev(
+            "string/newline-in-rule-string-with-newline",
+            "multiline-flag",
+            r#"{"targetingKey":"u1","n":"a\nb"}"#,
+        ),
+        ev(
+            "string/newline-in-rule-string-with-space",
+            "multiline-flag",
+            r#"{"targetingKey":"u1","n":"a b"}"#,
+        ),
+        ev(
+            "string/newline-in-block-rule-with-newline",
+            "multiline-block-flag",
+            r#"{"targetingKey":"u1","n":"xa\nby"}"#,
+        ),
+        ev(
+            "string/newline-in-block-rule-with-space",
+            "multiline-block-flag",
+            r#"{"targetingKey":"u1","n":"xa by"}"#,
+        ),
+        ev(
+            "string/newline-between-rule-terms",
+            "multiline-join-flag",
+            r#"{"targetingKey":"u1","x":1,"y":1}"#,
+        ),
+        case("body/null", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json("null"),
+        case(
+            "body/content-type-vnd-api-json",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .raw(
+            Some("application/vnd.api+json"),
+            r#"{"context":{"targetingKey":"u1"}}"#,
+        ),
+        case(
+            "body/content-type-capitalised",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .raw(
+            Some("Application/JSON"),
+            r#"{"context":{"targetingKey":"u1"}}"#,
+        ),
+        case("body/array-of-context", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(r#"[{"targetingKey":"u1","tier":"vip"}]"#),
+        case(
+            "body/array-wrapped-context",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .json(r#"[{"context":{"targetingKey":"u1","tier":"vip"}}]"#),
+        case("body/member-name-case", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(r#"{"CONTEXT":{"targetingKey":"u1","tier":"vip"}}"#),
+        case("body/member-name-dash", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(r#"{"con-text":{"targetingKey":"u1","tier":"vip"}}"#),
+        case("body/repeated-context", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(
+                r#"{"context":{"targetingKey":"u1","tier":"vip"},"context":{"targetingKey":"u2"}}"#,
+            ),
+        case(
+            "body/repeated-context-kind",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"u1","a":{"x":1}},"context":{"a":5}}"#),
+        case(
+            "body/repeated-context-null",
+            "POST",
+            &format!("{one}bool-flag"),
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"u1","tier":"vip"},"context":null}"#),
+        case("body/invalid-utf8", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .bytes(b"{\"context\":{\"targetingKey\":\"u\xff\",\"tier\":\"vip\"}}"),
+        case("body/lone-surrogate", "POST", &format!("{one}bool-flag"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u\ud800","tier":"vip"}}"#),
+        case("bulk/body-null", "POST", bulk).key(&k).json("null"),
+        case("bulk/array-wrapped-context", "POST", bulk)
+            .key(&k)
+            .json(r#"[{"context":{"targetingKey":"u1","tier":"vip"}}]"#),
+        case("bulk/member-name-case", "POST", bulk)
+            .key(&k)
+            .json(r#"{"Context":{"targetingKey":"u1","tier":"vip"}}"#),
+        case("bulk/repeated-context", "POST", bulk).key(&k).json(
+            r#"{"context":{"targetingKey":"u1","tier":"vip"},"context":{"targetingKey":"u2"}}"#,
+        ),
+        case("bulk/invalid-utf8", "POST", bulk)
+            .key(&k)
+            .bytes(b"{\"context\":{\"targetingKey\":\"u\xff\",\"tier\":\"vip\"}}"),
+        case("bulk/lone-surrogate", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u\ud800","tier":"vip"}}"#),
         case("auth/no-key", "POST", &format!("{one}bool-flag"))
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
         case("auth/wrong-key", "POST", &format!("{one}bool-flag"))
