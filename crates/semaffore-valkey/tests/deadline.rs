@@ -1,0 +1,63 @@
+//! One deadline for a whole lookup call (semaphore `callContext`): `lookupTimeout` bounds the call, the retries run
+//! inside it. The store is a listener that accepts and never answers, and the clock of the runtime is paused, so the
+//! time a call took is exact and no row sleeps.
+#![cfg(test)]
+
+use std::time::Duration;
+
+use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::segments::{Command, Store, StoreError};
+use semaffore_valkey::{GlideOptions, ValkeyStore};
+use tokio::net::TcpListener;
+
+/// A store that holds every connection open and says nothing.
+async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    (port, task)
+}
+
+async fn store(port: u16, extra: &str) -> ValkeyStore {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 100ms{extra}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
+    for (name, extra) in [
+        ("no retry block", ""),
+        ("attempts 1", ", retry: {attempts: 1}"),
+        ("attempts 2", ", retry: {attempts: 2}"),
+        ("attempts 3", ", retry: {attempts: 3}"),
+    ] {
+        let (port, server) = silent().await;
+        let store = store(port, extra).await;
+        let commands = [Command::Members {
+            key: "k".to_owned(),
+            ids: vec!["alice".to_owned()],
+        }];
+        let start = tokio::time::Instant::now();
+        let got = store.round_trip(&commands).await;
+        let took = start.elapsed();
+        assert!(
+            matches!(got, Err(StoreError::Unavailable)),
+            "{name}: {got:?}"
+        );
+        assert_eq!(took, Duration::from_millis(100), "{name}");
+        server.abort();
+    }
+}

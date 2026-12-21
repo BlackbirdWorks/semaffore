@@ -5,7 +5,8 @@
 //! semaphore). On a cluster the commands are grouped by hash slot, one batch per slot, all sent at once (semaphore's
 //! valkey-go provider sends each set in a transaction of its own; the result is the same, with fewer calls when keys
 //! share a hash tag). Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. Reads are tried
-//! again on a failure (`retry.attempts`, default 3, no backoff). A write refused by a read-only replica is the typed
+//! again on a failure only when the connection has a `retry` block (`retry.attempts`, no backoff), all inside the one
+//! `lookupTimeout` deadline of the call. A write refused by a read-only replica is the typed
 //! [`StoreError::ReadOnly`], never retried, logged once and counted. A read-only endpoint (a replica with no primary
 //! among the addresses, for example a Global Datastore secondary) is served by [`GlideOptions::read_only_endpoint`].
 //! Errors and logs carry no key, member or credential.
@@ -48,8 +49,6 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longest the start looks for a primary at a standalone address (`startup: skip` does not wait for a store).
 pub const DISCOVERY_BOUND: Duration = Duration::from_secs(1);
-/// Default read attempts.
-const DEFAULT_ATTEMPTS: u32 = 3;
 /// First wait before a refused transaction is tried again, then twice the wait up to [`TX_RECHECK_MAX`] (semaphore
 /// `recheck`).
 const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
@@ -554,12 +553,12 @@ fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::p
     }
 }
 
-/// The read attempts of a connection (`retry.attempts`, at least one).
+/// The read attempts of a call (semaphore `NetworkRetry`): a connection with no `retry` block makes one attempt, one
+/// with a block as many as `retry.attempts` (at least one; a block with no count keeps the three of the block's
+/// default). All of them run inside the one deadline of the call.
 fn attempts_of(conn: &ValkeyConnection) -> u32 {
     conn.retry
-        .and_then(|r| r.attempts)
-        .map_or(DEFAULT_ATTEMPTS, u32::from)
-        .max(1)
+        .map_or(1, |r| r.attempts.map_or(3, u32::from).max(1))
 }
 
 /// What a client is made from.
@@ -1336,12 +1335,13 @@ impl ValkeyStore {
         &self,
         commands: &[&Command],
         trace: &Trace,
+        deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, StoreError> {
         self.start_retry();
         let transaction = self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
-        let first = tokio::time::timeout(self.lookup_timeout, self.run_mode(&pipeline, true)).await;
+        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await;
         match first {
             Ok(Ok(values)) => {
                 span.ok();
@@ -1355,9 +1355,7 @@ impl ValkeyStore {
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
                 let mut plain = client_span(trace, Some("valkey"), false, commands);
-                match tokio::time::timeout(self.lookup_timeout, self.run_mode(&pipeline, true))
-                    .await
-                {
+                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await {
                     Ok(Ok(values)) => {
                         plain.ok();
                         Ok(values)
@@ -1383,15 +1381,20 @@ impl ValkeyStore {
         }
     }
 
-    /// One batch with the read retries.
+    /// One batch with the read retries, all inside `deadline`, the one deadline of the lookup call: an attempt that
+    /// would start after it is not made (semaphore `callContext`).
     async fn batch_retry(
         &self,
         commands: &[&Command],
         trace: &Trace,
+        deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, StoreError> {
         let mut last = StoreError::Unavailable;
         for _ in 0..self.attempts {
-            match self.once(commands, trace).await {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            match self.once(commands, trace, deadline).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1412,9 +1415,10 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<ValkeyValue>, StoreError> {
+        let deadline = tokio::time::Instant::now() + self.lookup_timeout;
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
-            return self.batch_retry(&all, trace).await;
+            return self.batch_retry(&all, trace, deadline).await;
         }
         let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (index, command) in commands.iter().enumerate() {
@@ -1425,7 +1429,7 @@ impl ValkeyStore {
         }
         let calls = groups.values().map(|indexes| async move {
             let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            self.batch_retry(&chosen, trace).await
+            self.batch_retry(&chosen, trace, deadline).await
         });
         let answers = futures::future::join_all(calls).await;
         let mut out: Vec<Option<ValkeyValue>> = vec![None; commands.len()];
