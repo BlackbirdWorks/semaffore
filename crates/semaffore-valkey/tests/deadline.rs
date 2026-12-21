@@ -61,3 +61,18 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
         server.abort();
     }
 }
+
+/// The longest wait between two reconnects of the client stays far below the 3.2 s of the library default (`factor *
+/// base^(n+1)` ms for the n-th wait, then the last one for good).
+#[test]
+fn the_reconnect_wait_is_short_and_capped() {
+    let strategy = semaffore_valkey::RECONNECT_STRATEGY;
+    let wait = |n: u32| {
+        Duration::from_millis(u64::from(strategy.factor) * u64::from(strategy.exponent_base).pow(n))
+    };
+    let longest = wait(strategy.num_of_retries);
+    assert_eq!(
+        (wait(1), longest),
+        (Duration::from_millis(50), Duration::from_millis(200))
+    );
+}

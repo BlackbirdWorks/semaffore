@@ -21,11 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
     PipelineExt, PipelineOptions, ServerCredentials, TlsConfig, ValkeyValue, pipe,
 };
-pub use glide::{GlideError, ReadFrom};
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class};
 use semaffore_core::segments::{
@@ -62,6 +62,16 @@ const META_FIELDS: [&str; 6] = [
     "mode",
     "pending",
 ];
+/// How the client waits between reconnects after the store was lost. Go (valkey-go) opens a lost connection when the
+/// next lookup needs it and adds no pause; GLIDE always waits `factor * base^n` ms and cannot retry at once, so the
+/// wait is the smallest that does not spin on a store that stays down: 50, 100 and 200 ms, then 200 ms for as long as
+/// it takes (with the 20 percent jitter of the library), where the library default grows to about 3.2 s.
+pub const RECONNECT_STRATEGY: BackoffStrategy = BackoffStrategy {
+    num_of_retries: 3,
+    factor: 25,
+    exponent_base: 2,
+    jitter_percent: None,
+};
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
 
@@ -582,6 +592,7 @@ impl Link {
             .read_from(self.read_from)
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
             .lazy_connect(true);
         for (host, port) in rest {
             cfg.addresses
@@ -607,6 +618,7 @@ impl Link {
             .read_from(self.read_from)
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
             .lazy_connect(lazy)
             .database_id(self.db);
         if self.read_only_endpoint {
@@ -1911,6 +1923,10 @@ pub fn classify_check(err: &GlideError) -> Class {
     } else if message.starts_with("failed to lookup address") {
         Class::Dns
     } else if message.trim_end() == "timed out" || message.starts_with("Connection timed out") {
+        Class::Timeout
+    } else if message.len() != err.message().len() {
+        // a connect failure the client names an address for, with a cause it does not word as one of the above (a
+        // failed TLS handshake): like `timed out`, the relay's own dial tells the cause
         Class::Timeout
     } else {
         Class::Other

@@ -1431,6 +1431,40 @@ async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_tran
     assert_eq!(store.transaction_tries(), 0);
 }
 
+/// Go reconnects on the next lookup, with no pause of its own: after an outage long enough for the default backoff of
+/// the client to have grown (seconds), the first lookups after the store is back are answered within a fraction of a
+/// second, not after the library's wait.
+#[tokio::test]
+async fn the_first_lookups_after_an_outage_are_answered_at_once() {
+    let port = free_port();
+    let server = Server::start_with("outage", port, &[], &[]).await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    server.cli(&["SADD", &key, "alice"]);
+    let segments = segments(server.store().await, DEFS);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+    docker(&["stop", &server.id]);
+    // the client keeps trying to reconnect meanwhile, so its backoff grows
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let back = Server::start_with("outage-back", port, &[], &[]).await;
+    back.cli(&["SADD", &key, "dora"]);
+    let mut got = (SegmentState::NotMember, true);
+    for _ in 0..20 {
+        got = state(&segments, "s", "dora").await;
+        if got == (SegmentState::Member, false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        got,
+        (SegmentState::Member, false),
+        "not answered within a second"
+    );
+}
+
 /// Go `TestContainsFailures`, row "one segment answers an error": the key of `w` has the wrong type, so the lookups of
 /// `w` are unknown and failed, and the healthy segment `s` of the same call is answered (in a transaction and without).
 #[tokio::test]
