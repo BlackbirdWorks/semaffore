@@ -2898,23 +2898,216 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     assert_eq!(answer, (SegmentState::Member, false));
 }
 
-/// The shutdown ends the task that is still dialling and waits for it, within a bound.
+/// A waiter that parks like a held retry wait and counts the waits that were dropped before they ended.
+struct Parked {
+    held: semaffore_testhelpers::ManualWaiter,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
+}
+
+struct CountDrop(Arc<std::sync::atomic::AtomicU64>);
+
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Waiter for Parked {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let guard = CountDrop(Arc::clone(&self.dropped));
+        let held = self.held.wait(delay);
+        Box::pin(async move {
+            held.await;
+            drop(guard);
+        })
+    }
+}
+
+/// The shutdown ends the task that dials and waits for it, while the store is still alive: the task is parked in its
+/// retry wait after a dial that ended, and the close drops that wait.
 #[tokio::test]
-async fn closing_the_store_ends_a_dial_that_is_running() {
+async fn closing_the_store_ends_the_dial_task() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
         .await
         .unwrap();
+    let waiter = Arc::new(Parked {
+        held: semaffore_testhelpers::ManualWaiter::new(),
+        dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    });
     let store = connect_timed(
         &[proxy.address()],
         "300ms",
-        ", timeouts: {connect: 30s}",
-        &GlideOptions::default(),
+        ", timeouts: {connect: 300ms}",
+        &GlideOptions {
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            ..GlideOptions::default()
+        },
     )
     .await;
+    let segments = segments(Arc::clone(&store), ONE_SET);
+    // a lookup starts the wait for the dial; the dial reached the proxy, ended at its bound and parked
+    let _ = state(&segments, "s", "alice").await;
+    while waiter.held.waits() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(proxy.accepted() > 0, "the dial never reached the store");
+    assert_eq!(waiter.dropped.load(std::sync::atomic::Ordering::SeqCst), 0);
     let closed = tokio::time::timeout(
         Duration::from_secs(10),
         semaffore_core::poll::Awaited::close(store.as_ref()),
     )
     .await;
     assert!(closed.is_ok(), "the close did not end");
+    assert_eq!(
+        waiter.dropped.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the close left the dial task running"
+    );
+}
+
+/// A waiter whose first wait panics, as a dial that panics; it records how many connections the store had taken at each
+/// wait, and holds the later waits.
+struct PanicThenHold {
+    proxy: Arc<semaffore_testhelpers::DelayProxy>,
+    seen: std::sync::Mutex<Vec<u64>>,
+    held: semaffore_testhelpers::ManualWaiter,
+}
+
+impl Waiter for PanicThenHold {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let first = {
+            let mut seen = self
+                .seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen.push(self.proxy.accepted());
+            seen.len() == 1
+        };
+        if first {
+            return Box::pin(async { panic!("the dial panics once") });
+        }
+        self.held.wait(delay)
+    }
+}
+
+/// After a panic the next dial waits for the retry delay like after any failed dial: no connection is taken between the
+/// panicking wait and the wait that follows it.
+#[tokio::test]
+async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
+    let proxy = Arc::new(
+        semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+            .await
+            .unwrap(),
+    );
+    let waiter = Arc::new(PanicThenHold {
+        proxy: Arc::clone(&proxy),
+        seen: std::sync::Mutex::new(Vec::new()),
+        held: semaffore_testhelpers::ManualWaiter::new(),
+    });
+    let store = connect_timed(
+        &[proxy.address()],
+        "300ms",
+        ", timeouts: {connect: 300ms}",
+        &GlideOptions {
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    let _ = state(&segments, "s", "alice").await;
+    while waiter.held.waits() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let seen = waiter
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.first(), seen.get(1), "a dial ran between the waits");
+}
+
+/// With a `retry` block a store that is not connected is refused at once, as without one: the read retries are for a
+/// connection that was made.
+#[tokio::test]
+async fn a_store_that_is_not_connected_is_refused_at_once_with_a_retry_block() {
+    let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+        .await
+        .unwrap();
+    let store = connect_timed(
+        &[proxy.address()],
+        "2s",
+        ", atomic: false, retry: {attempts: 1}, timeouts: {connect: 20s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    // the first lookup spends the one wait for the dial
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    for round in 0..3 {
+        let started = Instant::now();
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "round {round}: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// The look at the address has its own connect timeout: a TLS handshake that takes more than half of it leaves the
+/// client its whole budget, so the store comes up.
+#[tokio::test]
+async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
+    let (dir, server) = tls_server("slow-tls").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let proxy = semaffore_testhelpers::DelayProxy::start(Some(server.port), Duration::from_secs(3))
+        .await
+        .unwrap();
+    let extra = format!(
+        ", timeouts: {{connect: 5s}}, tls: {{enable: true, caBundleFile: \"{}\"}}",
+        dir.path().join("ca.crt").display()
+    );
+    let store = connect_timed(&[proxy.address()], "20s", &extra, &GlideOptions::default()).await;
+    let segments = segments(store, ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
+}
+
+/// A connection that was made and is lost is read again after a network error until the deadline of the call, when the
+/// connection has a `retry` block and no transaction (valkey-go `DoMulti` on an established connection).
+#[tokio::test]
+async fn a_lost_connection_is_read_again_until_the_deadline() {
+    let server = Server::start("lost").await;
+    let store = server.store_with(", atomic: false").await;
+    let segments = segments(Arc::clone(&store), ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::NotMember, false)
+    );
+    let before = store.lookup_sends();
+    drop(server);
+    assert_eq!(
+        state(&segments, "s", "bob").await,
+        (SegmentState::Unknown, true)
+    );
+    assert!(
+        store.lookup_sends() > before.saturating_add(1),
+        "{} sends after the loss",
+        store.lookup_sends().saturating_sub(before)
+    );
 }

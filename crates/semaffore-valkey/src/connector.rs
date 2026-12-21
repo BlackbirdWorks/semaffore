@@ -141,20 +141,21 @@ pub(super) fn spawn(dial: Dial) -> tokio::task::JoinHandle<()> {
 }
 
 impl Dial {
-    /// One dial: the quick look at the address, then the client, all within the connect timeout (a cluster: GLIDE connects the seed nodes, then the nodes of the topology, each within
-    /// the connect timeout, so three).
+    /// One dial: the quick look at the address, then the client. The look has the connect timeout of its own, so a
+    /// slow handshake that the look passed leaves the client its whole connect timeout (a cluster: GLIDE connects the
+    /// seed nodes, then the nodes of the topology, each within the connect timeout, so three).
     async fn attempt(&self) -> Result<Result<Client, GlideError>, tokio::time::error::Elapsed> {
+        if let Some(probe) = &self.probe
+            && matches!(probe.class().await, Some(Class::Refused | Class::Dns))
+        {
+            return Ok(Err(GlideError::Timeout("connection refused".to_owned())));
+        }
         let bound = if self.cluster {
             self.bound.saturating_mul(3)
         } else {
             self.bound
         };
         tokio::time::timeout(bound, async {
-            if let Some(probe) = &self.probe
-                && matches!(probe.class().await, Some(Class::Refused | Class::Dns))
-            {
-                return Err(GlideError::Timeout("connection refused".to_owned()));
-            }
             if self.cluster {
                 Box::pin(self.link.clone().cluster(false))
                     .await
@@ -166,6 +167,17 @@ impl Dial {
             }
         })
         .await
+    }
+
+    /// The client of a replica-only endpoint, connected within the connect timeout: a lazy client would publish `Up`
+    /// before any connection was made. A failure keeps the connector dialling.
+    async fn static_up(&self) -> bool {
+        tokio::time::timeout(
+            self.bound,
+            self.endpoint.to_static(&self.link, &self.name, None, false),
+        )
+        .await
+        .unwrap_or(false)
     }
 
     /// One try and, after a failure, the wait for the next; true when the connection is made.
@@ -181,7 +193,7 @@ impl Dial {
             Ok(Err(err))
                 if is_no_primary(&err)
                     && self.link.addresses.len() == 1
-                    && self.endpoint.to_static(&self.link, &self.name, None).await =>
+                    && self.static_up().await =>
             {
                 self.phases.set(Phase::Up);
                 return true;
@@ -205,7 +217,15 @@ impl Dial {
                     tracing::error!(connection = %self.name, "the valkey dial panicked: the connection is dialled again");
                     self.phases
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));
-                    tokio::task::yield_now().await;
+                    // the retry delay holds after a panic too; a waiter that panics as well gets a plain sleep, so no
+                    // path redials without a pause
+                    if AssertUnwindSafe(self.waiter.wait(self.retry))
+                        .catch_unwind()
+                        .await
+                        .is_err()
+                    {
+                        tokio::time::sleep(self.retry).await;
+                    }
                 }
             }
         }

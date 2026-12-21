@@ -334,7 +334,13 @@ struct Endpoint {
 impl Endpoint {
     /// Swap in a static client. `failed` is the client a request found without a primary (`None` for the late look).
     /// False when the client cannot be made.
-    async fn to_static(&self, link: &Link, name: &str, failed: Option<&Arc<Client>>) -> bool {
+    async fn to_static(
+        &self,
+        link: &Link,
+        name: &str,
+        failed: Option<&Arc<Client>>,
+        lazy: bool,
+    ) -> bool {
         let _one = self.rebuild.lock().await;
         let moved = failed.map_or_else(
             || self.read_only.load(Ordering::Relaxed),
@@ -348,7 +354,7 @@ impl Endpoint {
             read_only_endpoint: true,
             ..link.clone()
         };
-        let Ok(client) = Box::pin(again.standalone(true)).await else {
+        let Ok(client) = Box::pin(again.standalone(lazy)).await else {
             return false;
         };
         self.client.store(Arc::new(Client::Standalone(client)));
@@ -1063,7 +1069,7 @@ impl ValkeyStore {
             return false;
         };
         self.endpoint
-            .to_static(link, &self.name, Some(failed))
+            .to_static(link, &self.name, Some(failed), true)
             .await
     }
 
@@ -1546,7 +1552,12 @@ impl ValkeyStore {
                 }
                 Err(err) => return Err(err),
             }
-            if !self.read_retry || self.tx.on.load(Ordering::Relaxed) {
+            // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
+            // a connection that was made
+            if !self.read_retry
+                || self.tx.on.load(Ordering::Relaxed)
+                || self.phases.now() != connector::Phase::Up
+            {
                 break;
             }
             failures = failures.saturating_add(1);
