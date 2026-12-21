@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
@@ -296,7 +296,8 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     let checkers = spawn_checkers(parts.checks, &stop, &tally);
     let flusher = parts
         .flusher
-        .map(|flusher| spawn_flusher(flusher, Arc::new(TimerWaiter), stop.subscribe()));
+        .clone()
+        .map(|flusher| start_flusher(flusher, &stop));
     let state = AppState {
         registry,
         status: Arc::clone(&status),
@@ -333,6 +334,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
             ended,
             telemetry,
             bound: parts.shutdown_timeout,
+            drained_at: signals.drained_at.clone(),
         },
         hard_rx,
         signals.task,
@@ -366,7 +368,7 @@ async fn bind_or_stop(
         Err(error) => {
             // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
             // the provider would block it
-            telemetry.shutdown(bound).await;
+            telemetry.shutdown(TELEMETRY_BOUND).await;
             Err(error)
         }
     }
@@ -386,39 +388,75 @@ struct Shutdown {
     ended: Ended,
     telemetry: Telemetry,
     bound: Duration,
+    drained_at: Arc<OnceLock<tokio::time::Instant>>,
 }
 
-/// The end of the run: the tasks are awaited and the exporters stopped, each on a fresh bound, and a second signal cuts
-/// every wait.
+/// The bound of the last stage, the stop of OpenTelemetry.
+///
+/// Its own, not taken from the shutdown timeout (semaphore `stopTelemetryBound`), so a collector that does not answer
+/// holds the exit for this long at most.
+pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
+
+/// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
+/// window of its own; the other tasks are joined within what the timeout had left when the servers stopped (the window
+/// takes none of it); OpenTelemetry stops last.
 async fn finish(
     outcome: Result<(), RunError>,
     shutdown: Shutdown,
-    mut hard: watch::Receiver<bool>,
+    hard: watch::Receiver<bool>,
     signal_task: JoinHandle<()>,
 ) -> Result<(), RunError> {
     let Shutdown {
         ended,
         telemetry,
         bound,
+        drained_at,
     } = shutdown;
-    let rest = async {
-        tracing::info!("shutdown: the background tasks are stopping");
-        let joined = ended.wait(bound).await;
-        // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
-        tracing::info!("shutdown: the exporters are stopping");
-        telemetry.shutdown(bound).await;
-        joined
-    };
-    let (cut, joined) = cut_by_hard_stop(rest, &mut hard)
-        .await
-        .map_or((true, true), |all| (false, all));
-    signal_task.abort();
-    if cut || *hard.borrow() {
+    // what the servers left of the timeout: the drain delay is not part of it
+    let spent = drained_at
+        .get()
+        .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
+    let remaining = bound.saturating_sub(spent);
+    end_run(
+        outcome,
+        ended.stop(remaining),
+        |bound| telemetry.shutdown(bound),
+        hard,
+        signal_task,
+    )
+    .await
+}
+
+/// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;
+/// `telemetry` stops OpenTelemetry within the bound it is given ([`TELEMETRY_BOUND`]).
+///
+/// The second signal ends either stage at once. Cut in `tasks` it is an error of the shutdown (Go: the core stop
+/// returns the cancelled context); cut in the last stage it is not (Go `stopTelemetry` returns nothing).
+///
+/// # Errors
+/// [`RunError::HardStop`] when the second signal came before `tasks` ended, [`RunError::TasksNotStopped`] when a loop
+/// outlived its bound, else `outcome`.
+pub async fn end_run<T: std::future::Future<Output = ()>>(
+    outcome: Result<(), RunError>,
+    tasks: impl std::future::Future<Output = bool>,
+    telemetry: impl FnOnce(Duration) -> T,
+    mut hard: watch::Receiver<bool>,
+    signal_task: JoinHandle<()>,
+) -> Result<(), RunError> {
+    if outcome.is_ok() {
+        tracing::info!("shutdown: API server stopped");
+    }
+    let Some(joined) = cut_by_hard_stop(tasks, &mut hard).await else {
+        signal_task.abort();
         tracing::error!(
             "shutdown: stopped hard by a second signal, what was cut is not waited for"
         );
         return Err(RunError::HardStop);
-    }
+    };
+    // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
+    tracing::info!("shutdown: OpenTelemetry is stopping, last");
+    let _ = cut_by_hard_stop(telemetry(TELEMETRY_BOUND), &mut hard).await;
+    signal_task.abort();
     if !joined && outcome.is_ok() {
         // semaphore `errLoopsNotStopped`: a loop that outlived the bound is an error of the shutdown
         return Err(RunError::TasksNotStopped);
@@ -426,14 +464,16 @@ async fn finish(
     outcome
 }
 
-/// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none.
+/// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none. A second signal
+/// that is already there wins.
 pub async fn cut_by_hard_stop<T>(
     stage: impl std::future::Future<Output = T>,
     hard: &mut watch::Receiver<bool>,
 ) -> Option<T> {
     tokio::select! {
-        done = stage => Some(done),
+        biased;
         _ = hard.wait_for(|hard| *hard) => None,
+        done = stage => Some(done),
     }
 }
 
@@ -443,6 +483,8 @@ struct Signals {
     signalled: watch::Receiver<bool>,
     drained: watch::Receiver<bool>,
     hard: watch::Receiver<bool>,
+    /// When the drain delay ended: the clock of the shutdown timeout starts there.
+    drained_at: Arc<OnceLock<tokio::time::Instant>>,
 }
 
 /// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
@@ -451,6 +493,8 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
     let (signalled, signal_rx) = watch::channel(false);
     let (drained, drain_rx) = watch::channel(false);
     let (hard, hard_rx) = watch::channel(false);
+    let drained_at = Arc::new(OnceLock::new());
+    let stamp = Arc::clone(&drained_at);
     // both streams are registered here, before the task runs: a signal that comes at once is not lost
     let streams = signal(SignalKind::terminate())
         .and_then(|term| signal(SignalKind::interrupt()).map(|interrupt| (term, interrupt)));
@@ -467,7 +511,11 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
         };
         next().await;
         status.shutting_down();
+        tracing::info!("shutdown: readiness off, /readyz answers 503");
         let _ = signalled.send(true);
+        if !drain_delay.is_zero() {
+            tracing::info!("shutdown: draining, still serving");
+        }
         // keep serving while the load balancer notices `/readyz`
         tokio::select! {
             () = tokio::time::sleep(drain_delay) => {}
@@ -476,6 +524,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
                 let _ = hard.send(true);
             }
         }
+        let _ = stamp.set(tokio::time::Instant::now());
         let _ = drained.send(true);
         next().await;
         let _ = hard.send(true);
@@ -485,6 +534,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
         signalled: signal_rx,
         drained: drain_rx,
         hard: hard_rx,
+        drained_at,
     }
 }
 
@@ -563,33 +613,102 @@ fn spawn_reload(
     })
 }
 
+/// The usage flusher and its task.
+struct Flushing {
+    task: JoinHandle<()>,
+    flusher: Arc<Flusher>,
+}
+
+fn start_flusher(flusher: Arc<Flusher>, stop: &watch::Sender<bool>) -> Flushing {
+    let task = spawn_flusher(
+        Arc::clone(&flusher),
+        Arc::new(TimerWaiter),
+        stop.subscribe(),
+    );
+    Flushing { task, flusher }
+}
+
+/// Aborts the tasks it holds when it is dropped.
+struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 /// The background tasks that end after the listeners.
 struct Ended {
     poller: JoinHandle<()>,
     holder: JoinHandle<()>,
     watchers: Vec<JoinHandle<()>>,
     checkers: Vec<JoinHandle<()>>,
-    flusher: Option<JoinHandle<()>>,
+    flusher: Option<Flushing>,
 }
 
 impl Ended {
-    /// Wait for every task, all of them within one `bound` (semaphore `joinLoops`: one deadline for the loops). A task
-    /// that is still running when the bound passes is aborted and awaited, so nothing of it runs once the telemetry
-    /// stage starts. Returns whether every task ended by itself.
-    async fn wait(self, bound: Duration) -> bool {
-        let deadline = deadline_in(bound);
+    async fn stop(self, remaining: Duration) -> bool {
         let tasks = [self.poller, self.holder]
             .into_iter()
             .chain(self.watchers)
             .chain(self.checkers)
-            // the last flush: the listener is down, so every answer is counted
-            .chain(self.flusher);
-        let mut all = true;
-        for task in tasks {
-            all &= join_until(task, deadline).await;
-        }
-        all
+            .collect();
+        let flushing = self
+            .flusher
+            .map(|flushing| (flushing.task, flushing.flusher));
+        stop_tasks(flushing, tasks, remaining).await
     }
+}
+
+/// The stages of semaphore `Shutdown` after the servers.
+///
+/// The usage exporter drains first, in a window of its own (its `drainTimeout`, `drainEvents`), which takes nothing from the timeout; a flush that outlives the window is cut with
+/// a warning and the exit code stays what the rest of the shutdown made it. The other `tasks` are then joined all
+/// within `remaining`, the part of the timeout the servers left (`joinLoops`); a task still running then is aborted
+/// and awaited, so nothing of it runs once the telemetry stage starts. Returns whether every task ended by itself.
+///
+/// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
+pub async fn stop_tasks(
+    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    tasks: Vec<JoinHandle<()>>,
+    remaining: Duration,
+) -> bool {
+    let _owner = AbortOnDrop(
+        tasks
+            .iter()
+            .chain(flushing.as_ref().map(|(task, _)| task))
+            .map(JoinHandle::abort_handle)
+            .collect(),
+    );
+    if let Some((task, flusher)) = flushing {
+        // the listener is down, so every answer is counted
+        let ended = join_bounded(task, flusher.drain_timeout()).await;
+        let owed = flusher.owed_count();
+        if ended && owed == 0 {
+            tracing::info!("shutdown: exporters drained");
+        } else {
+            tracing::warn!(
+                exporters_cut = u8::from(!ended),
+                not_confirmed_delivered = owed,
+                "shutdown finished with undelivered events"
+            );
+        }
+    }
+    let deadline = deadline_in(remaining);
+    let mut all = true;
+    for task in tasks {
+        all &= join_until(task, deadline).await;
+    }
+    if all {
+        tracing::info!("shutdown: core stopped, events flushed and state written");
+    } else {
+        tracing::error!(
+            "the loops of the relay did not stop within the shutdown deadline, the process exits without them"
+        );
+    }
+    all
 }
 
 /// Wait for `task` at most `bound`; a task still running then is aborted and awaited, so it does not run on.
@@ -608,7 +727,7 @@ async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) ->
     if tokio::time::timeout_at(deadline, &mut task).await.is_ok() {
         return true;
     }
-    tracing::warn!("shutdown: a background task did not stop within the bound and was aborted");
+    // the abort drops the task and what it holds; awaiting it ends it before the next stage
     task.abort();
     let _ = task.await;
     false

@@ -255,6 +255,12 @@ impl Flusher {
             .fold(0, i64::saturating_add)
     }
 
+    /// The window of the last flush at shutdown (`drainTimeout`).
+    #[must_use]
+    pub const fn drain_timeout(&self) -> Duration {
+        self.settings.drain_timeout
+    }
+
     /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
     pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
         loop {

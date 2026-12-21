@@ -855,10 +855,11 @@ impl Hung {
     }
 }
 
-/// The second signal ends the last stage, the stop of the exporters (Go `TestShutdownSecondSignalEndsTheLastStage`):
-/// the collector never answers.
+/// The second signal ends the last stage, the stop of OpenTelemetry, and the exit is clean: Go `stopTelemetry` returns
+/// nothing, so a cut stage adds no error (the Go test of the name holds the core stop, see `shutdown_join.rs`). The
+/// collector never answers.
 #[test]
-fn a_second_signal_ends_the_last_stage() {
+fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
     let port = free_port();
     let collector = Hung::start();
     let site = Site::new(
@@ -877,7 +878,7 @@ fn a_second_signal_ends_the_last_stage() {
     assert!(ready(&mut relay, port), "{}", relay.output());
     relay.signal("TERM");
     assert!(
-        relay.has_logged("shutdown: the exporters are stopping"),
+        relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
         "{}",
         relay.output()
     );
@@ -888,6 +889,10 @@ fn a_second_signal_ends_the_last_stage() {
         relay.output()
     );
     relay.signal("INT");
-    assert_eq!(relay.code(), Some(1), "{}", relay.output());
-    assert!(relay.output().contains("stopped hard by a second signal"));
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert!(
+        !relay.output().contains("stopped hard"),
+        "{}",
+        relay.output()
+    );
 }

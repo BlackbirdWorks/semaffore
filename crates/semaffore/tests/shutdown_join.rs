@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore::app::{cut_by_hard_stop, join_bounded, spawn_flusher};
+use semaffore::app::{
+    RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, join_bounded, spawn_flusher, stop_tasks,
+};
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
@@ -161,4 +163,200 @@ async fn a_second_signal_ends_the_exporter_window() {
         .await
         .expect("the second signal did not end the window");
     assert_eq!(ended, None, "the stage was cut");
+}
+
+/// A store that takes `delay` for each write and counts the records it was given.
+struct SlowSink {
+    delay: Duration,
+    written: Arc<AtomicUsize>,
+}
+
+impl UsageSink for SlowSink {
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            let count = records
+                .iter()
+                .map(|record| usize::try_from(record.count).unwrap_or(0))
+                .sum::<usize>();
+            self.written.fetch_add(count, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+}
+
+/// A flusher on `sink` that has been told to stop, with its task.
+fn stopping_flusher(
+    sink: Arc<dyn UsageSink>,
+    drain_timeout: Duration,
+) -> (tokio::task::JoinHandle<()>, Arc<Flusher>) {
+    let ledger = Arc::new(UsageLedger::new());
+    for _ in 0..5 {
+        ledger.count("s", "a", 100);
+    }
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        ledger,
+        sink,
+        FlushSettings {
+            drain_timeout,
+            ..FlushSettings::default()
+        },
+    ));
+    let (stop, stopped) = watch::channel(false);
+    let task = spawn_flusher(Arc::clone(&flusher), Arc::new(ManualWaiter::new()), stopped);
+    let _ = stop.send(true);
+    (task, flusher)
+}
+
+/// The final usage flush has the window of the exporter, not what the timeout left (Go `drainEvents`): the store is
+/// slow, the timeout is shorter than the window, and every count is written; a flusher that never ends is cut at its
+/// own window and takes nothing from the time the other tasks have.
+#[tokio::test(start_paused = true)]
+async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
+    struct Case {
+        name: &'static str,
+        delay: Option<Duration>,
+        window: Duration,
+        remaining: Duration,
+        stuck_task: bool,
+        want: (usize, bool, Duration),
+    }
+    let cases = [
+        Case {
+            name: "a slow store, window longer than the timeout",
+            delay: Some(Duration::from_secs(5)),
+            window: Duration::from_secs(10),
+            remaining: Duration::from_secs(2),
+            stuck_task: false,
+            want: (5, true, Duration::from_secs(5)),
+        },
+        Case {
+            name: "a stuck store is cut at the window, a stuck task at the timeout after it",
+            delay: None,
+            window: Duration::from_secs(4),
+            remaining: Duration::from_secs(2),
+            stuck_task: true,
+            want: (0, false, Duration::from_secs(6)),
+        },
+    ];
+    for case in cases {
+        let written = Arc::new(AtomicUsize::new(0));
+        let sink: Arc<dyn UsageSink> = match case.delay {
+            Some(delay) => Arc::new(SlowSink {
+                delay,
+                written: Arc::clone(&written),
+            }),
+            None => Arc::new(StuckSink {
+                calls: Arc::new(AtomicUsize::new(0)),
+                inside: Arc::new(Notify::new()),
+                gone: Arc::new(AtomicBool::new(false)),
+            }),
+        };
+        let (task, flusher) = stopping_flusher(sink, case.window);
+        let tasks = if case.stuck_task {
+            vec![tokio::spawn(std::future::pending::<()>())]
+        } else {
+            Vec::new()
+        };
+        let started = tokio::time::Instant::now();
+        let all = stop_tasks(Some((task, flusher)), tasks, case.remaining).await;
+        assert_eq!(
+            (written.load(Ordering::SeqCst), all, started.elapsed()),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}
+
+fn hard_stop_pair() -> (watch::Sender<bool>, watch::Receiver<bool>) {
+    watch::channel(false)
+}
+
+/// The last stage has a bound of its own, whatever the shutdown timeout is (Go `stopTelemetryBound`).
+#[tokio::test(start_paused = true)]
+async fn telemetry_stops_on_a_bound_of_its_own() {
+    let (_hard, hard_rx) = hard_stop_pair();
+    let seen = Arc::new(std::sync::OnceLock::new());
+    let taken = Arc::clone(&seen);
+    let result = end_run(
+        Ok(()),
+        async { true },
+        move |bound| async move {
+            let _ = taken.set(bound);
+        },
+        hard_rx,
+        tokio::spawn(async {}),
+    )
+    .await;
+    assert!(result.is_ok());
+    assert_eq!(seen.get(), Some(&TELEMETRY_BOUND));
+    assert_eq!(TELEMETRY_BOUND, Duration::from_secs(3));
+}
+
+/// The second signal and the two last stages (Go `TestShutdownSecondSignalEndsTheLastStage` holds the core stop, which
+/// is `tasks` here; `stopTelemetry` returns nothing, so a cut telemetry stage is not an error).
+#[tokio::test(start_paused = true)]
+async fn a_second_signal_ends_the_core_stop_with_an_error_and_the_telemetry_stop_without_one() {
+    struct Case {
+        name: &'static str,
+        hold_tasks: bool,
+        want_hard_stop: bool,
+    }
+    let cases = [
+        Case {
+            name: "core stop held",
+            hold_tasks: true,
+            want_hard_stop: true,
+        },
+        Case {
+            name: "telemetry stop held",
+            hold_tasks: false,
+            want_hard_stop: false,
+        },
+    ];
+    for case in cases {
+        let (hard, hard_rx) = hard_stop_pair();
+        let hold_tasks = case.hold_tasks;
+        let run = end_run(
+            Ok(()),
+            async move {
+                if hold_tasks {
+                    std::future::pending::<()>().await;
+                }
+                true
+            },
+            |_| async {
+                std::future::pending::<()>().await;
+            },
+            hard_rx,
+            tokio::spawn(async {}),
+        );
+        tokio::pin!(run);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), &mut run)
+                .await
+                .is_err(),
+            "{}: the held stage ended by itself",
+            case.name
+        );
+        let _ = hard.send(true);
+        let result = run.await;
+        assert_eq!(
+            matches!(result, Err(RunError::HardStop)),
+            case.want_hard_stop,
+            "{}: {result:?}",
+            case.name
+        );
+        assert!(
+            result.is_ok() != case.want_hard_stop,
+            "{}: only the hard stop is an error",
+            case.name
+        );
+    }
 }
