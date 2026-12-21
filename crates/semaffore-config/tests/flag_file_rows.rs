@@ -5,6 +5,7 @@
 //! differing fails the test. The two files with sizes that do not belong in the repository are built here.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use semaffore_config::Flags;
 use serde_json::Value as Json;
@@ -122,4 +123,89 @@ fn large_flag_files_are_served_as_the_go_relay_serves_them() {
         let served = read(&text).unwrap_or_default();
         assert!(served.contains_key(key), "{name}: served {}", served.len());
     }
+}
+
+/// One flag of the shape the review used: four variations, ten rules with a two-entry percentage, a default rule.
+fn busy_flag(key: &str) -> String {
+    let mut text = format!(
+        "{key}:\n  variations: {{a: 1, b: 2, c: 3, d: 4}}\n  version: 1\n  metadata: {{owner: team}}\n  targeting:\n"
+    );
+    for n in 0..10 {
+        let _ = write!(
+            text,
+            "    - name: r{n}\n      query: 'plan eq \"gold\"'\n      percentage: {{a: 50, b: 50}}\n"
+        );
+    }
+    text.push_str("  defaultRule: {variation: a}\n");
+    text
+}
+
+/// The file limit is 16 MiB and the input size bounds plain nodes, so a valid file of that size is read whole. The
+/// debug build reads 8 MiB (above the old bound, which refused 6 MiB of this shape) to keep the test fast; a release
+/// build reads the whole 16 MiB.
+#[test]
+fn a_valid_flag_file_of_the_size_limit_is_read() {
+    let limit = if cfg!(debug_assertions) {
+        8 * 1024 * 1024
+    } else {
+        16 * 1024 * 1024
+    };
+    let mut text = String::new();
+    let mut count = 0usize;
+    while text.len() + 1_000 < limit {
+        text.push_str(&busy_flag(&format!("flag{count}")));
+        count += 1;
+    }
+    assert!(text.len() > limit - 2_000 && text.len() <= limit);
+    let flags = Flags::from_yaml(&text).expect("read");
+    assert_eq!(flags.0.len(), count);
+
+    let mut one_rule = String::new();
+    for n in 0..50_000 {
+        let _ = writeln!(
+            one_rule,
+            "f{n}: {{variations: {{a: 1}}, targeting: [{{query: 'a eq 1', variation: a}}], defaultRule: {{variation: a}}}}"
+        );
+    }
+    assert_eq!(Flags::from_yaml(&one_rule).expect("read").0.len(), 50_000);
+}
+
+/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3, with a bound on time.
+#[test]
+fn alias_bombs_are_refused_fast() {
+    let head = "variations: {a: 1}, defaultRule: {variation: a}";
+    let mut bomb = String::from("b0: &b0 [x]\n");
+    for n in 1..12 {
+        let row = vec![format!("*b{}", n - 1); 9].join(", ");
+        let _ = writeln!(bomb, "b{n}: &b{n} [{row}]");
+    }
+    let mut merge = String::from("m0: &m0 {k0: 1}\n");
+    for n in 1..40 {
+        let _ = writeln!(
+            merge,
+            "m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
+            n - 1,
+            n - 1
+        );
+    }
+    let cases = [
+        (
+            "alias bomb",
+            format!("{bomb}f: {{{head}, metadata: {{m: *b11}}}}\n"),
+        ),
+        (
+            "alias bomb in a variation",
+            format!("{bomb}f: {{variations: {{a: *b11}}, defaultRule: {{variation: a}}}}\n"),
+        ),
+        ("merge bomb", format!("{merge}f: {{<<: *m39, {head}}}\n")),
+        (
+            "sequence cycle",
+            format!("f: &f {{{head}, metadata: {{m: &c [*c, *c]}}}}\n"),
+        ),
+    ];
+    let started = std::time::Instant::now();
+    for (name, text) in cases {
+        assert!(Flags::from_yaml(&text).is_err(), "{name} was read");
+    }
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }

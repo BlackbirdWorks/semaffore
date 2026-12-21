@@ -20,8 +20,13 @@ use serde_norway::{Number, Value};
 
 use crate::error::ConfigError;
 
-/// The most nodes a flag file may expand to (aliases count each time), as the check of the Go reader limits its steps.
-const MAX_NODES: usize = 1_000_000;
+/// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
+/// expansion; from the upper bound on, 10%. Plain nodes need no budget: the size of the input bounds them.
+const ALIAS_RATIO_LOW: usize = 400_000;
+const ALIAS_RATIO_HIGH: usize = 4_000_000;
+/// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
+const ALIAS_MIN_COUNT: usize = 100;
+const ALIAS_MIN_DECODES: usize = 1_000;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
 /// The deepest nesting the parser of yaml.v3 reads (`max_flow_level`, `max_indents`); a deeper one is not a document.
@@ -91,7 +96,8 @@ enum Node {
 pub(super) struct Tree {
     nodes: Vec<Node>,
     root: Option<Id>,
-    steps: Cell<usize>,
+    decodes: Cell<usize>,
+    aliased: Cell<usize>,
 }
 
 fn tag_text(tag: &Tag) -> String {
@@ -143,18 +149,17 @@ impl Tree {
         let mut tree = Self {
             nodes: Vec::new(),
             root: None,
-            steps: Cell::new(0),
+            decodes: Cell::new(0),
+            aliased: Cell::new(0),
         };
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
-        let mut events = 0usize;
         let mut closed = false;
         while let Some(event) = parser.next_event() {
             let Ok((event, _)) = event else {
                 return Err(NOT_YAML);
             };
-            events = events.saturating_add(1);
-            if events > MAX_NODES || stack.len() > MAX_PARSE_DEPTH {
+            if stack.len() > MAX_PARSE_DEPTH {
                 return Err(TOO_BIG);
             }
             if closed {
@@ -239,6 +244,7 @@ impl Tree {
             id,
             depth: 0,
             top: false,
+            aliased: false,
         })
     }
 
@@ -250,10 +256,21 @@ impl Tree {
         id
     }
 
-    fn step(&self) -> Result<(), ReadError> {
-        let steps = self.steps.get().saturating_add(1);
-        self.steps.set(steps);
-        if steps > MAX_NODES {
+    /// One decode of a node, as `decoder.unmarshal` of `yaml.v3` counts it: a node reached through an alias (or a merge)
+    /// also counts as alias-driven, and a document whose alias-driven share is too large is refused.
+    fn step(&self, aliased: bool) -> Result<(), ReadError> {
+        let decodes = self.decodes.get().saturating_add(1);
+        self.decodes.set(decodes);
+        if !aliased {
+            return Ok(());
+        }
+        let through = self.aliased.get().saturating_add(1);
+        self.aliased.set(through);
+        if through > ALIAS_MIN_COUNT
+            && decodes > ALIAS_MIN_DECODES
+            && through.saturating_mul(1_000_000)
+                > allowed_alias_ratio(decodes).saturating_mul(decodes)
+        {
             return Err(ReadError::Reason(TOO_BIG));
         }
         Ok(())
@@ -265,6 +282,7 @@ impl Tree {
         id: Id,
         text_keys: bool,
         merging: usize,
+        aliased: bool,
     ) -> Result<Vec<(&str, Id)>, ReadError> {
         if merging > MAX_DEPTH {
             return Err(ReadError::Reason(TOO_BIG));
@@ -278,7 +296,7 @@ impl Tree {
         let mut list: Vec<(&str, Id)> = Vec::with_capacity(pairs.len());
         let mut merged: Vec<(&str, Id)> = Vec::new();
         for (key, value) in pairs {
-            self.step()?;
+            self.step(aliased || merging > 0)?;
             let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key)) else {
                 return Err(ReadError::Reason(NOT_STRING));
             };
@@ -287,7 +305,7 @@ impl Tree {
             }
             let tag = node_tag(key);
             if is_merge_key(key, &tag) {
-                merged.extend(self.merged(*value, text_keys, merging)?);
+                merged.extend(self.merged(*value, text_keys, merging, aliased)?);
                 continue;
             }
             let text_key = matches!(tag.as_str(), "!!bool" | "!!int" | "!!float" | "!!timestamp");
@@ -312,10 +330,11 @@ impl Tree {
         value: Id,
         text_keys: bool,
         merging: usize,
+        aliased: bool,
     ) -> Result<Vec<(&str, Id)>, ReadError> {
         let target = self.target(value);
         match self.nodes.get(target) {
-            Some(Node::Map(..)) => self.merged_map(target, text_keys, merging),
+            Some(Node::Map(..)) => self.merged_map(target, text_keys, merging, aliased),
             Some(Node::Seq(items, _)) => {
                 let mut all = Vec::new();
                 for item in items {
@@ -323,7 +342,7 @@ impl Tree {
                     if !matches!(self.nodes.get(item), Some(Node::Map(..))) {
                         return Err(ReadError::Reason("a merge key needs a mapping"));
                     }
-                    all.extend(self.merged_map(item, text_keys, merging)?);
+                    all.extend(self.merged_map(item, text_keys, merging, aliased)?);
                 }
                 Ok(all)
             }
@@ -336,9 +355,10 @@ impl Tree {
         id: Id,
         text_keys: bool,
         merging: usize,
+        aliased: bool,
     ) -> Result<Vec<(&str, Id)>, ReadError> {
-        self.step()?;
-        self.entries(id, text_keys, merging.saturating_add(1))
+        self.step(true)?;
+        self.entries(id, text_keys, merging.saturating_add(1), aliased)
     }
 
     fn is_null(&self, id: Id) -> bool {
@@ -348,6 +368,19 @@ impl Tree {
             _ => false,
         }
     }
+}
+
+/// `allowedAliasRatio` of `yaml.v3`, in millionths.
+const fn allowed_alias_ratio(decodes: usize) -> usize {
+    if decodes <= ALIAS_RATIO_LOW {
+        return 990_000;
+    }
+    if decodes >= ALIAS_RATIO_HIGH {
+        return 100_000;
+    }
+    let past = decodes.saturating_sub(ALIAS_RATIO_LOW);
+    990_000_usize
+        .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
 }
 
 /// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
@@ -387,21 +420,25 @@ pub(super) struct Reader<'a> {
     depth: usize,
     /// The node is the value of a variation: a timestamp or an unsigned integer is refused as a whole value.
     top: bool,
+    /// The node lies below an alias, so each decode of it counts against the alias ratio.
+    aliased: bool,
 }
 
 impl<'a> Reader<'a> {
-    const fn child(&self, id: Id, top: bool) -> Self {
+    fn child(&self, id: Id, top: bool) -> Self {
         Reader {
             tree: self.tree,
             id,
             depth: self.depth.saturating_add(1),
             top,
+            aliased: self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))),
         }
     }
 
     /// The node after aliases, counted against the bounds.
     fn node(&self) -> Result<(Id, &'a Node), ReadError> {
-        self.tree.step()?;
+        self.tree
+            .step(self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))))?;
         if self.depth > MAX_DEPTH {
             return Err(ReadError::Reason(TOO_BIG));
         }
@@ -555,7 +592,7 @@ impl<'de> Reader<'de> {
         top_values: bool,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        let entries = self.tree.entries(id, text_keys, 0)?;
+        let entries = self.tree.entries(id, text_keys, 0, self.aliased)?;
         visitor.visit_map(Entries {
             parent: *self,
             pairs: entries.into_iter(),
