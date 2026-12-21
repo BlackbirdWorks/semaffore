@@ -5,7 +5,7 @@
 
 use thiserror::Error;
 
-use crate::ast::{CompareOp, Literal, Node, Path, Query, SegmentTerm};
+use crate::ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
 use crate::limits::{
     Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
     MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS, MAX_TOKENS,
@@ -177,6 +177,15 @@ impl Parser<'_> {
         n > 0
     }
 
+    /// Skip blanks and count them as the one token they are in semaphore's lexer.
+    fn sp(&mut self) -> Result<bool, ParseError> {
+        let had = self.blanks();
+        if had {
+            self.token()?;
+        }
+        Ok(had)
+    }
+
     fn eat(&mut self, c: char) -> bool {
         if self.peek() == Some(c) {
             self.advance(c.len_utf8());
@@ -195,7 +204,8 @@ impl Parser<'_> {
     }
 
     fn query(&mut self) -> Result<Node, ParseError> {
-        let mut left = self.primary()?;
+        let first = self.primary()?;
+        let mut rest = Vec::new();
         loop {
             let save = self.pos;
             if !self.blanks() {
@@ -209,27 +219,32 @@ impl Parser<'_> {
                     break;
                 }
             };
+            self.token()?;
+            self.token()?;
             self.advance(if or { 2 } else { 3 });
             if !self.blanks() {
                 return Err(self.syntax("a space is required after and/or"));
             }
             self.token()?;
-            let right = self.primary()?;
-            left = Node::Logical {
-                or,
-                left: Box::new(left),
-                right: Box::new(right),
-            };
+            let operand = self.primary()?;
+            rest.push(Link { or, operand });
         }
-        Ok(left)
+        if rest.is_empty() {
+            return Ok(first);
+        }
+        Ok(Node::Logical {
+            first: Box::new(first),
+            rest,
+        })
     }
 
     fn primary(&mut self) -> Result<Node, ParseError> {
         let mut not = false;
         if matches!(self.word(), "not" | "NOT") {
             let save = self.pos;
+            self.token()?;
             self.advance(3);
-            self.blanks();
+            self.sp()?;
             if self.peek() == Some('(') {
                 not = true;
             } else {
@@ -249,9 +264,9 @@ impl Parser<'_> {
                 }
                 .into());
             }
-            self.blanks();
+            self.sp()?;
             let inner = self.query()?;
-            self.blanks();
+            self.sp()?;
             if !self.eat(')') {
                 return Err(self.syntax("missing closing parenthesis"));
             }
@@ -293,7 +308,7 @@ impl Parser<'_> {
 
     fn comparison(&mut self) -> Result<Node, ParseError> {
         let path = self.path()?;
-        if !self.blanks() {
+        if !self.sp()? {
             return Err(self.syntax("a space is required after the attribute"));
         }
         let op_text: String = self
@@ -320,7 +335,7 @@ impl Parser<'_> {
             _ => return Err(self.syntax("an operator is expected")),
         };
         self.advance(op_text.len());
-        if !self.blanks() {
+        if !self.sp()? {
             return Err(self.syntax("a space is required after the operator"));
         }
         if op == CompareOp::In && self.word() == "segment" {
@@ -418,6 +433,9 @@ impl Parser<'_> {
                     .collect();
                 let offset = self.pos;
                 let literal = classify(&raw, offset)?;
+                if raw.starts_with('-') && matches!(literal, Literal::Int(_)) {
+                    self.token()?;
+                }
                 self.advance(raw.len());
                 Ok(literal)
             }
