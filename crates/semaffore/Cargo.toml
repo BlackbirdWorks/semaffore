@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 jiff.workspace = true
 base64.workspace = true
-getrandom = "0.3"
+getrandom = "0.4"
 clap = { version = "4", default-features = false, features = ["error-context", "help", "std", "usage"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
@@ -30,8 +30,8 @@ emulator = []
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["trace", "testing"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "testing"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
 reqwest = { version = "0.13", default-features = false }
