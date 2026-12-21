@@ -1,7 +1,8 @@
 //! The parser: a hand written recursive descent over the grammar of `rules/parser/JsonQuery.g4`.
 //!
-//! Whitespace between tokens is required where the grammar has `SP` (around operators and `and`/`or`), and a run of
-//! blanks and line breaks counts as one `SP`. Keywords are lower case or upper case, never mixed.
+//! Whitespace between tokens is required where the grammar has `SP` (around operators and `and`/`or`); an `SP` is a
+//! space and the line breaks after it, and a line break anywhere else is a syntax error.
+//! Keywords are lower case or upper case, never mixed.
 
 use thiserror::Error;
 
@@ -49,6 +50,19 @@ pub enum ParseError {
 }
 
 impl Query {
+    /// Parse the query of a flag rule as semaphore's flag loader does: a rules-format text is first joined on one
+    /// line ([`str_trim`](crate::str_trim)), a JSON Logic document is read as written. Use [`Query::parse`] for text
+    /// that reaches the parser as it is.
+    ///
+    /// # Errors
+    /// [`ParseError`] as for [`Query::parse`].
+    pub fn parse_rule(text: &str) -> Result<Self, ParseError> {
+        if crate::jsonlogic::is_json_logic(text) {
+            return Self::parse(text);
+        }
+        Self::parse(&crate::trim::str_trim(text))
+    }
+
     /// Parse a query.
     ///
     /// # Errors
@@ -92,7 +106,7 @@ impl Query {
     }
 }
 
-/// Line breaks become `\n`, runs of blanks outside strings become one blank, the ends are trimmed.
+/// Line breaks become `\n` and stay, runs of spaces and tabs outside strings become one space, the ends are trimmed.
 fn normalize(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(text.len());
@@ -112,12 +126,13 @@ fn normalize(text: &str) -> String {
             in_string = true;
             out.push(c);
             last_space = false;
-        } else if c == ' ' || c == '\t' || c == '\n' {
+        } else if c == ' ' || c == '\t' {
             if !last_space {
                 out.push(' ');
                 last_space = true;
             }
         } else {
+            // a line break stays: the grammar lets one follow a blank and nothing else (`SP : ' ' NEWLINE*`)
             last_space = false;
             out.push(c);
         }
@@ -167,14 +182,14 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Skip blanks; true when there was at least one.
+    /// Skip one `SP` of the grammar, a space and the line breaks after it; true when there was one. A line break
+    /// that does not follow a space is not skipped, and the parser refuses it.
     fn blanks(&mut self) -> bool {
-        let n = self
-            .rest()
-            .len()
-            .saturating_sub(self.rest().trim_start_matches([' ', '\n']).len());
-        self.advance(n);
-        n > 0
+        if !self.eat(' ') {
+            return false;
+        }
+        while self.eat('\n') {}
+        true
     }
 
     /// Skip blanks and count them as the one token they are in semaphore's lexer.
