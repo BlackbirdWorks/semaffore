@@ -48,14 +48,25 @@ impl YamlError {
     fn safe_text(&self) -> String {
         let text = self.0.to_string();
         let message = text.split(" at line ").next().unwrap_or("");
-        for key_only in ["unknown field", "missing field", "duplicate field"] {
-            if message.starts_with(key_only) {
-                return message.to_owned();
-            }
-        }
-        match message.split_once(", expected ") {
-            Some((_, expected)) => format!("invalid value, expected {expected}"),
-            None => "invalid value".to_owned(),
+        // the reader's own texts quote the value; a text of this repository (a bound, a form) holds none. The reader
+        // may put the key path before its text.
+        let quoted = [
+            "invalid type",
+            "invalid value",
+            "invalid length",
+            "unknown variant",
+            "unexpected",
+        ]
+        .iter()
+        .filter_map(|marker| message.find(marker))
+        .min();
+        let Some(start) = quoted else {
+            return message.to_owned();
+        };
+        let (path, tail) = message.split_at(start);
+        match tail.split_once(", expected ") {
+            Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
+            None => format!("{path}invalid value"),
         }
     }
 }
