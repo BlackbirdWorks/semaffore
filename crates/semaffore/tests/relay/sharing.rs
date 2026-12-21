@@ -1,0 +1,79 @@
+//! A pass over unchanged files reads and builds nothing again: the flag sets of the last pass are served as they were
+//! (semaphore `flagdata`: unchanged content never raises the generation, a changed object rebuilds only the flag sets
+//! that name it).
+
+use std::sync::Arc;
+
+use semaffore_core::state::FlagSetState;
+
+use crate::{Rig, decode};
+
+const KEY_ONE: &str = "b3RoZXI=";
+const KEY_TWO: &str = "c2Vjb25k";
+
+fn flag_file(value: &str) -> String {
+    format!(
+        "f:\n  variations: {{a: {value}, b: 0}}\n  targeting:\n    - {{name: r, query: 'tier eq \"pro\"', variation: b}}\n  defaultRule: {{name: d, variation: a}}\n"
+    )
+}
+
+fn set_file(key: &str, flags: &str) -> String {
+    format!("apiKeys: [{}]\nflags:\n  - key: {flags}\n", decode(key))
+}
+
+fn files() -> Vec<(&'static str, String)> {
+    vec![
+        ("flagsets/one.yaml", set_file(KEY_ONE, "one.yaml")),
+        ("flagsets/two.yaml", set_file(KEY_TWO, "two.yaml")),
+        ("one.yaml", flag_file("1")),
+        ("two.yaml", flag_file("2")),
+    ]
+}
+
+fn set_of(rig: &Rig, key: &str) -> Arc<FlagSetState> {
+    rig.registry.load().resolve(&decode(key)).unwrap()
+}
+
+#[tokio::test]
+async fn a_pass_with_nothing_changed_serves_the_same_flags_and_parses_nothing() {
+    let mut rig = Rig::start(&files(), "").await;
+    let before = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    let parsed = rig.loader.stats().queries_parsed;
+    for _ in 0..3 {
+        rig.loader.pass().await;
+    }
+    let after = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    assert_eq!(rig.loader.stats().queries_parsed, parsed);
+    assert!(Arc::ptr_eq(&before.0.flags, &after.0.flags));
+    assert!(Arc::ptr_eq(&before.1.flags, &after.1.flags));
+    assert!(Arc::ptr_eq(&before.0.queries, &after.0.queries));
+    assert!(Arc::ptr_eq(&before.0.failures, &after.0.failures));
+    assert_eq!(before.0.version, after.0.version);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_changed_file_rebuilds_only_the_flag_set_that_names_it() {
+    let mut rig = Rig::start(&files(), "").await;
+    let before = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    let parsed = rig.loader.stats().queries_parsed;
+    std::fs::write(rig.dir.path().join("one.yaml"), flag_file("11")).unwrap();
+    rig.loader.pass().await;
+    let after = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    assert_eq!(rig.loader.stats().queries_parsed, parsed + 1);
+    assert!(!Arc::ptr_eq(&before.0.flags, &after.0.flags));
+    assert_ne!(before.0.version, after.0.version);
+    assert!(Arc::ptr_eq(&before.1.flags, &after.1.flags));
+    assert!(Arc::ptr_eq(&before.1.failures, &after.1.failures));
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn the_flags_of_a_single_file_flag_set_are_the_flags_of_the_file() {
+    let rig = Rig::start(&files(), "").await;
+    let one = set_of(&rig, KEY_ONE);
+    let again = set_of(&rig, KEY_ONE);
+    assert!(Arc::ptr_eq(&one.flags, &again.flags));
+    assert_eq!(one.flags.len(), 1);
+    rig.stop().await;
+}

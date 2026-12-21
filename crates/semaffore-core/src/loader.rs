@@ -31,6 +31,7 @@ use sha1::{Digest, Sha1};
 use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
+use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version};
 use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
@@ -1096,8 +1097,7 @@ impl Loader {
             set_label: &def.label,
             set_name: &def.name,
         };
-        let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
-        let mut queries = Queries::default();
+        let mut parts: Vec<FlagFile> = Vec::new();
         let mut versions = vec![def.object_version.as_str().to_owned()];
         // the date of a flag set: the newest modification time among its flag set file and the files it names, none
         // when the store reported none, never the clock of this process (`stage.dateOf`)
@@ -1136,11 +1136,8 @@ impl Loader {
                 if let Some(((file, file_queries), version)) =
                     self.missing_flag_file(&owner, &connection, key, listed)
                 {
-                    queries.merge(&file_queries);
                     versions.push(format!("{key}:{}", version.as_str()));
-                    for (flag_key, flag) in file.iter() {
-                        flags.insert(flag_key.clone(), flag.clone());
-                    }
+                    parts.push((file, file_queries));
                 }
             }
             for info in &objects {
@@ -1152,11 +1149,8 @@ impl Loader {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
-                    queries.merge(&file_queries);
                     versions.push(format!("{}:{}", info.key, content.as_str()));
-                    for (key, flag) in file.iter() {
-                        flags.insert(key.clone(), flag.clone());
-                    }
+                    parts.push((file, file_queries));
                 }
             }
         }
@@ -1165,22 +1159,55 @@ impl Loader {
                 .get(..8)
                 .unwrap_or_default(),
         );
-        let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
-            .iter()
-            .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-            .filter(|(_, terms)| !terms.is_empty())
-            .collect();
+        // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
+        // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
+        // that name it)
+        let unchanged = self
+            .served
+            .get(&def.name)
+            .filter(|held| held.version == version);
+        let (shared, terms, log) = if let Some(held) = unchanged {
+            (
+                (Arc::clone(&held.flags), Arc::clone(&held.queries)),
+                Arc::clone(&held.terms),
+                Arc::clone(&held.failures),
+            )
+        } else {
+            let (flags, queries) = Self::merge_parts(parts);
+            let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
+                .iter()
+                .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+                .filter(|(_, terms)| !terms.is_empty())
+                .collect();
+            let log = Arc::new(RuleFailureLog::new(
+                flags.iter(),
+                self.registry.rule_failure_counter(),
+            ));
+            ((flags, queries), Arc::new(terms), log)
+        };
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
-        FlagSetState::new(
-            def.name.clone(),
-            def.api_keys.clone(),
-            flags,
-            queries,
-            version,
-            self.registry.rule_failure_counter(),
-        )
-        .with_segments(terms, segments)
+        FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
+            .with_segments(terms, segments)
+    }
+
+    /// The flags and queries of the files of a flag set in the order of the files, a later file wins on a flag key. One
+    /// file is shared as it is.
+    fn merge_parts(mut parts: Vec<FlagFile>) -> FlagFile {
+        if parts.len() == 1
+            && let Some(only) = parts.pop()
+        {
+            return only;
+        }
+        let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
+        let mut queries = Queries::default();
+        for (file, file_queries) in parts {
+            queries.merge(file_queries.as_ref());
+            for (key, flag) in file.iter() {
+                flags.insert(key.clone(), flag.clone());
+            }
+        }
+        (Arc::new(flags), Arc::new(queries))
     }
 
     /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each.

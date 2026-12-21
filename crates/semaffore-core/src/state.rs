@@ -27,13 +27,13 @@ pub struct FlagSetState {
     /// Plain string API keys; none means the flag set is public.
     pub api_keys: Vec<ApiKey>,
     /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
-    pub flags: BTreeMap<String, Flag>,
+    pub flags: Arc<BTreeMap<String, Flag>>,
     /// The parsed queries of the flags, made at load: a request never parses.
-    pub queries: Queries,
+    pub queries: Arc<Queries>,
     /// Version of the content: changes when any object of the flag set changes.
     pub version: String,
     /// The `segment()` terms of each flag that has some.
-    pub terms: BTreeMap<String, Vec<SegmentTerm>>,
+    pub terms: Arc<BTreeMap<String, Vec<SegmentTerm>>>,
     /// The segments of the flag set; none when the relay has no segment setup.
     pub segments: Option<SegmentsHandle>,
     /// In the merged public flag set: the segments of the flag set each flag comes from.
@@ -71,13 +71,32 @@ impl FlagSetState {
         counter: Arc<AtomicU64>,
     ) -> Self {
         let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        Self::shared(
+            name,
+            api_keys,
+            (Arc::new(flags), Arc::new(queries)),
+            version,
+            failures,
+        )
+    }
+
+    /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log it
+    /// already has (an unchanged flag set keeps its log).
+    #[must_use]
+    pub fn shared(
+        name: String,
+        api_keys: Vec<ApiKey>,
+        (flags, queries): (Arc<BTreeMap<String, Flag>>, Arc<Queries>),
+        version: String,
+        failures: Arc<RuleFailureLog>,
+    ) -> Self {
         Self {
             name,
             api_keys,
             flags,
             queries,
             version,
-            terms: BTreeMap::new(),
+            terms: Arc::default(),
             segments: None,
             flag_segments: BTreeMap::new(),
             failures,
@@ -88,10 +107,10 @@ impl FlagSetState {
     #[must_use]
     pub fn with_segments(
         mut self,
-        terms: BTreeMap<String, Vec<SegmentTerm>>,
+        terms: impl Into<Arc<BTreeMap<String, Vec<SegmentTerm>>>>,
         segments: Option<SegmentsHandle>,
     ) -> Self {
-        self.terms = terms;
+        self.terms = terms.into();
         self.segments = segments;
         self
     }
@@ -142,7 +161,7 @@ impl Snapshot {
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
                 has_public = true;
-                for (key, flag) in &set.flags {
+                for (key, flag) in set.flags.iter() {
                     if public_flags.contains_key(key) {
                         continue;
                     }
@@ -154,7 +173,7 @@ impl Snapshot {
                         }
                     }
                 }
-                public_queries.merge(&set.queries);
+                public_queries.merge(set.queries.as_ref());
                 public_version.push_str(&set.version);
             }
             for key in &set.api_keys {
@@ -170,10 +189,10 @@ impl Snapshot {
             Arc::new(FlagSetState {
                 name: "public".to_owned(),
                 api_keys: Vec::new(),
-                flags: public_flags,
-                queries: public_queries,
+                flags: Arc::new(public_flags),
+                queries: Arc::new(public_queries),
                 version: public_version,
-                terms: public_terms,
+                terms: Arc::new(public_terms),
                 segments: None,
                 flag_segments: public_segments,
                 failures,
