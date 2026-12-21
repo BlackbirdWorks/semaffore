@@ -2474,3 +2474,103 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
         assert!(got.tally().failed, "{atomic}: the tally");
     }
 }
+
+/// A node of a cluster that hangs (accepts the connection and never answers) fails only the lookups of its own hash
+/// slots; the lookups of the healthy nodes are answered at once (semaphore `askExists`, one answer for each node
+/// group). A call that holds only keys of the healthy nodes is not held by the hung node.
+#[tokio::test]
+async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
+    let (servers, nodes) = cluster("hung").await;
+    let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
+    let (low, high) = nodes_line
+        .lines()
+        .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
+        .and_then(|l| l.split_whitespace().last())
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
+        .unwrap();
+    let on_victim = |name: &str| {
+        let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
+        (low..=high).contains(&slot)
+    };
+    let hung: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| on_victim(n))
+        .take(2)
+        .collect();
+    let healthy: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| !on_victim(n))
+        .take(4)
+        .collect();
+    let first = servers.first().unwrap();
+    let mut defs = String::from("segments:\n");
+    for name in hung.iter().chain(&healthy) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown}}"
+        )
+        .unwrap();
+    }
+    let all: Vec<(&str, &str)> = hung
+        .iter()
+        .chain(&healthy)
+        .map(|n| (n.as_str(), "alice"))
+        .collect();
+    let only_healthy: Vec<(&str, &str)> = healthy.iter().map(|n| (n.as_str(), "alice")).collect();
+    let mut stores = Vec::new();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        let store = connect(
+            &nodes,
+            atomic,
+            &GlideOptions {
+                cluster: true,
+                read_from: None,
+                read_only_endpoint: false,
+                ..GlideOptions::default()
+            },
+        )
+        .await;
+        let segments = segments(store, &defs);
+        // no call before the pause: the first call connects to every node, one of them hung
+        stores.push((atomic, segments));
+    }
+    servers.get(1).unwrap().signal("pause");
+    for (atomic, segments) in &stores {
+        let started = Instant::now();
+        let got = segments.prefetch(&only_healthy).await;
+        let took = started.elapsed();
+        for (segment, id) in &only_healthy {
+            let subject = Value::String((*id).to_owned());
+            assert_eq!(
+                got.state(segment, Some(&subject)),
+                SegmentState::Member,
+                "{atomic}: healthy only: {segment}"
+            );
+        }
+        assert!(
+            took < Duration::from_millis(500),
+            "{atomic}: healthy only took {took:?}"
+        );
+        let got = segments.prefetch(&all).await;
+        for (segment, id) in &all {
+            let subject = Value::String((*id).to_owned());
+            let want = if hung.iter().any(|n| n == segment) {
+                (SegmentState::Unknown, true)
+            } else {
+                (SegmentState::Member, false)
+            };
+            assert_eq!(
+                (
+                    got.state(segment, Some(&subject)),
+                    got.failed(segment, Some(&subject))
+                ),
+                want,
+                "{atomic}: mixed: {segment}"
+            );
+        }
+    }
+    servers.get(1).unwrap().signal("unpause");
+}

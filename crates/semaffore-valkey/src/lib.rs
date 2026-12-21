@@ -46,6 +46,8 @@ const VERSION_PREFIX: &str = "v:";
 const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
 /// Default connect timeout.
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The least connect timeout of a cluster client that the connection leaves unset (see [`cluster_connect_timeout`]).
+const CLUSTER_CONNECT_FLOOR: Duration = Duration::from_millis(200);
 /// Default request timeout of the client (ten lookup timeouts, at least one second).
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// First wait before a refused transaction is tried again, then twice the wait up to [`TX_RECHECK_MAX`] (semaphore
@@ -623,6 +625,28 @@ fn retries_of(conn: &ValkeyConnection) -> bool {
 
 /// The pause before the retry that follows the failure number `failures` of a call (semaphore `valkeydial.backoff`:
 /// `2^n` microseconds, at most one second).
+/// The connect timeout of a cluster client when the connection sets none. GLIDE connects every node of the cluster
+/// before the first request is sent and waits for a node that accepts the connection and never answers for the
+/// whole connect timeout, twice (the seed nodes, then the nodes of the topology). With the 5 s default a call that holds
+/// only keys of healthy nodes then ends `unknown` at the lookup timeout while one node hangs; valkey-go connects
+/// each node on its own and answers them. A tenth of the lookup timeout (never under [`CLUSTER_CONNECT_FLOOR`]) keeps
+/// the first call of a client inside its lookup timeout. A node that does not answer in time is left out and GLIDE
+/// connects it again in the background.
+fn cluster_connect_timeout(lookup: Duration) -> Duration {
+    lookup
+        .checked_div(10)
+        .unwrap_or(lookup)
+        .clamp(CLUSTER_CONNECT_FLOOR, DEFAULT_CONNECT_TIMEOUT)
+}
+
+/// The request timeout of the client: the connection's `timeouts.io`, else the default of the deployment.
+fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions) -> Duration {
+    set.map_or_else(
+        || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+        semaffore_config::Duration::get,
+    )
+}
+
 fn backoff(failures: u32) -> Duration {
     Duration::from_micros(2_u64.pow(failures.min(20))).min(Duration::from_secs(1))
 }
@@ -795,13 +819,19 @@ impl ValkeyStore {
             .map(|a| split_address(name, a))
             .collect::<Result<Vec<_>, _>>()?;
         let timeouts = conn.timeouts;
-        let io_timeout = timeouts.and_then(|t| t.io).map_or_else(
-            || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
-            semaffore_config::Duration::get,
-        );
+        let io_timeout = io_timeout_of(timeouts.and_then(|t| t.io), options);
         let connect_timeout = timeouts
             .and_then(|t| t.connect)
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
+        let lookup_timeout = conn
+            .lookup_timeout
+            .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
+        let client_connect_timeout =
+            if options.cluster && timeouts.and_then(|t| t.connect).is_none() {
+                cluster_connect_timeout(lookup_timeout)
+            } else {
+                connect_timeout
+            };
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
         let credentials = Self::credentials(name, conn).await?;
@@ -810,7 +840,7 @@ impl ValkeyStore {
             addresses,
             read_from: options.read_from.clone().unwrap_or_default(),
             io_timeout,
-            connect_timeout,
+            connect_timeout: client_connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
             credentials,
             db: conn.db.unwrap_or(0),
@@ -862,9 +892,7 @@ impl ValkeyStore {
             retry: Mutex::new(None),
             read_retry: retries_of(conn),
             reconnect,
-            lookup_timeout: conn
-                .lookup_timeout
-                .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
+            lookup_timeout,
             io_timeout,
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
