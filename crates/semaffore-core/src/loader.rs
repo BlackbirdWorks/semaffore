@@ -24,7 +24,7 @@ use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, SegmentDefinition, SegmentsDocument, SetFile,
     require_yaml,
 };
-use semaffore_eval::{Queries, validate_flags};
+use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flags};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
@@ -183,12 +183,83 @@ fn redact(err: &ConfigError) -> String {
     }
 }
 
-/// Semaphore refuses a flag file as a whole when one flag does not pass the flag check (`flagcheck.Error`, `redact`):
-/// the count and the first few keys of the flags, each on one line and cut.
-fn check_flags(flags: &Flags) -> Result<(), String> {
-    const NAMED: usize = 3;
+/// The code of `flagspec.ValidateFlags` for a finding that this check shares with it (`flagspec.ValidateFlags`: the
+/// structural rules run before `flagcheck`, and the reason of a refusal then carries the code of the first problem).
+/// `None` for a finding only `flagcheck` makes (queries, rule names, the checks of progressive rollouts and of
+/// scheduled steps, which are not yet run against semaphore's codes).
+const fn flagspec_code(kind: &FindingKind) -> Option<&'static str> {
+    match kind {
+        FindingKind::NoVariations
+        | FindingKind::MissingDefaultRule
+        | FindingKind::ImpossibleToReturnValue
+        | FindingKind::MissingQuery => Some("missing-value"),
+        FindingKind::NilVariationValue(_)
+        | FindingKind::VariationTypeMismatch
+        | FindingKind::PercentagesEmpty
+        | FindingKind::InvalidPercentage(_)
+        | FindingKind::PercentageSumZero
+        | FindingKind::PercentageSumTooLarge(_) => Some("invalid-value"),
+        FindingKind::PercentageVariationUnknown(_) | FindingKind::InvalidVariation(_) => {
+            Some("undeclared-variation")
+        }
+        _ => None,
+    }
+}
+
+/// One flag key as a log names it: on one line and cut (`namedFlags`).
+fn flag_name(key: &str) -> String {
     const NAME_RUNES: usize = 80;
+    let line = key
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shown = if line.chars().count() > NAME_RUNES {
+        let cut: String = line.chars().take(NAME_RUNES - 1).collect();
+        format!("{cut}\u{2026}")
+    } else {
+        line
+    };
+    format!("{shown:?}")
+}
+
+/// The first few flag keys of a refusal, each once, and how many more there are.
+fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
+    const NAMED: usize = 3;
+    let mut bad: Vec<&str> = Vec::new();
+    for key in keys {
+        if !bad.contains(&key) {
+            bad.push(key);
+        }
+    }
+    let named: Vec<String> = bad.iter().take(NAMED).map(|key| flag_name(key)).collect();
+    let more = bad.len().saturating_sub(NAMED);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!("{}{tail}", named.join(", "))
+}
+
+/// Semaphore refuses a flag file as a whole when one flag does not pass its checks (`flagspec.ValidateFlags`, then
+/// `flagcheck.Error`; `redact`): the structural rules say how many problems there are and the code of the first one,
+/// the flag check says how many flags fail; the first few keys of the flags follow, each on one line and cut.
+fn check_flags(flags: &Flags) -> Result<(), String> {
     let findings = validate_flags(flags);
+    let structural: Vec<(&FlagFinding, &str)> = findings
+        .iter()
+        .filter_map(|finding| flagspec_code(&finding.kind).map(|code| (finding, code)))
+        .collect();
+    if let Some((_, first)) = structural.first() {
+        return Err(format!(
+            "the object is not valid: {} problems, first problem: {first}, in flags {}",
+            structural.len(),
+            named_flags(structural.iter().map(|(finding, _)| finding.flag.as_str()))
+        ));
+    }
     let mut bad: Vec<&str> = Vec::new();
     for finding in &findings {
         if !bad.contains(&finding.flag.as_str()) {
@@ -198,36 +269,10 @@ fn check_flags(flags: &Flags) -> Result<(), String> {
     if bad.is_empty() {
         return Ok(());
     }
-    let named: Vec<String> = bad
-        .iter()
-        .take(NAMED)
-        .map(|key| {
-            let line = key
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let shown = if line.chars().count() > NAME_RUNES {
-                let cut: String = line.chars().take(NAME_RUNES - 1).collect();
-                format!("{cut}\u{2026}")
-            } else {
-                line
-            };
-            format!("{shown:?}")
-        })
-        .collect();
-    let more = bad.len().saturating_sub(NAMED);
-    let tail = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
     Err(format!(
-        "the object is not valid: {} flags do not pass the flag check: {}{tail}",
+        "the object is not valid: {} flags do not pass the flag check: {}",
         bad.len(),
-        named.join(", ")
+        named_flags(bad.iter().copied())
     ))
 }
 
@@ -250,19 +295,26 @@ fn check_set_file(file: &SetFile, key: &str) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    let mut seen = BTreeSet::new();
-    for api_key in &file.api_keys {
+    let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut problems: Vec<String> = Vec::new();
+    for (at, api_key) in file.api_keys.iter().enumerate() {
         let text = api_key.expose();
-        if text.is_empty() || !seen.insert(text) {
-            return Err(
-                "the object is not valid: 1 problems, first problem: ".to_owned()
-                    + if text.is_empty() {
-                        "invalid-value"
-                    } else {
-                        "duplicate-key"
-                    },
-            );
+        let path = format!("documents[0].flagSets[0].apiKeys[{at}]");
+        if text.is_empty() {
+            problems.push(format!("{path}: is empty"));
+        } else if let Some(first) = first_at.get(text) {
+            problems.push(format!(
+                "{path}: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
+            ));
+        } else {
+            first_at.insert(text, at);
         }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "flag set: flagspec: invalid document: {}",
+            problems.join("; ")
+        ));
     }
     Ok(())
 }
@@ -1597,7 +1649,7 @@ impl Loader {
                     reason,
                     child: false,
                     kept,
-                    flag_set: None,
+                    flag_set: Some(def.name.clone()),
                     owner: None,
                 },
             );
@@ -1842,7 +1894,10 @@ impl Loader {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
             let had_problem = self.problem_events != events;
-            if self.no_segments {
+            // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
+            // set that keeps its last good version is not compared with semaphore yet
+            let never_served = !self.served.contains_key(&def.name);
+            if self.no_segments || (had_problem && self.build_fresh == 0 && never_served) {
                 self.fail_set_whole(def);
             }
             if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {

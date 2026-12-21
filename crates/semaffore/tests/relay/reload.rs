@@ -608,6 +608,114 @@ async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
     }
 }
 
+/// The reasons and the wording of the warning for a refused file, as the Go relay logs them (run on Go: the reason with
+/// the kind and the `flags <place>:` prefix, the key errors, a set whose only flag file is refused is not served).
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of rows")]
+async fn a_refused_file_tells_the_words_of_the_go_relay() {
+    struct Row {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        want: Vec<&'static str>,
+    }
+    let bad = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n";
+    let four = (1..=4).fold(String::new(), |mut all, i| {
+        let _ = write!(
+            all,
+            "b{i}:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n"
+        );
+        all
+    });
+    let query = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n  targeting:\n    - query: \"(((\"\n      variation: a\n";
+    let set = |keys: &str, files: &[&str]| {
+        let flags = files.iter().fold(String::new(), |mut all, f| {
+            let _ = writeln!(all, "  - key: {f}");
+            all
+        });
+        format!("name: s\napiKeys: [{keys}]\nflags:\n{flags}")
+    };
+    let rows = [
+        Row {
+            name: "the only flag file is refused: the set is not served, the reason names kind and place",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", bad.to_owned()),
+            ],
+            want: vec![
+                "flags mem/bad.yaml: the object is not valid: 1 problems, first problem: undeclared-variation, in flags \"f\"",
+                "the flag set is not served until the file is fixed",
+            ],
+        },
+        Row {
+            name: "four flags are named three and one more",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", four),
+            ],
+            want: vec![
+                "the object is not valid: 4 problems, first problem: undeclared-variation, in flags \"b1\", \"b2\", \"b3\" and 1 more",
+            ],
+        },
+        Row {
+            name: "a query that does not parse is a flag check failure",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", query.to_owned()),
+            ],
+            want: vec!["the object is not valid: 1 flags do not pass the flag check: \"f\""],
+        },
+        Row {
+            name: "one of two flag files is refused: the other is served",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml", "good.yaml"])),
+                ("bad.yaml", bad.to_owned()),
+                ("good.yaml", flag_file(1).replace("f:", "g:")),
+            ],
+            want: vec![
+                "the file is not served until it is fixed, the other files of the flag set are served",
+            ],
+        },
+        Row {
+            name: "a repeated key",
+            files: vec![
+                ("sets/s.yaml", set("k1, k1", &["f.yaml"])),
+                ("f.yaml", flag_file(1)),
+            ],
+            want: vec![
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]",
+            ],
+        },
+        Row {
+            name: "an empty key",
+            files: vec![
+                ("sets/s.yaml", set("k1, \"\"", &["f.yaml"])),
+                ("f.yaml", flag_file(1)),
+            ],
+            want: vec![
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: is empty",
+            ],
+        },
+    ];
+    for row in rows {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        for (key, body) in &row.files {
+            mem.put(key, body);
+        }
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let logged = sink.text().replace("\\\"", "\"");
+        for want in row.want {
+            assert!(
+                logged.contains(want),
+                "{}: {want} is not in {logged}",
+                row.name
+            );
+        }
+    }
+}
+
 /// A flag file named by its key whose LISTING failed is not a missing object (the store was down): the other file
 /// serves, the relay is ready and degraded, and the next complete pass tells nothing about a missing file.
 #[tokio::test]
