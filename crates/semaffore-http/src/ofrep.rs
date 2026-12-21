@@ -155,19 +155,13 @@ impl ReadError {
     }
 }
 
+/// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
+/// no `+json` suffix.
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            let media = v
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            media == JSON || media.ends_with("+json")
-        })
+        .is_some_and(|v| v.split(';').next().unwrap_or_default().trim() == JSON)
 }
 
 async fn read_context(
