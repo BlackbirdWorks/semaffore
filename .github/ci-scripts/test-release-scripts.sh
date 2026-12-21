@@ -293,5 +293,128 @@ va "two archives for one platform" fail "$work/ar5" "semaffore 1.2.3" "semaffore
 mkdir -p "$work/ar6"
 va "no archive" fail "$work/ar6" "semaffore 1.2.3" "semaffore 1.2.3"
 
+# --- cleanup-staging.sh, create-tag.sh and release-outcome.sh: a fake gh, no network, nothing is written ----------
+# The fake gh answers from files in $FAKE_GH_DIR: <name>.out (stdout), <name>.err (stderr), <name>.rc (status, default 0).
+# Names: list (GET .../versions), del (DELETE .../versions/<id>), pkg (DELETE the package), tagobj (POST git/tags),
+# del<id> (one version, before del), mkref (POST git/refs), getref (GET git/ref/tags/<tag>), gettag (GET git/tags/<sha>). Every call is logged.
+cat > "$work/fakebin/gh" <<'FAKE'
+#!/usr/bin/env bash
+method=GET endpoint=""
+args=("$@"); i=1
+while [[ $i -lt ${#args[@]} ]]; do
+  a=${args[$i]}
+  case "$a" in
+    -X) i=$((i + 1)); method=${args[$i]} ;;
+    -f | -F | -H | --jq) [[ "$a" == -f || "$a" == -F ]] && [[ "$method" == GET ]] && method=POST; i=$((i + 1)) ;;
+    -*) ;;
+    *) [[ -z "$endpoint" ]] && endpoint=$a ;;
+  esac
+  i=$((i + 1))
+done
+case "$method $endpoint" in
+  "GET "*/versions) name=list ;;
+  "DELETE "*/versions/*) name=del; id=${endpoint##*/}; compgen -G "$FAKE_GH_DIR/del$id.*" > /dev/null && name=del$id ;;
+  "DELETE "*/packages/container/*) name=pkg ;;
+  "POST "*/git/tags) name=tagobj ;;
+  "POST "*/git/refs) name=mkref ;;
+  "GET "*/git/ref/tags/*) name=getref ;;
+  "GET "*/git/tags/*) name=gettag ;;
+  "GET /orgs/"*) name=org ;;
+  *) echo "fake gh: unexpected call $method $endpoint" >&2; exit 99 ;;
+esac
+echo "$method $endpoint" >> "$FAKE_GH_DIR/calls"
+[[ -f "$FAKE_GH_DIR/$name.out" ]] && cat "$FAKE_GH_DIR/$name.out"
+[[ -f "$FAKE_GH_DIR/$name.err" ]] && cat "$FAKE_GH_DIR/$name.err" >&2
+exit "$(cat "$FAKE_GH_DIR/$name.rc" 2> /dev/null || echo 0)"
+FAKE
+chmod +x "$work/fakebin/gh"
+
+gh_case() { # name, expected (ok|fail), script, then files as name=content pairs; env of the script from the caller
+  local name=$1 expect=$2 script=$3 status=0 kv
+  shift 3
+  export FAKE_GH_DIR="$work/ghcase"
+  rm -rf "$FAKE_GH_DIR"; mkdir -p "$FAKE_GH_DIR"
+  for kv in "$@"; do printf '%s' "${kv#*=}" > "$FAKE_GH_DIR/${kv%%=*}"; done
+  (PATH="$work/fakebin:$PATH" "$here/$script" > "$work/gh.out" 2>&1) || status=$?
+  if [[ "$expect" == ok && "$status" == 0 ]] || [[ "$expect" == fail && "$status" != 0 ]]; then ok "$script: $name"; else bad "$script: $name (status $status: $(tail -n 1 "$work/gh.out"))"; fi
+}
+called() { grep -qx "$1" "$FAKE_GH_DIR/calls" 2> /dev/null; }
+not_called() { ! called "$1"; }
+check() { if "$@"; then ok "$CHECK_NAME"; else bad "$CHECK_NAME"; fi; }
+
+export OWNER=BlackbirdWorks PACKAGE=semaffore STAGING=staging-0.1.0-7
+vbase="/orgs/$OWNER/packages/container/$PACKAGE"
+dg() { printf 'sha256:%064d' "$1"; }
+v() { printf '{"id":%s,"name":"%s","metadata":{"container":{"tags":%s}}}' "$1" "$(dg "$1")" "$2"; }
+only="[$(v 1 '["staging-0.1.0-7"]'),$(v 2 '[]'),$(v 3 '[]')]"
+other="[$(v 1 '["staging-0.1.0-7"]'),$(v 4 '["v0.0.9"]')]"
+nf='gh: Not Found (HTTP 404)'
+last='gh: You cannot delete the last tagged version of a package. You must delete the package instead. (HTTP 400)'
+
+gh_case "no package" ok cleanup-staging.sh 'list.out={"message":"Not Found"}' "list.err=$nf" list.rc=1
+CHECK_NAME="cleanup-staging: no package deletes nothing"; check not_called "DELETE $vbase"
+gh_case "404 and the owner cannot be read" fail cleanup-staging.sh 'list.out={"message":"Not Found"}' "list.err=$nf" list.rc=1 "org.err=$nf" org.rc=1
+CHECK_NAME="cleanup-staging: 404 with an unreadable owner reads the owner and deletes nothing"; check called "GET /orgs/$OWNER"
+gh_case "no such version" ok cleanup-staging.sh "list.out=[$(v 4 '["v0.0.9"]'),$(v 5 '["staging-0.1.0-6"]')]"
+CHECK_NAME="cleanup-staging: no such version deletes nothing"; check bash -c '! grep -q DELETE "$1"' _ "$FAKE_GH_DIR/calls"
+sg="sha256-$(printf '%064d' 1)"
+gh_case "signature versions of the staging digest go too" ok cleanup-staging.sh "list.out=[$(v 1 '["staging-0.1.0-7"]'),$(v 8 "[\"$sg.sig\"]"),$(v 9 "[\"$sg.att\"]"),$(v 10 "[\"$sg.sig\",\"v0.0.9\"]"),$(v 11 '["sha256-'"$(printf '%064d' 2)"'.sig"]')]"
+CHECK_NAME="cleanup-staging: signature versions of the digest deleted, a tagged or foreign one kept"
+check bash -c 'grep -qx "DELETE '"$vbase"'/versions/8" "$1" && grep -qx "DELETE '"$vbase"'/versions/9" "$1" && grep -qx "DELETE '"$vbase"'/versions/1" "$1" && ! grep -qE "versions/(10|11)$" "$1"' _ "$FAKE_GH_DIR/calls"
+gh_case "last tagged version, only signature tags besides" ok cleanup-staging.sh "list.out=[$(v 1 '["staging-0.1.0-7"]'),$(v 8 "[\"$sg.sig\"]")]" "del1.err=$last" del1.rc=1
+gh_case "deleted" ok cleanup-staging.sh "list.out=$other"
+CHECK_NAME="cleanup-staging: the staging version is deleted, the tagged one is not"
+check bash -c 'grep -qx "DELETE '"$vbase"'/versions/1" "$1" && ! grep -q "versions/4" "$1"' _ "$FAKE_GH_DIR/calls"
+gh_case "deleted from several pages" ok cleanup-staging.sh "list.out=$other$other"
+gh_case "version gone on delete" ok cleanup-staging.sh "list.out=$other" "del.err=$nf" del.rc=1
+gh_case "last tagged version, nothing else tagged" ok cleanup-staging.sh "list.out=$only" "del.err=$last" del.rc=1
+CHECK_NAME="cleanup-staging: last tagged version deletes the package"; check called "DELETE $vbase"
+gh_case "last tagged version, package delete fails" fail cleanup-staging.sh "list.out=$only" "del.err=$last" del.rc=1 "pkg.err=gh: boom (HTTP 500)" pkg.rc=1
+gh_case "last tagged version, another tag exists" fail cleanup-staging.sh "list.out=$other" "del.err=$last" del.rc=1
+CHECK_NAME="cleanup-staging: another tag exists, the package is kept"; check not_called "DELETE $vbase"
+gh_case "other error on delete" fail cleanup-staging.sh "list.out=$other" "del.err=gh: boom (HTTP 500)" del.rc=1
+gh_case "other error on list" fail cleanup-staging.sh "list.err=gh: boom (HTTP 502)" list.rc=1
+gh_case "list is not JSON" fail cleanup-staging.sh "list.out=oops"
+
+# create-tag.sh: the API calls, SHA-256 object names (64 hex) and the refusals.
+export TAG=v0.1.0 REPO=BlackbirdWorks/semaffore
+export COMMIT=$(printf 'a%.0s' {1..64})
+tagsha=$(printf 'b%.0s' {1..64})
+good=("tagobj.out={\"sha\":\"$tagsha\"}" "getref.out={\"object\":{\"type\":\"tag\",\"sha\":\"$tagsha\"}}" "gettag.out={\"object\":{\"sha\":\"$COMMIT\"}}")
+gh_case "tag created" ok create-tag.sh "${good[@]}"
+CHECK_NAME="create-tag: tag object then ref"; check bash -c 'grep -qx "POST repos/'"$REPO"'/git/tags" "$1" && grep -qx "POST repos/'"$REPO"'/git/refs" "$1"' _ "$FAKE_GH_DIR/calls"
+gh_case "tag object refused" fail create-tag.sh "tagobj.err=gh: refusing to allow a GitHub App to create or update workflow (HTTP 403)" tagobj.rc=1
+grep -q 'push the signed tag by hand' "$work/gh.out" && ok "create-tag: refusal names the fallback" || bad "create-tag: refusal without the fallback"
+CHECK_NAME="create-tag: no ref after a refused tag object"; check not_called "POST repos/$REPO/git/refs"
+gh_case "ref refused" fail create-tag.sh "${good[@]}" "mkref.err=gh: Reference already exists (HTTP 422)" mkref.rc=1
+CHECK_NAME="create-tag: a tag that appeared during the run says to start again, not to push by hand"; check bash -c 'grep -q "appeared during the run" "$1" && ! grep -q "by hand" "$1"' _ "$work/gh.out"
+gh_case "ref refused (permission)" fail create-tag.sh "${good[@]}" "mkref.err=gh: Forbidden (HTTP 403)" mkref.rc=1
+CHECK_NAME="create-tag: another refusal keeps the by-hand fallback"; check grep -q "by hand" "$work/gh.out"
+gh_case "no sha returned" fail create-tag.sh 'tagobj.out={}'
+gh_case "the ref is another object" fail create-tag.sh "tagobj.out={\"sha\":\"$tagsha\"}" "getref.out={\"object\":{\"type\":\"commit\",\"sha\":\"$tagsha\"}}" "gettag.out={\"object\":{\"sha\":\"$COMMIT\"}}"
+gh_case "the tag points elsewhere" fail create-tag.sh "tagobj.out={\"sha\":\"$tagsha\"}" "getref.out={\"object\":{\"type\":\"tag\",\"sha\":\"$tagsha\"}}" "gettag.out={\"object\":{\"sha\":\"$tagsha\"}}"
+if COMMIT=nothex "$here/create-tag.sh" > /dev/null 2>&1; then bad "create-tag: bad commit accepted"; else ok "create-tag: bad commit refused"; fi
+
+# release-outcome.sh: a real release never ends green without publishing.
+outcome() { # name, expected, dry_run, then R_* assignments
+  local name=$1 expect=$2 dry=$3 status=0
+  shift 3
+  (export DRY_RUN=$dry R_PLAN=success R_DRY_RUN_JOB=skipped R_BUILD=success R_CREATE_TAG=skipped R_RELEASE=success R_IMAGES=success R_VERIFY=success R_PUBLISH=success R_CLEANUP=skipped; [[ $# -eq 0 ]] || export "$@"; "$here/release-outcome.sh" > "$work/o.out" 2>&1) || status=$?
+  if [[ "$expect" == ok && "$status" == 0 ]] || [[ "$expect" == fail && "$status" != 0 ]]; then ok "release-outcome: $name"; else bad "release-outcome: $name (status $status: $(tail -n 1 "$work/o.out"))"; fi
+}
+outcome "published" ok false
+outcome "published after a created tag" ok false R_CREATE_TAG=success
+outcome "images skipped by a condition, nothing failed (the bug of run 50705403106)" fail false R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped R_CLEANUP=success
+outcome "publish skipped, nothing failed" fail false R_PUBLISH=skipped
+outcome "verify failed: red for that reason" ok false R_VERIFY=failure R_PUBLISH=skipped R_CLEANUP=success
+outcome "cancelled: red for that reason" ok false R_VERIFY=cancelled R_PUBLISH=skipped
+outcome "create tag failed" ok false R_CREATE_TAG=failure R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+outcome "cleanup failed after a published release" ok false R_CLEANUP=failure
+outcome "plan skipped" fail false R_PLAN=skipped
+outcome "unknown dry-run value" fail "" 
+outcome "dry run that built" ok true R_DRY_RUN_JOB=success R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+outcome "dry run that built nothing" fail true R_DRY_RUN_JOB=skipped R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+outcome "dry run that failed" ok true R_DRY_RUN_JOB=failure R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]
