@@ -32,6 +32,11 @@ struct Server {
 
 impl Server {
     async fn start() -> Self {
+        Self::start_as(true).await
+    }
+
+    /// With `refuse` the default user may not run `MULTI` or `EXEC`.
+    async fn start_as(refuse: bool) -> Self {
         let port = free_port();
         let name = format!("semaffore-fbspan-{}-{port}", std::process::id());
         let port_text = port.to_string();
@@ -57,7 +62,9 @@ impl Server {
             assert!(Instant::now() < deadline, "valkey not ready in 60 s");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+        if refuse {
+            server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+        }
         server
     }
 
@@ -78,30 +85,7 @@ impl Drop for Server {
 #[tokio::test]
 async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span() {
     let server = Server::start().await;
-    let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n",
-        server.port
-    );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
-        panic!("no valkey connection");
-    };
-    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default())
-        .await
-        .unwrap();
-    let exporter = InMemorySpanExporter::default();
-    let tracer = OtelTracer::with_simple_exporter(
-        &Settings {
-            endpoint: None,
-            service_name: None,
-            sampler: None,
-            skip_paths: Vec::new(),
-            trusted_caller: false,
-            version: "test".to_owned(),
-            ca_pem: None,
-        },
-        exporter.clone(),
-    );
+    let (store, exporter, tracer) = connect(&server).await;
     let root = tracer.background(Component::FlagSource, "lookup");
     let trace = root.trace();
     let commands = [Command::Members {
@@ -131,4 +115,60 @@ async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_sp
         "the plain call is ok"
     );
     drop(tracer);
+}
+
+/// An error reply of a command arrives inside the answer: the client span is an error, with a fixed text.
+#[tokio::test]
+async fn an_error_reply_in_the_answer_fails_the_client_span() {
+    let server = Server::start_as(false).await;
+    server.cli(&["SET", "k", "text"]);
+    let (store, exporter, tracer) = connect(&server).await;
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let trace = root.trace();
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["a".to_owned()],
+    }];
+    let answered = store.round_trip_traced(&commands, &trace).await;
+    assert!(answered.is_ok(), "an error reply fails its own lookup only");
+    drop(root);
+    let spans = exporter.get_finished_spans().unwrap();
+    let clients: Vec<_> = spans
+        .iter()
+        .filter(|span| span.span_kind == SpanKind::Client)
+        .collect();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(
+        clients[0].status,
+        opentelemetry::trace::Status::error("a command answered with an error")
+    );
+    drop(tracer);
+}
+
+async fn connect(server: &Server) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n",
+        server.port
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+        .await
+        .unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let tracer = OtelTracer::with_simple_exporter(
+        &Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            trusted_caller: false,
+            version: "test".to_owned(),
+            ca_pem: None,
+        },
+        exporter.clone(),
+    );
+    (store, exporter, tracer)
 }

@@ -892,9 +892,11 @@ impl Segments {
             Some(_) => SegmentState::NotMember,
             None => SegmentState::Unknown,
         };
-        // an unknown answer of a set that is missing (missingKey unknown) is healthy; one of a set that was never
-        // loaded is a store error
-        let failed = state == SegmentState::Unknown && !*lock(&snap.loaded);
+        // an unknown answer of a set that is missing (missingKey unknown) is healthy while the last answer of the
+        // store was "missing" (semaphore `answerNoSet`); one of a set that was never loaded, or whose refresh then
+        // failed, holds no set to serve as stale data: a store error
+        let failed = state == SegmentState::Unknown
+            && (!*lock(&snap.loaded) || snap.failing.load(Ordering::Acquire));
         let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
@@ -1039,7 +1041,11 @@ impl Segments {
                 bump(&self.stats.round_trips, 1);
                 out.tally.store_calls = out.tally.store_calls.saturating_add(1);
                 let reply = store.round_trip_traced(&commands, trace).await;
-                if reply.is_err() {
+                // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
+                if reply
+                    .as_ref()
+                    .map_or(true, |replies| replies.iter().any(Result::is_err))
+                {
                     out.tally.failed = true;
                 }
                 reply.ok()

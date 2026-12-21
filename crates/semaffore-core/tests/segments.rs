@@ -345,3 +345,63 @@ async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
         NotMember
     );
 }
+
+/// A call in which any command is answered with an error is a failed call in the tally (semaphore `LookupError` with
+/// `Failed > 0`: the span says `failed`), also when other commands of it were answered.
+#[tokio::test]
+async fn a_partial_failure_is_a_failed_call_in_the_tally() {
+    struct Row {
+        name: &'static str,
+        refuse: Option<&'static str>,
+        down: bool,
+        want_failed: bool,
+        want: [SegmentState; 2],
+    }
+    let rows = [
+        Row {
+            name: "all answered",
+            refuse: None,
+            down: false,
+            want_failed: false,
+            want: [Member, Member],
+        },
+        Row {
+            name: "one segment answers an error",
+            refuse: Some("semaphore:segment:{t}"),
+            down: false,
+            want_failed: true,
+            want: [Member, Unknown],
+        },
+        Row {
+            name: "the store is down",
+            refuse: None,
+            down: true,
+            want_failed: true,
+            want: [Unknown, Unknown],
+        },
+    ];
+    for row in rows {
+        let store = Arc::new(MemoryStore::new());
+        store.put_set("semaphore:segment:{s}", &["alice"]);
+        store.put_set("semaphore:segment:{t}", &["alice"]);
+        if let Some(key) = row.refuse {
+            store.refuse_key(key);
+        }
+        store.set_down(row.down);
+        let (mut segments, _) = rig(&store);
+        for name in ["s", "t"] {
+            segments.add_lookup(
+                name,
+                spec(Layout::Set, name, MissingKey::NotMember, OnError::Unknown),
+            );
+        }
+        let got = segments.prefetch(&[("s", "alice"), ("t", "alice")]).await;
+        let subject = serde_json::Value::String("alice".to_owned());
+        let have = [
+            semaffore_rules::SegmentLookup::state(&got, "s", Some(&subject)),
+            semaffore_rules::SegmentLookup::state(&got, "t", Some(&subject)),
+        ];
+        assert_eq!(have, row.want, "{}", row.name);
+        assert_eq!(got.tally().failed, row.want_failed, "{}", row.name);
+    }
+}
