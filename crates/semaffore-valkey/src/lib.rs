@@ -1049,7 +1049,7 @@ impl ValkeyStore {
         if let Client::Standalone(_) = *client
             && self.refused_at_once().await
         {
-            return Err(GlideError::Connection("connection refused".to_owned()));
+            return Err(GlideError::Timeout("connection refused".to_owned()));
         }
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
