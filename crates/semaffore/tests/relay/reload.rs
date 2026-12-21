@@ -1341,12 +1341,12 @@ async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
         "name: s\napiKeys: [reload-key]\nflags:\n  - prefix: fl/\n",
     );
     mem.put(
-        "sets/folder/",
-        "name: folder\napiKeys: [folder-key]\nflags:\n  - key: fl/shown.yaml\n",
+        "sets/folder.yaml/",
+        "name: folder\napiKeys: [folder]\nflags:\n  - key: fl/shown.yaml\n",
     );
     mem.put("fl/shown.yaml", &flag_file(1));
     mem.put(
-        "fl/folder/",
+        "fl/folder.yaml/",
         "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
     );
     let mut rig = rig_over(&mem);
@@ -1358,7 +1358,7 @@ async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
         .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect());
     assert_eq!(flags, ["f"], "the flag file with a slash is not read");
     assert!(
-        rig.registry.load().resolve("folder-key").is_none(),
+        rig.registry.load().resolve("folder").is_none(),
         "the flag set file with a slash is not read"
     );
 }

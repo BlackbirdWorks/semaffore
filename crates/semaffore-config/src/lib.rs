@@ -4,6 +4,7 @@
 mod apikey;
 mod bootstrap;
 mod date;
+mod depth;
 mod error;
 mod flags;
 mod overrides;

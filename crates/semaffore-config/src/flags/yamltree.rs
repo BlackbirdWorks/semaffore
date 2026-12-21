@@ -261,8 +261,9 @@ impl Tree {
     /// # Errors
     /// The reason the file is refused.
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
+        ConfigError::check_flow_depth(text)?;
         let mut refused_at = None;
-        Self::build(text, &mut refused_at).map_err(|reason| {
+        let tree = Self::build(text, &mut refused_at).map_err(|reason| {
             // a syntax error keeps the line of the reader of the text, or the line the tree builder refused it at
             if reason == NOT_YAML {
                 if let Err(error) = serde_norway::from_str::<de::IgnoredAny>(text) {
@@ -273,7 +274,16 @@ impl Tree {
                 }
             }
             ConfigError::invalid("variations", reason)
-        })
+        })?;
+        // yaml.v3 takes no tab where a node could start: without a document such a line is a syntax error
+        if tree.root.is_none()
+            && text
+                .lines()
+                .any(|line| line.trim_start_matches([' ', '\u{feff}']).starts_with('\t'))
+        {
+            return Err(ConfigError::Read(ReadFault::Decode { line: None }));
+        }
+        Ok(tree)
     }
 
     fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, &'static str> {

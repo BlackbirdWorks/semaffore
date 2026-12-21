@@ -996,6 +996,7 @@ impl Bootstrap {
     /// # Errors
     /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
     pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
+        ConfigError::check_flow_depth(text)?;
         let tree: Value = serde_norway::from_str(text)?;
         refuse_out_of_scope(&tree)?;
         let mut parsed: Self = serde_norway::from_str(text)?;
