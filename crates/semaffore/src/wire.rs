@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, OverflowPolicy, Role, Startup,
+    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener, OverflowPolicy,
+    Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
@@ -20,6 +21,7 @@ use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::FileSource;
 use semaffore_http::server::Settings;
+use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
@@ -56,6 +58,19 @@ pub enum WireError {
     /// The listeners of the file cannot be served.
     #[error("server.listeners: {0}")]
     Listeners(&'static str),
+    /// The certificate of a listener cannot be loaded or generated. The text names the key and never a value.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    /// The `tls.cert` or `tls.key` of a listener cannot be resolved; the text names the key and the variable.
+    #[error("server.listeners[{index}].tls: {key}: {why}")]
+    TlsSecret {
+        /// The position of the listener in the file.
+        index: usize,
+        /// `cert` or `key`.
+        key: &'static str,
+        /// What is wrong, naming the variable and never its value.
+        why: String,
+    },
 }
 
 /// The parts of a relay made from the bootstrap file.
@@ -74,6 +89,12 @@ pub struct Parts {
     pub address: String,
     /// The address of the ops listener; none when the bootstrap file defines none (semaphore: off unless defined).
     pub ops_address: Option<String>,
+    /// The certificate of the client API listener; none for a cleartext listener.
+    pub main_tls: Option<Identity>,
+    /// The certificate of the ops listener; none for a cleartext one or when there is no ops listener.
+    pub ops_tls: Option<Identity>,
+    /// `protocols: [h2c]` on the main and the ops listener: HTTP/2 over cleartext next to HTTP/1.1.
+    pub h2c: (bool, bool),
     /// The bound of the start.
     pub start_timeout: Duration,
     /// The delay between the start of the shutdown and the stop of the listener.
@@ -157,6 +178,51 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             }
         }
     }
+    let loader = loader_config(bootstrap);
+    let server = &bootstrap.server;
+    let address = api_address(bootstrap)?;
+    let settings = settings_of(
+        bootstrap,
+        usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
+    );
+    let address_of_ops = ops_address(bootstrap)?;
+    let (main_tls, ops_tls) =
+        identities(bootstrap, &address, address_of_ops.as_deref(), &settings).await?;
+    Ok(Parts {
+        main_tls,
+        ops_tls,
+        h2c: (
+            speaks_h2c(bootstrap, Role::Api),
+            speaks_h2c(bootstrap, Role::Ops),
+        ),
+        loader,
+        sources,
+        poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        config_sync_interval: config_sync_interval(bootstrap),
+        settings,
+        address,
+        ops_address: address_of_ops,
+        start_timeout: bootstrap
+            .start_timeout
+            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
+        drain_delay: server
+            .shutdown
+            .and_then(|s| s.drain_delay)
+            .map_or(Duration::ZERO, semaffore_config::DelayOrZero::get),
+        shutdown_timeout: server
+            .shutdown
+            .and_then(|s| s.timeout)
+            .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
+        segment_setup: segment_setup(bootstrap, stores, prefixes),
+        waits: gates.waits,
+        checks: gates.checks,
+        read_only,
+        flusher: usage.map(|(_, flusher)| flusher),
+    })
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
     let set_sources = bootstrap
         .flag_sets
         .iter()
@@ -176,40 +242,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         api_keys: flags.api_keys.clone(),
         connection: String::new(),
     });
-    let server = &bootstrap.server;
-    let address = api_address(bootstrap)?;
-    let settings = settings_of(
-        bootstrap,
-        usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
-    );
-    Ok(Parts {
-        loader: LoaderConfig {
-            set_sources,
-            default_set,
-        },
-        sources,
-        poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
-        config_sync_interval: config_sync_interval(bootstrap),
-        settings,
-        address,
-        ops_address: ops_address(bootstrap)?,
-        start_timeout: bootstrap
-            .start_timeout
-            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
-        drain_delay: server
-            .shutdown
-            .and_then(|s| s.drain_delay)
-            .map_or(Duration::ZERO, semaffore_config::DelayOrZero::get),
-        shutdown_timeout: server
-            .shutdown
-            .and_then(|s| s.timeout)
-            .map_or(DEFAULT_SHUTDOWN_TIMEOUT, semaffore_config::Duration::get),
-        segment_setup: segment_setup(bootstrap, stores, prefixes),
-        waits: gates.waits,
-        checks: gates.checks,
-        read_only,
-        flusher: usage.map(|(_, flusher)| flusher),
-    })
+    LoaderConfig {
+        set_sources,
+        default_set,
+    }
 }
 
 /// The settings of the HTTP surface from the bootstrap file.
@@ -479,4 +515,138 @@ fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
                 .flat_map(|f| f.sources.iter().map(|e| e.connection.as_str())),
         )
         .any(|c| c == name)
+}
+
+/// The certificates of the api listener and of the ops listener, for those that serve TLS.
+async fn identities(
+    bootstrap: &Bootstrap,
+    address: &str,
+    ops: Option<&str>,
+    settings: &Settings,
+) -> Result<(Option<Identity>, Option<Identity>), WireError> {
+    let main = listener_identity(bootstrap, Role::Api, address, settings).await?;
+    let ops = match ops {
+        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings).await?,
+        None => None,
+    };
+    Ok((main, ops))
+}
+
+/// Whether the listener of `role` lists the protocol `h2c`.
+fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
+    listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
+}
+
+/// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
+fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> {
+    bootstrap
+        .server
+        .listeners
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
+}
+
+/// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
+/// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
+async fn listener_identity(
+    bootstrap: &Bootstrap,
+    role: Role,
+    address: &str,
+    settings: &Settings,
+) -> Result<Option<Identity>, WireError> {
+    let Some((index, listener)) = listener_of(bootstrap, role) else {
+        return Ok(None);
+    };
+    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+        return Ok(None);
+    }
+    let block = listener.tls.clone().unwrap_or(Tls {
+        self_signed: None,
+        cert_file: None,
+        key_file: None,
+        min_version: None,
+        cert: None,
+        key: None,
+    });
+    let name = match role {
+        Role::Api => "api",
+        Role::Ops => "ops",
+    };
+    let source = cert_source(&block, index, address).await?;
+    let tls = TlsSettings {
+        name: name.to_owned(),
+        source,
+        min_tls13: block.min_version.as_deref() == Some("1.3"),
+        http2: listener.protocols.contains(&Protocol::H2),
+    };
+    let identity = Identity::load(
+        tls,
+        Arc::clone(&settings.certificates),
+        Arc::new(crate::app::WallClock),
+    )
+    .await?;
+    Ok(Some(identity))
+}
+
+async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSource, WireError> {
+    if let (Some(cert_file), Some(key_file)) = (
+        block.cert_file.as_deref().filter(|f| !f.is_empty()),
+        block.key_file.as_deref().filter(|f| !f.is_empty()),
+    ) {
+        return Ok(CertSource::Files {
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+        });
+    }
+    if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
+        return Ok(CertSource::Pem {
+            cert: pem_secret(cert, index, "cert")?,
+            key: Redacted::new(pem_secret(key, index, "key")?),
+        });
+    }
+    let bind_host = address
+        .rsplit_once(':')
+        .map_or("", |(host, _)| {
+            host.trim_start_matches('[').trim_end_matches(']')
+        })
+        .to_owned();
+    let hostname = tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+        .await
+        .ok()
+        .map(|name| name.trim().to_owned());
+    Ok(CertSource::SelfSigned(SelfSignedSpec {
+        bind_host,
+        hosts: block
+            .self_signed
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.hosts.clone()),
+        hostname,
+    }))
+}
+
+/// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
+fn pem_secret(secret: &Secret, index: usize, key: &'static str) -> Result<Vec<u8>, WireError> {
+    use base64::Engine;
+    let fail = |why: String| WireError::TlsSecret { index, key, why };
+    let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
+        (Some(name), _) => (name, false),
+        (None, Some(name)) => (name, true),
+        (None, None) => return Err(fail("not set".to_owned())),
+    };
+    let value =
+        std::env::var(name).map_err(|_| fail(format!("environment variable {name} is not set")))?;
+    let text = if encoded {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(value.trim())
+            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?;
+        String::from_utf8(raw)
+            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?
+    } else {
+        value
+    };
+    if text.trim().is_empty() {
+        return Err(fail(format!("environment variable {name} is empty")));
+    }
+    Ok(text.into_bytes())
 }

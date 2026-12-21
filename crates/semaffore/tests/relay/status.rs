@@ -220,6 +220,74 @@ async fn body_over_the_limit_is_refused() {
     rig.stop().await;
 }
 
+/// A body of exactly `size` bytes that is a valid context.
+fn body_of(size: usize) -> String {
+    let fixed = r#"{"context":{"targetingKey":""}}"#;
+    format!(
+        r#"{{"context":{{"targetingKey":"{}"}}}}"#,
+        "x".repeat(size.saturating_sub(fixed.len()))
+    )
+}
+
+#[tokio::test]
+async fn body_at_the_limit_is_served_and_one_byte_over_is_refused() {
+    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
+    let one = "/ofrep/v1/evaluate/flags/bool-flag";
+    let refused = r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"the request body is too large: the limit is 64"}"#;
+    let rows = vec![
+        row(
+            "at the limit",
+            one,
+            with_key(decode(TENANT)),
+            &body_of(64),
+            200,
+            r#"{"key":"bool-flag"}"#,
+        ),
+        row(
+            "one over",
+            one,
+            with_key(decode(TENANT)),
+            &body_of(65),
+            400,
+            refused,
+        ),
+    ];
+    run(&rig, rows).await;
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn chunked_body_over_the_limit_is_refused_without_a_length() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
+    let address = rig
+        .url("")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    let mut sent = Vec::new();
+    for body in [body_of(64), body_of(65)] {
+        let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+        let head = format!(
+            "POST /ofrep/v1/evaluate/flags/bool-flag HTTP/1.1\r\nHost: x\r\nX-Api-Key: {}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            decode(TENANT),
+            body.len(),
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        sent.push(answer);
+    }
+    assert!(sent[0].starts_with("HTTP/1.1 200"), "{}", sent[0]);
+    assert!(sent[1].starts_with("HTTP/1.1 400"), "{}", sent[1]);
+    assert!(
+        sent[1].contains("the request body is too large: the limit is 64"),
+        "{}",
+        sent[1]
+    );
+    rig.stop().await;
+}
+
 #[tokio::test]
 async fn probes_follow_the_load() {
     let mut prepared = Rig::prepare(&standard_files(), "").await;
@@ -259,13 +327,13 @@ async fn probes_follow_the_load() {
         get("/livez").await,
         (
             200,
-            "{\"live\":true}\n".to_owned(),
+            "{\"live\":true}".to_owned(),
             Some("no-store".to_owned())
         )
     );
     assert_eq!(
         get("/readyz").await.1,
-        "{\"ready\":false,\"reason\":\"starting\"}\n"
+        "{\"reason\":\"starting\",\"ready\":false}"
     );
     assert_eq!(get("/readyz").await.0, 503);
     assert_eq!(get("/startupz").await.0, 503);
@@ -274,15 +342,15 @@ async fn probes_follow_the_load() {
         get("/readyz").await,
         (
             200,
-            "{\"ready\":true,\"state\":\"serving\"}\n".to_owned(),
+            "{\"state\":\"serving\",\"ready\":true}".to_owned(),
             Some("no-store".to_owned())
         )
     );
-    assert_eq!(get("/startupz").await.1, "{\"ready\":true}\n");
+    assert_eq!(get("/startupz").await.1, "{\"ready\":true}");
     rig_status.shutting_down();
     assert_eq!(
         get("/readyz").await.1,
-        "{\"ready\":false,\"reason\":\"shutting-down\"}\n"
+        "{\"reason\":\"shutting-down\",\"ready\":false}"
     );
     assert_eq!(get("/livez").await.0, 200);
     let _ = server_before.1.send(());

@@ -7,32 +7,28 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
+use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Router, ServiceExt};
 use futures_util::FutureExt;
 use semaffore_eval::Clock;
 use serde::Serialize;
-use tokio::net::TcpListener;
-use tower_http::timeout::Timeout;
 use tower_service::Service;
 
 use crate::auth::carries_credential;
 use crate::cors;
 use crate::ofrep;
+use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
-/// Default bound of one request.
-pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The settings of the server.
 #[derive(Debug, Clone)]
@@ -47,12 +43,12 @@ pub struct Settings {
     pub version: String,
     /// Keeps `semaphore_cacheable` and `semaphore_defaultRule` out of the metadata (`evaluation.disableSemaphoreMetadata`).
     pub disable_semaphore_metadata: bool,
-    /// Bound of one request.
-    pub request_timeout: Duration,
     /// Where the answers are counted for the usage exporters; none when no exporter is configured.
     pub usage: Option<Arc<UsageLedger>>,
     /// The check that a bulk evaluation behind the relay asks for (`server.configSync`); none: no request waits.
     pub config_check: Option<Arc<dyn ConfigCheck>>,
+    /// What `/info` says of the certificate of each TLS listener; empty when no listener serves TLS.
+    pub certificates: Arc<CertRegistry>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -70,9 +66,9 @@ impl Default for Settings {
             version_header: true,
             version: format!("v{VERSION}"),
             disable_semaphore_metadata: false,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             usage: None,
             config_check: None,
+            certificates: Arc::new(CertRegistry::default()),
         }
     }
 }
@@ -240,24 +236,24 @@ struct Initialized {
 
 #[derive(Serialize)]
 struct Live {
-    live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    live: bool,
 }
 
 #[derive(Serialize)]
 struct ProbeBody<'a> {
-    #[serde(rename = "ready")]
-    ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
+    #[serde(rename = "ready")]
+    ok: bool,
 }
 
 fn probe(status: StatusCode, body: &impl Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(body).unwrap_or_default();
-    bytes.push(b'\n');
+    // Go `writeProbe` writes the encoder output as it is: no newline, fields in declaration order.
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
     let mut response = (status, bytes).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -385,8 +381,7 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
 }
 
 /// The service of the main port.
-pub fn router(state: AppState) -> MainService<Timeout<Router>> {
-    let request_timeout = state.settings.request_timeout;
+pub fn router(state: AppState) -> MainService<Router> {
     let shared = Arc::new(Shared::of(&state));
     let routes = Router::new()
         .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
@@ -398,7 +393,7 @@ pub fn router(state: AppState) -> MainService<Timeout<Router>> {
         .fallback(fallback)
         .with_state(state);
     MainService {
-        inner: Timeout::with_status_code(routes, StatusCode::REQUEST_TIMEOUT, request_timeout),
+        inner: routes,
         shared,
     }
 }
@@ -464,13 +459,15 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says of the flag sets: semaphore `model.InfoResponse` `cacheRefresh` and `flagsets`. This relay keeps no
-/// config generation, OpenTelemetry or TLS facts, so those fields are left out (all are optional there).
+/// config generation or OpenTelemetry facts; `listeners` says what each TLS listener serves, so those fields are left out (all are optional there).
 #[derive(Serialize)]
 struct Info {
     #[serde(rename = "cacheRefresh")]
     cache_refresh: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     flagsets: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    listeners: Vec<ListenerInfo>,
 }
 
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
@@ -489,6 +486,7 @@ async fn info(State(state): State<AppState>) -> Response {
             .iter()
             .map(|(name, at)| (name.clone(), at.to_string()))
             .collect(),
+        listeners: state.settings.certificates.snapshot(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');
@@ -523,23 +521,4 @@ pub fn ops_service(routes: Router, state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(state, ops_headers_layer))
 }
 
-/// Serve `service` on `listener` until `shutdown` resolves, then finish the requests in flight.
-///
-/// # Errors
-/// The I/O error of the listener.
-pub async fn serve<S>(
-    listener: TcpListener,
-    service: S,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()>
-where
-    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
-    S::Future: Send,
-{
-    axum::serve(
-        listener,
-        service.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
-}
+pub use crate::listen::serve;

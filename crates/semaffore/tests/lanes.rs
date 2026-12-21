@@ -418,6 +418,130 @@ async fn a_pass_past_its_bound_is_abandoned_and_the_lane_reads_again() {
     rig.stopped().await;
 }
 
+/// How a pass of a place goes wrong.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Panic,
+    Bound,
+}
+
+impl Fault {
+    /// Start the fault in `double`, release one scheduled pass into it and wait until the pass ended failed. The
+    /// fault is on before the pass is released, so the pass cannot run healthy.
+    async fn hit(self, double: &Arc<Double>, rig: &Rig, passes: u64) {
+        match self {
+            Self::Panic => {
+                double.panics.store(true, Ordering::SeqCst);
+                rig.schedule.tick();
+                double.parked().await;
+            }
+            Self::Bound => {
+                double.hang.store(true, Ordering::SeqCst);
+                rig.schedule.tick();
+                double.parked().await;
+                rig.bound.tick();
+            }
+        }
+        rig.passes(passes).await;
+    }
+}
+
+/// Go `lane.guardedPass` and `merged.failed`: a pass that panics or runs past its bound is a failed pass of its place,
+/// so a relay whose every place fails its first look says `flag-source-unread` (not `starting`) and has ended its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_pass_that_panics_or_is_abandoned_leaves_the_place_unread() {
+    struct Case {
+        name: &'static str,
+        fault: Fault,
+        want: Readiness,
+    }
+    let cases = [
+        Case {
+            name: "panic",
+            fault: Fault::Panic,
+            want: Readiness::NotReady("flag-source-unread"),
+        },
+        Case {
+            name: "bound",
+            fault: Fault::Bound,
+            want: Readiness::NotReady("flag-source-unread"),
+        },
+    ];
+    for case in cases {
+        let a = Double::new(SET, ONE);
+        let rig = match case.fault {
+            Fault::Panic => {
+                a.panics.store(true, Ordering::SeqCst);
+                Rig::start(&[Arc::clone(&a)])
+            }
+            Fault::Bound => {
+                a.hang.store(true, Ordering::SeqCst);
+                Rig::start(&[Arc::clone(&a)])
+            }
+        };
+        a.parked().await;
+        if matches!(case.fault, Fault::Bound) {
+            rig.bound.tick();
+        }
+        rig.passes(1).await;
+        assert_eq!(rig.status.readiness(), case.want, "{}: /readyz", case.name);
+        assert!(
+            rig.status.started(),
+            "{}: /startupz is 200 once the first look has ended",
+            case.name
+        );
+        assert!(
+            !rig.status.flag_sources_read(),
+            "{}: the place is still unread",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// A place that served flags and then panics or is abandoned on every pass keeps serving them and shows as degraded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_that_served_and_then_fails_every_pass_is_degraded() {
+    struct Case {
+        name: &'static str,
+        fault: Fault,
+    }
+    let cases = [
+        Case {
+            name: "panic",
+            fault: Fault::Panic,
+        },
+        Case {
+            name: "bound",
+            fault: Fault::Bound,
+        },
+    ];
+    for case in cases {
+        let a = Double::new(SET, ONE);
+        let rig = Rig::start(&[Arc::clone(&a)]);
+        rig.passes(1).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "{}: before the fault",
+            case.name
+        );
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(1)).await;
+        let before = rig.status.passes();
+        case.fault.hit(&a, &rig, before.saturating_add(1)).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{}: /readyz",
+            case.name
+        );
+        assert_eq!(rig.flags_of_x(), Some(1), "{}: still served", case.name);
+        rig.stopped().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_definition_wins_whichever_place_ends_first() {
     struct Case {

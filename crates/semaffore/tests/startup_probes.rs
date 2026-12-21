@@ -56,3 +56,33 @@ async fn probes_answer_503_before_the_first_pass_while_a_connection_is_awaited()
         assert_eq!(body["reason"], reason, "{path}");
     }
 }
+
+#[tokio::test]
+async fn probe_bytes_and_headers_are_those_of_go_write_probe() {
+    // Go `writeProbe`: the encoder output without a newline, fields in struct order (state, reason, ready; reason,
+    // live), `Content-Type: application/json`, `Cache-Control: no-store`.
+    let status = Arc::new(Status::new());
+    status.waiting_for_connections(true);
+    let (base, _stop) = start(Arc::clone(&status)).await;
+    for (path, want) in [
+        (
+            "/livez",
+            r#"{"reason":"waiting-for-connections","live":false}"#,
+        ),
+        ("/readyz", r#"{"reason":"starting","ready":false}"#),
+        (
+            "/startupz",
+            r#"{"reason":"waiting-for-connections","ready":false}"#,
+        ),
+    ] {
+        let response = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(response.status(), 503, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/json",
+            "{path}"
+        );
+        assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+        assert_eq!(response.text().await.unwrap(), want, "{path}");
+    }
+}

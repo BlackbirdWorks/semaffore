@@ -11,6 +11,7 @@
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
+use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -48,6 +49,10 @@ struct Tools {
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
     stop: watch::Receiver<bool>,
+    /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
+    last: Option<LaneOut>,
+    /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
+    failed_sent: bool,
 }
 
 /// How the pass of a lane ended.
@@ -95,6 +100,40 @@ async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
     let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out()) else {
         return true;
     };
+    tools.last = Some(out.clone());
+    tools.failed_sent = false;
+    send_out(key, out, tools).await
+}
+
+/// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
+/// lane served stay served and the place shows as degraded; a lane that never answered reports its first look as ended
+/// with a failure, so the start does not wait on it and the readiness says the place is unread.
+async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
+    let Some(key) = lane.lane_key().cloned() else {
+        return true;
+    };
+    if tools.failed_sent {
+        return true;
+    }
+    tools.failed_sent = true;
+    let out = tools.last.clone().map_or_else(
+        || LaneOut {
+            entries: Vec::new(),
+            modified: BTreeMap::new(),
+            unread: true,
+            degraded: true,
+            incomplete: true,
+        },
+        |last| LaneOut {
+            degraded: true,
+            incomplete: true,
+            ..last
+        },
+    );
+    send_out(key, out, tools).await
+}
+
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> bool {
     let (merged, wait) = oneshot::channel();
     let sent = Sent { key, out, merged };
     tokio::select! {
@@ -126,7 +165,15 @@ async fn gated_pass(
             }
             report.failures > 0
         }
-        Ended::Failed => true,
+        Ended::Failed => {
+            if !deliver_failure(lane, tools).await {
+                if let Some(gate) = gate {
+                    gate.stop();
+                }
+                return None;
+            }
+            true
+        }
         Ended::Stopped => {
             if let Some(gate) = gate {
                 gate.stop();
@@ -229,6 +276,8 @@ impl Supervisor {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
             stop: stopped,
+            last: None,
+            failed_sent: false,
         };
         let spread = self.spread.fork();
         let abort = self.set.spawn(run_lane(lane, tools, spread));

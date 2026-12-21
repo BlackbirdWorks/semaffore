@@ -654,6 +654,11 @@ impl ValkeyStore {
 
     /// A `tls.serverName` is refused: GLIDE takes the name to check from the address and has no setting for another
     /// one (SNI and the certificate name come from the host), so the setting is refused rather than ignored.
+    /// Evidence (`valkey-glide` 0.10.0, the newest release): `glide-core` 0.3.0 `client/mod.rs`
+    /// `get_connection_info` puts the one address host into `ConnectionAddr::TcpTls { host, .. }`; `redis` 1.8.5
+    /// `aio/tokio.rs` `connect_tcp_tls` uses that same `hostname` as the rustls `ServerName`. `TlsConnParams` has no
+    /// name field, and `glide-core`'s `ConnectionRequest::address_resolver` is not reachable from the `valkey-glide`
+    /// config (`config/common.rs` leaves it at its default); a resolver would only rewrite the same host.
     fn refuse_server_name(name: &str, conn: &ValkeyConnection) -> Result<(), ValkeyBuildError> {
         if conn
             .tls
