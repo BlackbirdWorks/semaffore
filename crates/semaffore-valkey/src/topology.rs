@@ -5,7 +5,8 @@ use glide::PipelineExt;
 use semaffore_config::ValkeyConnection;
 
 use crate::{
-    Client, GlideError, GlideOptions, Link, ValkeyValue, pipe, reply_code, without_address,
+    Client, GlideError, GlideOptions, Link, ValkeyValue, is_no_primary, pipe, reply_code,
+    without_address,
 };
 
 /// The client a connection is made with.
@@ -15,7 +16,7 @@ use crate::{
     reason = "unreachable_pub forbids a plain pub in a private module, and pub(super) reads as pub(crate) to clippy"
 )]
 pub(super) enum Topology {
-    /// `forceSingleClient`, or a read-only endpoint: the standalone client, no question asked.
+    /// The standalone client, no question asked.
     Single,
     /// The cluster client.
     Cluster,
@@ -24,12 +25,15 @@ pub(super) enum Topology {
 }
 
 impl Topology {
-    /// The code's `cluster` forces the cluster client; else `forceSingleClient` and a read-only endpoint force the
-    /// standalone one.
+    /// The code's `cluster` forces the cluster client; else `forceSingleClient`, a read-only endpoint and a read
+    /// strategy of the code (several addresses are then a primary and its replicas) force the standalone one.
     pub(super) const fn of(conn: &ValkeyConnection, options: &GlideOptions) -> Self {
         if options.cluster {
             Self::Cluster
-        } else if conn.force_single_client || options.read_only_endpoint {
+        } else if conn.force_single_client
+            || options.read_only_endpoint
+            || options.read_from.is_some()
+        {
             Self::Single
         } else {
             Self::Detect
@@ -49,20 +53,31 @@ fn says_no_cluster(err: &GlideError) -> bool {
             || text.contains("command is not allowed"))
 }
 
-/// Asks the node at one address for the cluster slots, on a client of its own that trusts the address as given.
-async fn slots(link: &Link, address: &(String, u16)) -> Result<(), GlideError> {
+/// Asks the node at one address for the cluster slots, on a client of its own.
+async fn slots(link: &Link, address: &(String, u16)) -> Result<bool, GlideError> {
     let one = Link {
         addresses: vec![address.clone()],
-        read_only_endpoint: true,
         // a cluster refuses a `SELECT` at the connect, so the question is asked in the first database
         db: 0,
         ..link.clone()
     };
-    let client = Box::pin(one.standalone(false)).await?;
+    let client = match Box::pin(one.clone().standalone(false)).await {
+        // a replica has no primary to find: the address is then trusted as given. Only then: that way of connecting
+        // tells a refused login as a timeout.
+        Err(err) if is_no_primary(&err) => {
+            let replica = Link {
+                read_only_endpoint: true,
+                ..one
+            };
+            Box::pin(replica.standalone(false)).await?
+        }
+        other => other?,
+    };
     let mut pipeline = pipe();
     pipeline.cmd("CLUSTER").arg("SLOTS");
-    let _: Vec<ValkeyValue> = pipeline.query_async(&client).await?;
-    Ok(())
+    let replies: Vec<ValkeyValue> = pipeline.query_async(&client).await?;
+    // the slots are a list; a server that answers anything else has none
+    Ok(matches!(replies.first(), Some(ValkeyValue::Array(_))))
 }
 
 /// Is the server a cluster? The addresses are asked in turn until one answers.
@@ -74,7 +89,7 @@ async fn is_cluster(link: &Link) -> Result<bool, GlideError> {
     let mut last = GlideError::Configuration("no address".to_owned());
     for address in &link.addresses {
         match slots(link, address).await {
-            Ok(()) => return Ok(true),
+            Ok(cluster) => return Ok(cluster),
             Err(err) if says_no_cluster(&err) && link.addresses.len() == 1 => return Ok(false),
             Err(err) => last = err,
         }

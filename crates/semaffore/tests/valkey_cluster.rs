@@ -306,10 +306,10 @@ impl Relay {
                 flag["value"].as_str().unwrap()
             )
         };
-        match body["flags"].as_array() {
-            Some(flags) => flags.iter().map(one).collect::<Vec<_>>().join(" "),
-            None => one(&body),
-        }
+        body["flags"].as_array().map_or_else(
+            || one(&body),
+            |flags| flags.iter().map(one).collect::<Vec<_>>().join(" "),
+        )
     }
 
     async fn stop(self) {
