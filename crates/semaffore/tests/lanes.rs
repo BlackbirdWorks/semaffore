@@ -409,6 +409,9 @@ async fn a_pass_past_its_bound_is_abandoned_and_the_lane_reads_again() {
     rig.passes(1).await;
     a.hang.store(false, Ordering::SeqCst);
     rig.bound.tick();
+    // both lanes wait on the one bound waiter: the tick is taken by the abandoned pass before a schedule tick lets the
+    // other lane start a pass that could take it
+    rig.passes(2).await;
     let registry = Arc::clone(&rig.registry);
     rig.tick_until("the abandoned place reads again", || {
         registry.load().sets().any(|set| set.name == "x")
