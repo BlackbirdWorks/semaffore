@@ -368,3 +368,55 @@ async fn a_hidden_key_of_a_prefix_listing_is_not_read() {
         rig.stop().await;
     }
 }
+
+/// `pass_test.go`: "a flag set file over its limit" (1 MiB, the set is not served) and "a flag file over its limit"
+/// (16 MiB, a 10 MiB file is served).
+#[tokio::test]
+async fn set_files_and_flag_files_have_their_own_limits() {
+    struct Case {
+        name: &'static str,
+        set_padding: usize,
+        flag_padding: usize,
+        want_flags: usize,
+    }
+    const MIB: usize = 1 << 20;
+    let cases = [
+        Case {
+            name: "a flag set file over its limit",
+            set_padding: 2 * MIB,
+            flag_padding: 0,
+            want_flags: 0,
+        },
+        Case {
+            name: "a flag set file under its limit",
+            set_padding: MIB / 2,
+            flag_padding: 0,
+            want_flags: 9,
+        },
+        Case {
+            name: "a flag file of 10 MiB is under its limit",
+            set_padding: 0,
+            flag_padding: 10 * MIB,
+            want_flags: 9,
+        },
+        Case {
+            name: "a flag file over its limit",
+            set_padding: 0,
+            flag_padding: 17 * MIB,
+            want_flags: 0,
+        },
+    ];
+    for case in cases {
+        let set = format!("{}# {}\\n", tenant_set(), "x".repeat(case.set_padding));
+        let flags = format!("{FLAGS_A}# {}\\n", "x".repeat(case.flag_padding));
+        let files = vec![("flagsets/tenant.yaml", set), ("flags-a.yaml", flags)];
+        let rig = Rig::start(&files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_flags,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+}

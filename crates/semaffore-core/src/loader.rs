@@ -33,7 +33,9 @@ use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
-use crate::source::{MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version};
+use crate::source::{
+    MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+};
 use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 
 /// One place that holds flag set files: a connection and a prefix or one key.
@@ -283,11 +285,15 @@ impl ProblemKind {
 }
 
 /// Read an object, unless its listing already says it is over the limit: such an object is never requested.
-async fn fetch(source: &dyn Source, info: &ObjectInfo) -> Result<Object, SourceError> {
-    if info.size.is_some_and(|size| size > MAX_OBJECT_BYTES) {
+async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Object, SourceError> {
+    if info.size.is_some_and(|size| size > limit) {
         return Err(SourceError::TooLarge);
     }
-    source.read(&info.key).await
+    let object = source.read(&info.key).await?;
+    if u64::try_from(object.body.len()).is_ok_and(|len| len > limit) {
+        return Err(SourceError::TooLarge);
+    }
+    Ok(object)
 }
 
 #[derive(Debug, Clone)]
@@ -724,7 +730,7 @@ impl Loader {
         }
         let source = self.sources.get(connection)?;
         let source = Arc::clone(source);
-        let object = match fetch(source.as_ref(), info).await {
+        let object = match fetch(source.as_ref(), info, MAX_OBJECT_BYTES).await {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -822,7 +828,7 @@ impl Loader {
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
         let kept = previous.is_some();
         let source = Arc::clone(self.sources.get(connection)?);
-        let object = match fetch(source.as_ref(), info).await {
+        let object = match fetch(source.as_ref(), info, MAX_SET_FILE_BYTES).await {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 self.note_set(
@@ -921,7 +927,7 @@ impl Loader {
         });
         let kept = previous.is_some();
         let source = Arc::clone(self.sources.get(connection)?);
-        let object = match fetch(source.as_ref(), info).await {
+        let object = match fetch(source.as_ref(), info, MAX_OBJECT_BYTES).await {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());

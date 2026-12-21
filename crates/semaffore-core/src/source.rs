@@ -11,8 +11,12 @@ use thiserror::Error;
 /// A boxed future, so that a source can be used as `dyn Source`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The largest object a source hands over: flag files are small documents.
-pub const MAX_OBJECT_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest object a source hands over (`flagspec.DefaultMaxObjectBytes`): the limit of flag files and segments
+/// files.
+pub const MAX_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The largest flag set file (`polling.DefaultMaxSetFileBytes`): they are small documents.
+pub const MAX_SET_FILE_BYTES: u64 = 1024 * 1024;
 
 /// An opaque stamp of the content of an object: equal stamps mean equal content (an `S3` `ETag`, or mtime and size).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
