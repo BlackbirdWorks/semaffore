@@ -8,7 +8,8 @@ use semaffore_config::Bootstrap;
 
 const CALLS: usize = 40;
 
-/// How many of `CALLS` calls of the listing of the `control` connection fail, in a tight loop.
+/// How many of `CALLS` calls of the listing of the `control` connection fail. The test runs with paused time, so the
+/// bucket never refills and the count is exact.
 async fn refused(extra: &str) -> usize {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
@@ -28,32 +29,27 @@ async fn refused(extra: &str) -> usize {
     results.into_iter().filter(|failed| *failed).count()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_request_limit_of_a_file_connection_is_applied() {
     struct Case {
         name: &'static str,
         extra: &'static str,
-        want_refused: fn(usize) -> bool,
+        want_refused: usize,
     }
     let cases = [
         Case {
             name: "no limit",
             extra: "",
-            want_refused: |failed| failed == 0,
+            want_refused: 0,
         },
         Case {
             name: "a limit of 5 a second lets the burst of 5 through and refuses the rest",
             extra: ", maxRequestsPerSecond: 5",
-            // the bucket refills while the loop runs, so a slow machine lets a few more through
-            want_refused: |failed| (30..=35).contains(&failed),
+            want_refused: CALLS - 5,
         },
     ];
     for case in cases {
         let failed = refused(case.extra).await;
-        assert!(
-            (case.want_refused)(failed),
-            "{}: {failed} refused",
-            case.name
-        );
+        assert_eq!(failed, case.want_refused, "{}", case.name);
     }
 }

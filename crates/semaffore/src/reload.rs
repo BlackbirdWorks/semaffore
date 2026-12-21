@@ -5,32 +5,18 @@
 
 use std::path::Path;
 
-use semaffore_config::{Bootstrap, ConfigError, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, FlagSets, Overrides};
 
 use crate::app::RunError;
 
 /// What a file that could be read and checked changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The flag sources are the ones that run.
+    /// Nothing differs from what runs.
     Unchanged,
-    /// The flag sources differ: the running ones stay until a restart.
-    NeedsRestart,
-}
-
-impl Outcome {
-    /// The log line of the outcome.
-    #[must_use]
-    pub const fn line(self) -> &'static str {
-        match self {
-            Self::Unchanged => {
-                "reload: the bootstrap file was read again, the flag sources are the ones that run"
-            }
-            Self::NeedsRestart => {
-                "reload: the flag sources of the bootstrap file changed; this relay applies them at a restart, the running sources stay"
-            }
-        }
-    }
+    /// These settings differ and take effect at a restart only (names, never values), sorted. The flag sources are
+    /// among them: semaphore applies them in place, this relay does not yet.
+    NeedsRestart(Vec<&'static str>),
 }
 
 /// Read the file again with the same flags and variables as the start, and check it against what runs.
@@ -53,23 +39,85 @@ pub async fn read_again(
             }));
         }
     }
-    if sources_of(&next) == sources_of(running) {
+    let pending = pending_restart(running, &next);
+    if pending.is_empty() {
         Ok(Outcome::Unchanged)
     } else {
-        Ok(Outcome::NeedsRestart)
+        Ok(Outcome::NeedsRestart(pending))
     }
 }
 
-type Sources<'a> = (
-    Option<&'a [semaffore_config::FlagSetSource]>,
-    Option<&'a semaffore_config::DefaultFlagSet>,
-);
-
-fn sources_of(boot: &Bootstrap) -> Sources<'_> {
-    (
-        boot.flag_sets.as_ref().map(|f| f.sources.as_slice()),
-        boot.flags.as_ref(),
-    )
+/// The settings of `next` that differ from the ones the process started with (semaphore `pendingRestart`), sorted.
+fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
+    let (b, n) = (&base.server, &next.server);
+    // semaphore compares a flag set setting only when both files have the section
+    let both = |get: fn(&FlagSets, &FlagSets) -> bool| match (&base.flag_sets, &next.flag_sets) {
+        (Some(x), Some(y)) => get(x, y),
+        _ => false,
+    };
+    let on = |value: Option<bool>| value.unwrap_or(true);
+    let rows: [(&'static str, bool); 24] = [
+        ("version", base.version != next.version),
+        ("server.listeners", b.listeners != n.listeners),
+        (
+            "server.unixSocketPath",
+            b.unix_socket_path != n.unix_socket_path,
+        ),
+        (
+            "server.unixSocketMode",
+            b.unix_socket_mode != n.unix_socket_mode,
+        ),
+        ("server.shutdown", b.shutdown != n.shutdown),
+        ("server.ops", b.ops != n.ops),
+        ("server.evaluation", b.evaluation != n.evaluation),
+        ("server.hideBanner", b.hide_banner != n.hide_banner),
+        (
+            "server.versionHeader",
+            on(b.version_header) != on(n.version_header),
+        ),
+        (
+            "server.allowContextDateTime",
+            on(b.allow_context_date_time) != on(n.allow_context_date_time),
+        ),
+        ("server.configSync", b.config_sync != n.config_sync),
+        (
+            "server.inProcessEvaluation",
+            b.in_process_evaluation != n.in_process_evaluation,
+        ),
+        ("connections", base.connections != next.connections),
+        (
+            "cacheDir",
+            base.cache_dir.clone().unwrap_or_default()
+                != next.cache_dir.clone().unwrap_or_default(),
+        ),
+        ("startTimeout", base.start_timeout != next.start_timeout),
+        (
+            "flagSets.pollInterval",
+            both(|x, y| x.poll_interval != y.poll_interval),
+        ),
+        ("flagSets.jitter", both(|x, y| x.jitter != y.jitter)),
+        (
+            "flagSets.maxObjects",
+            both(|x, y| x.max_objects != y.max_objects),
+        ),
+        ("exporters", base.exporters != next.exporters),
+        ("observability", base.observability != next.observability),
+        ("evaluation", base.evaluation != next.evaluation),
+        ("segments", base.segments != next.segments),
+        // semaphore applies both in place; here they wait for a restart
+        (
+            "flagSets.sources",
+            base.flag_sets.as_ref().map(|f| &f.sources)
+                != next.flag_sets.as_ref().map(|f| &f.sources),
+        ),
+        ("flags", base.flags != next.flags),
+    ];
+    let mut out: Vec<&'static str> = rows
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 fn connections_named(boot: &Bootstrap) -> Vec<&str> {

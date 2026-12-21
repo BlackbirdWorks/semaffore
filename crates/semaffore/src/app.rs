@@ -290,7 +290,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let reload_task = spawn_reload(hangup, config, overrides, bootstrap, stop.subscribe());
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), (&stop, &signals));
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -456,14 +456,14 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
     }
 }
 
-/// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`).
+/// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
+/// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
-    config: &Path,
-    overrides: &Overrides,
-    running: Bootstrap,
-    mut stop: watch::Receiver<bool>,
+    (config, overrides, running): (&Path, &Overrides, Bootstrap),
+    (stop, signals): (&watch::Sender<bool>, &Signals),
 ) -> JoinHandle<()> {
+    let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config = config.to_path_buf();
     let overrides = overrides.clone();
     tokio::spawn(async move {
@@ -471,13 +471,30 @@ fn spawn_reload(
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
             return;
         };
+        let mut told: Vec<&'static str> = Vec::new();
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
                 _ = stop.wait_for(|stopped| *stopped) => return,
+                _ = signalled.wait_for(|signalled| *signalled) => return,
             }
             match reload::read_again(&config, &overrides, &running).await {
-                Ok(outcome) => tracing::info!("{}", outcome.line()),
+                Ok(reload::Outcome::Unchanged) => {
+                    told.clear();
+                    tracing::info!(
+                        "reload: the bootstrap file was read again, nothing that needs a restart changed"
+                    );
+                }
+                Ok(reload::Outcome::NeedsRestart(settings)) => {
+                    // once for each change of the list, as semaphore does
+                    if settings != told {
+                        tracing::warn!(
+                            settings = %settings.join(","),
+                            "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
+                        );
+                        told = settings;
+                    }
+                }
                 Err(error) => tracing::error!(
                     error = %error.report(),
                     "the reload of the bootstrap file was refused, the relay keeps its settings"

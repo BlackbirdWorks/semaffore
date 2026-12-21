@@ -10,17 +10,11 @@ struct Row {
 }
 
 #[test]
-fn version_flag_prints_the_workspace_version() {
-    let rows = [
-        Row {
-            name: "long flag",
-            args: &["--version"],
-        },
-        Row {
-            name: "short flag",
-            args: &["-v"],
-        },
-    ];
+fn version_argument_prints_the_workspace_version() {
+    let rows = [Row {
+        name: "--version",
+        args: &["--version"],
+    }];
     let header_version = Settings::default().version;
     let number = header_version.strip_prefix('v').unwrap();
     for row in rows {

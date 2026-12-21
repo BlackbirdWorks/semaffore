@@ -1038,8 +1038,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
     rig.child = Some(
         Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .args(["--config"])
-            .arg(&file)
+            .env("SEMAPHORE_CONFIG", &file)
             .env("DIFF_AK", WORD_B64)
             .env("DIFF_SK", WORD_B64)
             .stdout(Stdio::from(log.try_clone().unwrap()))

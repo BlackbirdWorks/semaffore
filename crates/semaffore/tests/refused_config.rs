@@ -19,8 +19,7 @@ fn run_with_env(yaml: &str, env: &[(&str, &str)]) -> (bool, String) {
         .write_all(yaml.as_bytes())
         .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .arg("--config")
-        .arg(&path)
+        .env("SEMAPHORE_CONFIG", &path)
         .envs(env.iter().copied())
         .output()
         .unwrap();
