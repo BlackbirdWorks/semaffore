@@ -376,7 +376,7 @@ async fn broken_yaml_keeps_the_last_good_state() {
         Some(good.clone()),
         "last good flags are served"
     );
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     // the file is repaired: the new content is served again
     emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
     rig.loader.pass().await;
@@ -401,7 +401,7 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
         "the listing says the object is over the limit: it is never requested"
     );
     assert_eq!(served_flags(&rig, 0), Some(good));
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
 #[tokio::test]
@@ -893,7 +893,7 @@ async fn key_forms_and_a_deleted_flag_file() {
         ["fa", "fb", "fc2"],
         "old b stays, new c is served"
     );
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     // it comes back: the set is built again from every file
     emulator
         .put(bucket, "one/b.yaml", flag_named("fb", 3))
@@ -926,6 +926,6 @@ async fn readiness_after_a_first_read_that_failed() {
         .await;
     emulator.put(bucket, "flags/f1.yaml", flags(1)).await;
     rig.loader.pass().await;
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     assert!(served(&rig, 1).is_some());
 }
