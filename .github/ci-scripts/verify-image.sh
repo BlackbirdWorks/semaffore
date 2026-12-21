@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks a published image index by digest: it lists exactly linux/amd64 and linux/arm64 (a missing or an extra platform
 # fails; the unknown/unknown entries buildx adds for attestations are ignored), and the image of each platform, run
-# with `--version`, reports the version of the release (check-version.sh). The other platform runs under QEMU
+# by the digest of its own manifest with `--version`, reports the version of the release (check-version.sh). The other platform runs under QEMU
 # (docker/setup-qemu-action).
 # Usage: verify-image.sh <image@sha256:digest> <version without the v>
 # DOCKER overrides the docker command (the tests use a fake one).
@@ -23,8 +23,11 @@ if [[ "$platforms" != "$want" ]]; then
   exit 1
 fi
 
+# Each platform is run by the digest of its OWN manifest, never twice by the index digest (the runner's Docker holds
+# one image per reference and refuses the second platform: "cannot overwrite digest").
 while IFS= read -r platform; do
-  got=$("$docker" run --rm --platform "$platform" "$ref" --version < /dev/null) \
-    || { echo "::error::the image $ref does not run on $platform" >&2; exit 1; }
-  "$here/check-version.sh" "$version" "$got" "image $ref on $platform"
+  pref=$(DOCKER="$docker" "$here/platform-digest.sh" "$ref" "$platform") || exit 1
+  got=$("$docker" run --rm --platform "$platform" "$pref" --version < /dev/null) \
+    || { echo "::error::the image $pref does not run on $platform" >&2; exit 1; }
+  "$here/check-version.sh" "$version" "$got" "image $pref on $platform"
 done <<< "$platforms"
