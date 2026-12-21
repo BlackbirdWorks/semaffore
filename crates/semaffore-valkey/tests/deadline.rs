@@ -8,6 +8,7 @@ use std::time::Duration;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::segments::{Command, Store, StoreError};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
 /// A store that holds every connection open and says nothing.
@@ -15,9 +16,12 @@ async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
-            held.push(socket);
+        while let Ok((mut socket, _)) = listener.accept().await {
+            // read what the client sends and never answer
+            tokio::spawn(async move {
+                let mut sink = [0_u8; 256];
+                while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+            });
         }
     });
     (port, task)

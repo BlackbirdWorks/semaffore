@@ -62,7 +62,9 @@ const META_FIELDS: [&str; 6] = [
     "mode",
     "pending",
 ];
-/// How the client waits between reconnects after the store was lost. Go (valkey-go) opens a lost connection when the
+/// How the client waits between reconnects after the store was lost.
+///
+/// Go (valkey-go) opens a lost connection when the
 /// next lookup needs it and adds no pause; GLIDE always waits `factor * base^n` ms and cannot retry at once, so the
 /// wait is the smallest that does not spin on a store that stays down: 50, 100 and 200 ms, then 200 ms for as long as
 /// it takes (with the 20 percent jitter of the library), where the library default grows to about 3.2 s.
@@ -1392,7 +1394,8 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<ValkeyValue>, StoreError> {
-        let deadline = tokio::time::Instant::now() + self.lookup_timeout;
+        let now = tokio::time::Instant::now();
+        let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             return self.batch_retry(&all, trace, deadline).await;
