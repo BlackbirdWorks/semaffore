@@ -6,9 +6,11 @@
 
 pub mod export_state;
 mod metrics;
+mod sampler;
 mod tracer;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled};
+pub use sampler::SamplerChoice;
 pub use tracer::{OtelTracer, Settings, enabled, signal_on};
 
 use opentelemetry::KeyValue;
@@ -97,15 +99,42 @@ pub(crate) fn usable_endpoint(endpoint: Option<&str>) -> Option<&str> {
     None
 }
 
-/// The URL of an OTLP signal for the base endpoint of the file (`/v1/traces`, `/v1/metrics`): the signal path goes on
-/// the path of the base, before a query (OpenTelemetry specification: `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL, and
-/// the signal path is appended to its path). A fragment is not sent, so it is dropped.
-pub(crate) fn signal_url(base: &str, path: &str) -> String {
-    let without_fragment = base.split_once('#').map_or(base, |(head, _)| head);
-    match without_fragment.split_once('?') {
-        Some((head, query)) => format!("{}/{path}?{query}", head.trim_end_matches('/')),
-        None => format!("{}/{path}", without_fragment.trim_end_matches('/')),
+/// The URL of an OTLP signal for a base endpoint.
+///
+/// The signal path (`v1/traces`, `v1/metrics`) goes on the path of the base, and a query and a fragment are not sent
+/// (the Go exporter builds the URL from the scheme, host and path only).
+#[must_use]
+pub fn signal_url(base: &str, path: &str) -> String {
+    format!("{}/{path}", without_query(base).trim_end_matches('/'))
+}
+
+fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// The URL the exporter of `signal` (`TRACES`, `METRICS`) posts to when a URL is given: the file's base first (it
+/// replaces the variables, as in semaphore), then the variable of the signal as it is, then the general base.
+pub(crate) fn signal_endpoint(file: Option<&str>, signal: &str, path: &str) -> Option<String> {
+    if let Some(base) = usable_endpoint(file) {
+        return Some(signal_url(base, path));
     }
+    if let Some(own) =
+        env(&format!("OTEL_EXPORTER_OTLP_{signal}_ENDPOINT")).filter(|url| url.contains("://"))
+    {
+        let url = without_query(&own);
+        // a URL with no path part posts to the root
+        let has_path = url
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.contains('/'));
+        return Some(if has_path {
+            url.to_owned()
+        } else {
+            format!("{url}/")
+        });
+    }
+    env("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .filter(|url| url.contains("://"))
+        .map(|base| signal_url(&base, path))
 }
 
 /// The HTTP client of the OTLP exporters: rustls with the system roots (what Go uses: `SSL_CERT_FILE` and the system

@@ -5,6 +5,7 @@
 
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
+use semaffore_otel::SamplerChoice;
 
 const BOOTSTRAP: &str = "bootstrap";
 const ENVIRONMENT: &str = "environment";
@@ -13,8 +14,8 @@ const SAMPLER_DEFAULT: &str = "parentbased_always_on";
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
-/// `traces` and `metrics` say which signal is on. This relay sends `traceparent` and `tracestate` and reads the sampler
-/// from the file only, so that is what is described.
+/// `traces` and `metrics` say which signal is on. This relay sends `traceparent` and `tracestate`; the sampler is the
+/// one the tracer runs, from the file or `OTEL_TRACES_SAMPLER`.
 pub fn describe(
     tracing: Option<&Tracing>,
     (traces, metrics): (bool, bool),
@@ -42,7 +43,11 @@ pub fn describe(
             ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER"),
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
         );
-        (signal.sampler, signal.sampler_source) = sampler_of(tracing.and_then(|t| t.sampler), &env);
+        (
+            signal.sampler,
+            signal.sampler_source,
+            signal.sampler_configured,
+        ) = sampler_of(tracing.and_then(|t| t.sampler), &env);
         info.traces = Some(signal);
     }
     if metrics {
@@ -147,28 +152,32 @@ fn host_of(endpoint: &str) -> String {
         .to_owned()
 }
 
+/// The sampler that runs, where it comes from, and the setting as written when the sampler did not take it as it is.
 fn sampler_of(
     configured: Option<Sampler>,
     env: &dyn Fn(&str) -> Option<String>,
-) -> (String, String) {
-    let Some(kind) = configured else {
-        return (SAMPLER_DEFAULT.to_owned(), DEFAULT.to_owned());
-    };
-    let ratio = || {
-        env("OTEL_TRACES_SAMPLER_ARG")
-            .and_then(|arg| arg.trim().parse::<f64>().ok())
-            .filter(|r| (0.0..=1.0).contains(r))
-            .unwrap_or(1.0)
-    };
-    let name = match kind {
-        Sampler::AlwaysOn => "always_on".to_owned(),
-        Sampler::AlwaysOff => "always_off".to_owned(),
-        Sampler::Traceidratio => format!("traceidratio({})", ratio()),
-        Sampler::ParentbasedAlwaysOn => SAMPLER_DEFAULT.to_owned(),
-        Sampler::ParentbasedAlwaysOff => "parentbased_always_off".to_owned(),
-        Sampler::ParentbasedTraceidratio => format!("parentbased_traceidratio({})", ratio()),
-    };
-    (name, BOOTSTRAP.to_owned())
+) -> (String, String, String) {
+    SamplerChoice::resolve(
+        configured,
+        env("OTEL_TRACES_SAMPLER").as_deref(),
+        env("OTEL_TRACES_SAMPLER_ARG").as_deref(),
+    )
+    .map_or_else(
+        || {
+            (
+                SAMPLER_DEFAULT.to_owned(),
+                DEFAULT.to_owned(),
+                String::new(),
+            )
+        },
+        |choice| {
+            (
+                choice.name,
+                choice.source.to_owned(),
+                choice.configured.unwrap_or_default(),
+            )
+        },
+    )
 }
 
 /// [`describe`] for the bootstrap file, with the signals that are on and the environment of the process.

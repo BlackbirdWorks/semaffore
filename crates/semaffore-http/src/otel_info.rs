@@ -22,6 +22,9 @@ pub struct SignalInfo {
     /// Where the sampler comes from: `bootstrap`, `environment` or `default`.
     #[serde(rename = "samplerSource", skip_serializing_if = "String::is_empty")]
     pub sampler_source: String,
+    /// The sampler setting as it was written, when the sampler did not take it as it is (an unknown name, a bad ratio).
+    #[serde(rename = "samplerConfigured", skip_serializing_if = "String::is_empty")]
+    pub sampler_configured: String,
     /// Where the exporter and the endpoint come from: `environment`, `bootstrap` or `default`.
     pub source: String,
 }

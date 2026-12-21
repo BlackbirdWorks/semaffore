@@ -66,3 +66,103 @@ fn open_telemetry_is_described_as_semaphore_describes_it() {
         assert_eq!(got, want, "{}", case.name);
     }
 }
+
+/// The sampler `/info` reports is the one the tracer runs, from the file, the environment or both (semaphore
+/// `samplerOf`): the file wins, a name is read without case and spaces, and what the SDK did not take as written is
+/// shown as `samplerConfigured`.
+#[test]
+fn the_sampler_is_the_one_that_runs() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: (&'static str, &'static str, Option<&'static str>),
+    }
+    let cases = [
+        Case {
+            name: "nothing sets it",
+            file: "",
+            env: &[],
+            want: ("parentbased_always_on", "default", None),
+        },
+        Case {
+            name: "the file",
+            file: ", sampler: always_off",
+            env: &[],
+            want: ("always_off", "bootstrap", None),
+        },
+        Case {
+            name: "the environment",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            want: ("always_off", "environment", None),
+        },
+        Case {
+            name: "both, the file wins",
+            file: ", sampler: always_on",
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            want: ("always_on", "bootstrap", None),
+        },
+        Case {
+            name: "a ratio from the environment",
+            file: "",
+            env: &[
+                ("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", "0.3"),
+            ],
+            want: ("parentbased_traceidratio(0.3)", "environment", None),
+        },
+        Case {
+            name: "a bad ratio is 1 and says what was written",
+            file: "",
+            env: &[
+                ("OTEL_TRACES_SAMPLER", "traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", "x"),
+            ],
+            want: ("traceidratio(1)", "environment", Some("traceidratio(x)")),
+        },
+        Case {
+            name: "an unknown name is the default and says what was written",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", "bogus")],
+            want: ("parentbased_always_on", "environment", Some("bogus")),
+        },
+        Case {
+            name: "case and spaces are not part of the name",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", " ALWAYS_OFF ")],
+            want: ("always_off", "environment", None),
+        },
+    ];
+    for case in cases {
+        let yaml = format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"{}}}\n",
+            case.file
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let getenv = |name: &str| {
+            case.env
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        };
+        let info = describe(
+            bootstrap.observability.tracing.as_ref(),
+            (true, false),
+            &getenv,
+        );
+        let traces = info.traces.expect("traces are on");
+        let configured =
+            (!traces.sampler_configured.is_empty()).then_some(traces.sampler_configured.as_str());
+        assert_eq!(
+            (
+                traces.sampler.as_str(),
+                traces.sampler_source.as_str(),
+                configured
+            ),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}

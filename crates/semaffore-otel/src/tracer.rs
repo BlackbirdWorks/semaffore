@@ -21,7 +21,8 @@ use semaffore_core::trace::{
 };
 
 use crate::export_state::StateSpanExporter;
-use crate::{BUILD_FAILED, OtelError, env, http_client, resource, signal_url, timeout_of};
+use crate::sampler::SamplerChoice;
+use crate::{BUILD_FAILED, OtelError, env, http_client, resource, timeout_of};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -156,20 +157,14 @@ impl Extractor for Carrier<'_> {
     }
 }
 
-fn sampler(kind: Sampler) -> SdkSampler {
-    let ratio = env("OTEL_TRACES_SAMPLER_ARG")
-        .and_then(|arg| arg.parse::<f64>().ok())
-        .filter(|r| (0.0..=1.0).contains(r))
-        .unwrap_or(1.0);
-    let parent = |inner| SdkSampler::ParentBased(Box::new(inner));
-    match kind {
-        Sampler::AlwaysOn => SdkSampler::AlwaysOn,
-        Sampler::AlwaysOff => SdkSampler::AlwaysOff,
-        Sampler::Traceidratio => SdkSampler::TraceIdRatioBased(ratio),
-        Sampler::ParentbasedAlwaysOn => parent(SdkSampler::AlwaysOn),
-        Sampler::ParentbasedAlwaysOff => parent(SdkSampler::AlwaysOff),
-        Sampler::ParentbasedTraceidratio => parent(SdkSampler::TraceIdRatioBased(ratio)),
-    }
+/// The sampler that runs: the file, else the variable, else the SDK default (`SamplerChoice`).
+fn chosen(settings: &Settings) -> Option<SdkSampler> {
+    SamplerChoice::resolve(
+        settings.sampler,
+        env("OTEL_TRACES_SAMPLER").as_deref(),
+        env("OTEL_TRACES_SAMPLER_ARG").as_deref(),
+    )
+    .map(|choice| choice.sdk())
 }
 
 impl OtelTracer {
@@ -182,8 +177,10 @@ impl OtelTracer {
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
             .with_http_client(client);
-        if let Some(endpoint) = crate::usable_endpoint(settings.endpoint.as_deref()) {
-            builder = builder.with_endpoint(signal_url(endpoint, "v1/traces"));
+        if let Some(endpoint) =
+            crate::signal_endpoint(settings.endpoint.as_deref(), "TRACES", "v1/traces")
+        {
+            builder = builder.with_endpoint(endpoint);
         }
         let exporter = builder
             .build()
@@ -203,8 +200,8 @@ impl OtelTracer {
                 settings.service_name.as_deref(),
                 &settings.version,
             ));
-        if let Some(kind) = settings.sampler {
-            builder = builder.with_sampler(sampler(kind));
+        if let Some(sampler) = chosen(settings) {
+            builder = builder.with_sampler(sampler);
         }
         Self::from_provider(builder.build(), settings)
     }
@@ -221,8 +218,8 @@ impl OtelTracer {
                 settings.service_name.as_deref(),
                 &settings.version,
             ));
-        if let Some(kind) = settings.sampler {
-            builder = builder.with_sampler(sampler(kind));
+        if let Some(sampler) = chosen(settings) {
+            builder = builder.with_sampler(sampler);
         }
         Self::from_provider(builder.build(), settings)
     }

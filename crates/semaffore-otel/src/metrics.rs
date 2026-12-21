@@ -12,7 +12,7 @@ use semaffore_config::Tracing;
 
 use crate::OtelError;
 use crate::tracer::Settings;
-use crate::{BUILD_FAILED, resource, signal_url};
+use crate::{BUILD_FAILED, resource};
 
 const USER_HZ: f64 = 100.0;
 
@@ -129,8 +129,10 @@ impl RuntimeMetrics {
         let mut builder = MetricExporter::builder()
             .with_http()
             .with_http_client(client);
-        if let Some(endpoint) = crate::usable_endpoint(settings.endpoint.as_deref()) {
-            builder = builder.with_endpoint(signal_url(endpoint, "v1/metrics"));
+        if let Some(endpoint) =
+            crate::signal_endpoint(settings.endpoint.as_deref(), "METRICS", "v1/metrics")
+        {
+            builder = builder.with_endpoint(endpoint);
         }
         let exporter = builder
             .build()
