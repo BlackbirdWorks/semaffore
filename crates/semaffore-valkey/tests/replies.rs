@@ -1,0 +1,355 @@
+//! What a lookup call does with the replies of a server (semaphore `TestProvider_ErrorRepliesAreNeverAnAnswer` and
+//! the shape rows of `TestContainsFailures`), against a scripted server that speaks just enough RESP: an error
+//! reply fails its own lookups only, never as an answer; a reply of a shape its command does not return fails the
+//! whole call.
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_valkey::{GlideOptions, ValkeyStore};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const WRONG_TYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+
+/// What the scripted server answers instead of the usual reply.
+#[derive(Clone, Default)]
+struct Script {
+    /// The reply to a lookup command that runs alone, or the item of `EXEC` for it.
+    element: Option<String>,
+    /// The reply when a lookup command is queued in `MULTI` (the server then aborts the transaction at `EXEC`).
+    queued: Option<String>,
+    /// The reply to `EXEC` itself.
+    exec: Option<String>,
+}
+
+type Shared = Arc<Mutex<Script>>;
+
+struct Fake {
+    port: u16,
+    script: Shared,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Fake {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let script = Shared::default();
+        let shared = Arc::clone(&script);
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(serve(socket, Arc::clone(&shared)));
+            }
+        });
+        Self { port, script, task }
+    }
+
+    fn set(&self, script: Script) {
+        *self.script.lock().unwrap_or_else(PoisonError::into_inner) = script;
+    }
+}
+
+/// One command as words, `None` when the bytes are not yet a whole command.
+fn parse(buffer: &[u8]) -> Option<(Vec<String>, usize)> {
+    let text = std::str::from_utf8(buffer).ok()?;
+    let mut lines = text.split("\r\n");
+    let count: usize = lines.next()?.strip_prefix('*')?.parse().ok()?;
+    let mut used = text.find("\r\n")? + 2;
+    let mut words = Vec::new();
+    for _ in 0..count {
+        let header = lines.next()?;
+        let len: usize = header.strip_prefix('$')?.parse().ok()?;
+        used += header.len() + 2;
+        let word = lines.next()?;
+        if word.len() != len {
+            return None;
+        }
+        used += len + 2;
+        words.push(word.to_owned());
+    }
+    Some((words, used))
+}
+
+fn usual(words: &[String]) -> String {
+    match words.first().map(|w| w.to_ascii_uppercase()).as_deref() {
+        Some("SMISMEMBER") => {
+            let flags: String = words
+                .iter()
+                .skip(2)
+                .map(|id| if id == "alice" { ":1\r\n" } else { ":0\r\n" })
+                .collect();
+            format!("*{}\r\n{flags}", words.len().saturating_sub(2))
+        }
+        Some("EXISTS") => ":1\r\n".to_owned(),
+        _ => "+OK\r\n".to_owned(),
+    }
+}
+
+fn is_lookup(words: &[String]) -> bool {
+    matches!(
+        words.first().map(|w| w.to_ascii_uppercase()).as_deref(),
+        Some("SMISMEMBER" | "EXISTS")
+    )
+}
+
+async fn serve(mut socket: TcpStream, shared: Shared) {
+    let mut pending = Vec::new();
+    let mut queued: Option<Vec<Vec<String>>> = None;
+    let mut aborted = false;
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let Ok(n) = socket.read(&mut chunk).await else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        pending.extend_from_slice(chunk.get(..n).unwrap_or_default());
+        while let Some((words, used)) = parse(&pending) {
+            pending.drain(..used);
+            let script = shared.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let name = words.first().map(|w| w.to_ascii_uppercase()).unwrap_or_default();
+            let reply = match name.as_str() {
+                "HELLO" => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
+                "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
+                "PING" => "+PONG\r\n".to_owned(),
+                "MULTI" => {
+                    queued = Some(Vec::new());
+                    aborted = false;
+                    "+OK\r\n".to_owned()
+                }
+                "EXEC" => {
+                    let items = queued.take().unwrap_or_default();
+                    if let Some(raw) = script.exec {
+                        raw
+                    } else if aborted {
+                        "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+                    } else {
+                        let body: String = items
+                            .iter()
+                            .map(|w| match (&script.element, is_lookup(w)) {
+                                (Some(raw), true) => raw.clone(),
+                                _ => usual(w),
+                            })
+                            .collect();
+                        format!("*{}\r\n{body}", items.len())
+                    }
+                }
+                _ => match (&mut queued, is_lookup(&words)) {
+                    (Some(items), true) => match &script.queued {
+                        Some(raw) => {
+                            aborted = true;
+                            raw.clone()
+                        }
+                        None => {
+                            items.push(words);
+                            "+QUEUED\r\n".to_owned()
+                        }
+                    },
+                    (None, true) => script.element.unwrap_or_else(|| usual(&words)),
+                    (_, false) => usual(&words),
+                },
+            };
+            if socket.write_all(reply.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s{extra}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    Arc::new(
+        ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+            .await
+            .unwrap(),
+    )
+}
+
+fn segments(store: Arc<ValkeyStore>) -> Segments {
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("v".to_owned(), store);
+    let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+    };
+    let yaml = "segments:
+  - {name: beta, connection: v, mode: lookup, onError: unknown}
+  - {name: flags, connection: v, mode: lookup, layout: keys, onError: unknown}
+";
+    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+}
+
+type Seen = Vec<((&'static str, &'static str), (SegmentState, bool))>;
+
+async fn ask(segments: &Segments, wanted: &[(&'static str, &'static str)]) -> (Seen, bool) {
+    let got = segments.prefetch(wanted).await;
+    let seen = wanted
+        .iter()
+        .map(|&(name, id)| {
+            let subject = serde_json::Value::String(id.to_owned());
+            (
+                (name, id),
+                (
+                    got.state(name, Some(&subject)),
+                    got.failed(name, Some(&subject)),
+                ),
+            )
+        })
+        .collect();
+    (seen, got.tally().failed)
+}
+
+fn all(wanted: &[(&'static str, &'static str)], state: (SegmentState, bool)) -> Seen {
+    wanted.iter().map(|&key| (key, state)).collect()
+}
+
+/// Go `TestProvider_ErrorRepliesAreNeverAnAnswer`: each of the seven error replies, as the reply of a command alone,
+/// of a command queued in a transaction, and of `EXEC`; no lookup is answered, and the next call reads the store again.
+#[tokio::test]
+async fn an_error_reply_is_never_an_answer() {
+    let replies = [
+        ("ERR", "-ERR something broke\r\n"),
+        (
+            "LOADING",
+            "-LOADING Valkey is loading the dataset in memory\r\n",
+        ),
+        (
+            "READONLY",
+            "-READONLY You can't write against a read only replica.\r\n",
+        ),
+        ("MOVED", "-MOVED 3999 127.0.0.1:6381\r\n"),
+        ("CLUSTERDOWN", "-CLUSTERDOWN The cluster is down\r\n"),
+        ("NOAUTH", "-NOAUTH Authentication required.\r\n"),
+        ("WRONGTYPE", WRONG_TYPE),
+    ];
+    let wanted = [("beta", "alice"), ("beta", "nobody")];
+    for (kind, raw) in replies {
+        for (place, extra) in [
+            ("command alone", ", atomic: false"),
+            ("command queued in a transaction", ", atomic: true"),
+            ("EXEC", ", atomic: true"),
+        ] {
+            let fake = Fake::start().await;
+            let segments = segments(store(fake.port, extra).await);
+            let raw = raw.to_owned();
+            fake.set(match place {
+                "command alone" => Script {
+                    element: Some(raw),
+                    ..Script::default()
+                },
+                "EXEC" => Script {
+                    exec: Some(raw),
+                    ..Script::default()
+                },
+                _ => Script {
+                    queued: Some(raw),
+                    ..Script::default()
+                },
+            });
+            let (seen, failed) = ask(&segments, &wanted).await;
+            assert_eq!(
+                seen,
+                all(&wanted, (SegmentState::Unknown, true)),
+                "{kind}/{place}"
+            );
+            assert!(failed, "{kind}/{place}: the tally");
+            fake.set(Script::default());
+            let (seen, failed) = ask(&segments, &wanted).await;
+            assert_eq!(
+                seen,
+                vec![
+                    (("beta", "alice"), (SegmentState::Member, false)),
+                    (("beta", "nobody"), (SegmentState::NotMember, false)),
+                ],
+                "{kind}/{place}: the next call reads the store again"
+            );
+            assert!(!failed, "{kind}/{place}: healed tally");
+        }
+    }
+}
+
+/// Go `TestContainsFailures`, the shape rows: a reply that is no reply of its command means the stream cannot be
+/// trusted, so every lookup of the call fails, also the ones whose own reply was well formed. Go's row "a list with a
+/// value that is not 0 or 1" has no row here: GLIDE turns every integer of an `SMISMEMBER` reply into a boolean before
+/// the relay sees it, so the value 7 cannot be told from 1 (the count of an `EXISTS` reaches the relay as it is).
+#[tokio::test]
+async fn a_reply_of_the_wrong_shape_fails_the_whole_call() {
+    struct Row {
+        name: &'static str,
+        element: &'static str,
+        wanted: &'static [(&'static str, &'static str)],
+    }
+    let rows = [
+        Row {
+            name: "a reply of the wrong type",
+            element: "+OK\r\n",
+            wanted: &[("beta", "alice"), ("flags", "alice")],
+        },
+        Row {
+            name: "a count that is not 0 or 1",
+            element: ":7\r\n",
+            wanted: &[("flags", "alice")],
+        },
+        Row {
+            name: "a list of the wrong length",
+            element: "*1\r\n:1\r\n",
+            wanted: &[("beta", "alice"), ("beta", "carol")],
+        },
+        Row {
+            name: "a stream that does not parse",
+            element: "?garbage\r\n",
+            wanted: &[("beta", "alice"), ("flags", "alice")],
+        },
+    ];
+    for row in rows {
+        for extra in [", atomic: false", ", atomic: true"] {
+            let fake = Fake::start().await;
+            let segments = segments(store(fake.port, extra).await);
+            fake.set(Script {
+                element: Some(row.element.to_owned()),
+                ..Script::default()
+            });
+            let (seen, failed) = ask(&segments, row.wanted).await;
+            assert_eq!(
+                seen,
+                all(row.wanted, (SegmentState::Unknown, true)),
+                "{} ({extra})",
+                row.name
+            );
+            assert!(failed, "{} ({extra}): the tally", row.name);
+        }
+    }
+}
+
+/// Go `TestContainsFailures`, row "server down": nothing listens, so every lookup is unknown and failed.
+#[tokio::test]
+async fn a_server_that_is_down_fails_every_lookup() {
+    let port = semaffore_testhelpers::free_port();
+    let segments = segments(store(port, "").await);
+    let wanted = [("beta", "alice"), ("flags", "alice")];
+    let (seen, failed) = ask(&segments, &wanted).await;
+    assert_eq!(seen, all(&wanted, (SegmentState::Unknown, true)));
+    assert!(failed, "the tally");
+}

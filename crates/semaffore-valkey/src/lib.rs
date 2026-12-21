@@ -267,7 +267,9 @@ pub struct ValkeyStore {
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The look for a primary, which goes on in the background; ended with the store.
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    attempts: u32,
+    read_retry: bool,
+    /// The reconnect wait the client was configured with.
+    reconnect: Option<glide::BackoffStrategy>,
     lookup_timeout: Duration,
     io_timeout: Duration,
     /// What the connection is, for the text of a failed start.
@@ -563,12 +565,17 @@ fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::p
     }
 }
 
-/// The read attempts of a call (semaphore `NetworkRetry`): a connection with no `retry` block makes one attempt, one
-/// with a block as many as `retry.attempts` (at least one; a block with no count keeps the three of the block's
-/// default). All of them run inside the one deadline of the call.
-fn attempts_of(conn: &ValkeyConnection) -> u32 {
-    conn.retry
-        .map_or(1, |r| r.attempts.map_or(3, u32::from).max(1))
+/// Does the connection retry a read after a network error (semaphore `StoreRetry.NetworkRetry`)? A `retry` block that
+/// does not say `attempts: 0` turns it on; the count never bounds it (in Go it governs the flag source only), the one
+/// deadline of the call does.
+fn retries_of(conn: &ValkeyConnection) -> bool {
+    conn.retry.is_some_and(|r| r.attempts != Some(0))
+}
+
+/// The pause before the retry that follows the failure number `failures` of a call (semaphore `valkeydial.backoff`:
+/// `2^n` microseconds, at most one second).
+fn backoff(failures: u32) -> Duration {
+    Duration::from_micros(2_u64.pow(failures.min(20))).min(Duration::from_secs(1))
 }
 
 /// What a client is made from.
@@ -587,11 +594,15 @@ struct Link {
 
 impl Link {
     async fn cluster(self) -> Result<GlideClusterClient, GlideError> {
+        GlideClusterClient::connect(self.cluster_config()?).await
+    }
+
+    fn cluster_config(&self) -> Result<GlideClusterClientConfiguration, GlideError> {
         let Some(((host, port), rest)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
         let mut cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from)
+            .read_from(self.read_from.clone())
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
             .reconnect_strategy(RECONNECT_STRATEGY)
@@ -600,24 +611,28 @@ impl Link {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
         }
-        if let Some(pems) = self.tls {
+        if let Some(pems) = &self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
             for pem in pems {
-                cfg = cfg.tls_ca_cert(pem);
+                cfg = cfg.tls_ca_cert(pem.clone());
             }
         }
-        if let Some(creds) = self.credentials {
-            cfg = cfg.credentials(creds);
+        if let Some(creds) = &self.credentials {
+            cfg = cfg.credentials(creds.clone());
         }
-        GlideClusterClient::connect(cfg).await
+        Ok(cfg)
     }
 
     async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
+        GlideClient::connect(self.standalone_config(lazy)?).await
+    }
+
+    fn standalone_config(&self, lazy: bool) -> Result<GlideClientConfiguration, GlideError> {
         let Some(((host, port), _)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
         let mut cfg = GlideClientConfiguration::with_address(host.clone(), *port)
-            .read_from(self.read_from)
+            .read_from(self.read_from.clone())
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
             .reconnect_strategy(RECONNECT_STRATEGY)
@@ -626,16 +641,16 @@ impl Link {
         if self.read_only_endpoint {
             cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
         }
-        if let Some(pems) = self.tls {
+        if let Some(pems) = &self.tls {
             cfg = cfg.tls(TlsConfig::SecureTls);
             for pem in pems {
-                cfg = cfg.tls_ca_cert(pem);
+                cfg = cfg.tls_ca_cert(pem.clone());
             }
         }
-        if let Some(creds) = self.credentials {
-            cfg = cfg.credentials(creds);
+        if let Some(creds) = &self.credentials {
+            cfg = cfg.credentials(creds.clone());
         }
-        GlideClient::connect(cfg).await
+        Ok(cfg)
     }
 }
 
@@ -744,6 +759,11 @@ impl ValkeyStore {
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
+        let reconnect = if options.cluster {
+            link.cluster_config().map_err(|_| broken())?.reconnect_strategy
+        } else {
+            link.standalone_config(true).map_err(|_| broken())?.reconnect_strategy
+        };
         let mut watch = None;
         let (client, read_only, link) = if options.cluster {
             (
@@ -786,7 +806,8 @@ impl ValkeyStore {
             plan: arc_swap::ArcSwapOption::empty(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
-            attempts: attempts_of(conn),
+            read_retry: retries_of(conn),
+            reconnect,
             lookup_timeout: conn
                 .lookup_timeout
                 .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
@@ -832,18 +853,14 @@ impl ValkeyStore {
         )))
     }
 
-    /// The end of the look for a primary: a reply of no primary at the one address makes the endpoint read-only; with
-    /// several addresses (a failover can leave only replicas among them for a moment) the lazy client is kept, and the
-    /// lookups answer by their `onError` until a primary is among them.
+    /// The end of the look for a primary: a reply of no primary at the one address makes the endpoint read-only. Only a
+    /// connection with one address is looked at (a failover can leave only replicas among several for a moment: the lazy
+    /// client is kept and the lookups answer by their `onError` until a primary is among them).
     async fn finish_look(probe: Probe, endpoint: Arc<Endpoint>, link: Link, name: String) {
         if let Err(err) = probe.await
             && is_no_primary(&err)
         {
-            if link.addresses.len() == 1 {
-                endpoint.to_static(&link, &name, None).await;
-            } else {
-                tracing::warn!(connection = %name, "the valkey addresses have no primary among them: the store is served again when one is");
-            }
+            endpoint.to_static(&link, &name, None).await;
         }
     }
 
@@ -870,6 +887,20 @@ impl ValkeyStore {
             .await
             .map_err(|_| broken())?;
         Ok((client, false, Some(probe)))
+    }
+
+    /// The reconnect wait the client of the connection was configured with: the same for a standalone and a cluster
+    /// client ([`RECONNECT_STRATEGY`]).
+    #[must_use]
+    pub const fn reconnect_strategy(&self) -> Option<&glide::BackoffStrategy> {
+        self.reconnect.as_ref()
+    }
+
+    /// Does a read that failed on the network run again, inside the one deadline of the call (semaphore
+    /// `NetworkRetry`: a `retry` block that does not say `attempts: 0`)?
+    #[must_use]
+    pub const fn retries_reads(&self) -> bool {
+        self.read_retry
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
@@ -1029,6 +1060,12 @@ impl ValkeyStore {
         match classify_check(err) {
             // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
             Class::Timeout => self.unreached().await,
+            // a connect failure of a cause the client words in no known way: the dial names it if it can, else it
+            // stays `other` (never `timeout`: nothing says a deadline passed)
+            Class::Other if names_address(err) => match &self.dial {
+                Some(dial) => dial.class().await.unwrap_or(Class::Other),
+                None => Class::Other,
+            },
             class => class,
         }
     }
@@ -1360,8 +1397,9 @@ impl ValkeyStore {
         }
     }
 
-    /// One batch with the read retries, all inside `deadline`, the one deadline of the lookup call: an attempt that
-    /// would start after it is not made (semaphore `callContext`).
+    /// One batch with the read retries, all inside `deadline`, the one deadline of the lookup call: with `retry` on, a
+    /// network error is tried again after [`backoff`] until the deadline, and an attempt that would start after it is
+    /// not made (semaphore `callContext` and the network retry of valkey-go).
     async fn batch_retry(
         &self,
         commands: &[&Command],
@@ -1369,10 +1407,8 @@ impl ValkeyStore {
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, StoreError> {
         let mut last = StoreError::Unavailable;
-        for _ in 0..self.attempts {
-            if tokio::time::Instant::now() >= deadline {
-                break;
-            }
+        let mut failures: u32 = 0;
+        while tokio::time::Instant::now() < deadline {
             match self.once(commands, trace, deadline).await {
                 Ok(values) => {
                     self.note(true);
@@ -1384,21 +1420,31 @@ impl ValkeyStore {
                 }
                 Err(err) => return Err(err),
             }
+            if !self.read_retry {
+                break;
+            }
+            failures = failures.saturating_add(1);
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            tokio::time::sleep(backoff(failures).min(left)).await;
         }
         Err(last)
     }
 
-    /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together.
+    /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together. A
+    /// failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes of the
+    /// group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a group that answered
+    /// the wrong number of replies, semaphore `ErrProtocol`) or the failure of the one batch of a standalone call.
     async fn values(
         &self,
         commands: &[Command],
         trace: &Trace,
-    ) -> Result<Vec<ValkeyValue>, StoreError> {
+    ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
-            return self.batch_retry(&all, trace, deadline).await;
+            let values = self.batch_retry(&all, trace, deadline).await?;
+            return Ok(values.into_iter().map(Ok).collect());
         }
         let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (index, command) in commands.iter().enumerate() {
@@ -1412,21 +1458,7 @@ impl ValkeyStore {
             self.batch_retry(&chosen, trace, deadline).await
         });
         let answers = futures::future::join_all(calls).await;
-        let mut out: Vec<Option<ValkeyValue>> = vec![None; commands.len()];
-        for (indexes, answer) in groups.values().zip(answers) {
-            let values = answer?;
-            if values.len() != indexes.len() {
-                return Err(StoreError::Protocol);
-            }
-            for (index, value) in indexes.iter().zip(values) {
-                if let Some(slot) = out.get_mut(*index) {
-                    *slot = Some(value);
-                }
-            }
-        }
-        out.into_iter()
-            .map(|v| v.ok_or(StoreError::Protocol))
-            .collect()
+        merge_groups(commands.len(), groups.into_values().zip(answers))
     }
 
     /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
@@ -1437,31 +1469,7 @@ impl ValkeyStore {
         trace: &Trace,
     ) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
         let values = self.values(commands, trace).await?;
-        if values.len() != commands.len() {
-            return Err(StoreError::Protocol);
-        }
-        Ok(commands
-            .iter()
-            .zip(values)
-            .map(|(command, value)| match (command, value) {
-                // an error reply fails its own command only (semaphore `transaction`: one reply for each command)
-                (_, ValkeyValue::ServerError(err)) => Err(reply_error(err.err_code())),
-                (Command::Exists { .. }, ValkeyValue::Int(n)) => Ok(Reply::Exists(n > 0)),
-                (Command::Members { ids, .. }, ValkeyValue::Array(items))
-                    if items.len() == ids.len() =>
-                {
-                    Ok(Reply::Flags(
-                        items
-                            .iter()
-                            .map(|item| {
-                                matches!(item, ValkeyValue::Int(1) | ValkeyValue::Boolean(true))
-                            })
-                            .collect(),
-                    ))
-                }
-                _ => Err(StoreError::Protocol),
-            })
-            .collect())
+        decode_replies(commands, values)
     }
 
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
@@ -1710,6 +1718,90 @@ impl Store for ValkeyStore {
     }
 }
 
+/// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
+/// own indexes with its error (semaphore `fillAll`), a group that answered the wrong number of replies fails the whole
+/// call (`ErrProtocol` is a malformed answer, not a failure of one node).
+///
+/// # Errors
+/// [`StoreError::Protocol`] when a group holds a count of replies that is not the count of its commands.
+fn merge_groups(
+    total: usize,
+    groups: impl IntoIterator<Item = (Vec<usize>, Result<Vec<ValkeyValue>, StoreError>)>,
+) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
+    let mut out: Vec<Result<ValkeyValue, StoreError>> = vec![Err(StoreError::Protocol); total];
+    for (indexes, answer) in groups {
+        match answer {
+            Err(err) => {
+                for index in indexes {
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = Err(err.clone());
+                    }
+                }
+            }
+            Ok(values) => {
+                if values.len() != indexes.len() {
+                    return Err(StoreError::Protocol);
+                }
+                for (index, value) in indexes.into_iter().zip(values) {
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = Ok(value);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The replies of the commands of a call (semaphore `decodeAll`): an error reply or a failed group fails its own
+/// commands only; a reply of a shape its command does not return (not an integer, not a list of the commands' length,
+/// a count that is not 0 or 1) means the stream cannot be trusted, so the whole call fails.
+///
+/// # Errors
+/// [`StoreError::Protocol`] for the whole call.
+fn decode_replies(
+    commands: &[Command],
+    values: Vec<Result<ValkeyValue, StoreError>>,
+) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
+    if values.len() != commands.len() {
+        return Err(StoreError::Protocol);
+    }
+    commands
+        .iter()
+        .zip(values)
+        .map(|(command, value)| match value {
+            Err(err) => Ok(Err(err)),
+            Ok(ValkeyValue::ServerError(err)) => Ok(Err(reply_error(err.err_code()))),
+            Ok(value) => reply_of(command, value)
+                .map(Ok)
+                .ok_or(StoreError::Protocol),
+        })
+        .collect()
+}
+
+/// One reply by the shape of its command, `None` for a shape it never has.
+fn reply_of(command: &Command, value: ValkeyValue) -> Option<Reply> {
+    let flag = |item: &ValkeyValue| match item {
+        // GLIDE hands the 0 and 1 of `SMISMEMBER` over as booleans, and any other integer as an integer
+        ValkeyValue::Int(0) | ValkeyValue::Boolean(false) => Some(false),
+        ValkeyValue::Int(1) | ValkeyValue::Boolean(true) => Some(true),
+        _ => None,
+    };
+    match (command, value) {
+        (Command::Exists { .. }, value) => flag(&value).map(Reply::Exists),
+        (Command::Members { ids, .. }, ValkeyValue::Array(items) | ValkeyValue::Set(items))
+            if items.len() == ids.len() =>
+        {
+            items
+                .iter()
+                .map(flag)
+                .collect::<Option<Vec<_>>>()
+                .map(Reply::Flags)
+        }
+        (Command::Members { .. }, _) => None,
+    }
+}
+
 /// One `GET` reply of a version key: the value with the `v:` prefix, `None` for a key that does not exist.
 fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError> {
     match value {
@@ -1927,11 +2019,13 @@ pub fn classify_check(err: &GlideError) -> Class {
         Class::Dns
     } else if message.trim_end() == "timed out" || message.starts_with("Connection timed out") {
         Class::Timeout
-    } else if message.len() != err.message().len() {
-        // a connect failure the client names an address for, with a cause it does not word as one of the above (a
-        // failed TLS handshake): like `timed out`, the relay's own dial tells the cause
-        Class::Timeout
     } else {
         Class::Other
     }
+}
+
+/// Does the client name an address in the error: a failure to make the connection, whose cause (a failed TLS
+/// handshake, an unreachable network) the client words in no way [`classify_check`] knows.
+fn names_address(err: &GlideError) -> bool {
+    without_address(err.message()).len() != err.message().len()
 }

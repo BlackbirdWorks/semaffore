@@ -66,6 +66,51 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
     }
 }
 
+/// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
+/// `attempts: 0`; the count never bounds it.
+#[tokio::test]
+async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
+    for (name, extra, want) in [
+        ("no retry block", "", false),
+        ("an empty block", ", retry: {}", true),
+        ("attempts 0", ", retry: {attempts: 0}", false),
+        ("attempts 1", ", retry: {attempts: 1}", true),
+        ("attempts 3", ", retry: {attempts: 3}", true),
+        ("attempts 10", ", retry: {attempts: 10}", true),
+        ("a backoff only", ", retry: {backoff: 10ms}", true),
+    ] {
+        let port = semaffore_testhelpers::free_port();
+        let store = store(port, extra).await;
+        assert_eq!(store.retries_reads(), want, "{name}");
+    }
+}
+
+/// A retry that fails fast (the port refuses) is tried again, and still ends inside the one deadline of the call.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
+    for (name, extra) in [
+        ("no retry block", ""),
+        ("an empty block", ", retry: {}"),
+        ("attempts 1", ", retry: {attempts: 1}"),
+        ("attempts 10", ", retry: {attempts: 10}"),
+    ] {
+        let port = semaffore_testhelpers::free_port();
+        let store = store(port, extra).await;
+        let commands = [Command::Members {
+            key: "k".to_owned(),
+            ids: vec!["alice".to_owned()],
+        }];
+        let start = tokio::time::Instant::now();
+        let got = store.round_trip(&commands).await;
+        let took = start.elapsed();
+        assert!(
+            matches!(got, Err(StoreError::Unavailable)),
+            "{name}: {got:?}"
+        );
+        assert!(took <= Duration::from_millis(100), "{name}: took {took:?}");
+    }
+}
+
 /// The longest wait between two reconnects of the client stays far below the 3.2 s of the library default (`factor *
 /// base^(n+1)` ms for the n-th wait, then the last one for good).
 #[test]
@@ -79,4 +124,29 @@ fn the_reconnect_wait_is_short_and_capped() {
         (wait(1), longest),
         (Duration::from_millis(50), Duration::from_millis(200))
     );
+}
+
+/// Both clients, the standalone and the cluster one, are configured with that wait: a missing setting on either would
+/// leave the library default of about 3.2 s.
+#[tokio::test]
+async fn both_client_configurations_carry_the_reconnect_strategy() {
+    let want = semaffore_valkey::RECONNECT_STRATEGY;
+    for (name, cluster) in [("standalone", false), ("cluster", true)] {
+        let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n";
+        let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+            panic!("no valkey connection");
+        };
+        let options = GlideOptions {
+            cluster,
+            ..GlideOptions::default()
+        };
+        let store = ValkeyStore::connect_with("v", conn, &options).await.unwrap();
+        let got = store.reconnect_strategy().unwrap();
+        assert_eq!(
+            (got.num_of_retries, got.factor, got.exponent_base, got.jitter_percent),
+            (want.num_of_retries, want.factor, want.exponent_base, want.jitter_percent),
+            "{name}"
+        );
+    }
 }

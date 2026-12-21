@@ -1041,7 +1041,11 @@ impl Segments {
                 bump(&self.stats.round_trips, 1);
                 out.tally.store_calls = out.tally.store_calls.saturating_add(1);
                 let reply = store.round_trip_traced(&commands, trace).await;
-                if reply.is_err() {
+                // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
+                if reply
+                    .as_ref()
+                    .map_or(true, |replies| replies.iter().any(Result::is_err))
+                {
                     out.tally.failed = true;
                 }
                 reply.ok()
