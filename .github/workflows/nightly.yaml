@@ -70,7 +70,8 @@ jobs:
     env:
       RUSTFLAGS: "-Zsanitizer=thread"
       RUSTDOCFLAGS: "-Zsanitizer=thread"
-      TSAN_OPTIONS: "halt_on_error=1"
+      # The one suppression is explained in the file
+      TSAN_OPTIONS: "halt_on_error=1 suppressions=${{ github.workspace }}/.github/tsan.supp"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
