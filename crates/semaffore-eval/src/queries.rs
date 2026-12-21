@@ -70,7 +70,7 @@ impl Queries {
             return;
         }
         self.parses = self.parses.saturating_add(1);
-        if let Ok(query) = Query::parse(text) {
+        if let Ok(query) = Query::parse_rule(text) {
             self.parsed.insert(text.to_owned(), Arc::new(query));
         }
     }

@@ -333,7 +333,7 @@ fn check_progressive(
 fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> bool {
     if is_default {
         if let Some(text) = rule.query.as_deref().map(str::trim) {
-            let has_segment = match Query::parse(text) {
+            let has_segment = match Query::parse_rule(text) {
                 Ok(query) => !query.terms.is_empty(),
                 Err(_) => text.contains("segment") || text.contains("inSegment"),
             };
@@ -348,7 +348,7 @@ fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> 
         return false;
     };
     let trimmed = text.trim();
-    match Query::parse(trimmed) {
+    match Query::parse_rule(trimmed) {
         Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => {
             found.push((path.to_owned(), FindingKind::InvalidJsonLogic));
             false
