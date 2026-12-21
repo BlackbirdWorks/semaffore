@@ -29,7 +29,12 @@ const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784
 
 fn docker(args: &[&str]) -> String {
     let out = Process::new("docker").args(args).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    let mut text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if args.first() == Some(&"logs") {
+        // a container writes its log to both streams, and `docker logs` hands them on as they were
+        text.push_str(String::from_utf8_lossy(&out.stderr).trim());
+    }
+    text
 }
 
 use semaffore_testhelpers::free_port;
@@ -41,26 +46,62 @@ struct Server {
     tls: Option<String>,
 }
 
+/// Containers a start gave up on and the starts so far in this process, so that no two names are alike.
+static STARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tries of a start that needs no particular port, each on fresh ports.
+const START_TRIES: u32 = 3;
+
 impl Server {
+    /// A server on a port of its own: a container that exits at once (a port taken by another process) is started
+    /// again on a fresh port, a bounded number of times, and the last failure panics with the log of the container.
     async fn start(tag: &str) -> Self {
-        Self::start_with(tag, free_port(), &[], &[]).await
+        let mut last = String::new();
+        for _ in 0..START_TRIES {
+            match Self::try_start(tag, free_port(), &[], &[]).await {
+                Ok(server) => return server,
+                Err(why) => last = why,
+            }
+        }
+        panic!("{last}");
     }
 
-    /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts).
+    /// `server_args` go to `valkey-server`, `docker_args` before the image (mounts). One try on the port given.
     async fn start_with(tag: &str, port: u16, server_args: &[&str], docker_args: &[&str]) -> Self {
+        match Self::try_start(tag, port, server_args, docker_args).await {
+            Ok(server) => server,
+            Err(why) => panic!("{why}"),
+        }
+    }
+
+    /// One try. The container is not started with `--rm`, so that an exit leaves its state and log to be read; the
+    /// failure text names the state, the exit code and the last lines of the log.
+    async fn try_start(
+        tag: &str,
+        port: u16,
+        server_args: &[&str],
+        docker_args: &[&str],
+    ) -> Result<Self, String> {
         // the one subscriber of the binary is installed before any store logs, so no callsite is cached as disabled
         static LOGS: std::sync::Once = std::sync::Once::new();
         LOGS.call_once(|| drop(capture_logs()));
-        let name = format!("semaffore-vk-{}-{tag}", std::process::id());
+        let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
         let port_text = port.to_string();
-        let mut args = vec!["run", "--rm", "-d", "--network", "host", "--name", &name];
+        let mut args = vec!["run", "-d", "--network", "host", "--name", &name];
         args.extend_from_slice(docker_args);
         args.extend_from_slice(&[IMAGE, "valkey-server", "--bind", "127.0.0.1", "--port"]);
         let tls = server_args.contains(&"--tls-port");
         args.push(if tls { "0" } else { &port_text });
         args.extend_from_slice(server_args);
-        let id = docker(&args);
-        assert!(!id.is_empty(), "docker run gave no container id");
+        let out = Process::new("docker").args(&args).output().unwrap();
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if id.is_empty() {
+            return Err(format!(
+                "docker run gave no container id: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
         let server = Self {
             id,
             port,
@@ -68,10 +109,36 @@ impl Server {
         };
         let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
         while server.cli(&["PING"]) != "PONG" {
-            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
+            let state = docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} exit {{.State.ExitCode}}",
+                &server.id,
+            ]);
+            if !state.starts_with("running") {
+                let log = docker(&["logs", "--tail", "20", &server.id]);
+                return Err(format!(
+                    "valkey container {tag} on port {port} is not running ({state}): {log}"
+                ));
+            }
+            if Instant::now() >= deadline {
+                let log = docker(&["logs", "--tail", "20", &server.id]);
+                return Err(format!(
+                    "valkey {tag} on port {port} not ready in 60 s ({state}): {log}"
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        server
+        Ok(server)
+    }
+
+    /// Stops (`stop`) or freezes (`pause`) the container; the server is gone or never answers from then on.
+    fn signal(&self, how: &str) {
+        let out = Process::new("docker")
+            .args([how, &self.id])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "docker {how} failed");
     }
 
     fn address(&self) -> String {
@@ -452,29 +519,41 @@ fn glide_read_from() -> semaffore_valkey::ReadFrom {
 
 /// Three cluster nodes that cover all 16384 slots, and their addresses.
 async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
-    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let mut servers = Vec::new();
-    for (i, port) in ports.iter().enumerate() {
-        let bus = port.to_string();
-        let _ = bus;
-        servers.push(
-            Server::start_with(
+    for i in 0..3 {
+        // the bus port is given too, from the same range as the data ports: the default (data port + 10000) lies
+        // in the range of outgoing connections, where a connection of another test can hold it
+        let mut last = String::new();
+        let mut started = None;
+        for _ in 0..START_TRIES {
+            let (port, bus) = (free_port(), free_port().to_string());
+            let tried = Server::try_start(
                 &format!("{tag}{i}"),
-                *port,
+                port,
                 &[
                     "--cluster-enabled",
                     "yes",
                     "--cluster-announce-ip",
                     "127.0.0.1",
+                    "--cluster-port",
+                    &bus,
                     "--cluster-config-file",
                     "/tmp/nodes.conf",
                 ],
                 &[],
             )
-            .await,
-        );
+            .await;
+            match tried {
+                Ok(server) => {
+                    started = Some(server);
+                    break;
+                }
+                Err(why) => last = why,
+            }
+        }
+        servers.push(started.unwrap_or_else(|| panic!("{last}")));
     }
-    let nodes: Vec<String> = ports.iter().map(|p| format!("127.0.0.1:{p}")).collect();
+    let nodes: Vec<String> = servers.iter().map(Server::address).collect();
     let mut create = vec!["--cluster", "create"];
     create.extend(nodes.iter().map(String::as_str));
     create.extend(["--cluster-yes"]);
@@ -2307,4 +2386,88 @@ fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
         slots.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
     };
     assert_eq!(keys, slot_order);
+}
+
+/// A node of a cluster that is down fails only the lookups of its own hash slots; the other nodes' lookups are
+/// answered (semaphore `fillAll` on the indexes of the group). The slots of the node are read from the cluster.
+#[tokio::test]
+async fn a_node_that_is_down_fails_only_its_own_lookups() {
+    let (servers, nodes) = cluster("down").await;
+    // the slots of the node that goes down, as the `CLUSTER NODES` line of the cluster says
+    let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
+    let (low, high) = nodes_line
+        .lines()
+        .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
+        .and_then(|l| l.split_whitespace().last())
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
+        .unwrap();
+    let owner = |name: &str| {
+        let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
+        usize::from(!(low..=high).contains(&slot))
+    };
+    let on_victim: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| owner(n) == 0)
+        .take(2)
+        .collect();
+    let elsewhere: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| owner(n) != 0)
+        .take(4)
+        .collect();
+    let first = servers.first().unwrap();
+    for name in on_victim.iter().chain(&elsewhere) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+    }
+    let mut defs = String::from("segments:\n");
+    for name in on_victim.iter().chain(&elsewhere) {
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown}}"
+        )
+        .unwrap();
+    }
+    let wanted: Vec<(&str, &str)> = on_victim
+        .iter()
+        .chain(&elsewhere)
+        .map(|n| (n.as_str(), "alice"))
+        .collect();
+    let mut stores = Vec::new();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        let store = connect(
+            &nodes,
+            atomic,
+            &GlideOptions {
+                cluster: true,
+                read_from: None,
+                read_only_endpoint: false,
+                ..GlideOptions::default()
+            },
+        )
+        .await;
+        stores.push((atomic, segments(store, &defs)));
+    }
+    servers.get(1).unwrap().signal("stop");
+    for (atomic, segments) in &stores {
+        let got = segments.prefetch(&wanted).await;
+        for (segment, id) in &wanted {
+            let subject = Value::String((*id).to_owned());
+            let want = if on_victim.iter().any(|n| n == segment) {
+                (SegmentState::Unknown, true)
+            } else {
+                (SegmentState::Member, false)
+            };
+            assert_eq!(
+                (
+                    got.state(segment, Some(&subject)),
+                    got.failed(segment, Some(&subject))
+                ),
+                want,
+                "{atomic}: {segment}"
+            );
+        }
+        assert!(got.tally().failed, "{atomic}: the tally");
+    }
 }
