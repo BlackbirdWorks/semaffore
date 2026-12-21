@@ -195,7 +195,7 @@ async fn evaluation_and_authentication_status_paths() {
 
 #[tokio::test]
 async fn body_over_the_limit_is_refused() {
-    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
+    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: \"64\"}\n").await;
     let padding = "x".repeat(200);
     let body = format!(r#"{{"context":{{"targetingKey":"{padding}"}}}}"#);
     let rows = vec![
@@ -231,7 +231,7 @@ fn body_of(size: usize) -> String {
 
 #[tokio::test]
 async fn body_at_the_limit_is_served_and_one_byte_over_is_refused() {
-    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
+    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: \"64\"}\n").await;
     let one = "/ofrep/v1/evaluate/flags/bool-flag";
     let refused = r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"the request body is too large: the limit is 64"}"#;
     let rows = vec![
@@ -259,7 +259,7 @@ async fn body_at_the_limit_is_served_and_one_byte_over_is_refused() {
 #[tokio::test]
 async fn chunked_body_over_the_limit_is_refused_without_a_length() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: 64}\n").await;
+    let rig = Rig::start(&standard_files(), "  evaluation: {maxBodySize: \"64\"}\n").await;
     let address = rig
         .url("")
         .trim_start_matches("http://")

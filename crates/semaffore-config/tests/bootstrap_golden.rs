@@ -1,0 +1,141 @@
+//! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` is a document and what
+//! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
+
+use semaffore_config::{Bootstrap, ConfigError};
+use serde_norway::Value;
+
+const BASE: &str = include_str!("golden/bootstrap_base.json");
+
+const ROWS: &str = include_str!("golden/bootstrap_rows.jsonl");
+
+fn step<'a>(node: &'a mut Value, key: &Value) -> Option<&'a mut Value> {
+    match (node, key) {
+        (Value::Mapping(m), k) => m.get_mut(k),
+        (Value::Sequence(s), Value::Number(n)) => s.get_mut(usize::try_from(n.as_u64()?).ok()?),
+        _ => None,
+    }
+}
+
+fn mutate(doc: &mut Value, op: &str, path: &[Value], value: &Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut node = doc;
+    for key in parents {
+        let Some(next) = step(node, key) else { return };
+        node = next;
+    }
+    match (op, node) {
+        ("delete", Value::Mapping(m)) => {
+            m.remove(last);
+        }
+        ("delete", Value::Sequence(s)) => {
+            if let Some(i) = last.as_u64().and_then(|i| usize::try_from(i).ok()) {
+                s.remove(i);
+            }
+        }
+        ("set", Value::Mapping(m)) => {
+            m.insert(last.clone(), value.clone());
+        }
+        ("set", Value::Sequence(s)) => {
+            if let Some(slot) = last
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| s.get_mut(i))
+            {
+                *slot = value.clone();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn document(base: &Value, row: &Value) -> Option<String> {
+    if let Some(doc) = row.get("doc").and_then(Value::as_str) {
+        return Some(doc.to_owned());
+    }
+    let mut doc = base.clone();
+    let op = row.get("op").and_then(Value::as_str).unwrap_or("");
+    let path: Vec<Value> = row
+        .get("path")
+        .and_then(Value::as_sequence)
+        .cloned()
+        .unwrap_or_default();
+    match op {
+        "add" => {
+            let mut path = path;
+            path.push(Value::String("zzUnknown".to_owned()));
+            mutate(&mut doc, "set", &path, &Value::Number(1.into()));
+        }
+        "set" | "delete" => {
+            let value = row.get("value").cloned().unwrap_or(Value::Null);
+            mutate(&mut doc, op, &path, &value);
+        }
+        _ => {}
+    }
+    serde_norway::to_string(&doc).ok()
+}
+
+fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
+    match err {
+        ConfigError::Many(all) => {
+            let mut out_of_scope = false;
+            for e in all {
+                out_of_scope |= class(e, out);
+            }
+            out_of_scope
+        }
+        ConfigError::Invalid { path, .. } => {
+            out.push(path.clone());
+            false
+        }
+        ConfigError::NotSupported { key } => {
+            out.push(key.clone());
+            true
+        }
+        ConfigError::Yaml(e) => {
+            out.push(format!("yaml:{e}"));
+            false
+        }
+    }
+}
+
+const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
+
+/// Every row either agrees with semaphore (accept or refuse) or is listed in `golden/bootstrap_gaps.txt`, the rules not
+/// ported yet. A listed row that starts to agree fails the test: remove it from the list. A row that uses a feature
+/// semaffore leaves out is refused as not supported and is not part of the fixture.
+#[test]
+fn the_bootstrap_loader_agrees_with_semaphore() {
+    let base: Value = serde_norway::from_str(BASE).unwrap();
+    let gaps: std::collections::BTreeSet<&str> = GAPS.lines().collect();
+    let mut wrong = Vec::new();
+    for line in ROWS.lines() {
+        let row: Value = serde_norway::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let go_accepts = row["go"].as_str() == Some("accept");
+        let doc = document(&base, &row).unwrap();
+        let mut keys = Vec::new();
+        let (rust_accepts, out_of_scope) = match Bootstrap::from_yaml(&doc) {
+            Ok(_) => (true, false),
+            Err(e) => (false, class(&e, &mut keys)),
+        };
+        if out_of_scope {
+            continue;
+        }
+        let agrees = go_accepts == rust_accepts;
+        if agrees == gaps.contains(name) {
+            wrong.push(format!(
+                "{name}: semaphore {}, semaffore {}",
+                row["go"].as_str().unwrap(),
+                if rust_accepts { "accept" } else { "refuse" }
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} rows:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}

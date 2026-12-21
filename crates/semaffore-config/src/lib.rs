@@ -6,6 +6,7 @@ mod bootstrap;
 mod date;
 mod error;
 mod flags;
+pub mod rules;
 mod scalar;
 mod segments;
 mod setfile;

@@ -1,0 +1,71 @@
+{
+  "version": 2,
+  "startTimeout": "30s",
+  "connections": {
+    "a": {
+      "type": "s3",
+      "region": "us-east-1",
+      "bucket": "b",
+      "endpoint": "http://localhost:4566",
+      "pathStyle": true,
+      "credentials": {"type": "static", "accessKeyId": {"fromEnv": "X"}, "secretAccessKey": {"fromEnv": "Y"}},
+      "timeouts": {"connect": "5s", "request": "30s"},
+      "retry": {"maxAttempts": 3, "maxBackoff": "20s"},
+      "maxRequestsPerSecond": 10
+    },
+    "v": {
+      "type": "valkey",
+      "addresses": ["h:6379"],
+      "db": 0,
+      "username": "u",
+      "password": {"fromEnv": "X"},
+      "tls": {"enable": true, "caBundleFile": "/ca.pem"},
+      "timeouts": {"connect": "1s", "io": "2s"},
+      "retry": {"attempts": 3, "backoff": "1s"},
+      "lookupTimeout": "1s",
+      "keyPrefix": "p:",
+      "pipelining": "auto",
+      "blockingPipeline": 1,
+      "atomic": true,
+      "startup": "skip",
+      "flagFiles": [{"key": "x.json"}],
+      "forceSingleClient": false
+    },
+    "f": {"type": "file", "path": "/data"}
+  },
+  "flags": {
+    "sources": [{"connection": "v", "key": "f.json"}, {"connection": "a", "prefix": "flags/"}],
+    "segments": [{"connection": "v", "key": "s.json"}],
+    "apiKeys": ["k1"]
+  },
+  "flagSets": {
+    "pollInterval": "30s",
+    "jitter": 0.1,
+    "maxObjects": 100,
+    "sources": [{"connection": "a", "prefix": "flagsets/"}]
+  },
+  "segments": {
+    "waitForStores": false,
+    "lru": {"maxEntries": 1000, "shards": 4, "ttl": "1m", "negativeTtl": "10s"},
+    "resolver": {
+      "callTimeout": "1s", "shutdownGrace": "1s", "maxOverdue": 10, "maxIdBytes": 128,
+      "default": {"breakerCooldown": "1s", "breakerFailures": 3, "normalize": "trimLower"}
+    }
+  },
+  "server": {
+    "listeners": [{"name": "api", "address": ":8080"}, {"name": "ops", "address": ":9090", "role": "ops"}],
+    "shutdown": {"drainDelay": "5s", "timeout": "30s"},
+    "evaluation": {"maxBodySize": "64KiB"},
+    "configSync": {"minInterval": "1s"},
+    "allowContextDateTime": true,
+    "versionHeader": true,
+    "hideBanner": false
+  },
+  "observability": {
+    "logging": {"level": "info", "format": "json"},
+    "tracing": {"otlpEndpoint": "http://otel:4318", "serviceName": "s", "sampler": "always_on", "skipPaths": ["/health"], "trustedCaller": false}
+  },
+  "evaluation": {"environment": "prod", "disableSemaphoreMetadata": false, "contextEnrichment": {"a": 1}},
+  "auth": {"adminKeys": ["k"]},
+  "exporters": {"u": {"kind": "valkey", "connection": "v", "keyPrefix": "x:", "eventType": "usage", "flushInterval": "10s"}}
+}

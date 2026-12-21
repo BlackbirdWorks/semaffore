@@ -1,0 +1,445 @@
+go-test-0008
+go-test-0010
+go-test-0014
+go-test-0015
+go-test-0024
+go-test-0174
+go-test-0175
+go-test-0176
+go-test-0178
+go-test-0181
+go-test-0196
+go-test-0211
+go-test-0316
+go-test-0317
+go-test-0319
+go-test-0343
+go-test-0353
+go-test-0369
+go-test-0376
+go-test-0389
+go-test-0391
+go-test-0392
+go-test-0402
+go-test-0403
+go-test-0405
+go-test-0406
+go-test-0407
+go-test-0408
+go-test-0458
+go-test-0465
+go-test-0485
+go-test-0486
+go-test-0487
+go-test-0488
+go-test-0491
+go-test-0493
+go-test-0496
+go-test-0500
+go-test-0547
+go-test-0548
+go-test-0549
+go-test-0550
+go-test-0551
+go-test-0553
+go-test-0558
+go-test-0562
+go-test-0565
+go-test-0566
+go-test-0617
+go-test-0618
+go-test-0627
+go-test-0630
+go-test-0666
+go-test-0679
+go-test-0684
+go-test-0685
+go-test-0687
+go-test-0690
+go-test-0693
+go-test-0694
+go-test-0698
+go-test-0701
+go-test-0717
+go-test-0745
+go-test-1688
+go-test-1695
+go-test-1721
+go-test-1722
+go-test-1725
+go-test-1726
+go-test-1728
+go-test-1730
+go-test-1732
+go-test-1789
+go-test-1791
+go-test-1796
+go-test-1802
+go-test-1815
+go-test-1822
+go-test-1840
+go-test-1841
+go-test-1854
+go-test-1863
+go-test-1879
+go-test-1880
+go-test-1881
+go-test-1882
+go-test-1883
+go-test-1892
+go-test-1899
+go-test-1900
+go-test-1901
+go-test-1902
+go-test-1903
+go-test-1904
+go-test-1905
+go-test-1910
+go-test-1911
+go-test-1914
+go-test-1915
+go-test-1916
+go-test-1917
+go-test-1918
+go-test-1919
+go-test-1920
+go-test-1921
+go-test-1924
+go-test-1928
+go-test-1930
+go-test-1931
+go-test-1934
+go-test-1935
+go-test-1944
+go-test-1946
+go-test-1947
+go-test-1993
+go-test-1996
+go-test-2006
+go-test-2233
+go-test-2241
+go-test-2290
+go-test-2296
+go-test-2329
+go-test-2330
+go-test-2332
+go-test-2333
+go-test-2335
+go-test-2336
+go-test-2338
+go-test-2339
+go-test-2341
+go-test-2342
+go-test-2343
+go-test-2344
+go-test-2346
+go-test-2347
+go-test-2348
+go-test-2350
+go-test-2351
+go-test-2352
+go-test-2354
+go-test-2355
+go-test-2356
+go-test-2358
+go-test-2359
+go-test-2361
+go-test-2362
+go-test-2363
+go-test-2365
+go-test-2367
+go-test-2369
+go-test-2370
+go-test-2371
+go-test-2372
+go-test-2373
+go-test-2374
+go-test-2375
+go-test-2377
+go-test-2385
+go-test-2386
+go-test-2387
+go-test-2389
+go-test-2390
+go-test-2392
+go-test-2393
+go-test-2394
+go-test-2395
+go-test-2396
+go-test-2397
+go-test-2398
+go-test-3025
+go-test-3078
+go-test-3079
+go-test-3080
+go-test-3081
+go-test-3082
+go-test-3083
+go-test-3084
+go-test-3085
+go-test-3087
+go-test-3088
+go-test-3089
+go-test-3090
+go-test-3091
+go-test-3092
+go-test-3093
+go-test-3094
+go-test-3095
+go-test-3146
+go-test-3174
+go-test-3175
+go-test-3176
+go-test-3177
+go-test-3178
+go-test-3179
+go-test-3180
+go-test-3181
+go-test-3182
+go-test-3183
+go-test-3184
+go-test-3185
+go-test-3186
+go-test-3187
+go-test-3188
+go-test-3189
+go-test-3190
+go-test-3299
+go-test-3300
+go-test-3301
+go-test-3302
+go-test-3304
+go-test-3332
+go-test-3337
+go-test-3338
+go-test-3340
+go-test-3341
+go-test-3342
+go-test-3343
+go-test-3344
+go-test-3345
+set auth=null
+set auth adminKeys=null
+set connections a credentials accessKeyId="bogus"
+set connections a credentials accessKeyId="500ms"
+set connections a credentials accessKeyId="2m"
+set connections a credentials accessKeyId="11s"
+set connections a credentials accessKeyId="1h"
+set connections a credentials accessKeyId="16GiB"
+set connections a credentials accessKeyId="0"
+set connections a credentials accessKeyId="a b"
+set connections a credentials accessKeyId="u@h:6379"
+set connections a credentials accessKeyId="h:0"
+set connections a credentials accessKeyId="h:65536"
+set connections a credentials accessKeyId="x.txt"
+set connections a credentials accessKeyId="/x"
+set connections a credentials accessKeyId="not a url"
+set connections a credentials accessKeyId="a/.."
+set connections a credentials accessKeyId="dir/"
+set connections a credentials accessKeyId="21"
+set connections a credentials accessKeyId fromEnv="500ms"
+set connections a credentials accessKeyId fromEnv="2m"
+set connections a credentials accessKeyId fromEnv="11s"
+set connections a credentials accessKeyId fromEnv="1h"
+set connections a credentials accessKeyId fromEnv="16GiB"
+set connections a credentials accessKeyId fromEnv="0"
+set connections a credentials accessKeyId fromEnv="a b"
+set connections a credentials accessKeyId fromEnv="u@h:6379"
+set connections a credentials accessKeyId fromEnv="h:0"
+set connections a credentials accessKeyId fromEnv="h:65536"
+set connections a credentials accessKeyId fromEnv="x.txt"
+set connections a credentials accessKeyId fromEnv="/x"
+set connections a credentials accessKeyId fromEnv="not a url"
+set connections a credentials accessKeyId fromEnv="a/.."
+set connections a credentials accessKeyId fromEnv="dir/"
+set connections a credentials accessKeyId fromEnv="21"
+set connections a credentials secretAccessKey="bogus"
+set connections a credentials secretAccessKey="500ms"
+set connections a credentials secretAccessKey="2m"
+set connections a credentials secretAccessKey="11s"
+set connections a credentials secretAccessKey="1h"
+set connections a credentials secretAccessKey="16GiB"
+set connections a credentials secretAccessKey="0"
+set connections a credentials secretAccessKey="a b"
+set connections a credentials secretAccessKey="u@h:6379"
+set connections a credentials secretAccessKey="h:0"
+set connections a credentials secretAccessKey="h:65536"
+set connections a credentials secretAccessKey="x.txt"
+set connections a credentials secretAccessKey="/x"
+set connections a credentials secretAccessKey="not a url"
+set connections a credentials secretAccessKey="a/.."
+set connections a credentials secretAccessKey="dir/"
+set connections a credentials secretAccessKey="21"
+set connections a credentials secretAccessKey fromEnv="500ms"
+set connections a credentials secretAccessKey fromEnv="2m"
+set connections a credentials secretAccessKey fromEnv="11s"
+set connections a credentials secretAccessKey fromEnv="1h"
+set connections a credentials secretAccessKey fromEnv="16GiB"
+set connections a credentials secretAccessKey fromEnv="0"
+set connections a credentials secretAccessKey fromEnv="a b"
+set connections a credentials secretAccessKey fromEnv="u@h:6379"
+set connections a credentials secretAccessKey fromEnv="h:0"
+set connections a credentials secretAccessKey fromEnv="h:65536"
+set connections a credentials secretAccessKey fromEnv="x.txt"
+set connections a credentials secretAccessKey fromEnv="/x"
+set connections a credentials secretAccessKey fromEnv="not a url"
+set connections a credentials secretAccessKey fromEnv="a/.."
+set connections a credentials secretAccessKey fromEnv="dir/"
+set connections a credentials secretAccessKey fromEnv="21"
+set connections a maxRequestsPerSecond=-1
+set connections a maxRequestsPerSecond=4294967296
+set connections a maxRequestsPerSecond=99999999999
+set connections a pathStyle=null
+set connections v blockingPipeline=4294967296
+set connections v blockingPipeline=99999999999
+set connections v db=4294967296
+set connections v db=99999999999
+set connections v flagFiles=null
+set connections v forceSingleClient=null
+set connections v password="bogus"
+set connections v password="500ms"
+set connections v password="2m"
+set connections v password="11s"
+set connections v password="1h"
+set connections v password="16GiB"
+set connections v password="0"
+set connections v password="a b"
+set connections v password="u@h:6379"
+set connections v password="h:0"
+set connections v password="h:65536"
+set connections v password="x.txt"
+set connections v password="/x"
+set connections v password="not a url"
+set connections v password="a/.."
+set connections v password="dir/"
+set connections v password="21"
+set connections v password fromEnv="500ms"
+set connections v password fromEnv="2m"
+set connections v password fromEnv="11s"
+set connections v password fromEnv="1h"
+set connections v password fromEnv="16GiB"
+set connections v password fromEnv="0"
+set connections v password fromEnv="a b"
+set connections v password fromEnv="u@h:6379"
+set connections v password fromEnv="h:0"
+set connections v password fromEnv="h:65536"
+set connections v password fromEnv="x.txt"
+set connections v password fromEnv="/x"
+set connections v password fromEnv="not a url"
+set connections v password fromEnv="a/.."
+set connections v password fromEnv="dir/"
+set connections v password fromEnv="21"
+set connections v startup=""
+set evaluation=null
+set evaluation contextEnrichment=null
+set evaluation disableSemaphoreMetadata=null
+set evaluation environment=0
+set evaluation environment=-1
+set evaluation environment=4294967296
+set evaluation environment=99999999999
+set evaluation environment=true
+set evaluation environment=false
+set evaluation environment=21
+set evaluation environment=1.5
+set exporters=null
+delete exporters u connection
+set exporters u connection=null
+delete exporters u eventType
+set exporters u eventType=""
+set exporters u eventType=0
+set exporters u eventType=-1
+set exporters u eventType=4294967296
+set exporters u eventType=99999999999
+set exporters u eventType="bogus"
+set exporters u eventType=true
+set exporters u eventType=false
+set exporters u eventType=null
+set exporters u eventType="500ms"
+set exporters u eventType="2m"
+set exporters u eventType="11s"
+set exporters u eventType="1h"
+set exporters u eventType="16GiB"
+set exporters u eventType="0"
+set exporters u eventType="a b"
+set exporters u eventType="u@h:6379"
+set exporters u eventType="h:0"
+set exporters u eventType="h:65536"
+set exporters u eventType="x.txt"
+set exporters u eventType="/x"
+set exporters u eventType="not a url"
+set exporters u eventType="a/.."
+set exporters u eventType="dir/"
+set exporters u eventType="21"
+set exporters u eventType=21
+set exporters u eventType=1.5
+set exporters u keyPrefix=0
+set exporters u keyPrefix=-1
+set exporters u keyPrefix=4294967296
+set exporters u keyPrefix=99999999999
+set exporters u keyPrefix=true
+set exporters u keyPrefix=false
+set exporters u keyPrefix=21
+set exporters u keyPrefix=1.5
+set flagSets={}
+set flagSets maxObjects=4294967296
+set flagSets maxObjects=99999999999
+delete flagSets sources
+set flagSets sources=null
+set flagSets sources 0 prefix=0
+set flagSets sources 0 prefix=-1
+set flagSets sources 0 prefix=4294967296
+set flagSets sources 0 prefix=99999999999
+set flagSets sources 0 prefix=true
+set flagSets sources 0 prefix=false
+set flagSets sources 0 prefix=21
+set flagSets sources 0 prefix=1.5
+set flags apiKeys=null
+set flags segments=null
+set flags sources 1 prefix=0
+set flags sources 1 prefix=-1
+set flags sources 1 prefix=4294967296
+set flags sources 1 prefix=99999999999
+set flags sources 1 prefix=true
+set flags sources 1 prefix=false
+set flags sources 1 prefix=21
+set flags sources 1 prefix=1.5
+set observability=null
+set observability tracing serviceName=0
+set observability tracing serviceName=-1
+set observability tracing serviceName=4294967296
+set observability tracing serviceName=99999999999
+set observability tracing serviceName=true
+set observability tracing serviceName=false
+set observability tracing serviceName=21
+set observability tracing serviceName=1.5
+set observability tracing skipPaths=null
+set observability tracing trustedCaller=null
+set segments lru maxEntries=0
+set segments lru shards=0
+set segments resolver default breakerFailures=0
+set segments resolver default breakerFailures=4294967296
+set segments resolver default breakerFailures=99999999999
+set segments resolver maxIdBytes=0
+set segments resolver maxIdBytes=4294967296
+set segments resolver maxIdBytes=99999999999
+set segments resolver maxOverdue=0
+set segments resolver maxOverdue=4294967296
+set segments resolver maxOverdue=99999999999
+set segments waitForStores=null
+set server=null
+set server hideBanner=null
+set server listeners=null
+delete server listeners 0
+set server listeners 0 name=true
+set server listeners 0 name=false
+set server listeners 0 name=null
+set server listeners 1 name=true
+set server listeners 1 name=false
+set server listeners 1 name=null
+delete server listeners 1 role
+set server listeners 1 role=""
+set server listeners 1 role=null
+set server shutdown drainDelay=0
+go-test-1922
+set server listeners 0 address="h:0"
+set server listeners 1 address="h:0"

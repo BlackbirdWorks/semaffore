@@ -448,21 +448,21 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         (
             "two api listeners",
             format!(
-                "{base}    - {{name: a, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: api, address: \"127.0.0.1:0\"}}\n"
+                "{base}    - {{name: a, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:0\"}}\n"
             ),
             "more than one api listener",
         ),
         (
             "two ops listeners",
             format!(
-                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: ops, address: \"127.0.0.1:0\"}}\n"
+                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:0\"}}\n"
             ),
             "more than one ops listener",
         ),
         (
             "ops without address",
             format!("{base}    - {{name: a, role: ops}}\n"),
-            "needs an address",
+            "server.listeners[0].address: invalid value: expected host:port",
         ),
     ];
     for (name, yaml, want) in rows {

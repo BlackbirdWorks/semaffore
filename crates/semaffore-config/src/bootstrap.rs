@@ -42,7 +42,7 @@ pub struct Secret {
 }
 
 impl Secret {
-    fn check(&self, path: &str) -> Result<(), ConfigError> {
+    pub(crate) fn check(&self, path: &str) -> Result<(), ConfigError> {
         // `parseSecretRef` (`secret.go`): one key with a non-empty value; a second key is refused even when empty
         let given = [&self.from_env, &self.from_env_b64, &self.from_file];
         let set = given.iter().filter(|v| v.is_some()).count();
@@ -259,7 +259,8 @@ pub struct StoreSentinel {
 pub enum Pipelining {
     /// Always pipeline.
     Always,
-    /// Decide by load (default).
+    /// Decide by load (default); the empty string means the same.
+    #[serde(alias = "")]
     Auto,
 }
 
@@ -559,6 +560,7 @@ pub struct Ops {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvaluationEndpoints {
     /// Largest body.
+    #[serde(default, deserialize_with = "crate::rules::strict_size")]
     pub max_body_size: Option<ByteSize>,
 }
 
@@ -943,12 +945,6 @@ impl Bootstrap {
                         "a valkey connection needs addresses or sentinel",
                     ));
                 }
-                if valkey.addresses.iter().any(|a| !valid_address(a)) {
-                    errs.push(ConfigError::invalid(
-                        format!("connections.{name}.addresses"),
-                        "an address is host:port",
-                    ));
-                }
                 if let Some(password) = &valkey.password
                     && let Err(err) = password.check(&format!("connections.{name}.password"))
                 {
@@ -980,6 +976,7 @@ impl Bootstrap {
                 ));
             }
         }
+        self.validate_sections(&mut errs);
         self.validate_flag_sets(&mut errs);
         self.validate_config_sync(&mut errs);
         for (index, listener) in self.server.listeners.iter().enumerate() {
@@ -1378,15 +1375,6 @@ fn valid_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 63
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-fn valid_address(address: &str) -> bool {
-    address.rsplit_once(':').is_some_and(|(host, port)| {
-        !host.is_empty()
-            && !host.contains(char::is_whitespace)
-            && !port.is_empty()
-            && port.chars().all(|c| c.is_ascii_digit())
-    })
 }
 
 // Keys that semaphore knows and semaffore does not implement: refused by name, never ignored.

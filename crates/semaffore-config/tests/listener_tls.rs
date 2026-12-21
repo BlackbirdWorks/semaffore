@@ -114,7 +114,7 @@ const BAD: [(&str, &str, &str); 15] = [
 
 fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
     Bootstrap::from_yaml(&format!(
-        "version: 2\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:0\", {extra}}}\n"
+        "version: 2\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n"
     ))
 }
 
