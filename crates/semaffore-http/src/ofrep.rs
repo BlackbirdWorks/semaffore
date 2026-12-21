@@ -99,7 +99,7 @@ struct Message {
 }
 
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(value).unwrap_or_default();
+    let mut bytes = crate::gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
     let mut response = (status, bytes).into_response();
     response
@@ -602,7 +602,7 @@ pub async fn evaluate_bulk(
             }
         })
         .collect();
-    let mut bytes = serde_json::to_vec(&Bulk { flags }).unwrap_or_default();
+    let mut bytes = crate::gojson::to_vec(&Bulk { flags }).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
     let tag_value =
