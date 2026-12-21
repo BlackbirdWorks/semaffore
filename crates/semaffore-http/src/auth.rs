@@ -4,11 +4,12 @@
 //! The key comes from `X-API-Key`, else from the first `Authorization: Bearer <key>` value (the scheme is case
 //! insensitive; blanks after the scheme's one space belong to the key). A bare `Authorization` value without a scheme is
 //! never accepted. The header `X-API-Key` wins: a key that is refused is not tried again as a bearer token. A request
-//! with no key at all gets the public flags when there are some.
+//! with no key at all gets the public flags when there are some. The headers are read as bytes: a value with bytes from
+//! 0x80 up is a key like any other (a wrong one unless a flag set has it), never "no key".
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 
 use semaffore_core::state::{FlagSetState, Snapshot};
 
@@ -41,19 +42,27 @@ impl Refusal {
     }
 }
 
-/// The rule every candidate key obeys: not empty once spaces and tabs are trimmed, no control character.
-fn is_key(candidate: &str) -> bool {
-    !candidate.trim_matches([' ', '\t']).is_empty()
-        && candidate.bytes().all(|b| b >= 0x20 && b != 0x7F)
+/// The rule every candidate key obeys, applied to the raw header bytes as Go applies it to the raw string: not empty
+/// once spaces and tabs are trimmed, no control character. Bytes from 0x80 up are fine (letters of any script, and
+/// Latin-1 bytes that are no UTF-8 at all): such a value is a key, and a wrong one when no flag set has it.
+fn is_key(candidate: &[u8]) -> bool {
+    candidate.iter().any(|b| !matches!(b, b' ' | b'\t'))
+        && candidate.iter().all(|&b| b >= 0x20 && b != 0x7F)
 }
 
-fn bearer_token(value: &str) -> Option<&str> {
+fn bearer_token(value: &[u8]) -> Option<&[u8]> {
     let prefix = value.get(..BEARER.len())?;
-    if !prefix.eq_ignore_ascii_case(BEARER) {
+    if !prefix.eq_ignore_ascii_case(BEARER.as_bytes()) {
         return None;
     }
     let token = value.get(BEARER.len()..)?;
     is_key(token).then_some(token)
+}
+
+/// The flag set of a candidate key. Flag set keys are text, so bytes that are no UTF-8 match none; the lookup is the
+/// same hashed bucket and constant-time compare for every key.
+fn resolve(snapshot: &Snapshot, key: &[u8]) -> Option<Arc<FlagSetState>> {
+    snapshot.resolve(std::str::from_utf8(key).ok()?)
 }
 
 /// The flag set a request is allowed to read.
@@ -71,18 +80,18 @@ pub fn authenticate(
 ) -> Result<Option<Arc<FlagSetState>>, Refusal> {
     let x_api_key = headers
         .get(X_API_KEY)
-        .and_then(|v| v.to_str().ok())
+        .map(HeaderValue::as_bytes)
         .unwrap_or_default();
     if is_key(x_api_key) {
-        return snapshot.resolve(x_api_key).map(Some).ok_or(Refusal::Key);
+        return resolve(snapshot, x_api_key).map(Some).ok_or(Refusal::Key);
     }
-    let authorization: Vec<&str> = headers
+    let authorization: Vec<&[u8]> = headers
         .get_all(header::AUTHORIZATION)
         .iter()
-        .map(|v| v.to_str().unwrap_or_default())
+        .map(HeaderValue::as_bytes)
         .collect();
     if let Some(token) = authorization.iter().find_map(|v| bearer_token(v)) {
-        return snapshot.resolve(token).map(Some).ok_or(Refusal::Bearer);
+        return resolve(snapshot, token).map(Some).ok_or(Refusal::Bearer);
     }
     if authorization.is_empty() {
         return snapshot.public().map(Some).ok_or(Refusal::Missing);
