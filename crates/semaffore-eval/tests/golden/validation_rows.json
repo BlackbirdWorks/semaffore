@@ -273,5 +273,287 @@
   "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'v gt 1.2.3.4'\n      variation: on\n",
   "want": "validating the flag: invalid query: parsing the query: invalid rule \"v gt 1.2.3.4\": unexpected input \".\"",
   "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x co [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x sw [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x ew [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x CO [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x SW [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x EW [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "list operand x co [\"a\"]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [\"a\"]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x in [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x in [1,2]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x in [1.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x in [1.5]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x eq [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x eq [1,2]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x gt [1.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x gt [1.5]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x co \"a\"",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co \"a\"'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: and pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'and pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"and pr\": line 1:0 extraneous input 'and' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: or pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'or pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"or pr\": line 1:0 extraneous input 'or' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: eq pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'eq pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"eq pr\": line 1:0 extraneous input 'eq' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: EQ pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'EQ pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"EQ pr\": line 1:0 extraneous input 'EQ' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: pr pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'pr pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"pr pr\": line 1:0 extraneous input 'pr' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: and eq 1",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'and eq 1'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"and eq 1\": line 1:0 extraneous input 'and' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: a.and pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'a.and pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"a.and pr\": line 1:2 no viable alternative at input 'a.and'",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: and.a pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'and.a pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"and.a pr\": line 1:0 mismatched input 'and' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: not pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'not pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"not pr\": line 1:4 mismatched input 'pr' expecting '('",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: true pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'true pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"true pr\": line 1:0 extraneous input 'true' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: false pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'false pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"false pr\": line 1:0 extraneous input 'false' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: null pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'null pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"null pr\": line 1:0 extraneous input 'null' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: in pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'in pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"in pr\": line 1:0 extraneous input 'in' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: IN pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'IN pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"IN pr\": line 1:0 extraneous input 'IN' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: ne pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'ne pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"ne pr\": line 1:0 extraneous input 'ne' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: GE pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'GE pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"GE pr\": line 1:0 extraneous input 'GE' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: le pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'le pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"le pr\": line 1:0 extraneous input 'le' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: sw pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'sw pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"sw pr\": line 1:0 extraneous input 'sw' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
+ },
+ {
+  "name": "attribute named like a keyword: In pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'In pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: PR pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'PR pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: AND pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'AND pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: segment pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'segment pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: and-x pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'and-x pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: andx pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'andx pr'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "attribute named like a keyword: x eq 1 and or pr",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x eq 1 and or pr'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x eq 1 and or pr\": line 1:11 extraneous input 'or' expecting {'(', NOT, ATTRNAME, SP}",
+  "flag": "flag-a"
  }
 ]

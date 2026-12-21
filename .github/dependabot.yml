@@ -1,22 +1,26 @@
 version: 2
+# One pull request a week for every dependency update of every ecosystem (major versions included).
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: weekly
+      day: monday
 updates:
   - package-ecosystem: cargo
     directory: "/"
-    schedule:
-      interval: weekly
-      day: monday
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
-    groups:
-      cargo-minor-patch:
-        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
-    schedule:
-      interval: weekly
-      day: monday
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
-    groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
+  - package-ecosystem: docker
+    directory: "/release"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7

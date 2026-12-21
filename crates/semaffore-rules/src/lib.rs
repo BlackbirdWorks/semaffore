@@ -7,13 +7,14 @@
 pub mod ast;
 pub mod context;
 pub mod eval;
+pub mod fold;
 pub mod jsonlogic;
 pub mod limits;
 pub mod num;
 pub mod parse;
 pub mod version;
 
-pub use ast::{CompareOp, Literal, Node, Path, Query, SegmentTerm};
+pub use ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
 pub use context::EvalContext;
 pub use eval::{EvalError, Match, NoSegments, SegmentLookup, SegmentState};
 pub use jsonlogic::{JsonLogic, JsonLogicError};

@@ -173,6 +173,58 @@ async fn evaluation_and_authentication_status_paths() {
             r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#,
         ),
         row(
+            "null body, single",
+            one,
+            with_key(tenant.clone()),
+            "null",
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request.","reason":"ERROR","key":"bool-flag"}"#,
+        ),
+        row(
+            "null body, bulk",
+            all,
+            with_key(tenant.clone()),
+            "null",
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"Semaphore requires an evaluation context in the request."}"#,
+        ),
+        row(
+            "json api media type",
+            one,
+            vec![
+                ("X-Api-Key", tenant.clone()),
+                ("Content-Type", "application/vnd.api+json".to_owned()),
+            ],
+            ctx,
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#,
+        ),
+        row(
+            "mixed case media type",
+            one,
+            vec![
+                ("X-Api-Key", tenant.clone()),
+                ("Content-Type", "Application/JSON".to_owned()),
+            ],
+            ctx,
+            400,
+            r#"{"errorCode":"INVALID_CONTEXT","errorDetails":"code=415, message=Unsupported Media Type"}"#,
+        ),
+        row(
+            "media type with a charset and blanks",
+            one,
+            vec![
+                ("X-Api-Key", tenant.clone()),
+                (
+                    "Content-Type",
+                    " application/json ; charset=utf-8".to_owned(),
+                ),
+            ],
+            ctx,
+            200,
+            r#"{"key":"bool-flag","reason":"TARGETING_MATCH"}"#,
+        ),
+        row(
             "missing targeting key",
             "/ofrep/v1/evaluate/flags/bucket-flag",
             with_key(tenant.clone()),

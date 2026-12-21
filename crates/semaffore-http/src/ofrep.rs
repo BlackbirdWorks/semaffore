@@ -99,7 +99,7 @@ struct Message {
 }
 
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(value).unwrap_or_default();
+    let mut bytes = crate::gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
     let mut response = (status, bytes).into_response();
     response
@@ -155,19 +155,13 @@ impl ReadError {
     }
 }
 
+/// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
+/// no `+json` suffix.
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            let media = v
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            media == JSON || media.ends_with("+json")
-        })
+        .is_some_and(|v| v.split(';').next().unwrap_or_default().trim() == JSON)
 }
 
 async fn read_context(
@@ -203,8 +197,9 @@ async fn read_context(
     if bytes.is_empty() {
         return Ok(None);
     }
-    serde_json::from_slice::<Request>(&bytes)
-        .map(|r| r.context)
+    // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
+    serde_json::from_slice::<Option<Request>>(&bytes)
+        .map(|request| request.and_then(|r| r.context))
         .map_err(|_| ReadError::Bad)
 }
 
@@ -603,7 +598,7 @@ pub async fn evaluate_bulk(
             }
         })
         .collect();
-    let mut bytes = serde_json::to_vec(&Bulk { flags }).unwrap_or_default();
+    let mut bytes = crate::gojson::to_vec(&Bulk { flags }).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
     let tag_value =

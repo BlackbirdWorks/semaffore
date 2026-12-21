@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod configsync;
 pub mod cors;
+pub mod gojson;
 pub mod listen;
 pub mod ofrep;
 pub mod server;
