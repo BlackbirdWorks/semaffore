@@ -1,0 +1,476 @@
+//! The whole relay (bootstrap, wiring, loader, router, flusher) on a real Valkey cluster of three nodes (9.1 by
+//! digest): lookup segments whose keys lie on nodes other than the seed, and the usage export. The expected answers
+//! are those of the Go relay on the same data. Feature `emulator`; the containers are started by the test, bounded by
+//! `PING` loops, and removed on drop.
+#![cfg(feature = "emulator")]
+#![cfg(test)]
+
+use std::fmt::Write as _;
+use std::process::Command as Process;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use semaffore::wire::from_bootstrap;
+use semaffore_config::Bootstrap;
+use semaffore_core::flush::Flusher;
+use semaffore_core::loader::Loader;
+use semaffore_core::poll::Waiter;
+use semaffore_core::source::BoxFuture;
+use semaffore_core::state::{Registry, Status};
+use semaffore_http::server::{AppState, router, serve};
+use semaffore_testhelpers::{FixedClock, free_port};
+use semaffore_valkey::slot_of;
+use tokio::net::TcpListener;
+
+// valkey 9.1
+const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
+/// The last slot of the first of the three nodes, the seed of the rows with one address.
+const SEED_SLOTS_END: u16 = 5460;
+/// Segments of the `set` layout; `delta` and `echo` check their key (`missingKey: unknown`), so they are read in a
+/// transaction.
+const SETS: [&str; 5] = ["alpha", "bravo", "charlie", "delta", "echo"];
+/// Segments of the `keys` layout.
+const KEYS: [&str; 3] = ["kalpha", "kbravo", "kcharlie"];
+const MIXED: [&str; 5] = ["alpha", "bravo", "kalpha", "charlie", "kbravo"];
+/// 2099-12-31T23:59:59Z, far in the future so that no expiry removes a usage key under the test.
+const AT: i64 = 4_102_444_799;
+/// The API key of the flag set, base64 so that no secret-looking literal is in the file.
+const TENANT: &str = "dGVuYW50LWtleQ==";
+
+fn api_key() -> String {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(TENANT)
+        .unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+fn docker(args: &[&str]) -> String {
+    let out = Process::new("docker").args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A waiter that never waits: the retry waits of the flusher are not what a row is about.
+struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A Valkey container, removed on drop.
+struct Server {
+    id: String,
+    port: u16,
+}
+
+impl Server {
+    /// A server that is up, with the arguments of `args` for the chosen port; a port taken in between is tried again.
+    async fn start(cluster: bool) -> Self {
+        for _ in 0..3 {
+            let (port, bus) = (free_port().to_string(), free_port().to_string());
+            let mut args = vec![
+                "run",
+                "-d",
+                "--network",
+                "host",
+                IMAGE,
+                "valkey-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                &port,
+            ];
+            if cluster {
+                args.extend([
+                    "--cluster-enabled",
+                    "yes",
+                    "--cluster-announce-ip",
+                    "127.0.0.1",
+                    "--cluster-port",
+                    &bus,
+                    "--cluster-config-file",
+                    "/tmp/nodes.conf",
+                ]);
+            }
+            let id = docker(&args);
+            assert!(!id.is_empty(), "docker run gave no container id");
+            let server = Self {
+                id,
+                port: port.parse().unwrap(),
+            };
+            let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+            while Instant::now() < deadline {
+                if server.cli(&["PING"]) == "PONG" {
+                    return server;
+                }
+                if docker(&["inspect", "-f", "{{.State.Running}}", &server.id]) != "true" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        panic!("no valkey server started");
+    }
+
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn cli(&self, args: &[&str]) -> String {
+        let port = self.port.to_string();
+        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
+        all.extend_from_slice(args);
+        docker(&all)
+    }
+
+    /// Calls the server has counted for a command (`INFO commandstats`).
+    fn calls(&self, command: &str) -> u64 {
+        let info = self.cli(&["INFO", "commandstats"]);
+        let prefix = format!("cmdstat_{command}:calls=");
+        info.lines()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        docker(&["rm", "-f", "-v", &self.id]);
+    }
+}
+
+async fn cluster() -> Vec<Server> {
+    let mut nodes = Vec::new();
+    for _ in 0..3 {
+        nodes.push(Server::start(true).await);
+    }
+    let addresses: Vec<String> = nodes.iter().map(Server::address).collect();
+    let mut create = vec!["--cluster", "create"];
+    create.extend(addresses.iter().map(String::as_str));
+    create.push("--cluster-yes");
+    let out = nodes.first().unwrap().cli(&create);
+    assert!(out.contains("All 16384 slots covered"), "{out}");
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    for node in &nodes {
+        while !node.cli(&["CLUSTER", "INFO"]).contains("cluster_state:ok") {
+            assert!(Instant::now() < deadline, "cluster not ok");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    nodes
+}
+
+/// `alice` in every segment; `flags` go to `valkey-cli` before the command (`-c` follows a cluster's redirects).
+fn seed(server: &Server, flags: &[&str]) {
+    let run = |command: [&str; 3]| {
+        let args: Vec<&str> = flags.iter().copied().chain(command).collect();
+        server.cli(&args);
+    };
+    for name in SETS {
+        run(["SADD", &format!("semaphore:segment:{{{name}}}"), "alice"]);
+    }
+    for name in KEYS {
+        run(["SET", &format!("semaphore:segment:{name}:alice"), "1"]);
+    }
+}
+
+/// One flag for each segment and `mixed`, which needs five of them in one evaluation.
+fn flags() -> String {
+    let mut flags = String::new();
+    let mut flag = |name: &str, query: &str| {
+        writeln!(
+            flags,
+            "{name}:\n  variations: {{a: A, b: B}}\n  targeting:\n    - {{name: in, query: '{query}', variation: a}}\n  defaultRule: {{name: default, variation: b}}"
+        )
+        .unwrap();
+    };
+    for name in SETS.iter().chain(&KEYS) {
+        flag(name, &format!("userId in segment(\"{name}\")"));
+    }
+    let all = MIXED.map(|name| format!("(userId in segment(\"{name}\"))"));
+    flag("mixed", &all.join(" and "));
+    flags
+}
+
+fn segments() -> String {
+    let mut text = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
+    for name in SETS {
+        let missing = if ["delta", "echo"].contains(&name) {
+            ", missingKey: unknown"
+        } else {
+            ""
+        };
+        writeln!(
+            text,
+            "  - {{name: {name}, connection: v, mode: lookup{missing}}}"
+        )
+        .unwrap();
+    }
+    for name in KEYS {
+        writeln!(
+            text,
+            "  - {{name: {name}, connection: v, mode: lookup, layout: keys}}"
+        )
+        .unwrap();
+    }
+    text
+}
+
+struct Relay {
+    base: String,
+    http: reqwest::Client,
+    flusher: Option<Arc<Flusher>>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Relay {
+    /// The relay on the connection `v` (`connection` is its YAML), with the flag set `set`.
+    async fn start(connection: &str, set: &str, more: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let set_file = format!(
+            "name: {set}\napiKeys: [{}]\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+            api_key()
+        );
+        for (path, text) in [
+            (format!("flagsets/{set}.yaml"), set_file),
+            ("flags.yaml".to_owned(), flags()),
+            ("segs.yaml".to_owned(), segments()),
+        ] {
+            let target = dir.path().join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
+        let yaml = format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n{more}",
+            dir.path().display()
+        );
+        let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
+            .await
+            .unwrap();
+        let registry = Arc::new(Registry::new());
+        let status = Arc::new(Status::new());
+        let mut loader = Loader::new(
+            parts.loader,
+            parts.sources,
+            Arc::clone(&registry),
+            Arc::clone(&status),
+        )
+        .with_segments(parts.segment_setup);
+        loader.pass().await;
+        let state = AppState {
+            registry,
+            status,
+            clock: Arc::new(FixedClock(jiff::Timestamp::from_second(AT).unwrap())),
+            settings: Arc::new(parts.settings),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve(listener, router(state), async move {
+            let _ = stopped.await;
+        }));
+        Self {
+            base,
+            http: reqwest::Client::new(),
+            flusher: parts.flusher,
+            stop,
+            task,
+            _dir: dir,
+        }
+    }
+
+    /// The values of an evaluation for `alice`: the bulk route (`path` empty) or one flag (`/name`).
+    async fn values(&self, path: &str) -> String {
+        let response = self
+            .http
+            .post(format!("{}/ofrep/v1/evaluate/flags{path}", self.base))
+            .header("Content-Type", "application/json")
+            .header("X-API-Key", api_key())
+            .body(r#"{"context":{"targetingKey":"alice","userId":"alice"}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        let one = |flag: &serde_json::Value| {
+            format!(
+                "{}={}",
+                flag["key"].as_str().unwrap(),
+                flag["value"].as_str().unwrap()
+            )
+        };
+        match body["flags"].as_array() {
+            Some(flags) => flags.iter().map(one).collect::<Vec<_>>().join(" "),
+            None => one(&body),
+        }
+    }
+
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+/// The text of a bulk answer: every flag `value`.
+fn every(value: &str) -> String {
+    let mut names: Vec<&str> = SETS.iter().chain(&KEYS).copied().collect();
+    names.push("mixed");
+    names.sort_unstable();
+    names
+        .iter()
+        .map(|n| format!("{n}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+struct Case {
+    name: &'static str,
+    addresses: Vec<String>,
+    extra: &'static str,
+    /// The bulk answer: every flag has this value.
+    bulk: &'static str,
+    /// Then one flag alone, on a key of the seed node.
+    seed_flag: &'static str,
+    /// The `MULTI` calls the nodes of the cluster count for the bulk answer.
+    transactions: u64,
+}
+
+#[tokio::test]
+async fn lookups_on_a_cluster_answer_as_semaphore_does() {
+    let nodes = cluster().await;
+    let alone = Server::start(false).await;
+    seed(nodes.first().unwrap(), &["-c"]);
+    seed(&alone, &[]);
+    for name in ["bravo", "delta", "echo"] {
+        assert!(slot_of(&format!("semaphore:segment:{{{name}}}")) > SEED_SLOTS_END);
+    }
+    for name in ["kalpha", "kbravo"] {
+        assert!(slot_of(&format!("semaphore:segment:{name}:alice")) > SEED_SLOTS_END);
+    }
+    assert!(slot_of("semaphore:segment:kcharlie:alice") <= SEED_SLOTS_END);
+    let seed_node = vec![nodes.first().unwrap().address()];
+    let all: Vec<String> = nodes.iter().map(Server::address).collect();
+    let standalone = vec![alone.address()];
+    let twice = vec![alone.address(), format!("localhost:{}", alone.port)];
+    let case = |name, addresses: &Vec<String>, extra, bulk, seed_flag, transactions| Case {
+        name,
+        addresses: addresses.clone(),
+        extra,
+        bulk,
+        seed_flag,
+        transactions,
+    };
+    let cases = [
+        case("cluster, one seed", &seed_node, "", "A", "A", 2),
+        case("cluster, every node", &all, "", "A", "A", 2),
+        case(
+            "cluster, no transaction",
+            &seed_node,
+            ", atomic: false",
+            "A",
+            "A",
+            0,
+        ),
+        // one client on a cluster: a key of another node answers MOVED, and the one batch of the bulk route fails
+        case(
+            "cluster, forced single client",
+            &seed_node,
+            ", forceSingleClient: true",
+            "B",
+            "A",
+            0,
+        ),
+        case(
+            "cluster, database number",
+            &seed_node,
+            ", db: 1",
+            "B",
+            "B",
+            0,
+        ),
+        case("standalone", &standalone, "", "A", "A", 0),
+        case(
+            "standalone, forced single client",
+            &standalone,
+            ", forceSingleClient: true",
+            "A",
+            "A",
+            0,
+        ),
+        // several addresses of a server that is no cluster are no connection
+        case("standalone, two addresses", &twice, "", "B", "B", 0),
+    ];
+    for c in cases {
+        let listed: Vec<String> = c.addresses.iter().map(|a| format!("\"{a}\"")).collect();
+        let connection = format!(
+            "{{type: valkey, addresses: [{}], lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}{}}}",
+            listed.join(", "),
+            c.extra
+        );
+        for node in &nodes {
+            node.cli(&["CONFIG", "RESETSTAT"]);
+        }
+        let relay = Relay::start(&connection, "tenant", "").await;
+        assert_eq!(relay.values("").await, every(c.bulk), "{}", c.name);
+        let transactions: u64 = nodes.iter().map(|n| n.calls("multi")).sum();
+        // a transaction that a redirect broke is not counted the same way, so only the answered rows are
+        if c.bulk == "A" {
+            assert_eq!(transactions, c.transactions, "{}", c.name);
+        }
+        assert_eq!(
+            relay.values("/kcharlie").await,
+            format!("kcharlie={}", c.seed_flag),
+            "{}",
+            c.name
+        );
+        relay.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn usage_of_a_cluster_is_written_and_read() {
+    let nodes = cluster().await;
+    let seed_node = nodes.first().unwrap();
+    seed(seed_node, &["-c"]);
+    // the keys of one flag set share a slot through its hash tag; the set is chosen off the seed node
+    let set = ["tenant", "team", "shop", "mobile", "web"]
+        .into_iter()
+        .find(|name| slot_of(&format!("{{{name}}}")) > SEED_SLOTS_END)
+        .unwrap();
+    let connection = format!(
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 10s, timeouts: {{io: 10s}}}}",
+        seed_node.address()
+    );
+    let relay = Relay::start(
+        &connection,
+        set,
+        "exporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n",
+    )
+    .await;
+    for _ in 0..2 {
+        assert_eq!(relay.values("/bravo").await, "bravo=A");
+    }
+    let flusher = relay.flusher.clone().unwrap();
+    flusher.flush(&NoWait).await;
+    for bucket in ["h:2099-12-31T23", "d:2099-12-31"] {
+        let key = format!("semaphore:usage:v1:{{{set}}}:{bucket}");
+        let fields = seed_node.cli(&["-c", "HGETALL", &key]);
+        assert!(
+            fields.contains("bravo") && fields.ends_with('2'),
+            "{bucket}: {fields:?}"
+        );
+    }
+    let last = format!("semaphore:usage:v1:{{{set}}}:last");
+    assert_eq!(
+        seed_node.cli(&["-c", "ZSCORE", &last, "bravo"]),
+        AT.to_string()
+    );
+    relay.stop().await;
+}
