@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use crate::error::ConfigError;
+use crate::error::{ConfigError, ReadFault};
 use crate::scalar::Duration;
 
 const API_VERSION: &str = "semaphore/v1";
@@ -90,10 +90,12 @@ pub struct SegmentLru {
 #[serde(rename_all = "camelCase")]
 pub struct SegmentDefinition {
     /// Name used by `segment("name")`.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub name: String,
     /// Connection of the bootstrap file.
     pub connection: Option<String>,
     /// Members of a static segment.
+    #[serde(default, deserialize_with = "members")]
     pub members: Option<Vec<String>>,
     /// Mode.
     pub mode: Option<Mode>,
@@ -120,6 +122,7 @@ pub struct SegmentsDocument {
     /// `Segments`.
     pub kind: Option<String>,
     /// Definitions.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub segments: Vec<SegmentDefinition>,
 }
 
@@ -127,28 +130,41 @@ impl SegmentsDocument {
     /// Read and validate a YAML segments file.
     ///
     /// # Errors
-    /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
+    /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let doc: Self = serde_norway::from_str(text)?;
+        let (doc, _) = Self::read(text)?;
         doc.validate()?;
         Ok(doc)
     }
 
     /// As [`SegmentsDocument::from_yaml`] for a file as the relay reads it: `apiVersion` and `kind` must be there
     /// (`flagspec.UnmarshalSegments`), and the result lists the paths of the keys the document does not know
-    /// (`segments[0].onEror`; never a value), the keys of each mapping in sorted order. Such a key is not an error.
-    /// A merge key (`<<`) is not expanded for this list.
+    /// (`segments[0].onEror`; never a value), sorted. Such a key is not an error.
     ///
     /// # Errors
-    /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
+    /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
-        let doc: Self = serde_norway::from_str(text)?;
+        let (doc, unknown) = Self::read(text)?;
         doc.require_header()?;
         doc.validate()?;
-        let tree: serde_norway::Value = serde_norway::from_str(text)?;
-        let mut unknown = Vec::new();
-        note_unknown(&tree, &DOCUMENT_KEYS, "", &mut unknown);
         Ok((doc, unknown))
+    }
+
+    /// One reading of the text for the typed fields, the merge keys and the unknown keys, as the flag files are read:
+    /// what no field asks for is never decoded, so it cannot refuse the file. A text without a document is one without
+    /// a header.
+    fn read(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
+        let (doc, unknown) = Self::read_document(text).map_err(|error| match error {
+            // the reasons of the tree are worded for flag variations; semaphore tells a decode error
+            ConfigError::Invalid { .. } => ConfigError::Read(ReadFault::Decode { line: None }),
+            other => other,
+        })?;
+        let empty = Self {
+            api_version: None,
+            kind: None,
+            segments: Vec::new(),
+        };
+        Ok((doc.unwrap_or(empty), unknown))
     }
 
     /// A file names its kind and version (`flagspec.UnmarshalSegments`); only a document built in memory may leave them
@@ -208,6 +224,23 @@ impl SegmentsDocument {
         }
         Ok(())
     }
+}
+
+/// A member is a string and nothing else (`flagspec.MemberList`): a null or a number is refused, not turned into text.
+fn members<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Option::<Vec<serde_norway::Value>>::deserialize(deserializer)?
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| match item {
+                    serde_norway::Value::String(member) => Ok(member),
+                    _ => Err(serde::de::Error::custom("expected a string")),
+                })
+                .collect()
+        })
+        .transpose()
 }
 
 fn valid_name(name: &str) -> bool {
@@ -321,72 +354,4 @@ fn validate_dynamic(path: &str, seg: &SegmentDefinition) -> Result<(), ConfigErr
         ));
     }
     Ok(())
-}
-
-/// The keys a node knows, and below which of them a mapping or a list of mappings follows.
-struct Keys {
-    known: &'static [&'static str],
-    below: &'static [(&'static str, &'static Self, bool)],
-}
-
-const VERSION_KEYS: Keys = Keys {
-    known: &["value", "key", "interval"],
-    below: &[],
-};
-
-const DEFINITION_KEYS: Keys = Keys {
-    known: &[
-        "name",
-        "connection",
-        "members",
-        "mode",
-        "key",
-        "layout",
-        "missingKey",
-        "onError",
-        "version",
-        "lru",
-    ],
-    below: &[("version", &VERSION_KEYS, false)],
-};
-
-const DOCUMENT_KEYS: Keys = Keys {
-    known: &["apiVersion", "kind", "segments"],
-    below: &[("segments", &DEFINITION_KEYS, true)],
-};
-
-/// Append the path of each key of `node` that `keys` does not know, the keys of a mapping in sorted order.
-fn note_unknown(node: &serde_norway::Value, keys: &Keys, path: &str, out: &mut Vec<String>) {
-    let serde_norway::Value::Mapping(map) = node else {
-        return;
-    };
-    let mut entries: Vec<(&str, &serde_norway::Value)> = map
-        .iter()
-        .filter_map(|(key, value)| key.as_str().map(|key| (key, value)))
-        .filter(|(key, _)| *key != "<<")
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    for (key, value) in entries {
-        let here = if path.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{path}.{key}")
-        };
-        if !keys.known.contains(&key) {
-            out.push(here);
-            continue;
-        }
-        let Some((_, inner, list)) = keys.below.iter().find(|(name, _, _)| *name == key) else {
-            continue;
-        };
-        match (list, value) {
-            (true, serde_norway::Value::Sequence(items)) => {
-                for (index, item) in items.iter().enumerate() {
-                    note_unknown(item, inner, &format!("{here}[{index}]"), out);
-                }
-            }
-            (false, item) => note_unknown(item, inner, &here, out),
-            (true, _) => {}
-        }
-    }
 }

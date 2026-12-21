@@ -8,6 +8,7 @@ use serde_norway::Value;
 
 use crate::date::UtcTime;
 use crate::error::ConfigError;
+use crate::segments::SegmentsDocument;
 mod yamltree;
 
 /// What a rule does when its query fails.
@@ -166,9 +167,26 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
-        let tree = yamltree::Tree::parse(text)?;
-        let flags = yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new()));
-        Ok((flags, tree.unknown_fields()))
+        let (flags, unknown) = read_noting::<Self>(text)?;
+        Ok((flags.unwrap_or_else(|| Self(BTreeMap::new())), unknown))
+    }
+}
+
+/// Read `T` from the first document of `text`, and the paths of the keys no field of `T` knows. `None` for a text
+/// without a document.
+fn read_noting<T: serde::de::DeserializeOwned>(
+    text: &str,
+) -> Result<(Option<T>, Vec<String>), ConfigError> {
+    let tree = yamltree::Tree::parse(text)?;
+    let doc = yamltree::read(&tree)?;
+    Ok((doc, tree.unknown_fields()))
+}
+
+impl SegmentsDocument {
+    /// The segments file read as a flag file is: one reading of the text for the typed fields, the merge keys and the
+    /// unknown keys. It lives here because the reader is private to this module.
+    pub(crate) fn read_document(text: &str) -> Result<(Option<Self>, Vec<String>), ConfigError> {
+        read_noting(text)
     }
 }
 

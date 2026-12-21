@@ -1417,6 +1417,98 @@ async fn a_segments_file_without_its_header_is_refused() {
     }
 }
 
+/// Segments files as the Go relay read them (run on each): the header may come through a merge key, what no field asks
+/// for does not refuse the file, and a member or a name is a string and nothing else.
+#[tokio::test]
+async fn a_segments_file_is_read_as_the_go_relay_reads_it() {
+    const HEADER: &str = "apiVersion: semaphore/v1\nkind: Segments\n";
+    let body = |extra: &str| format!("{HEADER}{STATIC_BODY}{extra}");
+    let definition = |text: &str| format!("{HEADER}segments:\n  - name: beta\n    {text}\n");
+    let merged = "<<: {apiVersion: semaphore/v1, kind: Segments}\n";
+    let nested = format!("extra: {}{}\n", "[".repeat(200), "]".repeat(200));
+    let aliases = (1..5).fold("x0: &a0 [1,1,1,1,1,1,1,1,1]\n".to_owned(), |text, n| {
+        let of = vec![format!("*a{}", n - 1); 9].join(",");
+        format!("{text}x{n}: &a{n} [{of}]\n")
+    });
+    let served = [
+        ("header by a merge key", format!("{merged}{STATIC_BODY}")),
+        (
+            "header by a merged alias",
+            format!("x: &h {{apiVersion: semaphore/v1, kind: Segments}}\n<<: *h\n{STATIC_BODY}"),
+        ),
+        ("unknown: a repeated key", body("extra: {a: 1, a: 2}\n")),
+        (
+            "unknown: a huge integer",
+            body("extra: 123456789012345678901234567890\n"),
+        ),
+        ("unknown: two nan keys", body("extra: {.nan: 1, .NaN: 2}\n")),
+        ("unknown: deep nesting", body(&nested)),
+        ("unknown: a bad int", body("extra: !!int abc\n")),
+        ("unknown: a bad bool", body("extra: !!bool maybe\n")),
+        ("unknown: many aliases", body(&aliases)),
+        ("a byte order mark", format!("\u{feff}{}", body(""))),
+        ("no segments key", HEADER.to_owned()),
+        (
+            "members by a merge key",
+            format!("{HEADER}x: &m {{members: [u]}}\nsegments:\n  - name: beta\n    <<: *m\n"),
+        ),
+    ];
+    let refused = [
+        (
+            "a YAML 1.2 directive",
+            format!("%YAML 1.2\n---\n{}", body("")),
+        ),
+        ("a null member", definition("members: [u, ~]")),
+        ("a number as member", definition("members: [u, 12]")),
+        ("a null name", body("  - name: null\n    members: [u]\n")),
+        ("a number as key", body("1: x\n")),
+        ("only a comment", "# nothing\n".to_owned()),
+    ];
+    let rows = served
+        .into_iter()
+        .map(|row| (row, true))
+        .chain(refused.into_iter().map(|row| (row, false)));
+    for ((name, text), want) in rows {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("segs.yaml", &text);
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(rig.registry.load().resolve(KEY).is_some(), want, "{name}");
+    }
+}
+
+/// `Consumer.finish`: a flag set with no flag file to serve is not served, however good its segments file is (Go answers
+/// 401 and `empty` for each).
+#[tokio::test]
+async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
+    let cases = [
+        ("an empty flag file", ""),
+        ("a flag file that does not parse", "f: ["),
+    ];
+    for (name, text) in cases {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        mem.put("f.yaml", text);
+        mem.put(
+            "segs.yaml",
+            &format!("apiVersion: semaphore/v1\nkind: Segments\n{STATIC_BODY}"),
+        );
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
+        assert_eq!(rig.status.readiness(), Readiness::Ready("empty"), "{name}");
+        let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+        assert!(
+            all.contains("the flag set is not served until the file is fixed"),
+            "{name}: {all}"
+        );
+    }
+}
+
 /// `relaycore.unknownFields` for a segments file: the unknown keys are told once, with the kind `segments`, the count,
 /// and the paths under the name of the object, the keys of each mapping sorted. The line and the name are what the Go
 /// relay logged for this file; a pass that reads the same file again tells nothing.

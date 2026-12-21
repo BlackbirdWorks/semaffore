@@ -31,7 +31,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
         ("flags.yaml", FLAGS),
         (
             "segs.yaml",
-            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: v, mode: lookup}\n",
         ),
     ] {
         let target = dir.path().join(path);
