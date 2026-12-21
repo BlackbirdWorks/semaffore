@@ -1,0 +1,24 @@
+{
+ "traces": {
+  "exporter": "otlp",
+  "protocol": "http/protobuf",
+  "endpoint": "127.0.0.1:1",
+  "sampler": "parentbased_always_on",
+  "samplerSource": "default",
+  "source": "environment"
+ },
+ "metrics": {
+  "exporter": "otlp",
+  "protocol": "http/protobuf",
+  "endpoint": "127.0.0.1:1",
+  "source": "environment"
+ },
+ "serviceName": "envsvc",
+ "serviceNameSource": "environment",
+ "propagators": [
+  "baggage",
+  "traceparent",
+  "tracestate"
+ ],
+ "enabled": true
+}
