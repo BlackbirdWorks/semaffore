@@ -28,6 +28,7 @@ use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
+use tokio::sync::watch;
 
 use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
@@ -533,6 +534,8 @@ struct SetDef {
     modified: Option<jiff::Timestamp>,
     /// The name of the flag set file in a log.
     label: String,
+    /// The connection and key of the flag set file, none for the flag set `default`.
+    file: Option<ObjectId>,
     /// The flag set file itself is not usable now (invalid, refused or unreadable): the definition is its last good one,
     /// and the flag set is held whole (semaphore: `onSet` and `onUnreadable` leave no current version).
     held: bool,
@@ -626,6 +629,7 @@ pub struct Loader {
     lane: Option<LaneLink>,
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
+    reload: Option<watch::Receiver<Vec<SetSource>>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -710,6 +714,7 @@ impl Loader {
             place_map: None,
             lane: None,
             outbox: None,
+            reload: None,
         }
     }
 
@@ -721,34 +726,18 @@ impl Loader {
         let count = self.cfg.set_sources.len();
         let mut configs = Vec::new();
         if let Some(default) = &self.cfg.default_set {
-            configs.push((
-                count,
-                LaneKey::Default(default.clone()),
-                LoaderConfig {
-                    set_sources: Vec::new(),
-                    default_set: Some(default.clone()),
-                },
-            ));
+            configs.push((count, LaneKey::Default(default.clone())));
         }
         configs.extend(
             self.cfg
                 .set_sources
                 .iter()
                 .enumerate()
-                .map(|(place, spec)| {
-                    (
-                        place,
-                        LaneKey::Source(spec.clone()),
-                        LoaderConfig {
-                            set_sources: vec![spec.clone()],
-                            default_set: None,
-                        },
-                    )
-                }),
+                .map(|(place, spec)| (place, LaneKey::Source(spec.clone()))),
         );
         let order: Vec<(LaneKey, usize)> = configs
             .iter()
-            .map(|(place, key, _)| (key.clone(), *place))
+            .map(|(place, key)| (key.clone(), *place))
             .collect();
         let gather = Arc::new(Gather::new(
             Arc::clone(&self.registry),
@@ -758,20 +747,46 @@ impl Loader {
         ));
         let lanes = configs
             .into_iter()
-            .map(|(place, key, cfg)| {
-                let mut lane = Self::new(
-                    cfg,
-                    self.sources.clone(),
-                    Arc::clone(&self.registry),
-                    Arc::clone(&self.status),
-                );
-                lane.tracer.clone_from(&self.tracer);
-                lane.segment_setup.clone_from(&self.segment_setup);
-                lane.lane = Some(LaneLink::new(key, place));
-                lane
-            })
+            .map(|(place, key)| self.lane_of(key, place))
             .collect();
         (gather, lanes)
+    }
+
+    /// A loader of its own for the place `key`, with the sources, the tracer and the segments of this one.
+    #[must_use]
+    pub fn lane_of(&self, key: LaneKey, place: usize) -> Self {
+        let cfg = match &key {
+            LaneKey::Default(default) => LoaderConfig {
+                set_sources: Vec::new(),
+                default_set: Some(default.clone()),
+            },
+            LaneKey::Source(spec) => LoaderConfig {
+                set_sources: vec![spec.clone()],
+                default_set: None,
+            },
+        };
+        let mut lane = Self::new(
+            cfg,
+            self.sources.clone(),
+            Arc::clone(&self.registry),
+            Arc::clone(&self.status),
+        );
+        lane.tracer.clone_from(&self.tracer);
+        lane.segment_setup.clone_from(&self.segment_setup);
+        lane.lane = Some(LaneLink::new(key, place));
+        lane
+    }
+
+    /// Follow a changed list of set sources while the lanes run (semaphore `Source.SetSources`).
+    #[must_use]
+    pub fn with_reload(mut self, sources: watch::Receiver<Vec<SetSource>>) -> Self {
+        self.reload = Some(sources);
+        self
+    }
+
+    /// The changed source lists, once: the supervisor of the lanes takes them.
+    pub const fn take_reload(&mut self) -> Option<watch::Receiver<Vec<SetSource>>> {
+        self.reload.take()
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
@@ -1356,6 +1371,7 @@ impl Loader {
                 object_version: Version::new("default"),
                 modified: None,
                 label: "default".to_owned(),
+                file: None,
                 held: false,
                 place: self.cfg.set_sources.len(),
             });
@@ -1402,6 +1418,7 @@ impl Loader {
                                 object_version: info.version.clone(),
                                 modified: modified_of(info),
                                 label: label(&(spec.connection.clone(), info.key.clone())),
+                                file: Some((spec.connection.clone(), info.key.clone())),
                                 held: matches!(
                                     self.set_read,
                                     SetRead::Held | SetRead::StoreFailed { held: true }
@@ -2003,6 +2020,7 @@ impl Loader {
                 name: def.name.clone(),
                 claim: Vec::new(),
                 state: Some(state.clone()),
+                file: def.file.clone(),
             });
             states.push(state);
             return;
@@ -2014,7 +2032,7 @@ impl Loader {
         }
         if before > 0 && state.api_keys.is_empty() {
             // a flag set whose keys all belong to earlier flag sets is not served: it must not turn public
-            entries.push(LaneEntry::unserved(&def.name));
+            entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));
             return;
         }
         claimed.extend(state.api_keys.iter().cloned());
@@ -2022,6 +2040,7 @@ impl Loader {
             name: def.name.clone(),
             claim: Vec::new(),
             state: Some(state.clone()),
+            file: def.file.clone(),
         });
         states.push(state);
     }
@@ -2102,7 +2121,9 @@ impl Loader {
                 } else {
                     // the keys stay claimed: the flag set must not turn public, nor give its keys to another
                     claimed.extend(def.api_keys.iter().cloned());
-                    entries.push(LaneEntry::claim(&def.name, &def.api_keys));
+                    entries.push(
+                        LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()),
+                    );
                     continue;
                 }
             } else {

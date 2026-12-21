@@ -242,9 +242,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     })
 }
 
-/// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let set_sources = bootstrap
+/// The set sources of the `flagSets` block, in order.
+pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
+    bootstrap
         .flag_sets
         .iter()
         .flat_map(|block| block.sources.iter())
@@ -253,7 +253,12 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
             prefix: s.prefix.clone(),
             key: s.key.clone(),
         })
-        .collect();
+        .collect()
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let set_sources = set_sources(bootstrap);
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
         sources: flags
             .sources

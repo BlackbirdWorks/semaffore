@@ -23,6 +23,9 @@ pub struct LaneEntry {
     pub claim: Vec<ApiKey>,
     /// What the flag set serves, none when it serves nothing yet.
     pub state: Option<FlagSetState>,
+    /// The connection and key of the flag set file, none for the flag set `default`: it tells which place takes the
+    /// flag set over when the sources change.
+    pub file: Option<(String, String)>,
 }
 
 impl LaneEntry {
@@ -33,7 +36,15 @@ impl LaneEntry {
             name: name.to_owned(),
             claim: keys.to_vec(),
             state: None,
+            file: None,
         }
+    }
+
+    /// The same definition, read from the flag set file `file`.
+    #[must_use]
+    pub fn from_file(mut self, file: Option<(String, String)>) -> Self {
+        self.file = file;
+        self
     }
 
     /// A flag set that serves nothing and claims nothing.
@@ -80,6 +91,21 @@ struct Slots {
     /// The key and the place index of each lane.
     order: Vec<(LaneKey, usize)>,
     outs: Vec<Option<LaneOut>>,
+    /// Flag sets that a removed place served and a new place covers: served until that place has read them
+    /// (semaphore `Source.takenOver`).
+    held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+}
+
+/// Whether the flag set file `file` is one that the source looks at.
+fn covers(source: &SetSource, file: &(String, String)) -> bool {
+    let (connection, key) = file;
+    source.connection == *connection
+        && (source.key.as_deref() == Some(key.as_str())
+            || source.key.is_none()
+                && source
+                    .prefix
+                    .as_deref()
+                    .is_some_and(|prefix| key.starts_with(prefix)))
 }
 
 impl std::fmt::Debug for Gather {
@@ -125,11 +151,12 @@ impl Gather {
         order: Vec<(LaneKey, usize)>,
     ) -> Self {
         let outs = order.iter().map(|_| None).collect();
+        let held = order.iter().map(|_| Vec::new()).collect();
         Self {
             registry,
             status,
             place_map,
-            inner: Mutex::new(Slots { order, outs }),
+            inner: Mutex::new(Slots { order, outs, held }),
         }
     }
 
@@ -140,37 +167,95 @@ impl Gather {
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
+        // a pass that read everything says what the place holds now
+        if !out.incomplete
+            && !out.unread
+            && let Some(held) = slots.held.get_mut(index)
+        {
+            held.clear();
+        }
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
-        let (snapshot, where_is) = Self::merge(&slots);
-        self.registry.store(snapshot.0);
-        if let Some(map) = &self.place_map {
-            map.replace(where_is);
+        self.store(&slots);
+        drop(slots);
+    }
+
+    /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
+    /// a removed place served goes at once unless a new place covers its flag set file.
+    pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut before: Vec<_> = std::mem::take(&mut slots.order)
+            .into_iter()
+            .zip(std::mem::take(&mut slots.outs))
+            .zip(std::mem::take(&mut slots.held))
+            .map(Some)
+            .collect();
+        let mut outs: Vec<Option<LaneOut>> = Vec::with_capacity(order.len());
+        let mut held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>> =
+            Vec::with_capacity(order.len());
+        for (key, _) in &order {
+            let kept = before.iter_mut().find_map(|slot| {
+                slot.take_if(|((known, _), _)| known.0 == *key)
+                    .map(|((_, out), held)| (out, held))
+            });
+            let (out, kept_held) = kept.unwrap_or_default();
+            outs.push(out);
+            held.push(kept_held);
         }
-        let unread = slots
-            .outs
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
-        let degraded = slots.outs.iter().flatten().any(|out| out.degraded);
-        self.status.pass_done(unread, degraded, snapshot.1);
+        for ((_, out), gone_held) in before.into_iter().flatten() {
+            let served = out.into_iter().flat_map(|out| {
+                let modified = out.modified;
+                out.entries.into_iter().map(move |entry| {
+                    let date = modified.get(&entry.name).copied();
+                    (entry, date)
+                })
+            });
+            for (entry, date) in served.chain(gone_held) {
+                let owner = entry.file.as_ref().and_then(|file| {
+                    order.iter().position(|(key, _)| match key {
+                        LaneKey::Source(source) => covers(source, file),
+                        LaneKey::Default(_) => false,
+                    })
+                });
+                if let Some(owner) = owner
+                    && outs.get(owner).is_some_and(Option::is_none)
+                    && let Some(list) = held.get_mut(owner)
+                {
+                    list.push((entry, date));
+                }
+            }
+        }
+        *slots = Slots { order, outs, held };
+        self.store(&slots);
         drop(slots);
     }
 
     /// No place is looked at: serve nothing and tell the readiness that the first pull is complete.
     pub fn settle_empty(&self) {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let (snapshot, where_is) = Self::merge(&slots);
+        self.store(&slots);
+        drop(slots);
+    }
+
+    /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
+    /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
+    fn store(&self, slots: &Slots) {
+        let (snapshot, where_is) = Self::merge(slots);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
         }
-        let unread = slots
+        let unread = !self.status.flag_sources_read()
+            && slots
+                .outs
+                .iter()
+                .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
+        let degraded = slots
             .outs
             .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
-        self.status.pass_done(unread, false, snapshot.1);
-        drop(slots);
+            .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
+        self.status.pass_done(unread, degraded, snapshot.1);
     }
 
     /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.
@@ -180,9 +265,19 @@ impl Gather {
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
-        for (slot, (_, place)) in slots.outs.iter().zip(&slots.order) {
-            let Some(out) = slot else { continue };
-            for entry in &out.entries {
+        for ((slot, held), (_, place)) in slots.outs.iter().zip(&slots.held).zip(&slots.order) {
+            let answered = slot.iter().flat_map(|out| {
+                out.entries
+                    .iter()
+                    .map(|entry| (entry, out.modified.get(&entry.name).copied()))
+            });
+            let standing = held.iter().filter_map(|(entry, date)| {
+                let listed = slot
+                    .as_ref()
+                    .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
+                (!listed).then_some((entry, *date))
+            });
+            for (entry, date) in answered.chain(standing) {
                 if !names.insert(entry.name.as_str()) {
                     tracing::warn!("a flag set name is defined twice, the first definition wins");
                     continue;
@@ -202,13 +297,16 @@ impl Gather {
                     continue;
                 }
                 claimed.extend(state.api_keys.iter().cloned());
-                if let Some(date) = out.modified.get(&entry.name) {
-                    modified.insert(entry.name.clone(), *date);
+                if let Some(date) = date {
+                    modified.insert(entry.name.clone(), date);
                 }
                 states.push(state);
             }
         }
-        let incomplete = slots.outs.iter().flatten().any(|out| out.incomplete);
+        let incomplete = slots
+            .outs
+            .iter()
+            .any(|slot| slot.as_ref().is_none_or(|out| out.incomplete));
         let empty = states.is_empty() && !incomplete;
         (
             (Snapshot::new(states).with_modified(modified), empty),

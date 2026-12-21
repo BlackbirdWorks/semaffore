@@ -238,8 +238,11 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
             logged: "nothing that needs a restart changed",
         },
         Case {
-            name: "other flag sources",
-            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
+            name: "another poll interval",
+            text: |site, port| {
+                site.bootstrap(port, "")
+                    .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
+            },
             logged: "bootstrap settings changed that need a restart",
         },
         Case {
@@ -298,6 +301,137 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
     }
 }
 
+/// The status of the evaluation of the flag `f` with `key`, none when nothing answers.
+fn evaluate(port: u16, key: &str) -> Option<u16> {
+    let body = r#"{"context":{"targetingKey":"u"}}"#;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(
+        stream,
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+#[test]
+fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
+    struct Case {
+        name: &'static str,
+        sources: &'static [&'static str],
+        /// The answer to the key of the flag set `a` and of the flag set `b`.
+        want: (u16, u16),
+        ready: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "another source",
+            sources: &["b/"],
+            want: (401, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "a source added",
+            sources: &["b/", "a/"],
+            want: (200, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "the same sources in another order",
+            sources: &["a/", "b/"],
+            want: (200, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "a source removed",
+            sources: &["a/"],
+            want: (200, 401),
+            ready: "serving",
+        },
+        Case {
+            name: "a source that cannot be listed",
+            sources: &["file/"],
+            want: (401, 401),
+            ready: "degraded",
+        },
+        Case {
+            name: "the first source again",
+            sources: &["a/"],
+            want: (200, 401),
+            ready: "serving",
+        },
+    ];
+    let port = free_port();
+    let site = Site::new(port, "");
+    // a file where a directory is asked for: the listing fails
+    std::fs::write(site.dir.path().join("file"), "").unwrap();
+    for set in ["a", "b"] {
+        let dir = site.dir.path().join(set);
+        std::fs::create_dir(&dir).unwrap();
+        // a fake key that is only the name of the set
+        let text = format!("name: {set}\napiKeys: [{set}]\nflags:\n  - key: f.yaml\n");
+        std::fs::write(dir.join("set.yaml"), text).unwrap();
+    }
+    let flags = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    std::fs::write(site.dir.path().join("f.yaml"), flags).unwrap();
+    let listed = |sources: &[&str]| {
+        let lines: Vec<String> = sources
+            .iter()
+            .map(|prefix| format!("    - {{connection: control, prefix: {prefix}}}\n"))
+            .collect();
+        site.bootstrap(port, "").replace(
+            "    - {connection: control, prefix: flagsets/}\n",
+            &lines.concat(),
+        )
+    };
+    site.write(&listed(&["a/"]));
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "start: not ready");
+    assert_eq!(evaluate(port, "a"), Some(200), "start");
+    for case in cases {
+        site.write(&listed(case.sources));
+        relay.signal("HUP");
+        let state = format!("\"state\":\"{}\"", case.ready);
+        let mut got = (None, None, String::new());
+        let matched = until(|| {
+            got = (
+                evaluate(port, "a"),
+                evaluate(port, "b"),
+                body(port, "/readyz"),
+            );
+            got.0 == Some(case.want.0) && got.1 == Some(case.want.1) && got.2.contains(&state)
+        });
+        assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
+        assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+    }
+    assert!(
+        !relay.output().contains("need a restart"),
+        "{}",
+        relay.output()
+    );
+}
+
+/// The answer to `GET path`, empty when nothing answers.
+fn body(port: u16, path: &str) -> String {
+    let answer = || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text).ok()?;
+        Some(text)
+    };
+    answer().unwrap_or_default()
+}
+
 #[test]
 fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
     struct Case {
@@ -313,11 +447,6 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
                 site.bootstrap(port, "").replace(&port.to_string(), &moved)
             },
             settings: "\"settings\":\"server.listeners\"",
-        },
-        Case {
-            name: "other flag sources",
-            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
-            settings: "\"settings\":\"flagSets.sources\"",
         },
         Case {
             name: "a poll interval and a listener",

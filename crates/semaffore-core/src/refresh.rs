@@ -126,6 +126,9 @@ impl Refresher {
                     let ok = state.results.get(&need).copied().unwrap_or(state.last_ok);
                     return if ok { Ok(()) } else { Err(RefreshError::Pass) };
                 }
+                if state.idle {
+                    return Ok(());
+                }
                 if state.stopped {
                     return Err(RefreshError::Stopped);
                 }
@@ -242,6 +245,11 @@ impl Refresher {
         self.state().idle = true;
     }
 
+    fn retire_now(&self) {
+        self.retire();
+        self.0.progress.send_replace(());
+    }
+
     /// The poll loop stopped: waiting calls end with [`RefreshError::Stopped`].
     pub fn stop(&self) {
         self.state().stopped = true;
@@ -276,14 +284,18 @@ impl PlaceMap {
 
 /// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
 pub struct Places {
-    refreshers: Vec<Refresher>,
+    // by place number: a changed source list adds and removes places; no lock is held across an await
+    refreshers: Mutex<BTreeMap<usize, Refresher>>,
+    interval: Duration,
+    clock: Arc<dyn Elapsed>,
+    waiter: Arc<dyn Waiter>,
     map: Arc<PlaceMap>,
 }
 
 impl std::fmt::Debug for Places {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Places")
-            .field("places", &self.refreshers.len())
+            .field("places", &self.lock().len())
             .finish_non_exhaustive()
     }
 }
@@ -299,10 +311,16 @@ impl Places {
     ) -> Self {
         // each place has its own wake: an ask for one place wakes the task of that place and no other
         let refreshers = (0..count)
-            .map(|_| Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter)))
+            .map(|place| {
+                let gate = Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter));
+                (place, gate)
+            })
             .collect();
         Self {
-            refreshers,
+            refreshers: Mutex::new(refreshers),
+            interval,
+            clock: Arc::clone(clock),
+            waiter: Arc::clone(waiter),
             map: Arc::new(PlaceMap::default()),
         }
     }
@@ -313,18 +331,49 @@ impl Places {
         Arc::clone(&self.map)
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, Refresher>> {
+        self.refreshers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The gate of one place.
     #[must_use]
-    pub fn get(&self, place: usize) -> Option<&Refresher> {
-        self.refreshers.get(place)
+    pub fn get(&self, place: usize) -> Option<Refresher> {
+        self.lock().get(&place).cloned()
+    }
+
+    fn all(&self) -> Vec<(usize, Refresher)> {
+        self.lock()
+            .iter()
+            .map(|(place, gate)| (*place, gate.clone()))
+            .collect()
+    }
+
+    /// A gate for a place that the sources gained.
+    pub fn add(&self, place: usize) {
+        let gate = Refresher::new(
+            self.interval,
+            Arc::clone(&self.clock),
+            Arc::clone(&self.waiter),
+        );
+        self.lock().insert(place, gate);
+    }
+
+    /// Drop the gate of a place that is gone; a call that waits on it is answered as done (semaphore: a retired lane
+    /// answers `Refresh` with no error).
+    pub fn remove(&self, place: usize) {
+        let gone = self.lock().remove(&place);
+        if let Some(gate) = gone {
+            gate.retire_now();
+        }
     }
 
     /// The places with a pass that a call asked for and the poll loop has not begun.
     #[must_use]
     pub fn asked_places(&self) -> Vec<usize> {
-        self.refreshers
-            .iter()
-            .enumerate()
+        self.all()
+            .into_iter()
             .filter(|(_, refresher)| refresher.is_asked())
             .map(|(place, _)| place)
             .collect()
@@ -332,12 +381,12 @@ impl Places {
 
     /// A pass of every place begins.
     pub fn begin_all(&self) {
-        self.refreshers.iter().for_each(Refresher::begin);
+        self.all().iter().for_each(|(_, gate)| gate.begin());
     }
 
     /// A pass of every place ended; `failures` is the failures of each place.
     pub fn end_all(&self, failures: &[usize]) {
-        for (place, refresher) in self.refreshers.iter().enumerate() {
+        for (place, refresher) in self.all() {
             refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
         }
     }
@@ -358,7 +407,7 @@ impl Places {
 
     /// The poll loop stopped.
     pub fn stop(&self) {
-        self.refreshers.iter().for_each(Refresher::stop);
+        self.all().iter().for_each(|(_, gate)| gate.stop());
     }
 
     /// Ask the places of the flag sets for a pass each and wait for all of them (`RefreshFiles`); every place when
@@ -369,11 +418,11 @@ impl Places {
     pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
         let mut places = self.map.of(flag_sets);
         if places.is_empty() {
-            places = (0..self.refreshers.len()).collect();
+            places = self.lock().keys().copied().collect();
         }
         let mut calls = tokio::task::JoinSet::new();
         for place in places {
-            if let Some(refresher) = self.get(place).cloned() {
+            if let Some(refresher) = self.get(place) {
                 calls.spawn(async move { refresher.refresh().await });
             }
         }

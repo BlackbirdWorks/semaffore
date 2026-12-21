@@ -11,7 +11,7 @@ use crate::reload;
 use crate::wire::{WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
-use semaffore_core::loader::{Loader, LoaderConfig};
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
     run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
@@ -203,9 +203,16 @@ fn make_loader(
     interval: Duration,
     (registry, status): (&Arc<Registry>, &Arc<Status>),
     tracer: Option<&SharedTracer>,
-) -> (Loader, Arc<Places>, Arc<dyn Elapsed>) {
+) -> (
+    Loader,
+    Arc<Places>,
+    Arc<dyn Elapsed>,
+    watch::Sender<Vec<SetSource>>,
+) {
+    let (sender, changes) = watch::channel(config.set_sources.clone());
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
-        .with_segments(segments);
+        .with_segments(segments)
+        .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);
     let loader = loader.with_place_map(places.map());
@@ -213,7 +220,7 @@ fn make_loader(
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    (loader, places, clock)
+    (loader, places, clock, sender)
 }
 
 /// Run until SIGTERM or SIGINT.
@@ -246,7 +253,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
-    let (loader, places, clock) = make_loader(
+    let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
         (&registry, &status),
@@ -299,7 +306,8 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), (&stop, &signals));
+    let to = (sources, &stop, &signals);
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), to);
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -470,7 +478,11 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running): (&Path, &Overrides, Bootstrap),
-    (stop, signals): (&watch::Sender<bool>, &Signals),
+    (sources, stop, signals): (
+        watch::Sender<Vec<SetSource>>,
+        &watch::Sender<bool>,
+        &Signals,
+    ),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config: Arc<Path> = Arc::from(config);
@@ -514,6 +526,18 @@ fn spawn_reload(
                 }
                 Some(Err(_)) | None => return,
             };
+            // the lanes follow the list; one that did not change wakes nobody
+            let read = read.map(|(outcome, next)| {
+                let applied = sources.send_if_modified(|running| {
+                    let changed = *running != next;
+                    *running = next;
+                    changed
+                });
+                if applied {
+                    tracing::info!("reload: the flag sources changed and are applied");
+                }
+                outcome
+            });
             match read {
                 Ok(reload::Outcome::Unchanged) => {
                     told.clear();

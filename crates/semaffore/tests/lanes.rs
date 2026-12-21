@@ -142,7 +142,7 @@ impl Source for Double {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             // only the listing of the flag set files is a pass of the place; the listing of a flag file is part of it
-            if prefix == "sets/" {
+            if prefix.starts_with("set") {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
                 self.steer().await?;
             }
@@ -181,6 +181,7 @@ struct Rig {
     task: JoinHandle<()>,
     places: Arc<Places>,
     count: LaneCount,
+    sources: watch::Sender<Vec<SetSource>>,
 }
 
 impl Rig {
@@ -230,7 +231,10 @@ impl Rig {
             &clock,
             &waiter,
         ));
-        let loader = Self::loader(doubles, which, &registry, &status).with_place_map(places.map());
+        let (sources, changed) = watch::channel(Vec::new());
+        let loader = Self::loader(doubles, which, &registry, &status)
+            .with_place_map(places.map())
+            .with_reload(changed);
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
         let task = tokio::spawn({
@@ -263,6 +267,7 @@ impl Rig {
             task,
             places,
             count,
+            sources,
         }
     }
 
@@ -686,4 +691,104 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     a.let_go();
     let joined = tokio::time::timeout(GUARD, rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
+}
+
+/// Semaphore `laneSet.follow`: a place that stays keeps its lane, a removed one is joined and what it served goes at
+/// once, unless a new place covers its flag set file, which then holds it until that place has answered.
+#[tokio::test]
+async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
+    struct Case {
+        name: &'static str,
+        sources: Vec<(usize, &'static str)>,
+        hang: &'static [usize],
+        /// The flags of the flag sets `x` and `y`.
+        want: (Option<usize>, Option<usize>),
+        /// The lanes that were spawned so far and the ones that run.
+        lanes: (u64, usize),
+    }
+    let cases = [
+        Case {
+            name: "a place added",
+            sources: vec![(0, "sets/"), (1, "sets/")],
+            hang: &[],
+            want: (Some(1), Some(2)),
+            lanes: (2, 2),
+        },
+        Case {
+            name: "the same places in another order",
+            sources: vec![(1, "sets/"), (0, "sets/")],
+            hang: &[],
+            want: (Some(1), Some(2)),
+            lanes: (2, 2),
+        },
+        Case {
+            name: "a place removed",
+            sources: vec![(1, "sets/")],
+            hang: &[],
+            want: (None, Some(2)),
+            lanes: (2, 1),
+        },
+        Case {
+            name: "a place replaced by one that covers its file and does not answer",
+            sources: vec![(1, "sets")],
+            hang: &[1],
+            want: (None, Some(2)),
+            lanes: (3, 1),
+        },
+        Case {
+            name: "a place replaced by one that does not cover its file and does not answer",
+            sources: vec![(0, "sets/")],
+            hang: &[0],
+            want: (None, None),
+            lanes: (4, 1),
+        },
+    ];
+    let doubles = [
+        Double::new(SET, ONE),
+        Double::new(&SET.replace("name: x", "name: y"), TWO),
+    ];
+    let rig = Rig::start_with(&doubles, &[0]);
+    rig.passes(1).await;
+    for case in cases {
+        for (i, double) in doubles.iter().enumerate() {
+            double.hang.store(case.hang.contains(&i), Ordering::SeqCst);
+        }
+        let next = case
+            .sources
+            .iter()
+            .map(|(i, prefix)| SetSource {
+                connection: format!("c{i}"),
+                prefix: Some((*prefix).to_owned()),
+                key: None,
+            })
+            .collect();
+        rig.sources.send_replace(next);
+        let reached = tokio::time::timeout(GUARD, async {
+            while (rig.serves("x"), rig.serves("y")) != case.want
+                || (rig.count.started(), rig.count.live()) != case.lanes
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok();
+        assert!(
+            reached,
+            "{}: {:?}",
+            case.name,
+            (
+                rig.serves("x"),
+                rig.serves("y"),
+                rig.count.started(),
+                rig.count.live()
+            )
+        );
+        assert!(
+            matches!(rig.status.readiness(), Readiness::Ready(_)),
+            "{}: ready stays",
+            case.name
+        );
+    }
+    let _ = rig.stop.send(true);
+    assert!(rig.task.await.is_ok());
 }

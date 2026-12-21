@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::lanes::{Gather, LaneKey, LaneOut};
-use crate::loader::{Loader, PassReport};
+use crate::loader::{Loader, PassReport, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 
@@ -49,6 +49,8 @@ struct Tools {
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
     stop: watch::Receiver<bool>,
+    /// A change of the source list asks every place that stays for a pass.
+    wake: Arc<Notify>,
     /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
     last: Option<LaneOut>,
     /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
@@ -72,7 +74,6 @@ async fn halted(stop: &mut watch::Receiver<bool>) {
 fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
     lane.lane_place()
         .and_then(|place| env.places.as_ref().and_then(|places| places.get(place)))
-        .cloned()
 }
 
 /// One pass of a lane, bounded. A panic of the pass is a failed pass (Go `lane.guardedPass`): the loader stays with the
@@ -223,6 +224,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                     }
                     wait = due.saturating_duration_since(tokio::time::Instant::now());
                 }
+                () = tools.wake.notified() => break,
                 () = halted(&mut tools.stop) => return,
             }
         }
@@ -235,6 +237,9 @@ struct Entry {
     id: Id,
     abort: AbortHandle,
     gate: Option<Refresher>,
+    key: Option<LaneKey>,
+    place: Option<usize>,
+    wake: Arc<Notify>,
 }
 
 /// The count of the lanes, for a test or a metric.
@@ -272,10 +277,13 @@ impl Supervisor {
     fn spawn_lane(&mut self, lane: Loader) {
         let gate = gate_of(&lane, &self.env);
         let (stop, stopped) = watch::channel(false);
+        let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
+        let wake = Arc::new(Notify::new());
         let tools = Tools {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
             stop: stopped,
+            wake: Arc::clone(&wake),
             last: None,
             failed_sent: false,
         };
@@ -287,6 +295,9 @@ impl Supervisor {
             id: abort.id(),
             abort,
             gate,
+            key,
+            place,
+            wake,
         });
         self.count.live.store(self.running.len(), Ordering::SeqCst);
     }
@@ -343,6 +354,69 @@ impl Supervisor {
         0
     }
 
+    /// Follow a changed source list, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
+    /// and joined, what they served is taken out of the snapshot, the lanes that stay keep their state and look again,
+    /// and the new places get a lane of their own.
+    async fn follow(&mut self, template: &Loader, sources: Vec<SetSource>, next: &mut usize) {
+        let mut wanted: Vec<LaneKey> = Vec::new();
+        for spec in sources {
+            let key = LaneKey::Source(spec);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+        }
+        let (kept, gone): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.running)
+            .into_iter()
+            .partition(|entry| {
+                matches!(entry.key, Some(LaneKey::Default(_)))
+                    || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
+            });
+        self.running = kept;
+        let mut pending = Vec::new();
+        for entry in &gone {
+            entry.stop.send_replace(true);
+            pending.push((entry.id, entry.abort.clone()));
+        }
+        self.join(pending).await;
+        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        if let Some(places) = &self.env.places {
+            for place in gone.iter().filter_map(|entry| entry.place) {
+                places.remove(place);
+            }
+        }
+        let mut order: Vec<(LaneKey, usize)> = self
+            .running
+            .iter()
+            .filter(|entry| matches!(entry.key, Some(LaneKey::Default(_))))
+            .filter_map(|entry| entry.key.clone().zip(entry.place))
+            .collect();
+        let mut added = Vec::new();
+        for key in wanted {
+            let known = self
+                .running
+                .iter()
+                .find(|entry| entry.key.as_ref() == Some(&key));
+            let place = if let Some(entry) = known {
+                entry.wake.notify_one();
+                entry.place
+            } else {
+                *next = next.saturating_add(1);
+                added.push((key.clone(), *next));
+                if let Some(places) = &self.env.places {
+                    places.add(*next);
+                }
+                Some(*next)
+            };
+            if let Some(place) = place {
+                order.push((key, place));
+            }
+        }
+        self.gather.reshape(order);
+        for (key, place) in added {
+            self.spawn_lane(template.lane_of(key, place));
+        }
+    }
+
     /// The stop: tell every lane, join them within the bound.
     async fn finish(&mut self) {
         let mut pending = Vec::new();
@@ -364,6 +438,17 @@ fn retire_idle(loader: &Loader, env: &Env) {
     }
 }
 
+/// The next changed source list; `None` when nothing will change it again. Never resolves without a sender.
+async fn changed_sources(
+    reload: Option<&mut watch::Receiver<Vec<SetSource>>>,
+) -> Option<Vec<SetSource>> {
+    let Some(sources) = reload else {
+        return std::future::pending().await;
+    };
+    sources.changed().await.ok()?;
+    Some(sources.borrow_and_update().clone())
+}
+
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
 /// `waits` is the waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`] and
@@ -374,7 +459,7 @@ fn retire_idle(loader: &Loader, env: &Env) {
 /// the next scheduled pass of its lane, which stays counted from the end of the last scheduled pass. What each lane
 /// serves is merged in the order of the configuration, never in the order the lanes end.
 pub async fn run_lanes(
-    loader: Loader,
+    mut loader: Loader,
     settings: PollSettings,
     waits: (Arc<dyn Waiter>, Arc<dyn Waiter>),
     spread: Spread,
@@ -383,6 +468,9 @@ pub async fn run_lanes(
     count: Option<LaneCount>,
 ) {
     let (waiter, bound) = waits;
+    let mut reload = loader.take_reload();
+    // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
+    let mut next = loader.places();
     let env = Arc::new(Env {
         settings,
         waiter,
@@ -413,6 +501,10 @@ pub async fn run_lanes(
     loop {
         tokio::select! {
             () = halted(&mut stop) => break,
+            next_sources = changed_sources(reload.as_mut()) => match next_sources {
+                Some(sources) => supervisor.follow(&loader, sources, &mut next).await,
+                None => reload = None,
+            },
             sent = merged.recv() => {
                 if let Some(Sent { key, out, merged }) = sent {
                     supervisor.gather.publish(&key, out);
