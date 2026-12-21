@@ -312,3 +312,59 @@ async fn queries_are_parsed_at_load_and_not_by_requests_or_unchanged_passes() {
     );
     rig.stop().await;
 }
+
+/// `pass.go`: a prefix listing skips a key that ends in `/` and a key whose name starts with a dot, for flag set files
+/// and for flag files; a key that is named is read (`contains`).
+#[tokio::test]
+async fn a_hidden_key_of_a_prefix_listing_is_not_read() {
+    struct Case {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        want_tenant: usize,
+    }
+    let by_prefix =
+        |flags_entry: &str| format!("apiKeys: [{}]\\nflags:\\n  - {flags_entry}\\n", "k1");
+    let _ = by_prefix;
+    let cases = [
+        Case {
+            name: "a dot set file under the set prefix",
+            files: vec![
+                ("flagsets/.tenant.yaml", tenant_set()),
+                ("flags-a.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 0,
+        },
+        Case {
+            name: "a dot flag file under a flag prefix",
+            files: vec![
+                (
+                    "flagsets/tenant.yaml",
+                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
+                ),
+                ("fl/.hidden.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 0,
+        },
+        Case {
+            name: "a visible flag file under a flag prefix",
+            files: vec![
+                (
+                    "flagsets/tenant.yaml",
+                    tenant_set().replace("key: flags-a.yaml", "prefix: fl/"),
+                ),
+                ("fl/shown.yaml", FLAGS_A.to_owned()),
+            ],
+            want_tenant: 9,
+        },
+    ];
+    for case in cases {
+        let rig = Rig::start(&case.files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_tenant,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+}

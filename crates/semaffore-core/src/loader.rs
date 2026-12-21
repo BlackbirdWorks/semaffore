@@ -428,8 +428,14 @@ fn modified_of(info: &ObjectInfo) -> Option<jiff::Timestamp> {
         .and_then(|at| jiff::Timestamp::try_from(at).ok())
 }
 
-fn is_yaml(key: &str) -> bool {
-    require_yaml(key).is_ok()
+/// A key a prefix listing picks: a YAML object that is no folder marker and whose name does not start with a dot (an
+/// editor or sync temporary file); semaphore's `pass.go` skips the others, only a source that names the key reads one.
+fn is_listed(key: &str) -> bool {
+    let hidden = key
+        .rsplit('/')
+        .next()
+        .is_some_and(|base| base.starts_with('.'));
+    !key.ends_with('/') && !hidden && require_yaml(key).is_ok()
 }
 
 fn stem(key: &str) -> String {
@@ -784,7 +790,7 @@ impl Loader {
             }
             (None, Some(prefix)) => {
                 let mut found = source.list(prefix).await?;
-                found.retain(|o| is_yaml(&o.key));
+                found.retain(|o| is_listed(&o.key));
                 Ok(found)
             }
             (None, None) => Ok(Vec::new()),
@@ -1033,7 +1039,7 @@ impl Loader {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
-                    for info in objects.iter().filter(|o| is_yaml(&o.key)) {
+                    for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec.connection, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
