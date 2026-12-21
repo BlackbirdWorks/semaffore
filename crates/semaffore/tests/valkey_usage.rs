@@ -35,6 +35,10 @@ const AT: i64 = 4_102_444_799;
 const HOUR_KEY: &str = "semaphore:usage:v1:{tenant}:h:2099-12-31T23";
 const DAY_KEY: &str = "semaphore:usage:v1:{tenant}:d:2099-12-31";
 const LAST_KEY: &str = "semaphore:usage:v1:{tenant}:last";
+/// The keys of the public flag set: `{@public}`, the name semaphore gives it.
+const PUBLIC_HOUR_KEY: &str = "semaphore:usage:v1:{@public}:h:2099-12-31T23";
+const PUBLIC_DAY_KEY: &str = "semaphore:usage:v1:{@public}:d:2099-12-31";
+const PUBLIC_LAST_KEY: &str = "semaphore:usage:v1:{@public}:last";
 /// 2100-01-01T00:00:00Z plus 168 hours, and the same plus 720 hours: the end of the bucket plus its retention.
 const HOUR_EXPIRES: &str = "4103049600";
 const DAY_EXPIRES: &str = "4105036800";
@@ -168,13 +172,16 @@ impl Relay {
 
     /// Like `start`, with the flags of the flag set.
     async fn with(exporter_port: u16, at: i64, flags: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
         let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        let set = format!("name: tenant\napiKeys: [{key}]\nflags:\n  - key: flags.yaml\n");
+        Self::with_set(exporter_port, at, flags, &set).await
+    }
+
+    /// Like `with`, with the text of the flag set file.
+    async fn with_set(exporter_port: u16, at: i64, flags: &str, set: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
         for (path, text) in [
-            (
-                "flagsets/tenant.yaml",
-                format!("name: tenant\napiKeys: [{key}]\nflags:\n  - key: flags.yaml\n"),
-            ),
+            ("flagsets/tenant.yaml", set.to_owned()),
             ("flags.yaml", flags.to_owned()),
         ] {
             let target = dir.path().join(path);
@@ -342,6 +349,44 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     // a second flush with nothing counted is no transaction
     relay.flusher.flush(&waiter).await;
     assert_eq!(server.calls("multi"), 1);
+    relay.stop().await;
+}
+
+/// semaphore names the merged public flag set `@public` (`flagruntime.PublicName`; its usage layout writes the name
+/// into the hash tag as it is, `{@public}`), so a request without an API key is counted under that tag.
+#[tokio::test]
+async fn an_evaluation_without_a_key_is_counted_under_the_public_flag_set() {
+    let server = Server::start("primary", None).await;
+    let relay = Relay::with_set(
+        server.port,
+        AT,
+        FLAGS,
+        "name: tenant\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    for _ in 0..2 {
+        let answer = relay
+            .http
+            .post(format!("{}/ofrep/v1/evaluate/flags/alpha", relay.base))
+            .header("Content-Type", "application/json")
+            .body(r#"{"context":{"targetingKey":"someone"}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status().as_u16(), 200);
+    }
+    relay.flusher.flush(&ManualWaiter::new()).await;
+    assert_eq!(counts(&server, PUBLIC_DAY_KEY, "alpha"), "2");
+    assert_eq!(counts(&server, PUBLIC_HOUR_KEY, "alpha"), "2");
+    assert_eq!(
+        server.cli(&["ZSCORE", PUBLIC_LAST_KEY, "alpha"]),
+        AT.to_string()
+    );
+    assert_eq!(
+        server.cli(&["KEYS", "semaphore:usage:v1:{public}:*"]),
+        "",
+        "the old name is not written"
+    );
     relay.stop().await;
 }
 
