@@ -68,6 +68,15 @@ pub struct SegmentTerm {
     pub name: String,
 }
 
+/// One `and`/`or` and the operand after it in a [`Node::Logical`] chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    /// True for `or`.
+    pub or: bool,
+    /// The operand: never a chain itself, a chain nested in it sits inside a [`Node::Paren`].
+    pub operand: Node,
+}
+
 /// A node of the tree.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -78,14 +87,13 @@ pub enum Node {
         /// The inner query.
         inner: Box<Self>,
     },
-    /// `left and right` or `left or right`; both have the same precedence and associate to the left.
+    /// `first op operand op operand ...`, `and` and `or` with the same precedence, folded to the left: the chain is
+    /// one flat node, so its length costs no depth in the tree.
     Logical {
-        /// True for `or`.
-        or: bool,
-        /// Left side.
-        left: Box<Self>,
-        /// Right side.
-        right: Box<Self>,
+        /// The first operand.
+        first: Box<Self>,
+        /// The operators and operands that follow, in order.
+        rest: Vec<Link>,
     },
     /// `path pr`
     Present(Path),
