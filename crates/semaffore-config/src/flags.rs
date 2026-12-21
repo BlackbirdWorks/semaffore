@@ -157,8 +157,18 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        Self::from_yaml_noting(text).map(|(flags, _)| flags)
+    }
+
+    /// As [`Flags::from_yaml`], with the paths of the keys that no flag field knows (`flag.targeting[0].key`; never a
+    /// value), sorted as semaphore's reader lists them. Such a key is not an error: the file is served without it.
+    ///
+    /// # Errors
+    /// A YAML error when the text does not fit the model.
+    pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
         let tree = yamltree::Tree::parse(text)?;
-        Ok(yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new())))
+        let flags = yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new()));
+        Ok((flags, tree.unknown_fields()))
     }
 }
 

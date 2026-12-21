@@ -7,7 +7,7 @@
 //! resolves each scalar by the rules of yaml.v3. A key the typed structs do not know is never read, so a cycle that no
 //! struct field reaches costs nothing, as in Go; a cycle that a field reaches ends at the depth bound.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -182,7 +182,8 @@ struct Scalar {
 type Id = usize;
 
 /// A key, its value node, and whether the value is read through an alias.
-type Entry<'a> = (&'a str, Id, bool);
+/// A key's text, its value node, whether the value is read through an alias, and the key node (for the path).
+type Entry<'a> = (&'a str, Id, bool, Id);
 
 #[derive(Debug)]
 enum Node {
@@ -203,6 +204,28 @@ pub(super) struct Tree {
     root: Option<Id>,
     decodes: Cell<usize>,
     aliased: Cell<usize>,
+    notes: RefCell<Notes>,
+}
+
+/// One step of the path from the root to the node being read.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Key(Id),
+    Index(usize),
+}
+
+/// The path of the node being read, and the paths of the keys no typed struct knows (never their values).
+#[derive(Debug, Default)]
+struct Notes {
+    stack: Vec<Step>,
+    unknown: Vec<Vec<Step>>,
+}
+
+/// A step of an unknown key's path as text.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    Key(String),
+    Index(usize),
 }
 
 fn tag_text(tag: &Tag) -> String {
@@ -256,13 +279,7 @@ impl Tree {
     fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, &'static str> {
         check_directives(text)?;
         let mut parser = Parser::new_from_str(text).keep_tags(true);
-        let mut tree = Self {
-            nodes: Vec::new(),
-            lines: Vec::new(),
-            root: None,
-            decodes: Cell::new(0),
-            aliased: Cell::new(0),
-        };
+        let mut tree = Self::empty();
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
         let mut closed = false;
@@ -358,6 +375,75 @@ impl Tree {
         Ok(tree)
     }
 
+    fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            lines: Vec::new(),
+            root: None,
+            decodes: Cell::new(0),
+            aliased: Cell::new(0),
+            notes: RefCell::default(),
+        }
+    }
+
+    fn enter(&self, step: Step) {
+        self.notes.borrow_mut().stack.push(step);
+    }
+
+    fn leave(&self) {
+        self.notes.borrow_mut().stack.pop();
+    }
+
+    /// The key being read is one no typed struct has: keep its path.
+    fn note_unknown(&self) {
+        let mut notes = self.notes.borrow_mut();
+        let path = notes.stack.clone();
+        notes.unknown.push(path);
+    }
+
+    /// The paths of the unknown keys met while reading, in the order of the walker of semaphore (the keys of each
+    /// mapping sorted, a list in order), as `flag.rule[0].key`.
+    pub(super) fn unknown_fields(&self) -> Vec<String> {
+        let mut named: Vec<Vec<Named>> = self
+            .notes
+            .borrow()
+            .unknown
+            .iter()
+            .map(|path| {
+                path.iter()
+                    .map(|step| match step {
+                        Step::Index(index) => Named::Index(*index),
+                        Step::Key(id) => match self.nodes.get(self.target(*id)) {
+                            Some(Node::Scalar(key)) => Named::Key(key.text.clone()),
+                            _ => Named::Key(String::new()),
+                        },
+                    })
+                    .collect()
+            })
+            .collect();
+        named.sort();
+        named
+            .iter()
+            .map(|path| {
+                let mut text = String::new();
+                for step in path {
+                    match step {
+                        Named::Index(index) => {
+                            let _ = write!(text, "[{index}]");
+                        }
+                        Named::Key(key) => {
+                            if !text.is_empty() {
+                                text.push('.');
+                            }
+                            text.push_str(key);
+                        }
+                    }
+                }
+                text
+            })
+            .collect()
+    }
+
     /// The deserializer of the root, or `None` for a file without a document.
     pub(super) fn deserializer(&self) -> Option<Reader<'_>> {
         self.root.map(|id| Reader {
@@ -421,10 +507,10 @@ impl Tree {
         let mut written: BTreeSet<&str> = BTreeSet::new();
         let mut list: Vec<Entry<'_>> = Vec::with_capacity(pairs.len());
         let mut merged: Vec<Entry<'_>> = Vec::new();
-        for (key, value) in pairs {
+        for (key_id, value) in pairs {
             self.step(aliased)?;
-            let key_line = self.line(*key);
-            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key)) else {
+            let key_line = self.line(*key_id);
+            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
                 return Err(ReadError::Reason(NOT_STRING).at(key_line));
             };
             if !written.insert(key.text.as_str()) {
@@ -443,7 +529,7 @@ impl Tree {
                 return Err(ReadError::Reason(NOT_STRING).at(key_line));
             }
             explicit.insert(key.text.as_str());
-            list.push((key.text.as_str(), *value, aliased));
+            list.push((key.text.as_str(), *value, aliased, *key_id));
         }
         for entry in merged {
             if explicit.insert(entry.0) {
@@ -664,6 +750,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.tree.note_unknown();
         visitor.visit_unit()
     }
 
@@ -844,13 +931,14 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         };
         let index = self.next;
         self.next = index.saturating_add(1);
-        seed.deserialize(self.parent.child(*id, Values::Plain))
-            .map(Some)
-            .map_err(|error| {
-                error
-                    .at(self.parent.tree.line(*id))
-                    .through(format!("[{index}]"))
-            })
+        self.parent.tree.enter(Step::Index(index));
+        let read = seed.deserialize(self.parent.child(*id, Values::Plain));
+        self.parent.tree.leave();
+        read.map(Some).map_err(|error| {
+            error
+                .at(self.parent.tree.line(*id))
+                .through(format!("[{index}]"))
+        })
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -861,7 +949,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
 struct Entries<'a> {
     parent: Reader<'a>,
     pairs: std::vec::IntoIter<Entry<'a>>,
-    value: Option<(Id, &'a str, bool)>,
+    value: Option<(Id, &'a str, bool, Id)>,
     top_values: Values,
 }
 
@@ -872,10 +960,10 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, ReadError> {
-        let Some((key, value, aliased)) = self.pairs.next() else {
+        let Some((key, value, aliased, key_id)) = self.pairs.next() else {
             return Ok(None);
         };
-        self.value = Some((value, key, aliased));
+        self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
         seed.deserialize(key).map(Some)
     }
@@ -884,10 +972,13 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         &mut self,
         seed: T,
     ) -> Result<T::Value, ReadError> {
-        let (id, key, aliased) = self.value.take().ok_or(ReadError::Reason(NOT_YAML))?;
+        let (id, key, aliased, key_id) = self.value.take().ok_or(ReadError::Reason(NOT_YAML))?;
         let mut child = self.parent.child(id, self.top_values);
         child.aliased |= aliased;
-        seed.deserialize(child).map_err(|error| {
+        self.parent.tree.enter(Step::Key(key_id));
+        let read = seed.deserialize(child);
+        self.parent.tree.leave();
+        read.map_err(|error| {
             let error = error.at(self.parent.tree.line(id)).through(key.to_owned());
             if self.parent.depth == 0 {
                 error.in_flag(key)

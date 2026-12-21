@@ -80,8 +80,7 @@ pub fn authenticate(
 ) -> Result<Option<Arc<FlagSetState>>, Refusal> {
     let x_api_key = headers
         .get(X_API_KEY)
-        .map(HeaderValue::as_bytes)
-        .unwrap_or_default();
+        .map_or(&[][..], HeaderValue::as_bytes);
     if is_key(x_api_key) {
         return resolve(snapshot, x_api_key).map(Some).ok_or(Refusal::Key);
     }

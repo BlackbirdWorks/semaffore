@@ -129,9 +129,22 @@ impl SegmentsDocument {
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        Self::from_yaml_noting(text).map(|(doc, _)| doc)
+    }
+
+    /// As [`SegmentsDocument::from_yaml`], with the paths of the keys the document does not know
+    /// (`segments[0].onEror`; never a value), the keys of each mapping in sorted order. Such a key is not an error.
+    /// A merge key (`<<`) is not expanded for this list.
+    ///
+    /// # Errors
+    /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
+    pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
         let doc: Self = serde_norway::from_str(text)?;
         doc.validate()?;
-        Ok(doc)
+        let tree: serde_norway::Value = serde_norway::from_str(text)?;
+        let mut unknown = Vec::new();
+        note_unknown(&tree, &DOCUMENT_KEYS, "", &mut unknown);
+        Ok((doc, unknown))
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -292,4 +305,72 @@ fn validate_dynamic(path: &str, seg: &SegmentDefinition) -> Result<(), ConfigErr
         ));
     }
     Ok(())
+}
+
+/// The keys a node knows, and below which of them a mapping or a list of mappings follows.
+struct Keys {
+    known: &'static [&'static str],
+    below: &'static [(&'static str, &'static Self, bool)],
+}
+
+const VERSION_KEYS: Keys = Keys {
+    known: &["value", "key", "interval"],
+    below: &[],
+};
+
+const DEFINITION_KEYS: Keys = Keys {
+    known: &[
+        "name",
+        "connection",
+        "members",
+        "mode",
+        "key",
+        "layout",
+        "missingKey",
+        "onError",
+        "version",
+        "lru",
+    ],
+    below: &[("version", &VERSION_KEYS, false)],
+};
+
+const DOCUMENT_KEYS: Keys = Keys {
+    known: &["apiVersion", "kind", "segments"],
+    below: &[("segments", &DEFINITION_KEYS, true)],
+};
+
+/// Append the path of each key of `node` that `keys` does not know, the keys of a mapping in sorted order.
+fn note_unknown(node: &serde_norway::Value, keys: &Keys, path: &str, out: &mut Vec<String>) {
+    let serde_norway::Value::Mapping(map) = node else {
+        return;
+    };
+    let mut entries: Vec<(&str, &serde_norway::Value)> = map
+        .iter()
+        .filter_map(|(key, value)| key.as_str().map(|key| (key, value)))
+        .filter(|(key, _)| *key != "<<")
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (key, value) in entries {
+        let here = if path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{path}.{key}")
+        };
+        if !keys.known.contains(&key) {
+            out.push(here);
+            continue;
+        }
+        let Some((_, inner, list)) = keys.below.iter().find(|(name, _, _)| *name == key) else {
+            continue;
+        };
+        match (list, value) {
+            (true, serde_norway::Value::Sequence(items)) => {
+                for (index, item) in items.iter().enumerate() {
+                    note_unknown(item, inner, &format!("{here}[{index}]"), out);
+                }
+            }
+            (false, item) => note_unknown(item, inner, &here, out),
+            (true, _) => {}
+        }
+    }
 }

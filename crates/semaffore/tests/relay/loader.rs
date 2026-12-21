@@ -183,6 +183,132 @@ async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
     }
 }
 
+const UNKNOWN_SET: &str =
+    "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n  - key: a/flags2.yaml\n";
+const UNKNOWN_F1: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n";
+const UNKNOWN_CLEAN: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const UNKNOWN_F2: &str = "g:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  zzz: 1\n";
+const UNKNOWN_F1_NAME: &str = "f-2afce97f4663-58304645";
+
+/// The paths the Go relay logged for `UNKNOWN_F1`, with the name of its object.
+fn f1_paths() -> Vec<String> {
+    [
+        "f.bogusFlag",
+        "f.defaultRule.bogusDefault",
+        "f.targeting[0].bogusRule",
+        "f.targeting[1].aa",
+        "f.targeting[1].zz",
+    ]
+    .map(|path| format!("{UNKNOWN_F1_NAME}/{path}"))
+    .to_vec()
+}
+
+/// What a WARN line of the unknown fields holds: the kind, the count and the paths.
+fn warned(count: usize, paths: &[String]) -> Vec<String> {
+    vec![
+        "unknown fields in flag files and segments files".to_owned(),
+        "kind=\"flags\"".to_owned(),
+        format!("count={count}"),
+        format!("fields={paths:?}"),
+    ]
+}
+
+fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
+    sink.text()
+        .lines()
+        .filter(|line| line.contains("unknown fields"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `relaycore.unknownFields` (`TestCore_UnknownFields`, `logspam_test.go`): the unknown keys of the flag files are told
+/// once for a kind when the count or the paths change, in the order of the object names, ten paths at most, never a
+/// value; a kind that has none again tells that it is cleared; a pass that changes nothing tells nothing. The rows are
+/// what the Go relay logged for these files (the object names are hashes of the place and the content, so they are
+/// the same in both).
+#[tokio::test]
+async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
+    let key = decode("azE=");
+    let files = vec![
+        ("flagsets/s.yaml", UNKNOWN_SET.replace("KEY", &key)),
+        ("flags.yaml", UNKNOWN_F1.to_owned()),
+        ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
+    ];
+    let sink = crate::capture();
+    let mut rig = Rig::start(&files, "").await;
+    let first = [f1_paths(), vec!["f-aace06e0943f-fee1e5a4/g.zzz".to_owned()]].concat();
+    let lines = unknown_lines(&sink);
+    assert_eq!(lines.len(), 1, "the first read: {lines:?}");
+    for piece in warned(6, &first) {
+        assert!(lines[0].contains(&piece), "the first read: {piece}");
+    }
+    let many_file = format!(
+        "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{}",
+        (0..14).fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))
+    );
+    let capped = [
+        f1_paths(),
+        (0..5)
+            .map(|n| format!("f-aace06e0943f-efcb0e4a/g.x{n:02}"))
+            .collect(),
+    ]
+    .concat();
+    let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
+    // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
+    let steps = [
+        (
+            "the same content again",
+            vec![("flags.yaml", UNKNOWN_F1.to_owned())],
+            vec![],
+        ),
+        (
+            "a path changes and the count stays",
+            vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
+            warned(6, &moved),
+        ),
+        (
+            "the flag files are clean",
+            vec![
+                ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
+                ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
+            ],
+            vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        ),
+        (
+            "nineteen keys, ten paths",
+            vec![
+                ("a/flags2.yaml", many_file),
+                ("flags.yaml", UNKNOWN_F1.to_owned()),
+            ],
+            warned(19, &capped),
+        ),
+    ];
+    let mut seen = 1;
+    for (name, write, want) in steps {
+        for (path, text) in write {
+            std::fs::write(rig.dir.path().join(path), text).unwrap();
+        }
+        rig.loader.pass().await;
+        let lines = unknown_lines(&sink);
+        let now = lines.get(seen..).unwrap_or_default();
+        assert_eq!(
+            now.len(),
+            usize::from(!want.is_empty()),
+            "{name}: {lines:?}"
+        );
+        for piece in &want {
+            assert!(
+                now[0].contains(piece.as_str()),
+                "{name}: {piece} in {}",
+                now[0]
+            );
+        }
+        seen = lines.len();
+    }
+    assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
+    rig.stop().await;
+}
+
 #[tokio::test]
 async fn flag_sets_load_independently_and_the_first_wins() {
     let files = vec![

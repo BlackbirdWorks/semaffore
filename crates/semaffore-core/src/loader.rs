@@ -27,6 +27,7 @@ use semaffore_config::{
 use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
@@ -386,6 +387,59 @@ fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
     format!("{} / {kind} {}", owner.set_label, label(id))
 }
 
+/// How many paths of unknown fields one object names, and how long a path is (semaphore: `flagruntime.MaxUnknownFieldPaths`,
+/// `MaxUnknownFieldPathBytes`), and how many all objects of one kind name together (`maxLoggedUnknownFields`).
+const MAX_UNKNOWN_PATHS: usize = 10;
+const MAX_UNKNOWN_PATH_BYTES: usize = 128;
+
+/// The unknown keys of one object that was read valid: the name semaphore gives the object, how many keys, and the
+/// capped paths (never a value).
+#[derive(Debug, Clone)]
+struct UnknownFields {
+    kind: &'static str,
+    name: String,
+    count: usize,
+    paths: Vec<String>,
+}
+
+impl UnknownFields {
+    /// `kind` is `flags` or `segments`. The name is the one semaphore gives an object (`flagdata.objectName`): a hash
+    /// of its place and a hash of its content, so the order of the objects in the log is semaphore's.
+    fn of(kind: &'static str, id: &ObjectId, body: &[u8], found: &[String]) -> Self {
+        let place = Sha256::digest(format!("{kind}\0{}\0{}", id.0, id.1).as_bytes());
+        let content = Sha256::digest(body);
+        let name = format!(
+            "f-{}-{}",
+            crate::text::hex(place.get(..6).unwrap_or_default()),
+            crate::text::hex(content.get(..4).unwrap_or_default())
+        );
+        let paths = found
+            .iter()
+            .take(MAX_UNKNOWN_PATHS)
+            .map(|path| sanitize_path(path))
+            .collect();
+        Self {
+            kind,
+            name,
+            count: found.len(),
+            paths,
+        }
+    }
+}
+
+/// Control characters become spaces and the text is cut at a character boundary (`sanitizeUnknownFieldPath`).
+fn sanitize_path(path: &str) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
 #[derive(Debug, Default)]
 struct Telling {
@@ -398,6 +452,8 @@ struct Telling {
     failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
     last_more: usize,
+    // the unknown fields the log told for each kind (count and the capped paths)
+    unknown: BTreeMap<&'static str, (usize, Vec<String>)>,
     // the labels of the flag set files that are held whole in this pass
     held_sets: BTreeSet<String>,
 }
@@ -526,6 +582,8 @@ pub struct Loader {
     tracer: Option<SharedTracer>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // the unknown fields of the content each object was last read valid with
+    unknown_fields: HashMap<ObjectId, UnknownFields>,
     // the version of a segments file whose content was refused (its reason is in `refusals`)
     segment_refused: HashMap<ObjectId, Version>,
     // the segments of each flag set with the versions of the files they were built from
@@ -628,6 +686,7 @@ impl Loader {
             tracer: None,
             segment_setup: None,
             segment_files: HashMap::new(),
+            unknown_fields: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
@@ -860,6 +919,48 @@ impl Loader {
         (kind, reason)
     }
 
+    /// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as
+    /// the last time told, and nothing against a read that is not complete (semaphore: `reportUnknownFields`). The
+    /// objects are taken in the order of their names, and the paths of a kind are capped at ten in all.
+    fn tell_unknown_fields(&mut self) {
+        if self.incomplete || self.spec_read.iter().any(|read| !read) {
+            return;
+        }
+        let mut objects: Vec<&UnknownFields> = self
+            .unknown_fields
+            .values()
+            .filter(|object| object.count > 0)
+            .collect();
+        objects.sort_by(|a, b| a.name.cmp(&b.name));
+        for kind in ["flags", "segments"] {
+            let mut count = 0usize;
+            let mut fields: Vec<String> = Vec::new();
+            for object in objects.iter().filter(|object| object.kind == kind) {
+                count = count.saturating_add(object.count);
+                for path in &object.paths {
+                    if fields.len() >= MAX_UNKNOWN_PATHS {
+                        break;
+                    }
+                    fields.push(format!("{}/{path}", object.name));
+                }
+            }
+            let last = self.telling.unknown.get(kind);
+            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice())
+            {
+                continue;
+            }
+            if count > 0 {
+                tracing::warn!(kind, count, fields = ?fields, "unknown fields in flag files and segments files");
+            } else {
+                tracing::info!(
+                    kind,
+                    "unknown fields cleared in flag files and segments files"
+                );
+            }
+            self.telling.unknown.insert(kind, (count, fields));
+        }
+    }
+
     fn note_listing_failure(&mut self, err: &SourceError) {
         self.incomplete = true;
         self.listing_failures.push(err.to_string());
@@ -951,9 +1052,13 @@ impl Loader {
         let parsed = require_yaml(&info.key)
             .map_err(|e| redact(&e))
             .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| SegmentsDocument::from_yaml(text).map_err(|e| redact(&e)));
+            .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
         match parsed {
-            Ok(doc) => {
+            Ok((doc, unknown)) => {
+                self.unknown_fields.insert(
+                    id.clone(),
+                    UnknownFields::of("segments", &id, &object.body, &unknown),
+                );
                 let doc = Arc::new(doc);
                 self.refusals.remove(&id);
                 self.segment_refused.remove(&id);
@@ -1174,10 +1279,14 @@ impl Loader {
         let parsed = require_yaml(&info.key)
             .map_err(|e| redact(&e))
             .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| Flags::from_yaml(text).map_err(|e| redact(&e)))
-            .and_then(|flags| check_flags(&flags).map(|()| flags));
+            .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
+            .and_then(|(flags, unknown)| check_flags(&flags).map(|()| (flags, unknown)));
         match parsed {
-            Ok(flags) => {
+            Ok((flags, unknown)) => {
+                self.unknown_fields.insert(
+                    id.clone(),
+                    UnknownFields::of("flags", &id, &object.body, &unknown),
+                );
                 let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(Queries::for_flags(kept.values()));
                 self.stats.queries_parsed =
@@ -1811,6 +1920,7 @@ impl Loader {
         let touched = std::mem::take(&mut self.touched);
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
+        self.unknown_fields.retain(|id, _| touched.contains(id));
         self.segment_refused.retain(|id, _| touched.contains(id));
         self.refusals
             .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
@@ -1924,6 +2034,7 @@ impl Loader {
         failures: usize,
     ) {
         self.tell_problems(live_sets);
+        self.tell_unknown_fields();
         let (unread, degraded) = self.health(failures);
         let out = LaneOut {
             entries,
@@ -2030,6 +2141,7 @@ impl Loader {
             };
         }
         self.tell_problems(&live_sets);
+        self.tell_unknown_fields();
         self.report_status(failures, sets);
         PassReport {
             sets,

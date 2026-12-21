@@ -15,6 +15,7 @@ semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 serde_json.workspace = true
 sha1 = "0.11"
+sha2 = "0.11"
 thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet`; no runtime is chosen here
 tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
