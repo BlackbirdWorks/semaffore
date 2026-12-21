@@ -420,7 +420,7 @@ impl Parser<'_> {
             Some('"') => {
                 let text = self.string()?;
                 Ok(Literal::Str {
-                    folded: text.to_lowercase(),
+                    folded: crate::fold::lower(&text),
                     text,
                 })
             }

@@ -7,6 +7,7 @@
 pub mod ast;
 pub mod context;
 pub mod eval;
+pub mod fold;
 pub mod jsonlogic;
 pub mod limits;
 pub mod num;

@@ -212,7 +212,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = have.to_lowercase();
+            let have = crate::fold::lower(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
