@@ -34,6 +34,19 @@ const MAX_DEPTH: usize = 200;
 const MAX_PARSE_DEPTH: usize = 10_000;
 /// The struct name that tells the deserializer the values of the map are variation values.
 pub(super) const VARIATIONS: &str = "$variations";
+/// The struct name that tells the deserializer the values of the map are metadata: a timestamp stays a timestamp.
+pub(super) const METADATA: &str = "$metadata";
+
+/// What the values of a map are, for the scalars that read differently there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Values {
+    /// Any other value.
+    Plain,
+    /// A variation value: a timestamp or an unsigned integer is refused as a whole value.
+    Variation,
+    /// A metadata value: a timestamp is not a string (the answer leaves it out, as semaphore's does).
+    Metadata,
+}
 
 const TOO_BIG: &str = "the document is too deep or too large";
 const NOT_YAML: &str = "the file is not valid YAML";
@@ -244,7 +257,7 @@ impl Tree {
             tree: self,
             id,
             depth: 0,
-            top: false,
+            top: Values::Plain,
             aliased: false,
         })
     }
@@ -420,13 +433,13 @@ pub(super) struct Reader<'a> {
     id: Id,
     depth: usize,
     /// The node is the value of a variation: a timestamp or an unsigned integer is refused as a whole value.
-    top: bool,
+    top: Values,
     /// The node lies below an alias, so each decode of it counts against the alias ratio.
     aliased: bool,
 }
 
 impl<'a> Reader<'a> {
-    fn child(&self, id: Id, top: bool) -> Self {
+    fn child(&self, id: Id, top: Values) -> Self {
         Reader {
             tree: self.tree,
             id,
@@ -463,9 +476,9 @@ fn visit_value<'de, V: Visitor<'de>>(value: Value, visitor: V) -> Result<V::Valu
                 visitor.visit_f64(n.as_f64().unwrap_or(f64::NAN))
             }
         }
-        Value::Sequence(_) | Value::Mapping(_) | Value::Tagged(_) => {
-            Err(ReadError::Reason(NOT_YAML))
-        }
+        Value::Tagged(_) => de::Deserializer::deserialize_any(value, visitor)
+            .map_err(|_| ReadError::Reason(NOT_YAML)),
+        Value::Sequence(_) | Value::Mapping(_) => Err(ReadError::Reason(NOT_YAML)),
     }
 }
 
@@ -486,7 +499,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
                 parent: self,
                 items: items.iter(),
             }),
-            Node::Map(..) => self.map(id, false, false, visitor),
+            Node::Map(..) => self.map(id, false, Values::Plain, visitor),
             Node::Open | Node::Alias(_) => Err(ReadError::Reason(NOT_YAML)),
         }
     }
@@ -523,7 +536,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
-        self.map_or_null(true, false, visitor)
+        self.map_or_null(true, Values::Plain, visitor)
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -532,7 +545,12 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        self.map_or_null(name == VARIATIONS, name == VARIATIONS, visitor)
+        let values = match name {
+            VARIATIONS => Values::Variation,
+            METADATA => Values::Metadata,
+            _ => Values::Plain,
+        };
+        self.map_or_null(values != Values::Plain, values, visitor)
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
@@ -635,7 +653,7 @@ impl<'de> Reader<'de> {
         &self,
         id: Id,
         text_keys: bool,
-        top_values: bool,
+        top_values: Values,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         let entries = self.tree.entries(id, text_keys, 0, self.aliased)?;
@@ -651,7 +669,7 @@ impl<'de> Reader<'de> {
     fn map_or_null<V: Visitor<'de>>(
         self,
         text_keys: bool,
-        top_values: bool,
+        top_values: Values,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         let (id, node) = self.node()?;
@@ -685,7 +703,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
     ) -> Result<Option<T::Value>, ReadError> {
         self.items
             .next()
-            .map(|id| seed.deserialize(self.parent.child(*id, false)))
+            .map(|id| seed.deserialize(self.parent.child(*id, Values::Plain)))
             .transpose()
     }
 
@@ -698,7 +716,7 @@ struct Entries<'a> {
     parent: Reader<'a>,
     pairs: std::vec::IntoIter<(&'a str, Id)>,
     value: Option<Id>,
-    top_values: bool,
+    top_values: Values,
 }
 
 impl<'de> de::MapAccess<'de> for Entries<'de> {
@@ -931,7 +949,7 @@ fn is_yaml_float(s: &str) -> bool {
 
 /// The value of a scalar as the walker of semaphore lets it into a free-form position: a tag outside the core scalars,
 /// NaN and infinity are refused; a timestamp and an unsigned integer are refused as the whole value of a variation.
-fn scalar_to_value(scalar: &Scalar, top: bool) -> Result<Value, &'static str> {
+fn scalar_to_value(scalar: &Scalar, top: Values) -> Result<Value, &'static str> {
     let tag = node_tag(scalar);
     if !matches!(
         tag.as_str(),
@@ -944,10 +962,18 @@ fn scalar_to_value(scalar: &Scalar, top: bool) -> Result<Value, &'static str> {
         Resolved::Null => Value::Null,
         Resolved::Bool(b) => Value::Bool(b),
         Resolved::Int(n) => Value::Number(Number::from(n)),
-        Resolved::Unsigned(_) if top => return Err("a variation is an unsigned integer"),
+        Resolved::Unsigned(_) if top == Values::Variation => {
+            return Err("a variation is an unsigned integer");
+        }
         Resolved::Unsigned(n) => Value::Number(Number::from(n)),
         Resolved::Float(f) => float_value(f),
-        Resolved::Time(_) if top => return Err("a variation is a timestamp"),
+        Resolved::Time(_) if top == Values::Variation => return Err("a variation is a timestamp"),
+        Resolved::Time(Stamp(text)) if top == Values::Metadata => {
+            Value::Tagged(Box::new(serde_norway::value::TaggedValue {
+                tag: serde_norway::value::Tag::new("timestamp"),
+                value: Value::String(text),
+            }))
+        }
         Resolved::Str(text) | Resolved::Time(Stamp(text)) => Value::String(text),
         Resolved::Merge => Value::String(scalar.text.clone()),
     })

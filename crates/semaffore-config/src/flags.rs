@@ -97,6 +97,7 @@ pub struct ScheduledStep {
     /// Experimentation.
     pub experimentation: Option<Experimentation>,
     /// Metadata (user data by nature).
+    #[serde(default, deserialize_with = "metadata_values")]
     pub metadata: Option<BTreeMap<String, Value>>,
 }
 
@@ -139,6 +140,7 @@ pub struct Flag {
     /// Experimentation window.
     pub experimentation: Option<Experimentation>,
     /// Metadata (user data by nature).
+    #[serde(default, deserialize_with = "metadata_values")]
     pub metadata: Option<BTreeMap<String, Value>>,
     /// Span attributes.
     pub span_attributes: Option<FlagSpanAttributes>,
@@ -171,19 +173,32 @@ fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec
 fn variation_values<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    struct Variations(BTreeMap<String, Value>);
-    impl<'de> Deserialize<'de> for Variations {
+    named_values::<D, false>(deserializer)
+}
+
+/// The metadata of a flag or a step: the deserializer reads each value as metadata (a timestamp is no string).
+fn metadata_values<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    named_values::<D, true>(deserializer)
+}
+
+fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    struct Variations<const METADATA: bool>(BTreeMap<String, Value>);
+    impl<'de, const METADATA: bool> Deserialize<'de> for Variations<METADATA> {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct VariationsVisitor;
-            impl<'de> serde::de::Visitor<'de> for VariationsVisitor {
-                type Value = Variations;
+            struct VariationsVisitor<const METADATA: bool>;
+            impl<'de, const METADATA: bool> serde::de::Visitor<'de> for VariationsVisitor<METADATA> {
+                type Value = Variations<METADATA>;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                     f.write_str("a map")
                 }
                 fn visit_map<A: serde::de::MapAccess<'de>>(
                     self,
                     mut map: A,
-                ) -> Result<Variations, A::Error> {
+                ) -> Result<Variations<METADATA>, A::Error> {
                     let mut out = BTreeMap::new();
                     while let Some((name, value)) = map.next_entry::<String, Value>()? {
                         out.insert(name, value);
@@ -191,8 +206,13 @@ fn variation_values<'de, D: serde::Deserializer<'de>>(
                     Ok(Variations(out))
                 }
             }
-            deserializer.deserialize_struct(yamltree::VARIATIONS, &[], VariationsVisitor)
+            let name = if METADATA {
+                yamltree::METADATA
+            } else {
+                yamltree::VARIATIONS
+            };
+            deserializer.deserialize_struct(name, &[], VariationsVisitor::<METADATA>)
         }
     }
-    Ok(Option::<Variations>::deserialize(deserializer)?.map(|v| v.0))
+    Ok(Option::<Variations<METADATA>>::deserialize(deserializer)?.map(|v| v.0))
 }
