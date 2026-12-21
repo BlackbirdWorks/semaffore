@@ -390,7 +390,7 @@ async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     rig.loader.pass().await;
     let good = served_flags(&rig, 0).unwrap();
     let mut big = flags(1);
-    big.extend(std::iter::repeat_n(b'#', 9 * 1024 * 1024));
+    big.extend(std::iter::repeat_n(b'#', 17 * 1024 * 1024));
     emulator.put(&bucket, "flags/f0.yaml", big).await;
     let gets = rig.stats.gets();
     let report = rig.loader.pass().await;
