@@ -1,0 +1,823 @@
+//! The relay as a process: its variables and its one argument, and the signals it handles. Each row starts the real
+//! binary on a free port and waits for what it asserts by polling, with a bound.
+
+#![cfg(test)]
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use semaffore::environment::{Environment, resolve};
+use semaffore_testhelpers::free_port;
+
+const BOUND: Duration = Duration::from_secs(20);
+const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
+
+/// A directory with one flag set and a bootstrap file that serves it on `port`.
+struct Site {
+    dir: tempfile::TempDir,
+}
+
+impl Site {
+    fn new(port: u16, extra: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+        std::fs::write(dir.path().join("flagsets").join("s.yaml"), SET).unwrap();
+        let site = Self { dir };
+        site.write(&site.bootstrap(port, extra));
+        site
+    }
+
+    fn bootstrap(&self, port: u16, extra: &str) -> String {
+        format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}",
+            self.dir.path().display()
+        )
+    }
+
+    fn write(&self, text: &str) {
+        std::fs::write(self.config(), text).unwrap();
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("bootstrap.yaml")
+    }
+}
+
+/// The relay process; its output goes to a file that the row reads.
+struct Relay {
+    child: Child,
+    log: PathBuf,
+}
+
+impl Relay {
+    fn start(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
+        let log = dir.join("relay.log");
+        let file = std::fs::File::create(&log).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
+        command
+            .args(args)
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file));
+        for name in [
+            "SEMAPHORE_CONFIG",
+            "SEMAPHORE_LISTEN",
+            "SEMAPHORE_OPS_LISTEN",
+            "SEMAPHORE_LOG_LEVEL",
+            "SEMAPHORE_LOG_FORMAT",
+            "SEMAPHORE_CACHE_DIR",
+            "SEMAPHORE_SHUTDOWN_DRAIN_DELAY",
+            "SEMAPHORE_SHUTDOWN_TIMEOUT",
+        ] {
+            command.env_remove(name);
+        }
+        let child = command.envs(env.iter().copied()).spawn().unwrap();
+        Self { child, log }
+    }
+
+    fn signal(&self, name: &str) {
+        let status = Command::new("kill")
+            .arg(format!("-{name}"))
+            .arg(self.child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -{name}");
+    }
+
+    fn output(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Wait until the output holds `text`, at most [`BOUND`].
+    fn has_logged(&mut self, text: &str) -> bool {
+        self.has_logged_times(text, 1)
+    }
+
+    /// Wait until the output holds `text` `times` times, at most [`BOUND`].
+    fn has_logged_times(&mut self, text: &str, times: usize) -> bool {
+        until(|| {
+            self.output().matches(text).count() >= times || self.child.try_wait().unwrap().is_some()
+        }) && self.output().matches(text).count() >= times
+    }
+
+    /// The exit code, when the process ends within [`BOUND`].
+    fn code(&mut self) -> Option<i32> {
+        let mut code = None;
+        until(|| {
+            code = self
+                .child
+                .try_wait()
+                .unwrap()
+                .map(|s| s.code().unwrap_or(-1));
+            code.is_some()
+        });
+        code
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Poll `done` until it holds or [`BOUND`] is over.
+fn until(mut done: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < BOUND {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// The status of `GET path` on `port`, none when nothing answers.
+fn status(port: u16, path: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+fn ready(relay: &mut Relay, port: u16) -> bool {
+    until(|| relay.child.try_wait().unwrap().is_some() || status(port, "/readyz") == Some(200))
+        && status(port, "/readyz") == Some(200)
+}
+
+#[test]
+fn a_second_signal_ends_the_drain_at_once_with_code_1() {
+    struct Case {
+        name: &'static str,
+        signals: [&'static str; 2],
+    }
+    let cases = [
+        Case {
+            name: "term then term",
+            signals: ["TERM", "TERM"],
+        },
+        Case {
+            name: "term then int",
+            signals: ["TERM", "INT"],
+        },
+        Case {
+            name: "int then term",
+            signals: ["INT", "TERM"],
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: not ready", case.name);
+        relay.signal(case.signals[0]);
+        assert!(
+            until(|| status(port, "/readyz") == Some(503)),
+            "{}: readiness did not turn off",
+            case.name
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: ended during the drain delay on one signal",
+            case.name
+        );
+        relay.signal(case.signals[1]);
+        assert_eq!(relay.code(), Some(1), "{}", case.name);
+        assert!(
+            relay.output().contains("the drain delay was cut short"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+    }
+}
+
+#[test]
+fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
+    let port = free_port();
+    let site = Site::new(port, "  shutdown: {drainDelay: 1s, timeout: 5s}\n");
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port));
+    let signalled = Instant::now();
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(0));
+    assert!(
+        signalled.elapsed() >= Duration::from_secs(1),
+        "the relay ended before its drain delay of 1s: {:?}",
+        signalled.elapsed()
+    );
+}
+
+#[test]
+fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
+    struct Case {
+        name: &'static str,
+        text: fn(&Site, u16) -> String,
+        logged: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the same file",
+            text: |site, port| site.bootstrap(port, ""),
+            logged: "nothing that needs a restart changed",
+        },
+        Case {
+            name: "other flag sources",
+            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
+            logged: "bootstrap settings changed that need a restart",
+        },
+        Case {
+            name: "a file that does not load",
+            text: |_, _| "version: 2\nbogus: true\n".to_owned(),
+            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
+        },
+        Case {
+            name: "a file without flag sources",
+            text: |_, _| "version: 2\n".to_owned(),
+            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
+        },
+        Case {
+            name: "a source on a connection that does not run",
+            text: |site, port| {
+                site.bootstrap(port, "")
+                    .replace("connection: control", "connection: nope")
+            },
+            logged: "the reload of the bootstrap file was refused, the relay keeps its settings",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: not ready", case.name);
+        site.write(&(case.text)(&site, port));
+        relay.signal("HUP");
+        assert!(
+            relay.has_logged(case.logged),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: ended",
+            case.name
+        );
+        // a second reload works as well: the signal is not used up. A change that needs a restart is logged once for
+        // each change of the list, so the file changes again.
+        let again = (case.text)(&site, port);
+        site.write(&if case.logged.contains("need a restart") {
+            again.replace("jitter: 0", "jitter: 0.1")
+        } else {
+            again
+        });
+        relay.signal("HUP");
+        assert!(relay.has_logged_times(case.logged, 2), "{}", case.name);
+    }
+}
+
+#[test]
+fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
+    struct Case {
+        name: &'static str,
+        text: fn(&Site, u16) -> String,
+        settings: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a moved listener",
+            text: |site, port| {
+                let moved = port.wrapping_add(1).to_string();
+                site.bootstrap(port, "").replace(&port.to_string(), &moved)
+            },
+            settings: "\"settings\":\"server.listeners\"",
+        },
+        Case {
+            name: "other flag sources",
+            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
+            settings: "\"settings\":\"flagSets.sources\"",
+        },
+        Case {
+            name: "a poll interval and a listener",
+            text: |site, port| {
+                let moved = port.wrapping_add(1).to_string();
+                site.bootstrap(port, "")
+                    .replace(&port.to_string(), &moved)
+                    .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
+            },
+            settings: "\"settings\":\"flagSets.pollInterval,server.listeners\"",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: not ready", case.name);
+        site.write(&(case.text)(&site, port));
+        relay.signal("HUP");
+        assert!(
+            relay.has_logged(case.settings),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        let output = relay.output();
+        let line = output.lines().find(|l| l.contains(case.settings)).unwrap();
+        assert!(
+            line.contains("WARN") || line.contains("\"warn\""),
+            "{}: {line}",
+            case.name
+        );
+        assert!(
+            !line.contains("other/") && !line.contains("127.0.0.1"),
+            "{}: {line}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn a_sighup_after_the_stop_signal_is_not_read() {
+    let port = free_port();
+    let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port));
+    relay.signal("TERM");
+    assert!(until(|| status(port, "/readyz") == Some(503)));
+    site.write("version: 2\nbogus: true\n");
+    relay.signal("HUP");
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(1));
+    assert!(!relay.output().contains("reload"), "{}", relay.output());
+}
+
+/// The environment of a row, as the binary would read it.
+fn environment(pairs: &'static [(&'static str, &'static str)]) -> Environment {
+    Environment::read(|name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+}
+
+fn given(g: &semaffore_config::Given) -> (&str, &str) {
+    (g.value.as_str(), g.source.as_str())
+}
+
+#[test]
+fn the_variables_resolve_to_overrides_with_their_source() {
+    struct Case {
+        name: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        config: Option<&'static str>,
+        listen: Option<(&'static str, &'static str)>,
+        cache_dir: Option<(&'static str, &'static str)>,
+    }
+    let cases = [
+        Case {
+            name: "nothing set",
+            env: &[],
+            config: None,
+            listen: None,
+            cache_dir: None,
+        },
+        Case {
+            name: "the config variable",
+            env: &[("SEMAPHORE_CONFIG", "v.yaml")],
+            config: Some("v.yaml"),
+            listen: None,
+            cache_dir: None,
+        },
+        Case {
+            name: "the listen variable",
+            env: &[("SEMAPHORE_LISTEN", "b:2")],
+            config: None,
+            listen: Some(("b:2", "environment variable SEMAPHORE_LISTEN")),
+            cache_dir: None,
+        },
+        Case {
+            name: "an empty variable is not set",
+            env: &[("SEMAPHORE_LISTEN", ""), ("SEMAPHORE_CONFIG", "")],
+            config: None,
+            listen: None,
+            cache_dir: None,
+        },
+        Case {
+            name: "the cache dir variable",
+            env: &[("SEMAPHORE_CACHE_DIR", "/c")],
+            config: None,
+            listen: None,
+            cache_dir: Some(("/c", "environment variable SEMAPHORE_CACHE_DIR")),
+        },
+    ];
+    for case in cases {
+        let got = resolve(&environment(case.env));
+        assert_eq!(got.config, case.config.map(PathBuf::from), "{}", case.name);
+        assert_eq!(
+            got.overrides.listen.as_ref().map(given),
+            case.listen,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            got.overrides.cache_dir.as_ref().map(given),
+            case.cache_dir,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn the_other_variables_are_read_by_name() {
+    let env = Environment::read(|name| match name {
+        "SEMAPHORE_LOG_LEVEL" => Some("debug".to_owned()),
+        "SEMAPHORE_LOG_FORMAT" => Some("text".to_owned()),
+        "SEMAPHORE_OPS_LISTEN" => Some("o:3".to_owned()),
+        "SEMAPHORE_SHUTDOWN_DRAIN_DELAY" => Some("2s".to_owned()),
+        "SEMAPHORE_SHUTDOWN_TIMEOUT" => Some("3s".to_owned()),
+        _ => None,
+    });
+    let got = resolve(&env).overrides;
+    let sources = [
+        (got.log_level, "debug", "SEMAPHORE_LOG_LEVEL"),
+        (got.log_format, "text", "SEMAPHORE_LOG_FORMAT"),
+        (got.ops_listen, "o:3", "SEMAPHORE_OPS_LISTEN"),
+        (got.drain_delay, "2s", "SEMAPHORE_SHUTDOWN_DRAIN_DELAY"),
+        (got.timeout, "3s", "SEMAPHORE_SHUTDOWN_TIMEOUT"),
+    ];
+    for (given, value, variable) in sources {
+        let given = given.unwrap();
+        assert_eq!(given.value, value, "{variable}");
+        assert_eq!(given.source, format!("environment variable {variable}"));
+    }
+}
+
+/// A row that starts the relay with arguments and variables and looks at where it serves and what it logs.
+struct Row {
+    name: &'static str,
+    env: Vec<(&'static str, String)>,
+    /// The port that must answer.
+    port: u16,
+    want_log: &'static str,
+    /// The log has no JSON line.
+    plain: bool,
+    /// Text that must not be in the log.
+    absent: &'static str,
+}
+
+fn row(name: &'static str, port: u16) -> Row {
+    Row {
+        name,
+        env: Vec::new(),
+        port,
+        want_log: "",
+        plain: false,
+        absent: "",
+    }
+}
+
+fn run_rows(rows: Vec<Row>) {
+    for row in rows {
+        // a row that moves a listener serves somewhere else than the file says
+        let moved = row.env.iter().any(|(name, _)| name.contains("LISTEN"));
+        let site = Site::new(if moved { free_port() } else { row.port }, "");
+        let config = site.config().display().to_string();
+        let mut env: Vec<(&str, &str)> = vec![("SEMAPHORE_CONFIG", config.as_str())];
+        env.extend(row.env.iter().map(|(k, v)| (*k, v.as_str())));
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert!(
+            ready(&mut relay, row.port),
+            "{}: {}",
+            row.name,
+            relay.output()
+        );
+        if !row.want_log.is_empty() {
+            assert!(
+                relay.has_logged(row.want_log),
+                "{}: {}",
+                row.name,
+                relay.output()
+            );
+        }
+        let output = relay.output();
+        if row.plain {
+            assert!(
+                !output.trim_start().starts_with('{'),
+                "{}: {output}",
+                row.name
+            );
+        }
+        if !row.absent.is_empty() {
+            assert!(!output.contains(row.absent), "{}: {output}", row.name);
+        }
+    }
+}
+
+#[test]
+fn the_listen_variables_move_the_listeners() {
+    let (p1, p2) = (free_port(), free_port());
+    run_rows(vec![
+        Row {
+            env: vec![("SEMAPHORE_LISTEN", format!("127.0.0.1:{p1}"))],
+            ..row("SEMAPHORE_LISTEN", p1)
+        },
+        Row {
+            env: vec![("SEMAPHORE_OPS_LISTEN", format!("127.0.0.1:{p2}"))],
+            want_log: "ops listening",
+            ..row("SEMAPHORE_OPS_LISTEN", p2)
+        },
+    ]);
+}
+
+#[test]
+fn the_log_and_cache_variables_are_applied() {
+    let (p1, p2, p3) = (free_port(), free_port(), free_port());
+    run_rows(vec![
+        Row {
+            env: vec![
+                ("SEMAPHORE_LOG_FORMAT", "text".into()),
+                ("SEMAPHORE_LOG_LEVEL", "info".into()),
+            ],
+            plain: true,
+            want_log: "listening",
+            ..row("SEMAPHORE_LOG_FORMAT", p1)
+        },
+        Row {
+            env: vec![("SEMAPHORE_LOG_LEVEL", "error".into())],
+            absent: "listening",
+            ..row("SEMAPHORE_LOG_LEVEL", p2)
+        },
+        Row {
+            env: vec![("SEMAPHORE_CACHE_DIR", "x".into())],
+            want_log: "cacheDir",
+            ..row("SEMAPHORE_CACHE_DIR", p3)
+        },
+    ]);
+}
+
+#[test]
+fn the_config_variable_starts_the_relay() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config().display().to_string();
+    let mut relay = Relay::start(site.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+}
+
+#[test]
+fn the_variables_of_the_shutdown_are_applied() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config().display().to_string();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[
+            ("SEMAPHORE_CONFIG", &config),
+            ("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "60s"),
+            ("SEMAPHORE_SHUTDOWN_TIMEOUT", "4s"),
+        ],
+    );
+    assert!(ready(&mut relay, port));
+    relay.signal("TERM");
+    assert!(until(|| status(port, "/readyz") == Some(503)));
+    assert!(
+        relay.child.try_wait().unwrap().is_none(),
+        "the drain delay of the variable was not kept"
+    );
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(1));
+}
+
+#[test]
+fn a_bad_variable_is_refused_with_its_source() {
+    struct Case {
+        name: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "SEMAPHORE_LISTEN",
+            env: &[("SEMAPHORE_LISTEN", "nonsense")],
+            want: "server.listeners[0].address: invalid value: set by environment variable SEMAPHORE_LISTEN: expected host:port such as :1031",
+        },
+        Case {
+            name: "SEMAPHORE_OPS_LISTEN",
+            env: &[("SEMAPHORE_OPS_LISTEN", "nonsense")],
+            want: "server.listeners[1].address: invalid value: set by environment variable SEMAPHORE_OPS_LISTEN: expected host:port such as :1031",
+        },
+        Case {
+            name: "SEMAPHORE_LOG_LEVEL",
+            env: &[("SEMAPHORE_LOG_LEVEL", "bogus")],
+            want: "observability.logging.level: invalid value: set by environment variable SEMAPHORE_LOG_LEVEL: allowed values: debug, info, warn or error",
+        },
+        Case {
+            name: "SEMAPHORE_LOG_FORMAT",
+            env: &[("SEMAPHORE_LOG_FORMAT", "bogus")],
+            want: "observability.logging.format: invalid value: set by environment variable SEMAPHORE_LOG_FORMAT: allowed values: json or text",
+        },
+        Case {
+            name: "SEMAPHORE_SHUTDOWN_TIMEOUT",
+            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "nonsense")],
+            want: "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT: expected a positive duration such as \"30s\"",
+        },
+        Case {
+            name: "SEMAPHORE_SHUTDOWN_TIMEOUT zero",
+            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "0ms")],
+            want: "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT",
+        },
+        Case {
+            name: "SEMAPHORE_SHUTDOWN_DRAIN_DELAY",
+            env: &[("SEMAPHORE_SHUTDOWN_DRAIN_DELAY", "-1s")],
+            want: "server.shutdown.drainDelay: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_DRAIN_DELAY: expected a duration such as \"10s\" (\"0s\" for none)",
+        },
+    ];
+    for case in cases {
+        let site = Site::new(free_port(), "");
+        let config = site.config().display().to_string();
+        let mut env = vec![("SEMAPHORE_CONFIG", config.as_str())];
+        env.extend(case.env);
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert_eq!(relay.code(), Some(1), "{}: {}", case.name, relay.output());
+        assert!(
+            relay.output().contains(case.want),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        // the error names the variable and never gives its value back
+        for (_, value) in case.env {
+            assert!(
+                !relay.output().contains(value),
+                "{}: the value is in the output: {}",
+                case.name,
+                relay.output()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
+    use std::os::unix::ffi::OsStrExt;
+    struct Case {
+        name: &'static str,
+        variable: &'static str,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "log level",
+            variable: "SEMAPHORE_LOG_LEVEL",
+            want: "set by environment variable SEMAPHORE_LOG_LEVEL",
+        },
+        Case {
+            name: "listen address",
+            variable: "SEMAPHORE_LISTEN",
+            want: "set by environment variable SEMAPHORE_LISTEN",
+        },
+    ];
+    for case in cases {
+        let site = Site::new(free_port(), "");
+        let log = site.dir.path().join("relay.log");
+        let file = std::fs::File::create(&log).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env_clear()
+            .env("SEMAPHORE_CONFIG", site.config())
+            .env(case.variable, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file))
+            .spawn()
+            .unwrap();
+        let code = child.wait().unwrap().code();
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(code, Some(1), "{}: {output}", case.name);
+        assert!(output.contains(case.want), "{}: {output}", case.name);
+    }
+}
+
+#[test]
+fn a_sighup_reads_the_file_with_the_variables_of_the_start() {
+    let (file_port, port) = (free_port(), free_port());
+    let site = Site::new(file_port, "");
+    let config = site.config().display().to_string();
+    let listen = format!("127.0.0.1:{port}");
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", &config), ("SEMAPHORE_LISTEN", &listen)],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("nothing that needs a restart changed"),
+        "the variable was not applied again: {}",
+        relay.output()
+    );
+}
+
+#[test]
+fn the_one_argument_is_version() {
+    struct Case {
+        name: &'static str,
+        args: &'static [&'static str],
+        code: i32,
+        out: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "--version",
+            args: &["--version"],
+            code: 0,
+            out: "semaffore ",
+        },
+        Case {
+            name: "another flag",
+            args: &["--config", "x.yaml"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "version with more",
+            args: &["--version", "--help"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "version with a value",
+            args: &["--version=1"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "an empty argument",
+            args: &[""],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "-v",
+            args: &["-v"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "no bootstrap file",
+            args: &[],
+            code: 1,
+            out: "no bootstrap file given: set SEMAPHORE_CONFIG",
+        },
+    ];
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut relay = Relay::start(dir.path(), case.args, &[]);
+        assert_eq!(
+            relay.code(),
+            Some(case.code),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            relay.output().contains(case.out),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+    }
+}

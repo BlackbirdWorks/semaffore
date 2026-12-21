@@ -266,8 +266,11 @@ def relay(run, kind, binary):
     try:
         out["load_start"] = loadavg()
         t0 = time.monotonic()
-        cid = sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host",
-                  "-v", f"{os.path.abspath(p(run, 'cfg'))}:/cfg:ro", BASE, "/cfg/relay", "--config", "/cfg/bootstrap.yaml"]).stdout.strip()
+        # the Rust relay takes no arguments: its bootstrap file comes from the environment
+        relay_args = ["--config", "/cfg/bootstrap.yaml"] if kind == "go" else []
+        relay_env = [] if kind == "go" else ["-e", "SEMAPHORE_CONFIG=/cfg/bootstrap.yaml"]
+        cid = sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host", *relay_env,
+                  "-v", f"{os.path.abspath(p(run, 'cfg'))}:/cfg:ro", BASE, "/cfg/relay", *relay_args]).stdout.strip()
         ready = None
         while time.monotonic() - t0 < 120:
             try:

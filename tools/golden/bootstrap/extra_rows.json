@@ -26,5 +26,48 @@
    "rollUp"
   ],
   "value": true
+ },
+ {
+  "name": "valkey retry attempts 11",
+  "op": "set",
+  "path": [
+   "connections",
+   "v",
+   "retry",
+   "attempts"
+  ],
+  "value": 11
+ },
+ {
+  "name": "valkey keyPrefix a single space",
+  "op": "set",
+  "path": [
+   "connections",
+   "v",
+   "keyPrefix"
+  ],
+  "value": " "
+ },
+ {
+  "name": "valkey flagFiles key x.yaml",
+  "op": "set",
+  "path": [
+   "connections",
+   "v",
+   "flagFiles",
+   0,
+   "key"
+  ],
+  "value": "x.yaml"
+ },
+ {
+  "name": "file maxRequestsPerSecond",
+  "op": "set",
+  "path": [
+   "connections",
+   "f",
+   "maxRequestsPerSecond"
+  ],
+  "value": 10
  }
 ]

@@ -1,12 +1,11 @@
-//! `semaffore --config <bootstrap.yaml>`: the relay.
+//! `SEMAPHORE_CONFIG=<bootstrap.yaml> semaffore`: the relay, configured by the file and the variables of semaphore.
 
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Arg, Command, value_parser};
 use semaffore::app;
+use semaffore::environment::{Environment, resolve};
 
 // used by the library of this package
 use jiff as _;
@@ -15,29 +14,42 @@ use semaffore_eval as _;
 use thiserror as _;
 use tracing_subscriber as _;
 
-fn command() -> Command {
-    Command::new("semaffore")
-        .about("Rust feature flag relay, one use case of semaphore")
-        // The release tag without the `v` (set at build time by the release workflow), else the workspace version.
-        .version(semaffore_http::server::VERSION)
-        .arg(
-            Arg::new("config")
-                .long("config")
-                .value_name("FILE")
-                .value_parser(value_parser!(PathBuf))
-                .required(true)
-                .help("The bootstrap file (`version: 2`)"),
-        )
-}
-
 /// How long the runtime waits for its threads after the relay stopped: a lane stuck in a blocking call cannot be
 /// stopped, and must not hold the process.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    let matches = command().get_matches();
-    let Some(config) = matches.get_one::<PathBuf>("config") else {
-        return ExitCode::from(2);
+    // the one argument: the release checks run `--version`
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [only] if only == "--version" => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "semaffore {}",
+                semaffore_http::server::VERSION
+            );
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "semaffore: no arguments are taken, the relay is configured by the bootstrap file and SEMAPHORE_* variables"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    // the one place that reads the environment; the rest of the relay is handed the values
+    // a value that is not UTF-8 is not dropped as unset: it reaches its check (which refuses it, naming the variable)
+    let resolved = resolve(&Environment::read(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }));
+    let Some(config) = resolved.config else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "semaffore: no bootstrap file given: set SEMAPHORE_CONFIG"
+        );
+        return ExitCode::FAILURE;
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -49,7 +61,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let code = match runtime.block_on(Box::pin(app::run(config))) {
+    let result = runtime.block_on(Box::pin(app::run_with(&config, &resolved.overrides)));
+    let code = match &result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %err, "the relay stopped");
@@ -58,6 +71,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    if matches!(result, Err(app::RunError::HardStop)) {
+        // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
+        runtime.shutdown_background();
+    } else {
+        runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    }
     code
 }

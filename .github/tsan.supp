@@ -1,0 +1,6 @@
+# ThreadSanitizer cannot see the ordering the kernel gives epoll: tokio allocates a ScheduledIo (a plain write), registers
+# the socket with epoll_ctl, and the I/O driver thread reads the same ScheduledIo after epoll_wait returns it. The
+# registration happens before the event, and tokio's own suites run under TSan with the same ordering, but the edge goes
+# through the kernel, which TSan does not model. Only a race whose other stack allocates a ScheduledIo is matched;
+# every other race still fails the job.
+race:*tokio::runtime::io::registration_set::RegistrationSet>::allocate

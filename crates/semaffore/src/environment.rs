@@ -1,0 +1,90 @@
+//! The `SEMAPHORE_*` variables of semaphore. A variable wins over the bootstrap file. The environment is read once, by
+//! the binary, and handed in; this relay has no command line flags.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use semaffore_config::{Given, Overrides};
+
+/// `SEMAPHORE_CONFIG`.
+pub const ENV_CONFIG: &str = "SEMAPHORE_CONFIG";
+/// `SEMAPHORE_LOG_LEVEL`.
+pub const ENV_LOG_LEVEL: &str = "SEMAPHORE_LOG_LEVEL";
+/// `SEMAPHORE_LOG_FORMAT`.
+pub const ENV_LOG_FORMAT: &str = "SEMAPHORE_LOG_FORMAT";
+/// `SEMAPHORE_LISTEN`.
+pub const ENV_LISTEN: &str = "SEMAPHORE_LISTEN";
+/// `SEMAPHORE_OPS_LISTEN`.
+pub const ENV_OPS_LISTEN: &str = "SEMAPHORE_OPS_LISTEN";
+/// `SEMAPHORE_CACHE_DIR`.
+pub const ENV_CACHE_DIR: &str = "SEMAPHORE_CACHE_DIR";
+/// `SEMAPHORE_SHUTDOWN_DRAIN_DELAY`.
+pub const ENV_SHUTDOWN_DRAIN_DELAY: &str = "SEMAPHORE_SHUTDOWN_DRAIN_DELAY";
+/// `SEMAPHORE_SHUTDOWN_TIMEOUT`.
+pub const ENV_SHUTDOWN_TIMEOUT: &str = "SEMAPHORE_SHUTDOWN_TIMEOUT";
+
+const ALL_VARIABLES: [&str; 8] = [
+    ENV_CONFIG,
+    ENV_LOG_LEVEL,
+    ENV_LOG_FORMAT,
+    ENV_LISTEN,
+    ENV_OPS_LISTEN,
+    ENV_CACHE_DIR,
+    ENV_SHUTDOWN_DRAIN_DELAY,
+    ENV_SHUTDOWN_TIMEOUT,
+];
+
+/// The values of the `SEMAPHORE_*` variables, read once by the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Environment(BTreeMap<String, String>);
+
+impl Environment {
+    /// Read the variables of the relay through `lookup` (the binary passes the process environment).
+    #[must_use]
+    pub fn read(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        Self(
+            ALL_VARIABLES
+                .iter()
+                .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
+                .collect(),
+        )
+    }
+
+    /// The value of a variable; a variable that is set and empty counts as not set.
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// What the environment asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// The bootstrap file named by `SEMAPHORE_CONFIG`.
+    pub config: Option<PathBuf>,
+    /// The overrides of the file's values.
+    pub overrides: Overrides,
+}
+
+/// Resolve the variables; a variable that is empty counts as not set. Gives each value and where it came from.
+#[must_use]
+pub fn resolve(env: &Environment) -> Resolved {
+    let from_env = |variable: &str| {
+        env.get(variable)
+            .map(|value| Given::new(value, format!("environment variable {variable}")))
+    };
+    Resolved {
+        config: env.get(ENV_CONFIG).map(PathBuf::from),
+        overrides: Overrides {
+            log_level: from_env(ENV_LOG_LEVEL),
+            log_format: from_env(ENV_LOG_FORMAT),
+            listen: from_env(ENV_LISTEN),
+            ops_listen: from_env(ENV_OPS_LISTEN),
+            cache_dir: from_env(ENV_CACHE_DIR),
+            drain_delay: from_env(ENV_SHUTDOWN_DRAIN_DELAY),
+            timeout: from_env(ENV_SHUTDOWN_TIMEOUT),
+        },
+    }
+}

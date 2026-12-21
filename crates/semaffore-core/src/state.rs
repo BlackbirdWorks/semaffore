@@ -19,6 +19,10 @@ use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
 use tokio::sync::watch;
 
+/// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
+/// name rule forbids the character. The usage counters are kept under it.
+pub const PUBLIC_NAME: &str = "@public";
+
 /// One flag set as the requests see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagSetState {
@@ -187,7 +191,7 @@ impl Snapshot {
         let public = has_public.then(|| {
             let failures = Arc::new(RuleFailureLog::new(&public_flags, counter));
             Arc::new(FlagSetState {
-                name: "public".to_owned(),
+                name: PUBLIC_NAME.to_owned(),
                 api_keys: Vec::new(),
                 flags: Arc::new(public_flags),
                 queries: Arc::new(public_queries),

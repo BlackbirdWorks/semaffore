@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use super::{Rig, standard};
 
 struct CorsRow {
-    name: &'static str,
+    name: String,
     method: Method,
     path: &'static str,
     headers: &'static [(&'static str, &'static str)],
@@ -26,7 +26,7 @@ const ORIGIN: (&str, &str) = ("origin", "https://example.com");
 fn preflight_rows() -> Vec<CorsRow> {
     vec![
         CorsRow {
-            name: "preflight, allowed",
+            name: "preflight, allowed".to_owned(),
             method: Method::OPTIONS,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[
@@ -54,7 +54,7 @@ fn preflight_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-max-age", "access-control-allow-credentials"],
         },
         CorsRow {
-            name: "preflight without request headers, unknown path",
+            name: "preflight without request headers, unknown path".to_owned(),
             method: Method::OPTIONS,
             path: "/nope",
             headers: &[ORIGIN, ("access-control-request-method", "GET")],
@@ -63,7 +63,7 @@ fn preflight_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-headers"],
         },
         CorsRow {
-            name: "preflight, method not in the list",
+            name: "preflight, method not in the list".to_owned(),
             method: Method::OPTIONS,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[ORIGIN, ("access-control-request-method", "TRACE")],
@@ -75,7 +75,7 @@ fn preflight_rows() -> Vec<CorsRow> {
             ],
         },
         CorsRow {
-            name: "preflight, header name is not a token",
+            name: "preflight, header name is not a token".to_owned(),
             method: Method::OPTIONS,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[
@@ -88,7 +88,7 @@ fn preflight_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-origin"],
         },
         CorsRow {
-            name: "options without origin is no preflight",
+            name: "options without origin is no preflight".to_owned(),
             method: Method::OPTIONS,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[],
@@ -102,7 +102,7 @@ fn preflight_rows() -> Vec<CorsRow> {
 fn simple_rows() -> Vec<CorsRow> {
     vec![
         CorsRow {
-            name: "simple request with origin",
+            name: "simple request with origin".to_owned(),
             method: Method::GET,
             path: "/nope",
             headers: &[ORIGIN],
@@ -115,7 +115,7 @@ fn simple_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-credentials"],
         },
         CorsRow {
-            name: "health with origin",
+            name: "health with origin".to_owned(),
             method: Method::GET,
             path: "/health",
             headers: &[ORIGIN],
@@ -124,7 +124,7 @@ fn simple_rows() -> Vec<CorsRow> {
             want_absent: &[],
         },
         CorsRow {
-            name: "no origin, no grant",
+            name: "no origin, no grant".to_owned(),
             method: Method::GET,
             path: "/health",
             headers: &[],
@@ -154,7 +154,7 @@ fn vary_rows() -> Vec<CorsRow> {
             ),
         ] {
             rows.push(CorsRow {
-                name: Box::leak(format!("{path}, {name}").into_boxed_str()),
+                name: format!("{path}, {name}"),
                 method: Method::GET,
                 path,
                 headers,
@@ -164,7 +164,7 @@ fn vary_rows() -> Vec<CorsRow> {
             });
         }
         rows.push(CorsRow {
-            name: Box::leak(format!("{path}, wrong method").into_boxed_str()),
+            name: format!("{path}, wrong method"),
             method: Method::DELETE,
             path,
             headers: &[],
@@ -173,7 +173,7 @@ fn vary_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-origin"],
         });
         rows.push(CorsRow {
-            name: Box::leak(format!("{path}, refused preflight").into_boxed_str()),
+            name: format!("{path}, refused preflight"),
             method: Method::OPTIONS,
             path,
             headers: &[ORIGIN, ("access-control-request-method", "TRACE")],
@@ -187,7 +187,7 @@ fn vary_rows() -> Vec<CorsRow> {
     }
     rows.extend([
         CorsRow {
-            name: "ofrep, 401 without an origin",
+            name: "ofrep, 401 without an origin".to_owned(),
             method: Method::POST,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[],
@@ -196,7 +196,7 @@ fn vary_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-origin"],
         },
         CorsRow {
-            name: "404 without an origin",
+            name: "404 without an origin".to_owned(),
             method: Method::GET,
             path: "/nope",
             headers: &[],
@@ -205,7 +205,7 @@ fn vary_rows() -> Vec<CorsRow> {
             want_absent: &["access-control-allow-origin"],
         },
         CorsRow {
-            name: "empty origin is no origin",
+            name: "empty origin is no origin".to_owned(),
             method: Method::GET,
             path: "/nope",
             headers: &[("origin", "")],
@@ -217,7 +217,7 @@ fn vary_rows() -> Vec<CorsRow> {
             ],
         },
         CorsRow {
-            name: "empty request method is a plain OPTIONS with the grant",
+            name: "empty request method is a plain OPTIONS with the grant".to_owned(),
             method: Method::OPTIONS,
             path: "/ofrep/v1/evaluate/flags",
             headers: &[ORIGIN, ("access-control-request-method", "")],

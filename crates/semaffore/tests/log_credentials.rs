@@ -238,8 +238,7 @@ fn an_otlp_export_logs_no_header_value() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .arg("--config")
-        .arg(&config)
+        .env("SEMAPHORE_CONFIG", &config)
         .env(
             "OTEL_EXPORTER_OTLP_HEADERS",
             format!("x-probe={}", decode(HEADER_VALUE)),
