@@ -100,7 +100,7 @@ fn write_flag_set(dir: &Path) {
 
 fn bootstrap(dir: &Path, port: u16, startup: &str) -> String {
     format!(
-        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], atomic: true{startup}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], atomic: true{startup}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1031\"}}\n",
         dir.display()
     )
 }

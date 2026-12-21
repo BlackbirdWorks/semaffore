@@ -8,14 +8,17 @@ use serde::de::{Deserializer, Error, Visitor};
 
 use crate::bootstrap::{
     Bootstrap, Connection, Credentials, CredentialsKind, DefaultFlagSet, FileConnection, FlagEntry,
-    S3Connection, Secret, ValkeyConnection,
+    Role, S3Connection, Secret, ValkeyConnection,
 };
 use crate::error::ConfigError;
 use crate::scalar::{ByteSize, Duration};
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
-const MIN_ATTEMPTS: u8 = 1;
-const MAX_ATTEMPTS: u8 = 20;
+const MIN_ATTEMPTS: i64 = 1;
+const MAX_ATTEMPTS: i64 = 20;
+
+/// The smallest cache size, shard count, overdue limit, id length and breaker threshold of `segments`.
+const MIN_SEGMENT_COUNT: i64 = 1;
 
 /// The range of a Valkey `timeouts.io` (`redisproto.MinConnWriteTimeout`, `MaxConnWriteTimeout`).
 const MIN_IO_TIMEOUT: Std = Std::from_secs(1);
@@ -25,7 +28,7 @@ const MAX_IO_TIMEOUT: Std = Std::from_secs(60);
 const DEFAULT_LOOKUP_TIMEOUT: Std = Std::from_millis(100);
 
 /// The most `retry.attempts` and the longest `retry.backoff` of a store connection (`StoreRetry`).
-const MAX_STORE_ATTEMPTS: u8 = 10;
+const MAX_STORE_ATTEMPTS: i64 = 10;
 const MAX_STORE_BACKOFF: Std = Std::from_secs(10);
 
 /// The largest `server.evaluation.maxBodySize` (16 MiB) and the longest shutdown delay (`server_settings.go`).
@@ -274,6 +277,21 @@ fn duplicates<'a>(
     }
 }
 
+/// `min=0` of `db` and `blockingPipeline`.
+fn non_negative(base: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
+    for (key, value) in [
+        ("db", conn.db),
+        ("blockingPipeline", conn.blocking_pipeline),
+    ] {
+        if value.is_some_and(|v| v < 0) {
+            errs.push(invalid(
+                format!("{base}.{key}"),
+                "invalid value: expected at least 0",
+            ));
+        }
+    }
+}
+
 fn valkey(name: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
     let base = format!("connections.{name}");
     for (index, address) in conn.addresses.iter().enumerate() {
@@ -308,7 +326,10 @@ fn valkey(name: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
         }
     }
     if let Some(retry) = conn.retry {
-        if retry.attempts.is_some_and(|a| a > MAX_STORE_ATTEMPTS) {
+        if retry
+            .attempts
+            .is_some_and(|a| !(0..=MAX_STORE_ATTEMPTS).contains(&a))
+        {
             errs.push(invalid(
                 format!("{base}.retry.attempts"),
                 "invalid value: expected an integer from 0 to 10",
@@ -349,6 +370,7 @@ fn valkey(name: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
         true,
         errs,
     );
+    non_negative(&base, conn, errs);
     if conn.db.is_some_and(|d| d != 0) && conn.addresses.len() > 1 {
         errs.push(invalid(
             format!("{base}.db"),
@@ -466,11 +488,13 @@ fn plain_port(port: &str) -> bool {
         && (port == "0" || !port.starts_with('0'))
 }
 
-/// `address` (`validate.go`): `host:port`, names and addresses unique. Port 0 stays accepted although `serveLayout` refuses
-/// it: the end-to-end tests bind port 0 (listed in `tests/golden/bootstrap_gaps.txt`).
+/// `address` and `serveLayout` (`validate.go`): `host:port`, names and addresses unique, port 1 to 65535, one listener for
+/// each role and no api and ops listener that cannot both bind. Semaphore skips the layout rules only for a tool that
+/// reads the file and never serves, which semaffore has none of.
 fn listeners(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut addresses: HashMap<&str, usize> = HashMap::new();
+    let mut api = false;
     for (index, listener) in boot.server.listeners.iter().enumerate() {
         let base = format!("server.listeners[{index}]");
         if let Some(first) = names.get(listener.name.as_str()) {
@@ -483,6 +507,7 @@ fn listeners(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
         let address = listener.address.as_deref().unwrap_or("");
         let port = address.rsplit_once(':').map(|(_, p)| p);
         let ok = port.is_some_and(|p| plain_port(p) && p.parse::<u16>().is_ok());
+        api |= listener.role.unwrap_or(Role::Api) == Role::Api;
         if !ok {
             errs.push(invalid(
                 format!("{base}.address"),
@@ -497,6 +522,145 @@ fn listeners(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             ));
         }
         addresses.insert(address, index);
+    }
+    if !boot.server.listeners.is_empty() && !api {
+        errs.push(invalid(
+            "server.listeners",
+            "required value missing: at least one listener has role api",
+        ));
+    }
+    serve_layout(boot, errs);
+}
+
+fn host_and_port(address: &str) -> Option<(&str, &str)> {
+    let (host, port) = address.rsplit_once(':')?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    Some((host, port))
+}
+
+/// `serveLayout`: a port 0, a second listener of one role, and an api and ops listener that cannot both bind.
+fn serve_layout(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+    let mut roles: HashMap<Role, (usize, &str)> = HashMap::new();
+    for (index, listener) in boot.server.listeners.iter().enumerate() {
+        let base = format!("server.listeners[{index}]");
+        let address = listener.address.as_deref().unwrap_or("");
+        let Some((_, port)) = host_and_port(address) else {
+            continue;
+        };
+        if port.parse::<u32>() == Ok(0) {
+            errs.push(invalid(
+                format!("{base}.address"),
+                "invalid value: the port must be between 1 and 65535",
+            ));
+        }
+        let role = listener.role.unwrap_or(Role::Api);
+        if let Some((first, _)) = roles.get(&role) {
+            let name = match role {
+                Role::Api => "api",
+                Role::Ops => "ops",
+            };
+            errs.push(invalid(
+                format!("{base}.role"),
+                format!(
+                    "invalid value: the relay serves one {name} listener, server.listeners[{first}] is one"
+                ),
+            ));
+            continue;
+        }
+        roles.insert(role, (index, address));
+    }
+    let (Some(&(api, api_address)), Some(&(ops, ops_address))) =
+        (roles.get(&Role::Api), roles.get(&Role::Ops))
+    else {
+        return;
+    };
+    let (Some((api_host, api_port)), Some((ops_host, ops_port))) =
+        (host_and_port(api_address), host_and_port(ops_address))
+    else {
+        return;
+    };
+    if api_port != ops_port || api_address == ops_address {
+        return;
+    }
+    if covers(api_host, ops_host) || covers(ops_host, api_host) {
+        errs.push(invalid(
+            format!("server.listeners[{ops}].address"),
+            format!(
+                "invalid value: the port is also bound by server.listeners[{api}] and one of the two hosts is a wildcard: both can not be bound (checked conservatively, \"::\" covers IPv4 too)"
+            ),
+        ));
+    }
+}
+
+/// `covers`: `""` and `::` cover every host, `0.0.0.0` the IPv4 addresses and the names (which may resolve to one).
+fn covers(wide: &str, other: &str) -> bool {
+    match wide {
+        "" | "::" => true,
+        "0.0.0.0" => other
+            .parse::<std::net::IpAddr>()
+            .map_or(true, |ip| match ip {
+                std::net::IpAddr::V4(_) => true,
+                std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some(),
+            }),
+        _ => false,
+    }
+}
+
+/// `metricsRule`: the cap of the segment labels is not negative, and it needs the series it caps.
+fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+    let Some(metrics) = &boot.observability.metrics else {
+        return;
+    };
+    match metrics.max_segment_labels {
+        Some(n) if n < 0 => errs.push(invalid(
+            "observability.metrics.maxSegmentLabels",
+            "invalid value: expected at least 1",
+        )),
+        Some(n) if n > 0 && !metrics.per_segment_labels => errs.push(invalid(
+            "observability.metrics.maxSegmentLabels",
+            "invalid value: needs observability.metrics.perSegmentLabels: true",
+        )),
+        _ => {}
+    }
+}
+
+/// `segments`: the minimums of the cache and of the resolver (`flagspec.LRUSettings.Problems`, the `min=1` tags of
+/// `bootstrap.Segments`).
+fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+    let Some(section) = &boot.segments else {
+        return;
+    };
+    if let Some(lru) = &section.lru {
+        for (key, value) in [("maxEntries", lru.max_entries), ("shards", lru.shards)] {
+            if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+                errs.push(invalid(
+                    format!("segments.lru.{key}"),
+                    "invalid value: must be at least 1",
+                ));
+            }
+        }
+    }
+    let Some(resolver) = &section.resolver else {
+        return;
+    };
+    let counts = [
+        ("maxOverdue", resolver.max_overdue),
+        ("maxIdBytes", resolver.max_id_bytes),
+        (
+            "default.breakerFailures",
+            resolver.default.and_then(|d| d.breaker_failures),
+        ),
+    ];
+    for (key, value) in counts {
+        if value.is_some_and(|v| v < MIN_SEGMENT_COUNT) {
+            errs.push(invalid(
+                format!("segments.resolver.{key}"),
+                "invalid value: expected at least 1",
+            ));
+        }
     }
 }
 
@@ -545,5 +709,7 @@ impl Bootstrap {
         }
         listeners(self, errs);
         server_limits(self, errs);
+        segments(self, errs);
+        metrics(self, errs);
     }
 }

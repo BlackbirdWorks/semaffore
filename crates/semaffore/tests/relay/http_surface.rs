@@ -448,16 +448,16 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         (
             "two api listeners",
             format!(
-                "{base}    - {{name: a, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:0\"}}\n"
+                "{base}    - {{name: a, address: \"127.0.0.1:1031\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:1032\"}}\n"
             ),
-            "more than one api listener",
+            "the relay serves one api listener, server.listeners[0] is one",
         ),
         (
             "two ops listeners",
             format!(
-                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:0\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:0\"}}\n"
+                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:1031\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:1032\"}}\n"
             ),
-            "more than one ops listener",
+            "the relay serves one ops listener, server.listeners[0] is one",
         ),
         (
             "ops without address",
@@ -472,11 +472,13 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         };
         assert!(outcome.contains(want), "{name}: {outcome}");
     }
-    let ok = format!("{base}    - {{name: a, role: ops, address: \"127.0.0.1:0\"}}\n");
+    let ok = format!(
+        "{base}    - {{name: a, address: \"127.0.0.1:1031\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:1032\"}}\n"
+    );
     let parts = from_bootstrap(&Bootstrap::from_yaml(&ok).unwrap())
         .await
         .unwrap();
-    assert_eq!(parts.ops_address.as_deref(), Some("127.0.0.1:0"));
+    assert_eq!(parts.ops_address.as_deref(), Some("127.0.0.1:1032"));
     let none = from_bootstrap(&Bootstrap::from_yaml("version: 2\n").unwrap())
         .await
         .unwrap();

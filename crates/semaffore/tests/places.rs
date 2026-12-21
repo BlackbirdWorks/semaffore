@@ -25,7 +25,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         std::fs::write(root.join("f.yaml"), flag(1)).unwrap();
     }
     let yaml = format!(
-        "version: 2\nconnections:\n  one: {{type: file, path: {a}}}\n  two: {{type: file, path: {b}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\n    - {{connection: two, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+        "version: 2\nconnections:\n  one: {{type: file, path: {a}}}\n  two: {{type: file, path: {b}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\n    - {{connection: two, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1031\"}}\n",
         a = dir.path().join("a").display(),
         b = dir.path().join("b").display(),
     );

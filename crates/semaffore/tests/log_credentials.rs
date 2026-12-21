@@ -225,7 +225,7 @@ fn an_otlp_export_logs_no_header_value() {
     std::fs::write(
         &config,
         format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1031\"}}\n",
             dir.path().display()
         ),
     )

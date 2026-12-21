@@ -15,7 +15,7 @@ use semaffore_core::flush::{
 };
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
-use semaffore_core::ratelimit::{Limit, Monotonic};
+use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
@@ -151,12 +151,29 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                     .path
                     .clone()
                     .ok_or_else(|| WireError::NoPath(name.clone()))?;
-                sources.insert(name.clone(), Arc::new(FileSource::new(path)));
+                let source = FileSource::new(path);
+                match file
+                    .max_requests_per_second
+                    .filter(|l| *l > 0)
+                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
+                {
+                    Some(limit) => {
+                        let limited = Limited::new(source, limit, Monotonic::start());
+                        sources.insert(name.clone(), Arc::new(limited));
+                    }
+                    None => {
+                        sources.insert(name.clone(), Arc::new(source));
+                    }
+                }
             }
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3).await?;
                 // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = s3.max_requests_per_second.filter(|l| *l > 0) {
+                if let Some(limit) = s3
+                    .max_requests_per_second
+                    .filter(|l| *l > 0)
+                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
+                {
                     source = source
                         .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
                 }
@@ -391,7 +408,9 @@ fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
     if let Some(retry) = exporter.retry {
         let base = RetrySettings::default();
         settings.retry = RetrySettings {
-            max_attempts: retry.max_attempts.map_or(base.max_attempts, u32::from),
+            max_attempts: retry
+                .max_attempts
+                .map_or(base.max_attempts, |n| u32::try_from(n).unwrap_or(u32::MAX)),
             initial_backoff: retry
                 .initial_backoff
                 .map_or(base.initial_backoff, semaffore_config::Duration::get),

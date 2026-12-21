@@ -548,7 +548,9 @@ fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::p
 fn attempts_of(conn: &ValkeyConnection) -> u32 {
     conn.retry
         .and_then(|r| r.attempts)
-        .map_or(DEFAULT_ATTEMPTS, u32::from)
+        .map_or(DEFAULT_ATTEMPTS, |n| {
+            u32::try_from(n).unwrap_or(DEFAULT_ATTEMPTS)
+        })
         .max(1)
 }
 
@@ -719,7 +721,7 @@ impl ValkeyStore {
             connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
             credentials,
-            db: i64::from(conn.db.unwrap_or(0)),
+            db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());

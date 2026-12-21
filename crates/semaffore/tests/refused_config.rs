@@ -44,6 +44,7 @@ fn a_yaml_error_shows_the_position_and_not_the_value() {
 fn a_taken_address_names_the_listener_and_the_address() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
+    let free = semaffore_testhelpers::free_port();
     let rows = [
         (
             "main",
@@ -54,7 +55,7 @@ fn a_taken_address_names_the_listener_and_the_address() {
         (
             "ops",
             format!(
-                "version: 2\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n    - {{name: o, role: ops, address: \"{address}\"}}\n"
+                "version: 2\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{free}\"}}\n    - {{name: o, role: ops, address: \"{address}\"}}\n"
             ),
         ),
     ];

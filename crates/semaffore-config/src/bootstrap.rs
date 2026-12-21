@@ -11,7 +11,7 @@ use crate::error::ConfigError;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 
 /// The only schema version of the bootstrap file.
-pub const VERSION: u32 = 2;
+pub const VERSION: i64 = 2;
 
 /// The shortest `flagSets.pollInterval` and `server.configSync.minInterval` (`MinPollInterval`).
 pub const MIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -156,7 +156,7 @@ pub struct Timeouts {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Retry {
     /// Attempts, 1 to 20 (default 3).
-    pub max_attempts: Option<u8>,
+    pub max_attempts: Option<i64>,
     /// Longest backoff.
     pub max_backoff: Option<Duration>,
 }
@@ -192,7 +192,7 @@ pub struct S3Connection {
     /// CA bundle file.
     pub ca_bundle_file: Option<String>,
     /// Requests per second limit.
-    pub max_requests_per_second: Option<u32>,
+    pub max_requests_per_second: Option<i64>,
     /// Bucket.
     pub bucket: Option<String>,
     /// Request checksum calculation.
@@ -234,7 +234,7 @@ pub struct ValkeyTimeouts {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StoreRetry {
     /// Attempts, 0 to 10 (default 3).
-    pub attempts: Option<u8>,
+    pub attempts: Option<i64>,
     /// Backoff between attempts.
     pub backoff: Option<Duration>,
 }
@@ -279,7 +279,7 @@ pub struct RedisFlagFile {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ValkeyConnection {
     /// Requests per second limit.
-    pub max_requests_per_second: Option<u32>,
+    pub max_requests_per_second: Option<i64>,
     /// TLS.
     pub tls: Option<StoreTls>,
     /// Timeouts.
@@ -312,9 +312,9 @@ pub struct ValkeyConnection {
     #[serde(default)]
     pub addresses: Vec<String>,
     /// Database number.
-    pub db: Option<u32>,
+    pub db: Option<i64>,
     /// Blocking pipeline size.
-    pub blocking_pipeline: Option<u32>,
+    pub blocking_pipeline: Option<i64>,
     /// One client only.
     #[serde(default)]
     pub force_single_client: bool,
@@ -324,6 +324,8 @@ pub struct ValkeyConnection {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FileConnection {
+    /// Requests per second limit.
+    pub max_requests_per_second: Option<i64>,
     /// Root directory; object keys are resolved below it and cannot leave it.
     pub path: Option<String>,
 }
@@ -387,7 +389,7 @@ pub struct FlagSets {
     /// Poll spread, 0 up to (not including) 1; default 0.1.
     pub jitter: Option<f64>,
     /// Object budget of one source per look.
-    pub max_objects: Option<u32>,
+    pub max_objects: Option<i64>,
     /// Sources.
     pub sources: Vec<FlagSetSource>,
 }
@@ -397,9 +399,9 @@ pub struct FlagSets {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LruSettings {
     /// Cached answers, 1 or more.
-    pub max_entries: Option<u64>,
+    pub max_entries: Option<i64>,
     /// Locks, 1 or more.
-    pub shards: Option<u64>,
+    pub shards: Option<i64>,
     /// Time a member is cached.
     pub ttl: Option<Duration>,
     /// Time a non-member is cached.
@@ -424,7 +426,7 @@ pub struct SegmentTuning {
     /// Cooldown.
     pub breaker_cooldown: Option<Duration>,
     /// Failures that open it, 1 or more.
-    pub breaker_failures: Option<u32>,
+    pub breaker_failures: Option<i64>,
     /// No breaker.
     #[serde(default)]
     pub no_breaker: bool,
@@ -441,9 +443,9 @@ pub struct SegmentResolver {
     /// Grace at shutdown.
     pub shutdown_grace: Option<Duration>,
     /// Overdue limit.
-    pub max_overdue: Option<u32>,
+    pub max_overdue: Option<i64>,
     /// Longest id.
-    pub max_id_bytes: Option<u32>,
+    pub max_id_bytes: Option<i64>,
     /// Default tuning.
     pub default: Option<SegmentTuning>,
 }
@@ -462,7 +464,7 @@ pub struct Segments {
 }
 
 /// Listener role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
     /// Client API (default).
@@ -652,7 +654,7 @@ pub struct Metrics {
     #[serde(default)]
     pub per_segment_labels: bool,
     /// Bound of segment labels.
-    pub max_segment_labels: Option<u32>,
+    pub max_segment_labels: Option<i32>,
 }
 
 /// Span attribute lists.
@@ -801,7 +803,7 @@ pub enum OnExhausted {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExporterRetry {
     /// Attempts, 1 to 20 (default 5).
-    pub max_attempts: Option<u8>,
+    pub max_attempts: Option<i64>,
     /// First backoff.
     pub initial_backoff: Option<Duration>,
     /// Largest backoff.
@@ -834,7 +836,7 @@ pub struct Exporter {
     /// Flush interval.
     pub flush_interval: Option<Duration>,
     /// Events held in memory (default 100000).
-    pub max_event_in_memory: Option<u64>,
+    pub max_event_in_memory: Option<i64>,
     /// Retry.
     pub retry: Option<ExporterRetry>,
     /// Queue bytes.
@@ -893,7 +895,7 @@ pub struct Bootstrap {
     #[serde(default)]
     pub auth: Auth,
     /// Schema version, must be 2.
-    pub version: u32,
+    pub version: i64,
 }
 
 impl Bootstrap {
@@ -1028,7 +1030,7 @@ impl Bootstrap {
                 "expected at least 1s",
             ));
         }
-        if sets.max_objects == Some(0) {
+        if sets.max_objects.is_some_and(|n| n < 1) {
             errs.push(ConfigError::invalid(
                 "flagSets.maxObjects",
                 "expected a positive integer",

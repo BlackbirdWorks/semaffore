@@ -48,7 +48,6 @@ go-test-0565
 go-test-0566
 go-test-0617
 go-test-0618
-go-test-0627
 go-test-0630
 go-test-0666
 go-test-0679
@@ -74,12 +73,10 @@ go-test-1732
 go-test-1789
 go-test-1791
 go-test-1796
-go-test-1802
 go-test-1815
 go-test-1822
 go-test-1840
 go-test-1841
-go-test-1854
 go-test-1863
 go-test-1879
 go-test-1880
@@ -92,19 +89,12 @@ go-test-1900
 go-test-1901
 go-test-1902
 go-test-1903
-go-test-1904
 go-test-1905
 go-test-1910
-go-test-1911
 go-test-1914
 go-test-1915
 go-test-1916
 go-test-1917
-go-test-1918
-go-test-1919
-go-test-1920
-go-test-1921
-go-test-1924
 go-test-1928
 go-test-1930
 go-test-1931
@@ -286,14 +276,7 @@ set connections a credentials secretAccessKey fromEnv="not a url"
 set connections a credentials secretAccessKey fromEnv="a/.."
 set connections a credentials secretAccessKey fromEnv="dir/"
 set connections a credentials secretAccessKey fromEnv="21"
-set connections a maxRequestsPerSecond=-1
-set connections a maxRequestsPerSecond=4294967296
-set connections a maxRequestsPerSecond=99999999999
 set connections a pathStyle=null
-set connections v blockingPipeline=4294967296
-set connections v blockingPipeline=99999999999
-set connections v db=4294967296
-set connections v db=99999999999
 set connections v flagFiles=null
 set connections v forceSingleClient=null
 set connections v password="bogus"
@@ -381,8 +364,6 @@ set exporters u keyPrefix=false
 set exporters u keyPrefix=21
 set exporters u keyPrefix=1.5
 set flagSets={}
-set flagSets maxObjects=4294967296
-set flagSets maxObjects=99999999999
 delete flagSets sources
 set flagSets sources=null
 set flagSets sources 0 prefix=0
@@ -414,32 +395,14 @@ set observability tracing serviceName=21
 set observability tracing serviceName=1.5
 set observability tracing skipPaths=null
 set observability tracing trustedCaller=null
-set segments lru maxEntries=0
-set segments lru shards=0
-set segments resolver default breakerFailures=0
-set segments resolver default breakerFailures=4294967296
-set segments resolver default breakerFailures=99999999999
-set segments resolver maxIdBytes=0
-set segments resolver maxIdBytes=4294967296
-set segments resolver maxIdBytes=99999999999
-set segments resolver maxOverdue=0
-set segments resolver maxOverdue=4294967296
-set segments resolver maxOverdue=99999999999
 set segments waitForStores=null
 set server=null
 set server hideBanner=null
 set server listeners=null
-delete server listeners 0
 set server listeners 0 name=true
 set server listeners 0 name=false
 set server listeners 0 name=null
 set server listeners 1 name=true
 set server listeners 1 name=false
 set server listeners 1 name=null
-delete server listeners 1 role
-set server listeners 1 role=""
-set server listeners 1 role=null
 set server shutdown drainDelay=0
-go-test-1922
-set server listeners 0 address="h:0"
-set server listeners 1 address="h:0"

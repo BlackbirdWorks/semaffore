@@ -198,7 +198,7 @@ impl S3Source {
         let attempts = connection
             .retry
             .and_then(|r| r.max_attempts)
-            .map_or(MAX_ATTEMPTS, u32::from);
+            .map_or(MAX_ATTEMPTS, |n| u32::try_from(n).unwrap_or(MAX_ATTEMPTS));
         let backoff = connection
             .retry
             .and_then(|r| r.max_backoff)
