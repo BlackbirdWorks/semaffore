@@ -15,7 +15,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Miri on the pure crates: the golden and corpus tests read a bounded sample (SEMAFFORE_SAMPLE rows).
+  # Miri on the pure crates: the golden and corpus tests read a spread sample (every Nth row, about 300 rows; under Miri that is the default, SEMAFFORE_SAMPLE changes it).
   miri:
     name: miri
     runs-on: ubuntu-24.04
@@ -70,7 +70,8 @@ jobs:
     env:
       RUSTFLAGS: "-Zsanitizer=thread"
       RUSTDOCFLAGS: "-Zsanitizer=thread"
-      TSAN_OPTIONS: "halt_on_error=1"
+      # The one suppression is explained in the file
+      TSAN_OPTIONS: "halt_on_error=1 suppressions=${{ github.workspace }}/.github/tsan.supp"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -258,14 +258,19 @@ fn arbitrary_documents_do_not_panic() {
     }));
     let ctx = EvalContext::new(&attrs, "k", true);
     let mut compiled = 0_u32;
-    for _ in 0..20_000 {
+    // Miri runs this a thousand times slower; a few hundred documents cover the same code
+    let documents = if cfg!(miri) { 300 } else { 20_000 };
+    for _ in 0..documents {
         let doc = build(&mut next, &ops, 8).to_string();
         if let Ok(query) = Query::parse(&doc) {
             compiled += 1;
             let _ = query.evaluate(&ctx, &Members::default());
         }
     }
-    assert!(compiled > 100, "only {compiled} documents compiled");
+    assert!(
+        compiled > documents / 200,
+        "only {compiled} documents compiled"
+    );
 }
 
 /// Members of segments; asks are recorded.

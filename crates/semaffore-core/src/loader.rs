@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, require_yaml,
+    SetFile, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -102,6 +102,7 @@ const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
     "flag data: more flag set files are not usable than this log names; /info lists the first ones";
 const MSG_FILE_RECOVERED: &str = "flag data: a file of a flag set is not failing any more";
+const MSG_SET_NAME: &str = "the name of the flag set does not match ^[a-z][a-z0-9-]{0,62}$";
 const MSG_SET_VALID: &str = "flag data: a flag set file that was reported is valid again";
 
 /// The name of an object in a log: connection and key.
@@ -328,57 +329,6 @@ fn check_flags(flags: &Flags) -> Result<(), String> {
         bad.len(),
         named_flags(bad.iter().copied())
     ))
-}
-
-/// What `claimsOf` and `flagspec.validateAPIKeys` refuse in a flag set file: a name that is not a valid flag set name
-/// or is the reserved `default`, an empty API key and a repeated one.
-fn check_set_file(file: &SetFile, key: &str) -> Result<(), String> {
-    let name = file
-        .name
-        .clone()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| stem(key));
-    if !is_set_name(&name) {
-        return Err(format!(
-            "the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$"
-        ));
-    }
-    if name == "default" {
-        return Err(
-            "the flag set name \"default\" is the one of the flags section of the bootstrap file"
-                .to_owned(),
-        );
-    }
-    let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut problems: Vec<String> = Vec::new();
-    for (at, api_key) in file.api_keys.iter().enumerate() {
-        let text = api_key.expose();
-        let path = format!("documents[0].flagSets[0].apiKeys[{at}]");
-        if text.is_empty() {
-            problems.push(format!("{path}: is empty"));
-        } else if let Some(first) = first_at.get(text) {
-            problems.push(format!(
-                "{path}: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
-            ));
-        } else {
-            first_at.insert(text, at);
-        }
-    }
-    if !problems.is_empty() {
-        return Err(format!(
-            "flag set: flagspec: invalid document: {}",
-            problems.join("; ")
-        ));
-    }
-    Ok(())
-}
-
-/// `flagspec.ValidName`: `^[a-z][a-z0-9-]{0,62}$`.
-fn is_set_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && name.len() <= 63
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
@@ -1048,7 +998,19 @@ impl Loader {
         let parsed = std::str::from_utf8(&object.body)
             .map_err(|_| NOT_UTF8.to_owned())
             .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)))
-            .and_then(|file| check_set_file(&file, &info.key).map(|()| file));
+            .and_then(|file| {
+                // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
+                let name = file
+                    .name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| stem(&info.key));
+                if valid_name(&name) {
+                    Ok(file)
+                } else {
+                    Err(MSG_SET_NAME.to_owned())
+                }
+            });
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);

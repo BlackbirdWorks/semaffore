@@ -9717,3 +9717,7 @@
 {"name":"add unknown to server shutdown","op":"add","path":["server","shutdown"],"go":"refuse","paths":["server.shutdown.zzUnknown"],"text":"server.shutdown.zzUnknown (line 1): unknown key: \"zzUnknown\""}
 {"name":"extra listener tls secrets","op":"set","path":["server","listeners",1,"tls"],"value":{"cert":{"fromEnv":"X"},"key":{"fromEnvB64":"X"}},"go":"accept"}
 {"name":"exporter rollUp on a valkey exporter","op":"set","path":["exporters","u","rollUp"],"value":true,"go":"refuse","paths":["exporters.u.rollUp"],"text":"exporters.u.rollUp (line 1): key not allowed here: not valid for Kind \"valkey\""}
+{"name":"valkey retry attempts 11","op":"set","path":["connections","v","retry","attempts"],"value":11,"go":"refuse","paths":["connections.v.retry.attempts"],"text":"connections.v.retry.attempts (line 1): invalid value: expected an integer from 0 to 10"}
+{"name":"valkey keyPrefix a single space","op":"set","path":["connections","v","keyPrefix"],"value":" ","go":"refuse","paths":["connections.v.keyPrefix"],"text":"connections.v.keyPrefix (line 1): invalid value: expected no white space"}
+{"name":"valkey flagFiles key x.yaml","op":"set","path":["connections","v","flagFiles",0,"key"],"value":"x.yaml","go":"refuse","paths":["connections.v.flagFiles[0].key"],"text":"connections.v.flagFiles[0].key (line 1): invalid value: expected a clean relative key that ends in .json"}
+{"name":"file maxRequestsPerSecond","op":"set","path":["connections","f","maxRequestsPerSecond"],"value":10,"go":"accept"}

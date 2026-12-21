@@ -1,20 +1,25 @@
 //! The run of the relay: bootstrap, loader, poll loop, server, shutdown by signal.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 
+use crate::reload;
 use crate::wire::{WireError, from_bootstrap};
-use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel};
+use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
-use semaffore_core::loader::Loader;
+use semaffore_core::loader::{Loader, LoaderConfig};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
     run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
+use semaffore_core::segments::SegmentSetup;
+use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::SharedTracer;
 use semaffore_eval::Clock;
@@ -62,6 +67,9 @@ pub enum RunError {
     /// connection, its kind and endpoint, the class and what to check.
     #[error("the start failed: {0}")]
     ConnectionFailed(String),
+    /// A second SIGTERM or SIGINT ended the shutdown at once (semaphore `hardStop`): the exit code is 1.
+    #[error("shutdown: stopped hard by a second signal")]
+    HardStop,
 }
 
 impl RunError {
@@ -177,59 +185,84 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
     (Places::new(count, interval, &clock, &waiter), clock)
 }
 
-/// Run until SIGTERM or SIGINT: the signal context runs the server, and a fresh timeout bounds the shutdown.
+/// [`run_with`] with no flag and no variable over the file.
 ///
 /// # Errors
-/// [`RunError`] for a bootstrap file that cannot be used, a listener that fails, or a start that times out.
+/// As [`run_with`].
 pub async fn run(config: &Path) -> Result<(), RunError> {
+    Box::pin(run_with(config, &Overrides::default())).await
+}
+
+/// The loader of the flag sources, with the gate of the checks that clients ask for.
+fn make_loader(
+    (config, sources, segments): (
+        LoaderConfig,
+        BTreeMap<String, Arc<dyn Source>>,
+        SegmentSetup,
+    ),
+    interval: Duration,
+    (registry, status): (&Arc<Registry>, &Arc<Status>),
+    tracer: Option<&SharedTracer>,
+) -> (Loader, Arc<Places>, Arc<dyn Elapsed>) {
+    let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
+        .with_segments(segments);
+    let (places, clock) = timed_places(loader.places(), interval);
+    let places = Arc::new(places);
+    let loader = loader.with_place_map(places.map());
+    let loader = match tracer {
+        Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
+        None => loader,
+    };
+    (loader, places, clock)
+}
+
+/// Run until SIGTERM or SIGINT.
+///
+/// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
+/// stops the relay at once. SIGHUP reads the bootstrap file again.
+///
+/// ```no_run
+/// use semaffore_config::Overrides;
+///
+/// # async fn serve() -> Result<(), semaffore::app::RunError> {
+/// semaffore::app::run_with(std::path::Path::new("bootstrap.yaml"), &Overrides::default()).await
+/// # }
+/// ```
+///
+/// # Errors
+/// [`RunError`] for a bootstrap file that cannot be used, a listener that fails, a start that times out, or a hard
+/// stop.
+pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
-    let bootstrap = Bootstrap::from_yaml(&text)?;
+    let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
     logging(&bootstrap);
+    // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
+    let hangup = signal(SignalKind::hangup());
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version).await?;
-    if let Some(flusher) = &parts.flusher
-        && let Some(tracer) = &telemetry.tracer
-    {
-        flusher.set_tracer(Arc::clone(tracer));
-    }
+    trace_flusher(parts.flusher.as_ref(), &telemetry);
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
-    let loader = Loader::new(
-        parts.loader,
-        parts.sources,
-        Arc::clone(&registry),
-        Arc::clone(&status),
+    let (loader, places, clock) = make_loader(
+        (parts.loader, parts.sources, parts.segment_setup),
+        parts.config_sync_interval,
+        (&registry, &status),
+        telemetry.tracer.as_ref(),
+    );
+    let (listeners, telemetry) = bind_or_stop(
+        Wanted {
+            address: &parts.address,
+            ops_address: parts.ops_address.as_deref(),
+            tls: (parts.main_tls, parts.ops_tls),
+            h2c: parts.h2c,
+        },
+        parts.shutdown_timeout,
+        telemetry,
     )
-    .with_segments(parts.segment_setup);
-    let (places, clock) = timed_places(loader.places(), parts.config_sync_interval);
-    let places = Arc::new(places);
-    let loader = loader.with_place_map(places.map());
-    let loader = match &telemetry.tracer {
-        Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
-        None => loader,
-    };
-    let listeners = match bind_all(
-        &parts.address,
-        parts.ops_address.as_deref(),
-        (parts.main_tls, parts.ops_tls),
-        (
-            Limits::api(parts.h2c.0, parts.shutdown_timeout),
-            Limits::ops(parts.h2c.1, parts.shutdown_timeout),
-        ),
-    )
-    .await
-    {
-        Ok(listeners) => listeners,
-        Err(error) => {
-            // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
-            // the provider would block it
-            telemetry.shutdown(parts.shutdown_timeout).await;
-            return Err(error);
-        }
-    };
+    .await?;
     let (stop, stopped) = watch::channel(false);
     let watchers = spawn_meta_watchers(connections, &registry, &stopped);
     let holder = spawn_holder(&registry, &stopped);
@@ -264,18 +297,23 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         clock: Arc::new(WallClock),
         settings: Arc::new(settings),
     };
-    let (signal_task, signal_rx, drain_rx) = spawn_signal(Arc::clone(&status), parts.drain_delay);
-    let watchdog = start_watchdog(Arc::clone(&status), signal_rx.clone(), parts.start_timeout);
-    let gate = start_failure(failed_rx, signal_rx);
-    let both = serve_listeners(listeners, state, drain_rx, telemetry.tracer.clone());
+    let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
+    let mut hard_rx = signals.hard.clone();
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), (&stop, &signals));
+    let watchdog = start_watchdog(
+        Arc::clone(&status),
+        signals.signalled.clone(),
+        parts.start_timeout,
+    );
+    let gate = start_failure(failed_rx, signals.signalled);
+    let both = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone());
     let outcome = tokio::select! {
         result = both => result,
         ended = first_start_end(gate, watchdog) => ended,
+        _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };
     let _ = stop.send(true);
-    signal_task.abort();
-    let shutdown_timeout = parts.shutdown_timeout;
-    // a fresh timeout for the end of the poller, not the cancelled signal context
+    reload_task.abort();
     let ended = Ended {
         poller,
         holder,
@@ -283,29 +321,223 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
         checkers,
         flusher,
     };
-    ended.wait(parts.shutdown_timeout).await;
-    // the listeners drained and the flusher ended: the last spans go out on a fresh bound, off the runtime
-    telemetry.shutdown(shutdown_timeout).await;
+    finish(
+        outcome,
+        Shutdown {
+            ended,
+            telemetry,
+            bound: parts.shutdown_timeout,
+        },
+        hard_rx,
+        signals.task,
+    )
+    .await
+}
+
+/// Where the listeners bind and how they speak.
+struct Wanted<'a> {
+    address: &'a str,
+    ops_address: Option<&'a str>,
+    tls: (Option<Identity>, Option<Identity>),
+    h2c: (bool, bool),
+}
+
+/// Bind the listeners; when one cannot bind, the exporters are stopped on the bounded shutdown first.
+async fn bind_or_stop(
+    wanted: Wanted<'_>,
+    bound: Duration,
+    telemetry: Telemetry,
+) -> Result<(Listeners, Telemetry), RunError> {
+    let Wanted {
+        address,
+        ops_address,
+        tls,
+        h2c,
+    } = wanted;
+    let limits = (Limits::api(h2c.0, bound), Limits::ops(h2c.1, bound));
+    match bind_all(address, ops_address, tls, limits).await {
+        Ok(listeners) => Ok((listeners, telemetry)),
+        Err(error) => {
+            // every exit after the exporters started goes through the bounded shutdown: dropped on a runtime worker,
+            // the provider would block it
+            telemetry.shutdown(bound).await;
+            Err(error)
+        }
+    }
+}
+
+/// The usage flusher starts its spans in the tracer of the relay, when there is one.
+fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
+    if let Some(flusher) = flusher
+        && let Some(tracer) = &telemetry.tracer
+    {
+        flusher.set_tracer(Arc::clone(tracer));
+    }
+}
+
+/// What the end of the run waits for.
+struct Shutdown {
+    ended: Ended,
+    telemetry: Telemetry,
+    bound: Duration,
+}
+
+/// The end of the run: the tasks are awaited and the exporters stopped, each on a fresh bound, and a second signal cuts
+/// every wait.
+async fn finish(
+    outcome: Result<(), RunError>,
+    shutdown: Shutdown,
+    mut hard: watch::Receiver<bool>,
+    signal_task: JoinHandle<()>,
+) -> Result<(), RunError> {
+    let Shutdown {
+        ended,
+        telemetry,
+        bound,
+    } = shutdown;
+    let rest = async {
+        ended.wait(bound).await;
+        // the listeners drained and the flusher ended: the last spans go out on a fresh bound, off the runtime
+        telemetry.shutdown(bound).await;
+    };
+    let cut = tokio::select! {
+        () = rest => false,
+        _ = hard.wait_for(|hard| *hard) => true,
+    };
+    signal_task.abort();
+    if cut || *hard.borrow() {
+        tracing::error!(
+            "shutdown: stopped hard by a second signal, what was cut is not waited for"
+        );
+        return Err(RunError::HardStop);
+    }
     outcome
 }
 
+/// What the signal task tells: the first signal, the end of the drain delay, and the second signal.
+struct Signals {
+    task: JoinHandle<()>,
+    signalled: watch::Receiver<bool>,
+    drained: watch::Receiver<bool>,
+    hard: watch::Receiver<bool>,
+}
+
 /// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
-/// `drain_delay`. Gives the task, the signalled channel and the drained channel.
-fn spawn_signal(
-    status: Arc<Status>,
-    drain_delay: Duration,
-) -> (JoinHandle<()>, watch::Receiver<bool>, watch::Receiver<bool>) {
+/// `drain_delay`. A second signal ends the drain and the shutdown at once (semaphore `hardStop`).
+fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
     let (signalled, signal_rx) = watch::channel(false);
     let (drained, drain_rx) = watch::channel(false);
+    let (hard, hard_rx) = watch::channel(false);
+    // both streams are registered here, before the task runs: a signal that comes at once is not lost
+    let streams = signal(SignalKind::terminate())
+        .and_then(|term| signal(SignalKind::interrupt()).map(|interrupt| (term, interrupt)));
     let task = tokio::spawn(async move {
-        wait_for_signal().await;
+        let Ok((mut term, mut interrupt)) = streams else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        let mut next = async || {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        };
+        next().await;
         status.shutting_down();
         let _ = signalled.send(true);
         // keep serving while the load balancer notices `/readyz`
-        tokio::time::sleep(drain_delay).await;
+        tokio::select! {
+            () = tokio::time::sleep(drain_delay) => {}
+            () = next() => {
+                tracing::warn!("shutdown: the drain delay was cut short by a second signal");
+                let _ = hard.send(true);
+            }
+        }
         let _ = drained.send(true);
+        next().await;
+        let _ = hard.send(true);
     });
-    (task, signal_rx, drain_rx)
+    Signals {
+        task,
+        signalled: signal_rx,
+        drained: drain_rx,
+        hard: hard_rx,
+    }
+}
+
+/// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
+/// a SIGHUP is neither read nor logged, as in semaphore.
+fn spawn_reload(
+    hangup: std::io::Result<tokio::signal::unix::Signal>,
+    (config, overrides, running): (&Path, &Overrides, Bootstrap),
+    (stop, signals): (&watch::Sender<bool>, &Signals),
+) -> JoinHandle<()> {
+    let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
+    let config: Arc<Path> = Arc::from(config);
+    let overrides = Arc::new(overrides.clone());
+    let running = Arc::new(running);
+    tokio::spawn(async move {
+        let Ok(mut hangup) = hangup else {
+            tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
+            return;
+        };
+        let mut told: Vec<&'static str> = Vec::new();
+        loop {
+            tokio::select! {
+                got = hangup.recv() => if got.is_none() { return },
+                _ = stop.wait_for(|stopped| *stopped) => return,
+                _ = signalled.wait_for(|signalled| *signalled) => return,
+            }
+            // the read runs as a task of its own, so a panic in it is caught here and the next SIGHUP still reloads;
+            // the set owns it: a stop below or an abort of this task drops the set, which aborts the read
+            let mut job = JoinSet::new();
+            job.spawn({
+                let (config, overrides, running) = (
+                    Arc::clone(&config),
+                    Arc::clone(&overrides),
+                    Arc::clone(&running),
+                );
+                async move { reload::read_again(&config, &overrides, &running).await }
+            });
+            let ended = tokio::select! {
+                ended = job.join_next() => ended,
+                _ = stop.wait_for(|stopped| *stopped) => return,
+                _ = signalled.wait_for(|signalled| *signalled) => return,
+            };
+            let read = match ended {
+                Some(Ok(read)) => read,
+                Some(Err(ended)) if ended.is_panic() => {
+                    tracing::error!(
+                        "the reload of the bootstrap file panicked, the relay keeps its settings"
+                    );
+                    continue;
+                }
+                Some(Err(_)) | None => return,
+            };
+            match read {
+                Ok(reload::Outcome::Unchanged) => {
+                    told.clear();
+                    tracing::info!(
+                        "reload: the bootstrap file was read again, nothing that needs a restart changed"
+                    );
+                }
+                Ok(reload::Outcome::NeedsRestart(settings)) => {
+                    // once for each change of the list, as semaphore does
+                    if settings != told {
+                        tracing::warn!(
+                            settings = %settings.join(","),
+                            "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
+                        );
+                        told = settings;
+                    }
+                }
+                Err(error) => tracing::error!(
+                    error = %error.report(),
+                    "the reload of the bootstrap file was refused, the relay keeps its settings"
+                ),
+            }
+        }
+    })
 }
 
 /// The background tasks that end after the listeners.
@@ -755,8 +987,8 @@ impl Telemetry {
     }
 
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
-    async fn shutdown(self, bound: Duration) {
-        let Self { otel, metrics, .. } = self;
+    async fn shutdown(mut self, bound: Duration) {
+        let (otel, metrics) = (self.otel.take(), self.metrics.take());
         // the SDK does not hold its own deadline (the batch worker can sit in a request): the end runs on a thread of its
         // own and is given up at `bound`, so the process stops on time (the thread dies with it)
         let (done, ended) = tokio::sync::oneshot::channel();
@@ -791,6 +1023,20 @@ impl Telemetry {
     }
 }
 
+impl Drop for Telemetry {
+    /// A provider that is dropped as its last owner shuts down by itself and blocks (the SDK waits up to five seconds
+    /// for the collector), so a cut shutdown hands the parts to a thread and does not drop them on the runtime.
+    fn drop(&mut self) {
+        let parts = (self.tracer.take(), self.otel.take(), self.metrics.take());
+        if parts.0.is_none() && parts.1.is_none() && parts.2.is_none() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("telemetry-drop".to_owned())
+            .spawn(move || drop(parts));
+    }
+}
+
 /// The start failure of a store that did not answer within `startTimeout`.
 ///
 /// It resolves with the error only while no signal has arrived: after one the drain delay is kept and the end is clean,
@@ -818,20 +1064,6 @@ fn seed() -> u64 {
         .map_or(1, |d| {
             u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(1)
         })
-}
-
-async fn wait_for_signal() {
-    let (Ok(mut term), Ok(mut int)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = int.recv() => {}
-    }
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
