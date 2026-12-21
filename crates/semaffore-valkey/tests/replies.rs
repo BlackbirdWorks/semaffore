@@ -65,17 +65,17 @@ fn parse(buffer: &[u8]) -> Option<(Vec<String>, usize)> {
     let text = std::str::from_utf8(buffer).ok()?;
     let mut lines = text.split("\r\n");
     let count: usize = lines.next()?.strip_prefix('*')?.parse().ok()?;
-    let mut used = text.find("\r\n")? + 2;
+    let mut used = text.find("\r\n")?.checked_add(2)?;
     let mut words = Vec::new();
     for _ in 0..count {
         let header = lines.next()?;
         let len: usize = header.strip_prefix('$')?.parse().ok()?;
-        used += header.len() + 2;
+        used = used.checked_add(header.len())?.checked_add(2)?;
         let word = lines.next()?;
         if word.len() != len {
             return None;
         }
-        used += len + 2;
+        used = used.checked_add(len)?.checked_add(2)?;
         words.push(word.to_owned());
     }
     Some((words, used))
@@ -94,6 +94,21 @@ fn usual(words: &[String]) -> String {
         Some("EXISTS") => ":1\r\n".to_owned(),
         _ => "+OK\r\n".to_owned(),
     }
+}
+
+/// A lookup command arrives in `MULTI`: queued, or refused with `refusal` (the server then aborts at `EXEC`).
+fn queue(
+    items: &mut Vec<Vec<String>>,
+    words: Vec<String>,
+    refusal: Option<&String>,
+    aborted: &mut bool,
+) -> String {
+    let Some(raw) = refusal else {
+        items.push(words);
+        return "+QUEUED\r\n".to_owned();
+    };
+    *aborted = true;
+    raw.clone()
 }
 
 fn is_lookup(words: &[String]) -> bool {
@@ -118,8 +133,13 @@ async fn serve(mut socket: TcpStream, shared: Shared) {
         pending.extend_from_slice(chunk.get(..n).unwrap_or_default());
         while let Some((words, used)) = parse(&pending) {
             pending.drain(..used);
-            let script = shared.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let name = words.first().map(|w| w.to_ascii_uppercase()).unwrap_or_default();
+            let script = shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let name = words
+                .first()
+                .map_or_else(String::new, |w| w.to_ascii_uppercase());
             let reply = match name.as_str() {
                 "HELLO" => "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n".to_owned(),
                 "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
@@ -147,16 +167,7 @@ async fn serve(mut socket: TcpStream, shared: Shared) {
                     }
                 }
                 _ => match (&mut queued, is_lookup(&words)) {
-                    (Some(items), true) => match &script.queued {
-                        Some(raw) => {
-                            aborted = true;
-                            raw.clone()
-                        }
-                        None => {
-                            items.push(words);
-                            "+QUEUED\r\n".to_owned()
-                        }
-                    },
+                    (Some(items), true) => queue(items, words, script.queued.as_ref(), &mut aborted),
                     (None, true) => script.element.unwrap_or_else(|| usual(&words)),
                     (_, false) => usual(&words),
                 },

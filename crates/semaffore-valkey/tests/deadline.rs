@@ -141,11 +141,23 @@ async fn both_client_configurations_carry_the_reconnect_strategy() {
             cluster,
             ..GlideOptions::default()
         };
-        let store = ValkeyStore::connect_with("v", conn, &options).await.unwrap();
+        let store = ValkeyStore::connect_with("v", conn, &options)
+            .await
+            .unwrap();
         let got = store.reconnect_strategy().unwrap();
         assert_eq!(
-            (got.num_of_retries, got.factor, got.exponent_base, got.jitter_percent),
-            (want.num_of_retries, want.factor, want.exponent_base, want.jitter_percent),
+            (
+                got.num_of_retries,
+                got.factor,
+                got.exponent_base,
+                got.jitter_percent
+            ),
+            (
+                want.num_of_retries,
+                want.factor,
+                want.exponent_base,
+                want.jitter_percent
+            ),
             "{name}"
         );
     }

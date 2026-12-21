@@ -593,6 +593,15 @@ struct Link {
 }
 
 impl Link {
+    /// The reconnect wait of the client the link makes.
+    fn reconnect(&self, cluster: bool) -> Result<Option<glide::BackoffStrategy>, GlideError> {
+        Ok(if cluster {
+            self.cluster_config()?.reconnect_strategy
+        } else {
+            self.standalone_config(true)?.reconnect_strategy
+        })
+    }
+
     async fn cluster(self) -> Result<GlideClusterClient, GlideError> {
         GlideClusterClient::connect(self.cluster_config()?).await
     }
@@ -759,11 +768,7 @@ impl ValkeyStore {
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
-        let reconnect = if options.cluster {
-            link.cluster_config().map_err(|_| broken())?.reconnect_strategy
-        } else {
-            link.standalone_config(true).map_err(|_| broken())?.reconnect_strategy
-        };
+        let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
         let mut watch = None;
         let (client, read_only, link) = if options.cluster {
             (
@@ -1540,6 +1545,10 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 }
 
 impl Store for ValkeyStore {
+    fn read_only(&self) -> bool {
+        self.read_only_endpoint()
+    }
+
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
     }
@@ -1772,9 +1781,7 @@ fn decode_replies(
         .map(|(command, value)| match value {
             Err(err) => Ok(Err(err)),
             Ok(ValkeyValue::ServerError(err)) => Ok(Err(reply_error(err.err_code()))),
-            Ok(value) => reply_of(command, value)
-                .map(Ok)
-                .ok_or(StoreError::Protocol),
+            Ok(value) => reply_of(command, value).map(Ok).ok_or(StoreError::Protocol),
         })
         .collect()
 }

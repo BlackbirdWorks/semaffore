@@ -120,8 +120,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
-    // (the look for a primary goes on beside the start, so `parts.read_only` is not known at this point: the answers
-    // below come from the replica all the same)
+    let store = Arc::clone(parts.segment_setup.stores.get("v").unwrap());
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     let mut loader = Loader::new(
@@ -159,6 +158,16 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         let body: serde_json::Value =
             serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
         assert_eq!(body["value"], want, "{user}");
+    }
+    // the look for a primary goes on beside the start, so the relay learns that the endpoint is read-only after the
+    // wiring (`parts.read_only` is the state at that point): the store says so once the look has ended
+    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !store.read_only() {
+        assert!(
+            Instant::now() < deadline,
+            "the relay never learned that the endpoint is read-only"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let _ = stop.send(());
     let _ = task.await;

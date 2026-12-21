@@ -450,8 +450,8 @@ fn glide_read_from() -> semaffore_valkey::ReadFrom {
     semaffore_valkey::ReadFrom::PreferReplica
 }
 
-#[tokio::test]
-async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
+/// Three cluster nodes that cover all 16384 slots, and their addresses.
+async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let mut servers = Vec::new();
     for (i, port) in ports.iter().enumerate() {
@@ -459,7 +459,7 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
         let _ = bus;
         servers.push(
             Server::start_with(
-                &format!("c{i}"),
+                &format!("{tag}{i}"),
                 *port,
                 &[
                     "--cluster-enabled",
@@ -492,6 +492,13 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    (servers, nodes)
+}
+
+#[tokio::test]
+async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
+    let (servers, nodes) = cluster("slots").await;
+    let first = servers.first().unwrap();
     // the default set keys `semaphore:segment:{name}` carry the name as hash tag: different names, different slots
     let names = ["alpha", "bravo", "charlie", "delta"];
     let slots: std::collections::BTreeSet<u16> = names
@@ -533,6 +540,104 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             assert!(!got.failed(name, Some(&subject)), "{name} {atomic}");
         }
         assert_eq!(segments.stats().round_trips, 1);
+    }
+}
+
+/// A failed hash slot group of a cluster call fails its own lookups only (semaphore `fillAll` on the indexes of the
+/// group in `transaction`): the user may not run `EXISTS`, so the transaction of a `missingKey: unknown` set is
+/// aborted as a whole, while the groups of the other slots are answered. All groups failing fails every lookup; no
+/// command at all is no group and no call.
+type SlotRow<'a> = (&'a str, &'a [&'a str], Vec<(&'a str, &'a str)>, bool);
+
+#[tokio::test]
+async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
+    let (servers, nodes) = cluster("group").await;
+    let names = ["alpha", "bravo", "charlie", "delta"];
+    let slots: std::collections::BTreeSet<u16> = names
+        .iter()
+        .map(|n| slot_of(&default_key("", n, semaffore_config::Layout::Set)))
+        .collect();
+    assert_eq!(slots.len(), names.len(), "one slot for each name");
+    let first = servers.first().unwrap();
+    for name in names {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1");
+    }
+    for server in &servers {
+        server.cli(&["ACL", "SETUSER", "default", "-exists"]);
+    }
+    let defs = |unknown: &[&str]| {
+        let mut defs = String::from(
+            "segments:\n  - {name: keys, connection: v, mode: lookup, layout: keys}\n",
+        );
+        for name in names {
+            let missing = if unknown.contains(&name) {
+                ", missingKey: unknown"
+            } else {
+                ""
+            };
+            writeln!(
+                defs,
+                "  - {{name: {name}, connection: v, mode: lookup, onError: unknown{missing}}}"
+            )
+            .unwrap();
+        }
+        defs
+    };
+    let rows: [SlotRow<'_>; 3] = [
+        (
+            "one group fails",
+            &["alpha"],
+            names.iter().map(|n| (*n, "alice")).collect(),
+            true,
+        ),
+        (
+            "all groups fail",
+            &names,
+            names.iter().map(|n| (*n, "alice")).collect(),
+            true,
+        ),
+        ("no group", &[], vec![("keys", "")], false),
+    ];
+    for (name, unknown, wanted, calls) in rows {
+        let store = connect(
+            &nodes,
+            ", atomic: true",
+            &GlideOptions {
+                cluster: true,
+                read_from: None,
+                read_only_endpoint: false,
+                ..GlideOptions::default()
+            },
+        )
+        .await;
+        let segments = segments(store, &defs(unknown));
+        let got = segments.prefetch(&wanted).await;
+        for (segment, id) in &wanted {
+            let subject = Value::String((*id).to_owned());
+            let want = if unknown.contains(segment) {
+                (SegmentState::Unknown, true)
+            } else if *segment == "keys" {
+                // an empty id is answered without a command
+                (SegmentState::NotMember, false)
+            } else {
+                (SegmentState::Member, false)
+            };
+            assert_eq!(
+                (
+                    got.state(segment, Some(&subject)),
+                    got.failed(segment, Some(&subject))
+                ),
+                want,
+                "{name}: {segment}"
+            );
+        }
+        assert_eq!(got.tally().failed, calls, "{name}: the tally");
+        assert_eq!(
+            segments.stats().round_trips,
+            u64::from(calls),
+            "{name}: calls"
+        );
     }
 }
 
