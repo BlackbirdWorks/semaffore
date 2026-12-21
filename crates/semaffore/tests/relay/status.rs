@@ -412,7 +412,8 @@ async fn probes_follow_the_load() {
 #[tokio::test]
 async fn keyless_flag_sets_are_public() {
     let public = "name: open\nflags:\n  - key: flags-a.yaml\n".to_owned();
-    // only public flag sets: no key is needed, and a key that is sent is not checked
+    // only public flag sets: no key is needed, and a key that is sent is refused (semaphore: the relay of flag sets
+    // always checks a key that comes with the request)
     let rig = Rig::start(
         &[
             ("flagsets/open.yaml", public.clone()),
@@ -439,8 +440,8 @@ async fn keyless_flag_sets_are_public() {
                 "/ofrep/v1/evaluate/flags/string-flag",
                 with_key("anything".to_owned()),
                 ctx,
-                200,
-                r#"{"value":"alpha"}"#,
+                401,
+                r#"{"message":"Unauthorized"}"#,
             ),
         ],
     )
