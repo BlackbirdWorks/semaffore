@@ -892,9 +892,11 @@ impl Segments {
             Some(_) => SegmentState::NotMember,
             None => SegmentState::Unknown,
         };
-        // an unknown answer of a set that is missing (missingKey unknown) is healthy; one of a set that was never
-        // loaded is a store error
-        let failed = state == SegmentState::Unknown && !*lock(&snap.loaded);
+        // an unknown answer of a set that is missing (missingKey unknown) is healthy while the last answer of the
+        // store was "missing" (semaphore `answerNoSet`); one of a set that was never loaded, or whose refresh then
+        // failed, holds no set to serve as stale data: a store error
+        let failed = state == SegmentState::Unknown
+            && (!*lock(&snap.loaded) || snap.failing.load(Ordering::Acquire));
         let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
