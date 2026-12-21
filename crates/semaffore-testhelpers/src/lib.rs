@@ -1,5 +1,6 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
+pub mod gofuzz;
 mod logs;
 mod port;
 
