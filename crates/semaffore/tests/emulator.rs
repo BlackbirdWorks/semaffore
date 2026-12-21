@@ -930,3 +930,48 @@ async fn readiness_after_a_first_read_that_failed() {
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     assert!(served(&rig, 1).is_some());
 }
+
+/// Sixty flag set files of one flag file behind five requests a second: 63 requests, so 13 passes (semaphore measures
+/// the same on this emulator), and no pass goes over the limit.
+#[tokio::test]
+async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
+    let (emulator, _bucket, _) = Box::pin(seeded("round", 1)).await;
+    emulator.put("bucket-round", "f.yaml", flags(1)).await;
+    for i in 0..60 {
+        let body = format!("name: r{i:02}\nflags:\n  - key: f.yaml\n").into_bytes();
+        emulator
+            .put("bucket-round", &format!("round/r{i:02}.yaml"), body)
+            .await;
+    }
+    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let source = source_for(&emulator.endpoint, "bucket-round", "")
+        .await
+        .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
+    let stats = source.stats();
+    let shared: Arc<dyn semaffore_core::source::Source> = Arc::new(source);
+    let mut loader = Loader::new(
+        semaffore_core::loader::LoaderConfig {
+            set_sources: vec![semaffore_core::loader::SetSource {
+                connection: "s3".to_owned(),
+                prefix: Some("round/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        },
+        std::collections::BTreeMap::from([("s3".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    );
+    let mut made = Vec::new();
+    loop {
+        let before = stats.requests();
+        let report = loader.pass().await;
+        made.push(stats.requests().saturating_sub(before));
+        if report.sets == 60 || made.len() > 20 {
+            break;
+        }
+        let mut at = now.lock().unwrap();
+        *at = at.saturating_add(Duration::from_secs(1));
+    }
+    assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
+}

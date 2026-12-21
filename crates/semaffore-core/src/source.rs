@@ -86,4 +86,9 @@ pub trait Source: Send + Sync {
 
     /// One object with the stamp of the bytes that were read.
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>>;
+
+    /// The requests per second its connection allows, none when it has no limit.
+    fn request_limit(&self) -> Option<u32> {
+        None
+    }
 }

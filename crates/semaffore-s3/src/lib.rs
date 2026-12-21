@@ -401,6 +401,10 @@ fn etag_of(raw: &str) -> Version {
 }
 
 impl Source for S3Source {
+    fn request_limit(&self) -> Option<u32> {
+        self.limit.as_ref().map(|limit| limit.per_second())
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)

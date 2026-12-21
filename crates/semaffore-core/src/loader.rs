@@ -31,6 +31,7 @@ use sha1::{Digest, Sha1};
 use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
+use crate::round::{Long, Round};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{
@@ -540,6 +541,8 @@ pub struct Loader {
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
     refusals: HashMap<ObjectId, String>,
+    // what a pass that the request limit cut keeps for the next one
+    round: Round,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<String>,
@@ -633,6 +636,7 @@ impl Loader {
             no_segments: false,
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
+            round: Round::default(),
             incomplete: false,
             listing_failures: Vec::new(),
             told_listing: Vec::new(),
@@ -913,9 +917,7 @@ impl Loader {
             self.no_segments |= !kept;
             return previous;
         }
-        let source = self.sources.get(connection)?;
-        let source = Arc::clone(source);
-        let object = match fetch(source.as_ref(), info, MAX_OBJECT_BYTES).await {
+        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -964,29 +966,112 @@ impl Loader {
         self.stats
     }
 
-    async fn list_entry(
-        &self,
+    /// One listing: the one the round has, else one request (or pages of them) of the source.
+    async fn list(
+        &mut self,
         connection: &str,
-        key: Option<&str>,
-        prefix: Option<&str>,
+        prefix: &str,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
+        if let Some(found) = self.round.listing(connection, prefix) {
+            return Ok(found);
+        }
         let source = self
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
+        let outcome = source.list(prefix).await;
+        self.round.note(&outcome);
+        if let Ok(found) = &outcome {
+            self.round.keep(connection, prefix, found);
+        }
+        outcome
+    }
+
+    async fn list_entry(
+        &mut self,
+        connection: &str,
+        key: Option<&str>,
+        prefix: Option<&str>,
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
         match (key, prefix) {
             (Some(key), _) => {
-                let mut found = source.list(key).await?;
+                let mut found = self.list(connection, key).await?;
                 found.retain(|o| o.key == key);
                 Ok(found)
             }
             (None, Some(prefix)) => {
-                let mut found = source.list(prefix).await?;
+                let mut found = self.list(connection, prefix).await?;
                 found.retain(|o| is_listed(&o.key));
                 Ok(found)
             }
             (None, None) => Ok(Vec::new()),
         }
+    }
+
+    /// One object through the request budget of the round.
+    async fn fetch(
+        &mut self,
+        connection: &str,
+        info: &ObjectInfo,
+        limit: u64,
+    ) -> Option<Result<Object, SourceError>> {
+        let source = self.sources.get(connection)?;
+        let outcome = fetch(source.as_ref(), info, limit).await;
+        self.round.note(&outcome);
+        if let Ok(object) = &outcome
+            && object.version != info.version
+        {
+            self.round.read_at(connection, &info.key, &object.version);
+        }
+        Some(outcome)
+    }
+
+    /// No place could be listed: the one cut that is a failed pass (semaphore: `ErrPass`). Asked after discovery.
+    const fn nothing_listed(&self) -> bool {
+        self.cfg.default_set.is_none()
+            && !self.cfg.set_sources.is_empty()
+            && self.listing_failures.len() >= self.cfg.set_sources.len()
+    }
+
+    /// The failures that delay the next pass: one that only the request limit cut is not failed, so the next comes
+    /// after the interval, not a backoff.
+    const fn failed(&self, failures: usize, unlisted: bool) -> usize {
+        if unlisted {
+            failures
+        } else {
+            failures.saturating_sub(self.round.refused())
+        }
+    }
+
+    fn end_round(&mut self) {
+        if let Some(long) = self.round.end() {
+            self.warn_long_round(long);
+        }
+    }
+
+    /// Tell the operator that the limit is small for the layout of the places.
+    fn warn_long_round(&self, long: Long) {
+        let Some((connection, limit)) = self
+            .sources
+            .iter()
+            .filter_map(|(name, source)| Some((name, source.request_limit()?)))
+            .min_by_key(|(_, limit)| *limit)
+        else {
+            return;
+        };
+        let source = self.cfg.set_sources.first().map_or_else(String::new, |s| {
+            let place = s.prefix.as_deref().or(s.key.as_deref()).unwrap_or_default();
+            format!("{}/{place}", s.connection)
+        });
+        tracing::warn!(
+            source = %source,
+            kind = "object store",
+            connection = %connection,
+            limit,
+            passes = long.passes,
+            requests_still_to_make = long.to_make,
+            "flag source: the request limit is small for this layout, a round of reads needs many polls"
+        );
     }
 
     async fn set_file(
@@ -1013,8 +1098,7 @@ impl Loader {
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
         let kept = previous.is_some();
-        let source = Arc::clone(self.sources.get(connection)?);
-        let object = match fetch(source.as_ref(), info, MAX_SET_FILE_BYTES).await {
+        let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
@@ -1118,8 +1202,7 @@ impl Loader {
             )
         });
         let kept = previous.is_some();
-        let source = Arc::clone(self.sources.get(connection)?);
-        let object = match fetch(source.as_ref(), info, MAX_OBJECT_BYTES).await {
+        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -1907,7 +1990,9 @@ impl Loader {
         self.begin_pass(only);
         self.listing_failures.clear();
         self.incomplete = false;
+        self.round.begin(only);
         let defs = Box::pin(self.discover(&mut failures, only)).await;
+        let unlisted = self.nothing_listed();
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets: BTreeSet<String> = defs.iter().map(|d| d.label.clone()).collect();
@@ -1967,6 +2052,7 @@ impl Loader {
             }
             self.serve_state(def, state, &mut claimed, (&mut entries, &mut states));
         }
+        self.end_round();
         self.announce(&states);
         self.forget_sets(&names);
         if only.is_none() {
@@ -1978,12 +2064,13 @@ impl Loader {
         Self::refresh_segments(states.iter().filter(|s| fresh_sets.contains(&s.name))).await;
         let flags = states.iter().map(|s| s.flags.len()).sum();
         let sets = states.len();
+        let failed = self.failed(failures, unlisted);
         if self.lane.is_some() {
             self.publish_lane(entries, &live_sets, failures);
             return PassReport {
                 sets,
                 flags,
-                failures,
+                failures: failed,
             };
         }
         self.registry
@@ -1992,7 +2079,7 @@ impl Loader {
             return PassReport {
                 sets,
                 flags,
-                failures,
+                failures: failed,
             };
         }
         self.tell_problems(&live_sets);
@@ -2000,7 +2087,7 @@ impl Loader {
         PassReport {
             sets,
             flags,
-            failures,
+            failures: failed,
         }
     }
 }
