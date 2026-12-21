@@ -46,9 +46,13 @@ name: Release
 # `git push` of the tag is refused for the workflow token ("refusing to allow a GitHub App to create or update workflow
 # .github/workflows/release.yaml without workflows permission"). If the API refuses it too, the job fails with the
 # fallback: push a signed tag by hand on the planned commit and start the run again; the plan then reuses that tag.
-# Every job that checks out code checks out exactly the commit of the plan (`needs.plan.outputs.commit`, the commit the
-# run was started on); `build` also asserts `git rev-parse HEAD` equals it, so a `main` that moved after the dispatch
-# never changes what is built, tagged or attested. The version compiled in is the plan's (SEMAFFORE_VERSION), and
+# Every job that checks out code checks out `github.sha`, the commit the run was dispatched on: it is fixed for the whole
+# run and is the commit the plan records (`needs.plan.outputs.commit` is `git rev-parse HEAD` of the plan's own checkout
+# of `github.sha`, so the two are equal by construction). Each job except `outcome` (which runs even when the plan failed)
+# asserts `git rev-parse HEAD` equals the plan's commit, so a `main` that moved after the dispatch never changes what is
+# built, tagged or attested. The checkout ref is `github.sha` and not a `needs.*` output because CodeQL's
+# `actions/cache-poisoning/poisonable-step` treats a checkout ref taken from a job output as untrusted.
+# The version compiled in is the plan's (SEMAFFORE_VERSION), and
 # `verify` checks that the image and every archive binary report it.
 # Staging cleanup of a failed run removes the staging version and the signature versions tagged from its digest; it
 # leaves the untagged per-platform manifests of the staging index and GitHub's own attestation records (operator note:
@@ -178,7 +182,7 @@ jobs:
       - name: Checkout the commit that was built
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
       - name: Create the annotated tag through the API
@@ -210,9 +214,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
       - name: Install syft (SBOMs)
@@ -258,9 +267,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Exactly the commit the plan chose (the tag, the release checkout and the attestations name it): never the
-          # tip of main, which may have moved since the dispatch.
-          ref: ${{ needs.plan.outputs.commit }}
+          # The commit the run was dispatched on, fixed for the whole run (the plan's commit is the same one, asserted
+          # in the next step): never the tip of main, which may have moved since the dispatch.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Assert the checkout is the planned commit
@@ -318,9 +327,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Download the binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -449,8 +463,13 @@ jobs:
       - name: Checkout repository (the check scripts of .github/ci-scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -590,8 +609,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -678,8 +702,13 @@ jobs:
       - name: Checkout repository (the scripts of .github/ci-scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Delete the staging image of this run
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -704,7 +733,7 @@ jobs:
       - name: Checkout repository (the script of .github/ci-scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.commit }} # empty when the plan failed: then the dispatch commit
+          ref: ${{ github.sha }} # the dispatch commit; no assertion here: the plan may have failed
           persist-credentials: false
       - name: Fail a run that did not publish and did not fail
         env:
