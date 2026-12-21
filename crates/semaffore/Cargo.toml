@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 jiff.workspace = true
 base64.workspace = true
-getrandom = "0.3"
+getrandom = "0.4"
 clap = { version = "4", default-features = false, features = ["error-context", "help", "std", "usage"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
