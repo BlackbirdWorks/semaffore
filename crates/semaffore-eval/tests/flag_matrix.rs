@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, Queries, Reason, evaluate, validate_flags};
+use semaffore_eval::{Clock, Context, Queries, Reason, evaluate, validate_flag_file};
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
 
@@ -30,7 +30,7 @@ const GAPS: &str = include_str!("golden/flag_matrix_gaps.jsonl");
 fn loaded(text: &str) -> Option<Flags> {
     Flags::from_yaml(text)
         .ok()
-        .filter(|flags| validate_flags(flags).is_empty())
+        .filter(|flags| validate_flag_file(flags).is_empty())
 }
 
 fn same_json(a: &Value, b: &Value) -> bool {

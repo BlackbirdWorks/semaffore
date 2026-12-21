@@ -127,6 +127,29 @@ pub fn validate_flags(flags: &Flags) -> Vec<FlagFinding> {
     out
 }
 
+/// What the loader runs on a flag file.
+///
+/// The checks of the flag model ([`validate_flags`]) and the checks of `flagspec.ValidateFlags` on the scheduled steps
+/// of each flag, which the flag model does not make.
+#[must_use]
+pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
+    let mut out = Vec::new();
+    for (key, flag) in &flags.0 {
+        let mut found = validate_flag(flag);
+        if let Some(variations) = flag.variations.as_ref().filter(|v| !v.is_empty()) {
+            check_steps(flag, variations, &mut found);
+        }
+        for (path, kind) in found {
+            out.push(FlagFinding {
+                flag: key.clone(),
+                path,
+                kind,
+            });
+        }
+    }
+    out
+}
+
 type Found = Vec<(String, FindingKind)>;
 
 const fn type_name(value: &Value) -> &'static str {
@@ -624,6 +647,5 @@ fn validate_flag(flag: &Flag) -> Found {
         }
     }
     check_scheduled(flag, variations, &mut found);
-    check_steps(flag, variations, &mut found);
     found
 }

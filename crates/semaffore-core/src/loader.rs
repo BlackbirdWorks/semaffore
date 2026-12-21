@@ -24,7 +24,7 @@ use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, SegmentDefinition, SegmentsDocument, SetFile,
     require_yaml,
 };
-use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flags};
+use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 
@@ -248,7 +248,7 @@ fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
 /// `flagcheck.Error`; `redact`): the structural rules say how many problems there are and the code of the first one,
 /// the flag check says how many flags fail; the first few keys of the flags follow, each on one line and cut.
 fn check_flags(flags: &Flags) -> Result<(), String> {
-    let findings = validate_flags(flags);
+    let findings = validate_flag_file(flags);
     let structural: Vec<(&FlagFinding, &str)> = findings
         .iter()
         .filter_map(|finding| flagspec_code(&finding.kind).map(|code| (finding, code)))
