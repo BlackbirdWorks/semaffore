@@ -85,7 +85,7 @@ pub struct ScheduledStep {
     /// Version.
     pub version: Option<String>,
     /// Variations (flag values, free by nature).
-    #[serde(default, deserialize_with = "variation_names")]
+    #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting.
     pub targeting: Option<Vec<Rule>>,
@@ -124,7 +124,7 @@ pub struct Flag {
     /// Converter.
     pub converter: Option<String>,
     /// Variation values by name (flag values, free by nature).
-    #[serde(default, deserialize_with = "variation_names")]
+    #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting rules.
     pub targeting: Option<Vec<Rule>>,
@@ -153,76 +153,37 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let mut flags: Self = serde_norway::from_str(text)?;
-        let overlays = yamltree::overlays(text)?;
-        for (key, flag) in &mut flags.0 {
-            let Some(overlay) = overlays.get(key) else {
-                continue;
-            };
-            if let Some(variations) = &mut flag.variations {
-                patch(variations, &overlay.variations);
-            }
-            for (step, read) in flag
-                .scheduled_rollout
-                .iter_mut()
-                .flatten()
-                .zip(&overlay.steps)
-            {
-                if let Some(variations) = &mut step.variations {
-                    patch(variations, read);
-                }
-            }
-        }
-        Ok(flags)
+        let tree = yamltree::Tree::parse(text)?;
+        Ok(yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new())))
     }
 }
 
-/// The names of a map, its values read and dropped.
-struct Names(Vec<String>);
-
-impl<'de> Deserialize<'de> for Names {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct NamesVisitor;
-        impl<'de> serde::de::Visitor<'de> for NamesVisitor {
-            type Value = Names;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a map")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Names, A::Error> {
-                let mut names = Vec::new();
-                while let Some(name) = map.next_key::<String>()? {
-                    map.next_value::<serde::de::IgnoredAny>()?;
-                    names.push(name);
-                }
-                Ok(Names(names))
-            }
-        }
-        deserializer.deserialize_map(NamesVisitor)
-    }
-}
-
-/// The first pass reads the names only: the values are read by `yamltree`, which sees how each scalar was written.
-fn variation_names<'de, D: serde::Deserializer<'de>>(
+/// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).
+fn variation_values<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    let names: Option<Names> = Option::deserialize(deserializer)?;
-    Ok(names.map(|names| {
-        names
-            .0
-            .into_iter()
-            .map(|name| (name, Value::Null))
-            .collect()
-    }))
-}
-
-/// Put the variations of the second pass in place of those of the first.
-fn patch(variations: &mut BTreeMap<String, Value>, read: &BTreeMap<String, Value>) {
-    for (name, value) in read {
-        if let Some(slot) = variations.get_mut(name) {
-            slot.clone_from(value);
+    struct Variations(BTreeMap<String, Value>);
+    impl<'de> Deserialize<'de> for Variations {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct VariationsVisitor;
+            impl<'de> serde::de::Visitor<'de> for VariationsVisitor {
+                type Value = Variations;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a map")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Variations, A::Error> {
+                    let mut out = BTreeMap::new();
+                    while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                        out.insert(name, value);
+                    }
+                    Ok(Variations(out))
+                }
+            }
+            deserializer.deserialize_struct(yamltree::VARIATIONS, &[], VariationsVisitor)
         }
     }
+    Ok(Option::<Variations>::deserialize(deserializer)?.map(|v| v.0))
 }

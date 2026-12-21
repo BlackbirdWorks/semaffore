@@ -1,92 +1,69 @@
-//! The variations of a flag file read as `gopkg.in/yaml.v3` reads them. The reader of semaffore (`serde_norway`) hides the
-//! tag and the quoting of a scalar, so the flag file is read a second time as events (`saphyr-parser`, which keeps
-//! both) and each variation value is resolved here by the rules of the Go reader: one resolver for values and for keys,
-//! fed with the tag, the style and the text of a scalar.
+//! The flag file as `gopkg.in/yaml.v3` and semaphore's reader see it: one reader for the structure and for the values.
+//! The text is read once, as events (`saphyr-parser`, which keeps the tag, the style and the text of a scalar), into a
+//! tree whose aliases stay aliases (an anchor is known from the start of its node, so an alias may name a node that is
+//! still open, as in yaml.v3). The typed flag structs are then deserialized from that tree by [`Tree::deserializer`]:
+//! it follows an alias when it reaches one, expands a merge key as the walker of semaphore does (an explicit key wins,
+//! the first of the merged maps wins, a list of maps is merged in order, a duplicate explicit key is refused) and
+//! resolves each scalar by the rules of yaml.v3. A key the typed structs do not know is never read, so a cycle that no
+//! struct field reaches costs nothing, as in Go; a cycle that a field reaches ends at the depth bound.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use saphyr_parser::{Event, Parser, ScalarStyle, Tag};
-use serde_norway::{Mapping, Number, Value};
+use serde::Deserialize;
+use serde::de::value::StrDeserializer;
+use serde::de::{self, IntoDeserializer, Visitor};
+use serde_norway::{Number, Value};
 
 use crate::error::ConfigError;
 
 /// The most nodes a flag file may expand to (aliases count each time), as the check of the Go reader limits its steps.
 const MAX_NODES: usize = 1_000_000;
-/// The deepest nesting, as the Go reader limits it.
+/// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
+/// The deepest nesting the parser of yaml.v3 reads (`max_flow_level`, `max_indents`); a deeper one is not a document.
+const MAX_PARSE_DEPTH: usize = 10_000;
+/// The struct name that tells the deserializer the values of the map are variation values.
+pub(super) const VARIATIONS: &str = "$variations";
 
-/// The variations of one flag as the second pass read them.
-#[derive(Debug, Default)]
-pub(super) struct Overlay {
-    pub(super) variations: BTreeMap<String, Value>,
-    pub(super) steps: Vec<BTreeMap<String, Value>>,
+const TOO_BIG: &str = "the document is too deep or too large";
+const NOT_YAML: &str = "the file is not valid YAML";
+const NOT_STRING: &str = "a key of a variation is not a string";
+
+/// Why a flag file is not read: a reason of the Go reader, or the text of a decode failure.
+#[derive(Debug)]
+pub(super) enum ReadError {
+    Reason(&'static str),
+    Decode(String),
 }
 
-pub(super) type Overlays = BTreeMap<String, Overlay>;
-
-/// Read the variations of every flag of `text`; the first pass only reads their names.
-///
-/// # Errors
-/// [`ConfigError::Invalid`] for a value the Go reader refuses, [`ConfigError::Yaml`] is never returned here: a text the
-/// first pass read is read again.
-pub(super) fn overlays(text: &str) -> Result<Overlays, ConfigError> {
-    let refuse = |reason: &'static str| ConfigError::invalid("variations", reason);
-    let root = parse(text).map_err(refuse)?;
-    let Some(Node::Map(flags, _)) = root else {
-        return Ok(Overlays::new());
-    };
-    let mut out = Overlays::new();
-    for (key, flag) in &flags {
-        let (Node::Scalar(key), Node::Map(entries, _)) = (key, flag) else {
-            continue;
-        };
-        let mut overlay = Overlay::default();
-        for (name, value) in entries {
-            let Node::Scalar(name) = name else {
-                continue;
-            };
-            match name.text.as_str() {
-                "variations" => overlay.variations = variations(value).map_err(refuse)?,
-                "scheduledRollout" => {
-                    if let Node::Seq(steps, _) = value {
-                        for step in steps {
-                            overlay.steps.push(step_variations(step).map_err(refuse)?);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.insert(key.text.clone(), overlay);
-    }
-    Ok(out)
-}
-
-fn step_variations(step: &Node) -> Result<BTreeMap<String, Value>, &'static str> {
-    let Node::Map(entries, _) = step else {
-        return Ok(BTreeMap::new());
-    };
-    for (name, value) in entries {
-        if matches!(name, Node::Scalar(s) if s.text == "variations") {
-            return variations(value);
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reason(reason) => f.write_str(reason),
+            Self::Decode(text) => f.write_str(text),
         }
     }
-    Ok(BTreeMap::new())
 }
 
-fn variations(node: &Node) -> Result<BTreeMap<String, Value>, &'static str> {
-    let Node::Map(entries, _) = node else {
-        return Ok(BTreeMap::new());
-    };
-    let mut out = BTreeMap::new();
-    for (name, value) in entries {
-        let Node::Scalar(name) = name else {
-            continue;
-        };
-        out.insert(name.text.clone(), to_value(value, true, 0)?);
+impl std::error::Error for ReadError {}
+
+impl de::Error for ReadError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self::Decode(msg.to_string())
     }
-    Ok(out)
+}
+
+impl From<ReadError> for ConfigError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::Reason(reason) => Self::invalid("variations", reason),
+            ReadError::Decode(text) => Self::from(<serde_norway::Error as de::Error>::custom(text)),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -97,11 +74,24 @@ struct Scalar {
     tag: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+type Id = usize;
+
+#[derive(Debug)]
 enum Node {
+    /// A collection that is still open: only an alias inside it can name it.
+    Open,
     Scalar(Scalar),
-    Seq(Vec<Self>, Option<String>),
-    Map(Vec<(Self, Self)>, Option<String>),
+    Seq(Vec<Id>, Option<String>),
+    Map(Vec<(Id, Id)>, Option<String>),
+    Alias(Id),
+}
+
+/// The first document of a flag file.
+#[derive(Debug)]
+pub(super) struct Tree {
+    nodes: Vec<Node>,
+    root: Option<Id>,
+    steps: Cell<usize>,
 }
 
 fn tag_text(tag: &Tag) -> String {
@@ -114,90 +104,556 @@ fn tag_text(tag: &Tag) -> String {
     format!("{}{}", tag.handle, tag.suffix)
 }
 
-enum Open {
-    Seq(Vec<Node>, usize, Option<String>),
-    /// The pairs so far, the anchor, and a key that waits for its value.
-    Map(Vec<(Node, Node)>, usize, Option<Node>, Option<String>),
+enum Frame {
+    Seq(Id, Vec<Id>, Option<String>),
+    Map(Id, Vec<(Id, Id)>, Option<Id>, Option<String>),
 }
 
-/// The first document of `text` as a tree; an alias is replaced by a copy of what it names.
-fn parse(text: &str) -> Result<Option<Node>, &'static str> {
-    let mut parser = Parser::new_from_str(text).keep_tags(true);
-    let mut anchors: BTreeMap<usize, Node> = BTreeMap::new();
-    let mut stack: Vec<Open> = Vec::new();
-    let mut root: Option<Node> = None;
-    let mut nodes = 0usize;
-    while let Some(event) = parser.next_event() {
-        let Ok((event, _)) = event else {
-            return Err("the file is not valid YAML");
-        };
-        nodes = nodes.saturating_add(1);
-        if nodes > MAX_NODES || stack.len() > MAX_DEPTH {
-            return Err("the document is too deep or too large");
+impl Tree {
+    fn fill(&mut self, id: Id, node: Node) {
+        if let Some(slot) = self.nodes.get_mut(id) {
+            *slot = node;
         }
-        let done = match event {
-            Event::Scalar(text, style, anchor, tag) => {
-                let node = Node::Scalar(Scalar {
-                    text: text.into_owned(),
-                    style,
-                    tag: tag.as_deref().map(tag_text),
-                });
-                Some((node, anchor))
+    }
+
+    fn add(&mut self, node: Node) -> Id {
+        self.nodes.push(node);
+        self.nodes.len().saturating_sub(1)
+    }
+
+    /// Read the first document of `text`; a second document, a syntax error and a size over the bounds are refused.
+    ///
+    /// # Errors
+    /// The reason the file is refused.
+    pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
+        Self::build(text).map_err(|reason| {
+            // a syntax error keeps the line of the reader of the text
+            if reason == NOT_YAML
+                && let Err(error) = serde_norway::from_str::<de::IgnoredAny>(text)
+            {
+                return ConfigError::from(error);
             }
-            Event::Alias(id) => {
-                let named = anchors.get(&id).ok_or("an alias names no anchor")?;
-                nodes = nodes.saturating_add(size(named));
-                Some((named.clone(), 0))
-            }
-            Event::SequenceStart(anchor, tag) => {
-                stack.push(Open::Seq(Vec::new(), anchor, tag.as_deref().map(tag_text)));
-                None
-            }
-            Event::MappingStart(anchor, tag) => {
-                stack.push(Open::Map(
-                    Vec::new(),
-                    anchor,
-                    None,
-                    tag.as_deref().map(tag_text),
-                ));
-                None
-            }
-            Event::SequenceEnd | Event::MappingEnd => match stack.pop() {
-                Some(Open::Seq(items, anchor, tag)) => Some((Node::Seq(items, tag), anchor)),
-                Some(Open::Map(pairs, anchor, _, tag)) => Some((Node::Map(pairs, tag), anchor)),
-                None => return Err("the file is not valid YAML"),
-            },
-            Event::DocumentEnd => break,
-            Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentStart(_) => {
-                None
-            }
+            ConfigError::invalid("variations", reason)
+        })
+    }
+
+    fn build(text: &str) -> Result<Self, &'static str> {
+        check_directives(text)?;
+        let mut parser = Parser::new_from_str(text).keep_tags(true);
+        let mut tree = Self {
+            nodes: Vec::new(),
+            root: None,
+            steps: Cell::new(0),
         };
-        let Some((node, anchor)) = done else {
+        let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut events = 0usize;
+        let mut closed = false;
+        while let Some(event) = parser.next_event() {
+            let Ok((event, _)) = event else {
+                return Err(NOT_YAML);
+            };
+            events = events.saturating_add(1);
+            if events > MAX_NODES || stack.len() > MAX_PARSE_DEPTH {
+                return Err(TOO_BIG);
+            }
+            if closed {
+                match event {
+                    Event::DocumentStart(_) => {
+                        return Err("only one YAML document is allowed");
+                    }
+                    Event::StreamEnd => break,
+                    _ => continue,
+                }
+            }
+            let done = match event {
+                Event::Scalar(text, style, anchor, tag) => {
+                    let id = tree.add(Node::Scalar(Scalar {
+                        text: text.into_owned(),
+                        style,
+                        tag: tag.as_deref().map(tag_text),
+                    }));
+                    note_anchor(&mut anchors, anchor, id);
+                    Some(id)
+                }
+                Event::Alias(anchor) => {
+                    let target = *anchors.get(&anchor).ok_or("an alias names no anchor")?;
+                    Some(tree.add(Node::Alias(target)))
+                }
+                Event::SequenceStart(anchor, tag) => {
+                    let id = tree.add(Node::Open);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Seq(id, Vec::new(), tag.as_deref().map(tag_text)));
+                    None
+                }
+                Event::MappingStart(anchor, tag) => {
+                    let id = tree.add(Node::Open);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Map(
+                        id,
+                        Vec::new(),
+                        None,
+                        tag.as_deref().map(tag_text),
+                    ));
+                    None
+                }
+                Event::SequenceEnd | Event::MappingEnd => match stack.pop() {
+                    Some(Frame::Seq(id, items, tag)) => {
+                        tree.fill(id, Node::Seq(items, tag));
+                        Some(id)
+                    }
+                    Some(Frame::Map(id, pairs, _, tag)) => {
+                        tree.fill(id, Node::Map(pairs, tag));
+                        Some(id)
+                    }
+                    None => return Err(NOT_YAML),
+                },
+                Event::DocumentEnd => {
+                    closed = true;
+                    None
+                }
+                Event::Nothing
+                | Event::StreamStart
+                | Event::StreamEnd
+                | Event::DocumentStart(_) => None,
+            };
+            let Some(id) = done else {
+                continue;
+            };
+            match stack.last_mut() {
+                None => tree.root = Some(id),
+                Some(Frame::Seq(_, items, _)) => items.push(id),
+                Some(Frame::Map(_, pairs, pending, _)) => match pending.take() {
+                    Some(key) => pairs.push((key, id)),
+                    None => *pending = Some(id),
+                },
+            }
+        }
+        Ok(tree)
+    }
+
+    /// The deserializer of the root, or `None` for a file without a document.
+    pub(super) fn deserializer(&self) -> Option<Reader<'_>> {
+        self.root.map(|id| Reader {
+            tree: self,
+            id,
+            depth: 0,
+            top: false,
+        })
+    }
+
+    /// The node an alias names, the node itself otherwise.
+    fn target(&self, mut id: Id) -> Id {
+        while let Some(Node::Alias(next)) = self.nodes.get(id) {
+            id = *next;
+        }
+        id
+    }
+
+    fn step(&self) -> Result<(), ReadError> {
+        let steps = self.steps.get().saturating_add(1);
+        self.steps.set(steps);
+        if steps > MAX_NODES {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        Ok(())
+    }
+
+    /// The entries of the map `id`, merge keys expanded as the walker of semaphore does it (`walker.entries`).
+    fn entries(
+        &self,
+        id: Id,
+        text_keys: bool,
+        merging: usize,
+    ) -> Result<Vec<(&str, Id)>, ReadError> {
+        if merging > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
+            return Err(ReadError::Reason("a merge key needs a mapping"));
+        };
+        let mut explicit: BTreeSet<&str> = BTreeSet::new();
+        // the decoder of yaml.v3 refuses a mapping with two keys of one text, a merge key included
+        let mut written: BTreeSet<&str> = BTreeSet::new();
+        let mut list: Vec<(&str, Id)> = Vec::with_capacity(pairs.len());
+        let mut merged: Vec<(&str, Id)> = Vec::new();
+        for (key, value) in pairs {
+            self.step()?;
+            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key)) else {
+                return Err(ReadError::Reason(NOT_STRING));
+            };
+            if !written.insert(key.text.as_str()) {
+                return Err(ReadError::Reason("a key of a variation is repeated"));
+            }
+            let tag = node_tag(key);
+            if is_merge_key(key, &tag) {
+                merged.extend(self.merged(*value, text_keys, merging)?);
+                continue;
+            }
+            let text_key = matches!(tag.as_str(), "!!bool" | "!!int" | "!!float" | "!!timestamp");
+            if tag != "!!str" && !(text_keys && text_key) {
+                return Err(ReadError::Reason(NOT_STRING));
+            }
+            explicit.insert(key.text.as_str());
+            list.push((key.text.as_str(), *value));
+        }
+        for entry in merged {
+            if explicit.insert(entry.0) {
+                list.push(entry);
+            }
+        }
+        Ok(list)
+    }
+
+    /// The entries a merge key brings in: a map, or a list of maps (`walker.mergeEntries`; the decoder of yaml.v3
+    /// takes no list inside the list, nor an alias that names anything but a map).
+    fn merged(
+        &self,
+        value: Id,
+        text_keys: bool,
+        merging: usize,
+    ) -> Result<Vec<(&str, Id)>, ReadError> {
+        let target = self.target(value);
+        match self.nodes.get(target) {
+            Some(Node::Map(..)) => self.merged_map(target, text_keys, merging),
+            Some(Node::Seq(items, _)) => {
+                let mut all = Vec::new();
+                for item in items {
+                    let item = self.target(*item);
+                    if !matches!(self.nodes.get(item), Some(Node::Map(..))) {
+                        return Err(ReadError::Reason("a merge key needs a mapping"));
+                    }
+                    all.extend(self.merged_map(item, text_keys, merging)?);
+                }
+                Ok(all)
+            }
+            _ => Err(ReadError::Reason("a merge key needs a mapping")),
+        }
+    }
+
+    fn merged_map(
+        &self,
+        id: Id,
+        text_keys: bool,
+        merging: usize,
+    ) -> Result<Vec<(&str, Id)>, ReadError> {
+        self.step()?;
+        self.entries(id, text_keys, merging.saturating_add(1))
+    }
+
+    fn is_null(&self, id: Id) -> bool {
+        match self.nodes.get(id) {
+            Some(Node::Scalar(scalar)) => matches!(scalar_value(scalar), Ok(Resolved::Null)),
+            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => tag == "!!null",
+            _ => false,
+        }
+    }
+}
+
+/// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
+fn check_directives(text: &str) -> Result<(), &'static str> {
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
             continue;
-        };
-        if anchor != 0 {
-            anchors.insert(anchor, node.clone());
         }
-        match stack.last_mut() {
-            None => root = Some(node),
-            Some(Open::Seq(items, _, _)) => items.push(node),
-            Some(Open::Map(pairs, _, pending, _)) => match pending.take() {
-                Some(key) => pairs.push((key, node)),
-                None => *pending = Some(node),
-            },
+        if !line.starts_with('%') {
+            break;
+        }
+        let mut words = line.split_ascii_whitespace();
+        match (words.next(), words.next()) {
+            (Some("%YAML"), Some("1.1")) | (Some("%TAG"), _) => {}
+            _ => return Err("the file has a directive that is not read"),
         }
     }
-    Ok(root)
+    Ok(())
 }
 
-fn size(node: &Node) -> usize {
-    match node {
-        Node::Scalar(_) => 1,
-        Node::Seq(items, _) => items.iter().fold(1, |n, item| n.saturating_add(size(item))),
-        Node::Map(pairs, _) => pairs.iter().fold(1, |n, (k, v)| {
-            n.saturating_add(size(k)).saturating_add(size(v))
-        }),
+fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
+    if anchor != 0 {
+        anchors.insert(anchor, id);
     }
+}
+
+fn is_merge_key(key: &Scalar, tag: &str) -> bool {
+    tag == "!!merge" || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
+}
+
+/// The deserializer of one node of the tree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reader<'a> {
+    tree: &'a Tree,
+    id: Id,
+    depth: usize,
+    /// The node is the value of a variation: a timestamp or an unsigned integer is refused as a whole value.
+    top: bool,
+}
+
+impl<'a> Reader<'a> {
+    const fn child(&self, id: Id, top: bool) -> Self {
+        Reader {
+            tree: self.tree,
+            id,
+            depth: self.depth.saturating_add(1),
+            top,
+        }
+    }
+
+    /// The node after aliases, counted against the bounds.
+    fn node(&self) -> Result<(Id, &'a Node), ReadError> {
+        self.tree.step()?;
+        if self.depth > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let id = self.tree.target(self.id);
+        let node = self.tree.nodes.get(id).ok_or(ReadError::Reason(NOT_YAML))?;
+        Ok((id, node))
+    }
+}
+
+fn visit_value<'de, V: Visitor<'de>>(value: Value, visitor: V) -> Result<V::Value, ReadError> {
+    match value {
+        Value::Null => visitor.visit_unit(),
+        Value::Bool(b) => visitor.visit_bool(b),
+        Value::String(text) => visitor.visit_str(&text),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                visitor.visit_i64(i)
+            } else if let Some(u) = n.as_u64() {
+                visitor.visit_u64(u)
+            } else {
+                visitor.visit_f64(n.as_f64().unwrap_or(f64::NAN))
+            }
+        }
+        Value::Sequence(_) | Value::Mapping(_) | Value::Tagged(_) => {
+            Err(ReadError::Reason(NOT_YAML))
+        }
+    }
+}
+
+impl<'de> de::Deserializer<'de> for Reader<'de> {
+    type Error = ReadError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        if self.tree.is_null(id) {
+            return visitor.visit_unit();
+        }
+        match node {
+            Node::Scalar(scalar) => visit_value(
+                scalar_to_value(scalar, self.top).map_err(ReadError::Reason)?,
+                visitor,
+            ),
+            Node::Seq(items, _) => visitor.visit_seq(Items {
+                parent: self,
+                items: items.iter(),
+            }),
+            Node::Map(..) => self.map(id, false, false, visitor),
+            Node::Open | Node::Alias(_) => Err(ReadError::Reason(NOT_YAML)),
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, _) = self.node()?;
+        if self.tree.is_null(id) {
+            return visitor.visit_none();
+        }
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => visitor.visit_str(&scalar.text),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("a collection"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        visitor.visit_unit()
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.map_or_null(true, false, visitor)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        self.map_or_null(name == VARIATIONS, name == VARIATIONS, visitor)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Seq(items, _) => visitor.visit_seq(Items {
+                parent: self,
+                items: items.iter(),
+            }),
+            _ if self.tree.is_null(id) => visitor.visit_seq(Items {
+                parent: self,
+                items: [].iter(),
+            }),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("not a list"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => visitor.visit_enum(
+                IntoDeserializer::<ReadError>::into_deserializer(scalar.text.as_str()),
+            ),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("a collection"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char bytes byte_buf unit unit_struct
+        tuple tuple_struct
+    }
+}
+
+impl<'de> Reader<'de> {
+    fn map<V: Visitor<'de>>(
+        &self,
+        id: Id,
+        text_keys: bool,
+        top_values: bool,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let entries = self.tree.entries(id, text_keys, 0)?;
+        visitor.visit_map(Entries {
+            parent: *self,
+            pairs: entries.into_iter(),
+            value: None,
+            top_values,
+        })
+    }
+
+    /// A map or a struct; a null is an empty one, as yaml.v3 decodes it.
+    fn map_or_null<V: Visitor<'de>>(
+        self,
+        text_keys: bool,
+        top_values: bool,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Map(..) if !self.tree.is_null(id) => self.map(id, text_keys, top_values, visitor),
+            _ if self.tree.is_null(id) => visitor.visit_map(Entries {
+                parent: self,
+                pairs: Vec::new().into_iter(),
+                value: None,
+                top_values,
+            }),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("not a mapping"),
+                &visitor,
+            )),
+        }
+    }
+}
+
+struct Items<'a> {
+    parent: Reader<'a>,
+    items: std::slice::Iter<'a, Id>,
+}
+
+impl<'de> de::SeqAccess<'de> for Items<'de> {
+    type Error = ReadError;
+
+    fn next_element_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, ReadError> {
+        self.items
+            .next()
+            .map(|id| seed.deserialize(self.parent.child(*id, false)))
+            .transpose()
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.items.len())
+    }
+}
+
+struct Entries<'a> {
+    parent: Reader<'a>,
+    pairs: std::vec::IntoIter<(&'a str, Id)>,
+    value: Option<Id>,
+    top_values: bool,
+}
+
+impl<'de> de::MapAccess<'de> for Entries<'de> {
+    type Error = ReadError;
+
+    fn next_key_seed<K: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, ReadError> {
+        let Some((key, value)) = self.pairs.next() else {
+            return Ok(None);
+        };
+        self.value = Some(value);
+        let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
+        seed.deserialize(key).map(Some)
+    }
+
+    fn next_value_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<T::Value, ReadError> {
+        let id = self.value.take().ok_or(ReadError::Reason(NOT_YAML))?;
+        seed.deserialize(self.parent.child(id, self.top_values))
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.pairs.len())
+    }
+}
+
+/// Read `T` from the first document, as the walker and the decoder of the Go reader do.
+///
+/// # Errors
+/// [`ConfigError::Invalid`] for a reason of the Go reader, [`ConfigError::Yaml`] for a text that does not fit.
+pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, ConfigError> {
+    tree.deserializer()
+        .map(|reader| T::deserialize(reader).map_err(ConfigError::from))
+        .transpose()
 }
 
 /// What a scalar resolves to.
@@ -386,81 +842,8 @@ fn is_yaml_float(s: &str) -> bool {
     mantissa_ok && exponent_ok
 }
 
-/// `to_value` converts what the decoder of yaml.v3 gives for a node of a variation, after the check of the Go reader:
-/// a tag outside the core scalars, a key that is not a string, a duplicate key, NaN and infinity are refused; a
-/// timestamp is refused as a whole value and served as RFC 3339 text inside a list or a map.
-fn to_value(node: &Node, top: bool, depth: usize) -> Result<Value, &'static str> {
-    if depth > MAX_DEPTH {
-        return Err("the document is too deep or too large");
-    }
-    match node {
-        Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag)) if tag == "!!null" => Ok(Value::Null),
-        Node::Scalar(scalar) => scalar_to_value(scalar, top),
-        Node::Seq(items, _) => items
-            .iter()
-            .map(|item| to_value(item, false, depth.saturating_add(1)))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Sequence),
-        Node::Map(pairs, _) => {
-            let mut out = Mapping::new();
-            let mut merged: Vec<(String, Value)> = Vec::new();
-            for (key, value) in pairs {
-                let Node::Scalar(key) = key else {
-                    return Err("a key of a variation is not a string");
-                };
-                let tag = node_tag(key);
-                if tag == "!!merge"
-                    || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
-                {
-                    merge_into(&mut merged, value, depth)?;
-                    continue;
-                }
-                if tag != "!!str" {
-                    return Err("a key of a variation is not a string");
-                }
-                let name = Value::String(key.text.clone());
-                if out.contains_key(&name) {
-                    return Err("a key of a variation is repeated");
-                }
-                out.insert(name, to_value(value, false, depth.saturating_add(1))?);
-            }
-            for (name, value) in merged {
-                let name = Value::String(name);
-                if !out.contains_key(&name) {
-                    out.insert(name, value);
-                }
-            }
-            Ok(Value::Mapping(out))
-        }
-    }
-}
-
-fn merge_into(
-    merged: &mut Vec<(String, Value)>,
-    node: &Node,
-    depth: usize,
-) -> Result<(), &'static str> {
-    match node {
-        Node::Map(..) => {
-            let Value::Mapping(map) = to_value(node, false, depth.saturating_add(1))? else {
-                return Err("a merge key needs a mapping");
-            };
-            for (key, value) in map {
-                if let Value::String(key) = key
-                    && !merged.iter().any(|(held, _)| *held == key)
-                {
-                    merged.push((key, value));
-                }
-            }
-            Ok(())
-        }
-        Node::Seq(items, _) => items
-            .iter()
-            .try_for_each(|item| merge_into(merged, item, depth.saturating_add(1))),
-        Node::Scalar(_) => Err("a merge key needs a mapping"),
-    }
-}
-
+/// The value of a scalar as the walker of semaphore lets it into a free-form position: a tag outside the core scalars,
+/// NaN and infinity are refused; a timestamp and an unsigned integer are refused as the whole value of a variation.
 fn scalar_to_value(scalar: &Scalar, top: bool) -> Result<Value, &'static str> {
     let tag = node_tag(scalar);
     if !matches!(
