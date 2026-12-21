@@ -993,8 +993,16 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     };
     assert!(semaffore_valkey::is_no_primary(&raw), "{raw}");
     // the plain options: found, read-only, serving
+    // (the look goes on beside the start, which never waits for it)
     let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
-    assert!(store.read_only_endpoint());
+    let found = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
+    while !store.read_only_endpoint() {
+        assert!(
+            Instant::now() < found,
+            "the endpoint was not found read-only"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let segments = segments(store.clone(), DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,

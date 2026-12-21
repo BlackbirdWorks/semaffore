@@ -47,8 +47,6 @@ const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default request timeout of the client (ten lookup timeouts, at least one second).
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longest the start looks for a primary at a standalone address (`startup: skip` does not wait for a store).
-pub const DISCOVERY_BOUND: Duration = Duration::from_secs(1);
 /// First wait before a refused transaction is tried again, then twice the wait up to [`TX_RECHECK_MAX`] (semaphore
 /// `recheck`).
 const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
@@ -255,7 +253,7 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The look for a primary that did not end within [`DISCOVERY_BOUND`] and goes on; ended with the store.
+    /// The look for a primary, which goes on in the background; ended with the store.
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     attempts: u32,
     lookup_timeout: Duration,
@@ -820,12 +818,18 @@ impl ValkeyStore {
         )))
     }
 
-    /// The end of a look for a primary that outlasted [`DISCOVERY_BOUND`].
+    /// The end of the look for a primary: a reply of no primary at the one address makes the endpoint read-only; with
+    /// several addresses (a failover can leave only replicas among them for a moment) the lazy client is kept, and the
+    /// lookups answer by their `onError` until a primary is among them.
     async fn finish_look(probe: Probe, endpoint: Arc<Endpoint>, link: Link, name: String) {
         if let Err(err) = probe.await
             && is_no_primary(&err)
         {
-            endpoint.to_static(&link, &name, None).await;
+            if link.addresses.len() == 1 {
+                endpoint.to_static(&link, &name, None).await;
+            } else {
+                tracing::warn!(connection = %name, "the valkey addresses have no primary among them: the store is served again when one is");
+            }
         }
     }
 
@@ -844,53 +848,14 @@ impl ValkeyStore {
                 .map_err(|_| broken())?;
             return Ok((client, true, None));
         }
-        // the look for a primary never holds the start for the connect timeout of a store that is down: Go's `skip`
-        // does not wait for the store at all. The bound only ends the wait of the start; it never decides the mode: a
-        // look that is still going on is finished in the background, and a reply of no primary then makes the
-        // endpoint read-only
-        let mut probe: Probe = Box::pin(link.clone().standalone(false));
-        let outcome = tokio::select! {
-            outcome = &mut probe => Some(outcome),
-            () = tokio::time::sleep(DISCOVERY_BOUND) => None,
-        };
-        let Some(outcome) = outcome else {
-            let client = Box::pin(link.standalone(true))
-                .await
-                .map_err(|_| broken())?;
-            return Ok((client, false, Some(probe)));
-        };
-        let Err(err) = outcome else {
-            let client = Box::pin(link.standalone(true))
-                .await
-                .map_err(|_| broken())?;
-            return Ok((client, false, None));
-        };
-        if !is_no_primary(&err) {
-            let client = Box::pin(link.standalone(true))
-                .await
-                .map_err(|_| broken())?;
-            return Ok((client, false, None));
-        }
-        if link.addresses.len() != 1 {
-            // a store problem never stops the relay: during a failover every node of the list can be a replica for a
-            // moment, so the lazy client of before is kept and the lookups answer by their `onError`
-            tracing::warn!(connection = %name, "the valkey addresses have no primary among them: the store is served again when one is");
-            let client = Box::pin(link.standalone(true))
-                .await
-                .map_err(|_| broken())?;
-            return Ok((client, false, None));
-        }
-        let client = Box::pin(
-            Link {
-                read_only_endpoint: true,
-                ..link
-            }
-            .standalone(true),
-        )
-        .await
-        .map_err(|_| broken())?;
-        tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
-        Ok((client, true, None))
+        // the look for a primary never holds the start: Go's `skip` does not wait for the store at all. The relay is
+        // built with the lazy client at once and the look goes on in the background ([`Self::finish_look`]): a reply
+        // of no primary then makes the endpoint read-only, and a request that finds no primary first does the same
+        let probe: Probe = Box::pin(link.clone().standalone(false));
+        let client = Box::pin(link.standalone(true))
+            .await
+            .map_err(|_| broken())?;
+        Ok((client, false, Some(probe)))
     }
 
     /// Is the connection a read-only endpoint (no primary at the address, served in the static way)?
