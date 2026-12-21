@@ -91,6 +91,7 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
             "scope/info",
             "scope/metrics",
             "rollout/",
+            "refused-file/",
         ],
         &["headers"],
         "version skew: semaffore follows the Go relay of main (`Cache-Control: private, no-store` and `Vary: Authorization, X-API-Key, Origin` on every non-probe answer); the pinned release v1.11.0 sends `Vary: Origin` only and no Cache-Control. Goes away when the pin moves to a release that has them",
@@ -240,6 +241,36 @@ look-flag:
 "#;
 
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
+
+/// Flag files with one invalid flag each: semaphore refuses the whole file, so the flag set that names only it is
+/// absent and its key answers 401 (`flagcheck.Error`). The last row is not a finding (`onError` is no key of a flag)
+/// and is served.
+const SINGLE_FILE_SETS: &[(&str, &str)] = &[
+    (
+        "default-variation-unknown",
+        "bad:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: zzz}\n",
+    ),
+    (
+        "variations-of-mixed-types",
+        "bad:\n  variations: {a: 1, b: x}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "query-does-not-parse",
+        "bad:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'size gt 10 and', variation: b}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "null-variation",
+        "bad:\n  variations: {a: 1, b: ~}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "flag-level-on-error-is-no-finding",
+        "bad:\n  onError: bogus\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+    ),
+];
+
+fn single_file_key(index: usize) -> String {
+    format!("{}-single-{index}", decode(TENANT_B64))
+}
 
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
@@ -753,6 +784,22 @@ fn corpus() -> Vec<Case> {
             .key(&k)
             .json(r#"{"evaluationContext":{"key":"u1"}}"#),
     ];
+    for (index, (name, _)) in SINGLE_FILE_SETS.iter().enumerate() {
+        v.push(
+            case(&format!("refused-file/{name}"), "POST", bulk)
+                .key(&single_file_key(index))
+                .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        );
+        v.push(
+            case(
+                &format!("refused-file/{name}-single"),
+                "POST",
+                &format!("{one}bad"),
+            )
+            .key(&single_file_key(index))
+            .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        );
+    }
     for i in 0..50 {
         v.push(ev(
             &format!("rollout/key-{i:02}"),
@@ -982,11 +1029,22 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let set = format!(
         "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: segs/segments.yaml\n"
     );
-    for (key, body) in [
-        ("sets/diff.yaml", set.as_str()),
-        ("flags/main.yaml", FLAGS),
-        ("segs/segments.yaml", SEGMENTS),
-    ] {
+    let mut objects: Vec<(String, String)> = vec![
+        ("sets/diff.yaml".to_owned(), set.clone()),
+        ("flags/main.yaml".to_owned(), FLAGS.to_owned()),
+        ("segs/segments.yaml".to_owned(), SEGMENTS.to_owned()),
+    ];
+    for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
+        objects.push((
+            format!("sets/single-{index}.yaml"),
+            format!(
+                "name: single-{index}\napiKeys: [{}]\nflags:\n  - key: single/{name}.yaml\n",
+                single_file_key(index)
+            ),
+        ));
+        objects.push((format!("single/{name}.yaml"), (*body).to_owned()));
+    }
+    for (key, body) in &objects {
         admin
             .put_object()
             .bucket("diff")
