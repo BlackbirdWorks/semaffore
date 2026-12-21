@@ -18,7 +18,7 @@ fn version_flag_prints_the_workspace_version() {
         },
         Row {
             name: "short flag",
-            args: &["-V"],
+            args: &["-v"],
         },
     ];
     let header_version = Settings::default().version;
