@@ -1,10 +1,13 @@
-//! The `SEMAPHORE_*` variables of semaphore. A variable wins over the bootstrap file. The environment is read once, by
+//! The `SEMAPHORE_*` variables of semaphore, and the `OTEL_*` ones that set up OpenTelemetry.
+//!
+//! A variable wins over the bootstrap file. The environment is read once, by
 //! the binary, and handed in; this relay has no command line flags.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use semaffore_config::{Given, Overrides};
+use semaffore_otel::Variables;
 
 /// `SEMAPHORE_CONFIG`.
 pub const ENV_CONFIG: &str = "SEMAPHORE_CONFIG";
@@ -34,7 +37,7 @@ const ALL_VARIABLES: [&str; 8] = [
     ENV_SHUTDOWN_TIMEOUT,
 ];
 
-/// The values of the `SEMAPHORE_*` variables, read once by the caller.
+/// The values of the `SEMAPHORE_*` and `OTEL_*` variables, read once by the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Environment(BTreeMap<String, String>);
 
@@ -45,9 +48,16 @@ impl Environment {
         Self(
             ALL_VARIABLES
                 .iter()
+                .chain(semaffore_otel::NAMES.iter())
                 .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
                 .collect(),
         )
+    }
+
+    /// The `OTEL_*` values.
+    #[must_use]
+    pub fn telemetry(&self) -> Variables {
+        Variables::read(|name| self.0.get(name).cloned())
     }
 
     /// The value of a variable; a variable that is set and empty counts as not set.
@@ -66,6 +76,8 @@ pub struct Resolved {
     pub config: Option<PathBuf>,
     /// The overrides of the file's values.
     pub overrides: Overrides,
+    /// The `OTEL_*` variables, as the tracer and `/info` read them.
+    pub telemetry: Variables,
 }
 
 /// Resolve the variables; a variable that is empty counts as not set. Gives each value and where it came from.
@@ -77,6 +89,7 @@ pub fn resolve(env: &Environment) -> Resolved {
     };
     Resolved {
         config: env.get(ENV_CONFIG).map(PathBuf::from),
+        telemetry: env.telemetry(),
         overrides: Overrides {
             log_level: from_env(ENV_LOG_LEVEL),
             log_format: from_env(ENV_LOG_FORMAT),

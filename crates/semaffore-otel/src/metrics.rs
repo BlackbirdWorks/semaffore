@@ -12,17 +12,20 @@ use semaffore_config::Tracing;
 
 use crate::OtelError;
 use crate::tracer::Settings;
-use crate::{BUILD_FAILED, resource};
+use crate::{BUILD_FAILED, Variables, resource};
 
 const USER_HZ: f64 = 100.0;
 
 /// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]
-pub fn metrics_enabled(tracing: Option<&Tracing>) -> bool {
+pub fn metrics_enabled(tracing: Option<&Tracing>, variables: &Variables) -> bool {
     crate::tracer::signal_on(
         tracing,
-        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
-        "OTEL_METRICS_EXPORTER",
+        variables,
+        (
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            "OTEL_METRICS_EXPORTER",
+        ),
     )
 }
 
@@ -129,9 +132,11 @@ impl RuntimeMetrics {
         let mut builder = MetricExporter::builder()
             .with_http()
             .with_http_client(client);
-        if let Some(endpoint) =
-            crate::signal_endpoint(settings.endpoint.as_deref(), "METRICS", "v1/metrics")
-        {
+        if let Some(endpoint) = crate::signal_endpoint(
+            settings.endpoint.as_deref(),
+            ("METRICS", "v1/metrics"),
+            &settings.variables,
+        ) {
             builder = builder.with_endpoint(endpoint);
         }
         let exporter = builder
@@ -164,6 +169,7 @@ impl RuntimeMetrics {
             .with_resource(resource(
                 settings.service_name.as_deref(),
                 &settings.version,
+                &settings.variables,
             ))
             .build();
         let meter = provider.meter("semaffore.runtime");

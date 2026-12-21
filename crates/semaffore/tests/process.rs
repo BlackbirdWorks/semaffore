@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
@@ -825,10 +825,12 @@ fn the_one_argument_is_version() {
 }
 
 /// A server that takes every connection and never answers: a call into it is held open. The row reads how many
-/// connections came.
+/// connections came. Dropping it stops the accept thread and the readers and joins them.
 struct Hung {
     address: String,
     accepted: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Hung {
@@ -836,22 +838,49 @@ impl Hung {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let accepted = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&accepted);
-        std::thread::spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (count, stopping) = (Arc::clone(&accepted), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            let mut readers = Vec::new();
             while let Ok((mut stream, _)) = listener.accept() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
                 count.fetch_add(1, Ordering::SeqCst);
-                // the connection is held open and read until the peer goes away; nothing is ever answered
-                std::thread::spawn(move || {
+                let held = stream.try_clone().unwrap();
+                // the connection is read until the peer goes away or this server closes it; nothing is answered
+                let reader = std::thread::spawn(move || {
                     let mut buffer = [0_u8; 64];
                     while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
                 });
+                readers.push((held, reader));
+            }
+            for (held, reader) in readers {
+                let _ = held.shutdown(std::net::Shutdown::Both);
+                let _ = reader.join();
             }
         });
-        Self { address, accepted }
+        Self {
+            address,
+            accepted,
+            stop,
+            thread: Some(thread),
+        }
     }
 
     fn reached(&self) -> bool {
         until(|| self.accepted.load(Ordering::SeqCst) > 0)
+    }
+}
+
+impl Drop for Hung {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // a connection wakes the accept thread, which sees the flag and ends
+        let _ = TcpStream::connect(&self.address);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -860,39 +889,64 @@ impl Hung {
 /// collector never answers.
 #[test]
 fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
-    let port = free_port();
-    let collector = Hung::start();
-    let site = Site::new(
-        port,
-        &format!(
-            "  shutdown: {{drainDelay: 0s, timeout: 60s}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
-            collector.address
-        ),
-    );
-    let config = site.config();
-    let mut relay = Relay::start(
-        site.dir.path(),
-        &[],
-        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-    );
-    assert!(ready(&mut relay, port), "{}", relay.output());
-    relay.signal("TERM");
-    assert!(
-        relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
-        "{}",
-        relay.output()
-    );
-    assert!(collector.reached(), "the last spans were not sent");
-    assert!(
-        relay.child.try_wait().unwrap().is_none(),
-        "the last stage ended without the second signal: {}",
-        relay.output()
-    );
-    relay.signal("INT");
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
-    assert!(
-        !relay.output().contains("stopped hard"),
-        "{}",
-        relay.output()
-    );
+    struct Case {
+        name: &'static str,
+        shutdown: &'static str,
+        want_code: Option<i32>,
+    }
+    let cases = [Case {
+        name: "a collector that never answers, a timeout of a minute",
+        shutdown: "drainDelay: 0s, timeout: 60s",
+        want_code: Some(0),
+    }];
+    for case in cases {
+        let port = free_port();
+        let collector = Hung::start();
+        let site = Site::new(
+            port,
+            &format!(
+                "  shutdown: {{{}}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
+                case.shutdown, collector.address
+            ),
+        );
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        relay.signal("TERM");
+        assert!(
+            relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            collector.reached(),
+            "{}: the last spans were not sent",
+            case.name
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: the last stage ended without the second signal: {}",
+            case.name,
+            relay.output()
+        );
+        relay.signal("INT");
+        assert_eq!(
+            relay.code(),
+            case.want_code,
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            !relay.output().contains("stopped hard"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+    }
 }

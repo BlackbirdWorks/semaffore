@@ -50,43 +50,67 @@ impl UsageSink for StuckSink {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_run_on() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let inside = Arc::new(Notify::new());
-    let gone = Arc::new(AtomicBool::new(false));
-    let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(
-        "usage",
-        Arc::clone(&ledger),
-        Arc::new(StuckSink {
-            calls: Arc::clone(&calls),
-            inside: Arc::clone(&inside),
-            gone: Arc::clone(&gone),
-        }),
-        FlushSettings::default(),
-    ));
-    let waiter = Arc::new(ManualWaiter::new());
-    let ticking: Arc<dyn Waiter> = waiter.clone();
-    let (stop, stopped) = watch::channel(false);
-    ledger.count("s", "a", 100);
-    let task = spawn_flusher(flusher, ticking, stopped);
-    waiter.tick();
-    inside.notified().await;
-    assert!(!gone.load(Ordering::SeqCst), "the call is still held open");
-    let _ = stop.send(true);
-    assert!(!join_bounded(task, BOUND).await, "the bound cut the task");
-    // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
-    assert!(
-        gone.load(Ordering::SeqCst),
-        "the store call was dropped with the task"
-    );
-    waiter.tick();
-    tokio::task::yield_now().await;
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "no call after the abort");
+    struct Case {
+        name: &'static str,
+        want_calls: usize,
+    }
+    let cases = [Case {
+        name: "one store call that never returns",
+        want_calls: 1,
+    }];
+    for case in cases {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inside = Arc::new(Notify::new());
+        let gone = Arc::new(AtomicBool::new(false));
+        let ledger = Arc::new(UsageLedger::new());
+        let flusher = Arc::new(Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::new(StuckSink {
+                calls: Arc::clone(&calls),
+                inside: Arc::clone(&inside),
+                gone: Arc::clone(&gone),
+            }),
+            FlushSettings::default(),
+        ));
+        let waiter = Arc::new(ManualWaiter::new());
+        let ticking: Arc<dyn Waiter> = waiter.clone();
+        let (stop, stopped) = watch::channel(false);
+        ledger.count("s", "a", 100);
+        let task = spawn_flusher(flusher, ticking, stopped);
+        waiter.tick();
+        inside.notified().await;
+        assert!(
+            !gone.load(Ordering::SeqCst),
+            "{}: the call is still held open",
+            case.name
+        );
+        let _ = stop.send(true);
+        assert!(
+            !join_bounded(task, BOUND).await,
+            "{}: the bound cut the task",
+            case.name
+        );
+        // the flusher and the call it held are dropped by now, not left to run: nothing of it moves again
+        assert!(
+            gone.load(Ordering::SeqCst),
+            "{}: the store call was dropped with the task",
+            case.name
+        );
+        waiter.tick();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            case.want_calls,
+            "{}: no call after the abort",
+            case.name
+        );
+    }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_task_is_joined_at_the_bound_or_ended_by_itself() {
     struct Case {
         name: &'static str,
@@ -127,42 +151,53 @@ async fn a_task_is_joined_at_the_bound_or_ended_by_itself() {
 /// The second signal ends the window in which the background tasks are stopped (Go
 /// `TestShutdownSecondSignalEndsTheExporterWindow`): the flusher sits in a store call that never returns, the bound is
 /// a minute, and the second signal ends the stage at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_second_signal_ends_the_exporter_window() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let inside = Arc::new(Notify::new());
-    let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(
-        "usage",
-        Arc::clone(&ledger),
-        Arc::new(StuckSink {
-            calls,
-            inside: Arc::clone(&inside),
-            gone: Arc::new(AtomicBool::new(false)),
-        }),
-        FlushSettings::default(),
-    ));
-    let waiter = Arc::new(ManualWaiter::new());
-    let ticking: Arc<dyn Waiter> = waiter.clone();
-    let (stop, stopped) = watch::channel(false);
-    let (hard, mut hard_rx) = watch::channel(false);
-    ledger.count("s", "a", 100);
-    let task = spawn_flusher(flusher, ticking, stopped);
-    waiter.tick();
-    inside.notified().await;
-    let _ = stop.send(true);
-    let window = cut_by_hard_stop(join_bounded(task, Duration::from_secs(60)), &mut hard_rx);
-    tokio::pin!(window);
-    // the window is open: nothing ends it but the second signal
-    assert!(
-        tokio::time::timeout(BOUND, &mut window).await.is_err(),
-        "the window ended by itself"
-    );
-    let _ = hard.send(true);
-    let ended = tokio::time::timeout(Duration::from_secs(20), window)
-        .await
-        .expect("the second signal did not end the window");
-    assert_eq!(ended, None, "the stage was cut");
+    struct Case {
+        name: &'static str,
+        bound: Duration,
+    }
+    let cases = [Case {
+        name: "a store call that never returns, a bound of a minute",
+        bound: Duration::from_secs(60),
+    }];
+    for case in cases {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inside = Arc::new(Notify::new());
+        let ledger = Arc::new(UsageLedger::new());
+        let flusher = Arc::new(Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::new(StuckSink {
+                calls,
+                inside: Arc::clone(&inside),
+                gone: Arc::new(AtomicBool::new(false)),
+            }),
+            FlushSettings::default(),
+        ));
+        let waiter = Arc::new(ManualWaiter::new());
+        let ticking: Arc<dyn Waiter> = waiter.clone();
+        let (stop, stopped) = watch::channel(false);
+        let (hard, mut hard_rx) = watch::channel(false);
+        ledger.count("s", "a", 100);
+        let task = spawn_flusher(flusher, ticking, stopped);
+        waiter.tick();
+        inside.notified().await;
+        let _ = stop.send(true);
+        let window = cut_by_hard_stop(join_bounded(task, case.bound), &mut hard_rx);
+        tokio::pin!(window);
+        // the window is open: nothing ends it but the second signal
+        assert!(
+            tokio::time::timeout(BOUND, &mut window).await.is_err(),
+            "{}: the window ended by itself",
+            case.name
+        );
+        let _ = hard.send(true);
+        let ended = tokio::time::timeout(Duration::from_secs(20), window)
+            .await
+            .expect("the second signal did not end the window");
+        assert_eq!(ended, None, "{}: the stage was cut", case.name);
+    }
 }
 
 /// A store that takes `delay` for each write and counts the records it was given.

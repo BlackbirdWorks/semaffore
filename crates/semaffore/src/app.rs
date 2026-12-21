@@ -29,7 +29,7 @@ use semaffore_http::listen::{Limits, TlsListener, serve_any};
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings};
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings, Variables};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -195,7 +195,12 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
 /// # Errors
 /// As [`run_with`].
 pub async fn run(config: &Path) -> Result<(), RunError> {
-    Box::pin(run_with(config, &Overrides::default())).await
+    Box::pin(run_with(
+        config,
+        &Overrides::default(),
+        &Variables::default(),
+    ))
+    .await
 }
 
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
@@ -228,23 +233,33 @@ fn make_loader(
 ///
 /// ```no_run
 /// use semaffore_config::Overrides;
+/// use semaffore_otel::Variables;
 ///
 /// # async fn serve() -> Result<(), semaffore::app::RunError> {
-/// semaffore::app::run_with(std::path::Path::new("bootstrap.yaml"), &Overrides::default()).await
+/// semaffore::app::run_with(
+///     std::path::Path::new("bootstrap.yaml"),
+///     &Overrides::default(),
+///     &Variables::default(),
+/// )
+/// .await
 /// # }
 /// ```
 ///
 /// # Errors
 /// [`RunError`] for a bootstrap file that cannot be used, a listener that fails, a start that times out, or a hard
 /// stop.
-pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunError> {
+pub async fn run_with(
+    config: &Path,
+    overrides: &Overrides,
+    variables: &Variables,
+) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
     logging(&bootstrap);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     let parts = from_bootstrap(&bootstrap).await?;
-    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version).await?;
+    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
@@ -281,7 +296,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
         Arc::clone(&status),
     );
     let mut settings = parts.settings;
-    settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap)));
+    settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
     settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
     let poller = spawn_poller(
         Pass {
@@ -395,6 +410,10 @@ struct Shutdown {
 ///
 /// Its own, not taken from the shutdown timeout (semaphore `stopTelemetryBound`), so a collector that does not answer
 /// holds the exit for this long at most.
+///
+/// ```
+/// assert_eq!(semaffore::app::TELEMETRY_BOUND, std::time::Duration::from_secs(3));
+/// ```
 pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
 
 /// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
@@ -433,6 +452,28 @@ async fn finish(
 /// The second signal ends either stage at once. Cut in `tasks` it is an error of the shutdown (Go: the core stop
 /// returns the cancelled context); cut in the last stage it is not (Go `stopTelemetry` returns nothing).
 ///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::end_run;
+/// use tokio::sync::watch;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let (_hard, hard_rx) = watch::channel(false);
+/// let signal_task = tokio::spawn(async {});
+/// let ended = end_run(
+///     Ok(()),
+///     async { true },
+///     |_bound: Duration| async {},
+///     hard_rx,
+///     signal_task,
+/// )
+/// .await;
+/// assert!(ended.is_ok());
+/// # });
+/// ```
+///
 /// # Errors
 /// [`RunError::HardStop`] when the second signal came before `tasks` ended, [`RunError::TasksNotStopped`] when a loop
 /// outlived its bound, else `outcome`.
@@ -466,6 +507,19 @@ pub async fn end_run<T: std::future::Future<Output = ()>>(
 
 /// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none. A second signal
 /// that is already there wins.
+///
+/// ```
+/// use semaffore::app::cut_by_hard_stop;
+/// use tokio::sync::watch;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// # runtime.block_on(async {
+/// let (hard, mut hard_rx) = watch::channel(false);
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, Some(7));
+/// hard.send(true).unwrap();
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, None);
+/// # });
+/// ```
 pub async fn cut_by_hard_stop<T>(
     stage: impl std::future::Future<Output = T>,
     hard: &mut watch::Receiver<bool>,
@@ -670,6 +724,18 @@ impl Ended {
 /// and awaited, so nothing of it runs once the telemetry stage starts. Returns whether every task ended by itself.
 ///
 /// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::stop_tasks;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let ends = tokio::spawn(async {});
+/// assert!(stop_tasks(None, vec![ends], Duration::from_secs(1)).await);
+/// # });
+/// ```
 pub async fn stop_tasks(
     flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
@@ -714,6 +780,20 @@ pub async fn stop_tasks(
 /// Wait for `task` at most `bound`; a task still running then is aborted and awaited, so it does not run on.
 ///
 /// Returns whether the task ended by itself.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::join_bounded;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let ends = tokio::spawn(async {});
+/// assert!(join_bounded(ends, Duration::from_secs(1)).await);
+/// let stuck = tokio::spawn(std::future::pending::<()>());
+/// assert!(!join_bounded(stuck, Duration::from_millis(10)).await);
+/// # });
+/// ```
 pub async fn join_bounded(task: JoinHandle<()>, bound: Duration) -> bool {
     join_until(task, deadline_in(bound)).await
 }
@@ -1103,10 +1183,14 @@ struct Telemetry {
 }
 
 impl Telemetry {
-    async fn start(bootstrap: &Bootstrap, version: &str) -> Result<Self, WireError> {
+    async fn start(
+        bootstrap: &Bootstrap,
+        version: &str,
+        variables: &Variables,
+    ) -> Result<Self, WireError> {
         let tracing = bootstrap.observability.tracing.as_ref();
-        let traces_on = semaffore_otel::enabled(tracing);
-        let metrics_on = semaffore_otel::metrics_enabled(tracing);
+        let traces_on = semaffore_otel::enabled(tracing, variables);
+        let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
         if !traces_on && !metrics_on {
             return Ok(Self {
                 tracer: None,
@@ -1114,7 +1198,7 @@ impl Telemetry {
                 metrics: None,
             });
         }
-        let mut settings = OtelSettings::from_bootstrap(tracing, version);
+        let mut settings = OtelSettings::from_bootstrap(tracing, version, variables.clone());
         settings.ca_pem = ca_pem().await?;
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();

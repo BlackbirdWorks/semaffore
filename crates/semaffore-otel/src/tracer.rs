@@ -22,7 +22,7 @@ use semaffore_core::trace::{
 
 use crate::export_state::StateSpanExporter;
 use crate::sampler::SamplerChoice;
-use crate::{BUILD_FAILED, OtelError, env, http_client, resource, timeout_of};
+use crate::{BUILD_FAILED, OtelError, Variables, http_client, resource, timeout_of};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -46,12 +46,14 @@ pub struct Settings {
     /// The PEM of an extra CA certificate for an `https` collector (`OTEL_EXPORTER_OTLP_CERTIFICATE`, read by the
     /// caller); none: the system roots only.
     pub ca_pem: Option<Vec<u8>>,
+    /// The `OTEL_*` variables, read once by the caller: the sampler, the endpoint and the service name come from them.
+    pub variables: Variables,
 }
 
 impl Settings {
     /// The settings of the `tracing` block (an absent block is the default one).
     #[must_use]
-    pub fn from_bootstrap(tracing: Option<&Tracing>, version: &str) -> Self {
+    pub fn from_bootstrap(tracing: Option<&Tracing>, version: &str, variables: Variables) -> Self {
         let none = (None, None, None, &[][..], false);
         let (endpoint, service_name, sampler, skip_paths, trusted_caller) =
             tracing.map_or(none, |t| {
@@ -71,6 +73,7 @@ impl Settings {
             trusted_caller,
             version: version.to_owned(),
             ca_pem: None,
+            variables,
         }
     }
 }
@@ -80,27 +83,34 @@ impl Settings {
 /// `OTEL_SDK_DISABLED` not `true`, the exporter variable of the signal not
 /// `none`, and an endpoint (the file, the general variable or the one of the signal) or an exporter variable set.
 #[must_use]
-pub fn signal_on(tracing: Option<&Tracing>, endpoint_var: &str, exporter_var: &str) -> bool {
-    if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+pub fn signal_on(
+    tracing: Option<&Tracing>,
+    variables: &Variables,
+    (endpoint_var, exporter_var): (&str, &str),
+) -> bool {
+    if variables
+        .get("OTEL_SDK_DISABLED")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
         return false;
     }
-    let exporter = env(exporter_var);
-    if exporter.as_deref() == Some("none") {
+    let exporter = variables.get(exporter_var);
+    if exporter == Some("none") {
         return false;
     }
     tracing.is_some_and(|t| t.otlp_endpoint.as_ref().is_some_and(|e| !e.is_empty()))
-        || env("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
-        || env(endpoint_var).is_some()
+        || variables.get("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
+        || variables.get(endpoint_var).is_some()
         || exporter.is_some()
 }
 
 /// Whether tracing is on (Go `Enabled`).
 #[must_use]
-pub fn enabled(tracing: Option<&Tracing>) -> bool {
+pub fn enabled(tracing: Option<&Tracing>, variables: &Variables) -> bool {
     signal_on(
         tracing,
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "OTEL_TRACES_EXPORTER",
+        variables,
+        ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER"),
     )
 }
 
@@ -161,8 +171,8 @@ impl Extractor for Carrier<'_> {
 fn chosen(settings: &Settings) -> Option<SdkSampler> {
     SamplerChoice::resolve(
         settings.sampler,
-        env("OTEL_TRACES_SAMPLER").as_deref(),
-        env("OTEL_TRACES_SAMPLER_ARG").as_deref(),
+        settings.variables.get("OTEL_TRACES_SAMPLER"),
+        settings.variables.get("OTEL_TRACES_SAMPLER_ARG"),
     )
     .map(|choice| choice.sdk())
 }
@@ -177,9 +187,11 @@ impl OtelTracer {
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
             .with_http_client(client);
-        if let Some(endpoint) =
-            crate::signal_endpoint(settings.endpoint.as_deref(), "TRACES", "v1/traces")
-        {
+        if let Some(endpoint) = crate::signal_endpoint(
+            settings.endpoint.as_deref(),
+            ("TRACES", "v1/traces"),
+            &settings.variables,
+        ) {
             builder = builder.with_endpoint(endpoint);
         }
         let exporter = builder
@@ -199,6 +211,7 @@ impl OtelTracer {
             .with_resource(resource(
                 settings.service_name.as_deref(),
                 &settings.version,
+                &settings.variables,
             ));
         if let Some(sampler) = chosen(settings) {
             builder = builder.with_sampler(sampler);
@@ -217,6 +230,7 @@ impl OtelTracer {
             .with_resource(resource(
                 settings.service_name.as_deref(),
                 &settings.version,
+                &settings.variables,
             ));
         if let Some(sampler) = chosen(settings) {
             builder = builder.with_sampler(sampler);

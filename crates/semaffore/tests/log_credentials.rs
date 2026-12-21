@@ -285,6 +285,7 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
         trusted_caller: false,
         version: "test".to_owned(),
         ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
     };
     let tracer = semaffore_otel::OtelTracer::otlp(&settings).unwrap();
     drop(semaffore_core::trace::Tracer::background(
