@@ -38,3 +38,18 @@ fn an_unusable_endpoint_is_not_quoted() {
         }
     }
 }
+
+/// semaphore accepts `host:port` at load and its HTTP exporter falls back to the default endpoint; the build here does
+/// not fail (the value is not a URL the exporter could parse).
+#[test]
+fn a_host_port_endpoint_builds_with_the_default_endpoint() {
+    let handle = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let endpoint = "collector:4317";
+    assert!(OtelTracer::otlp(&settings(endpoint)).is_ok(), "traces");
+    assert!(
+        RuntimeMetrics::otlp(&settings(endpoint), handle.handle()).is_ok(),
+        "metrics"
+    );
+}

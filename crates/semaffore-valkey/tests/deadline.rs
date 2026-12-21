@@ -45,7 +45,7 @@ async fn store(port: u16, extra: &str) -> ValkeyStore {
 
 async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeyStore {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: {lookup_timeout}{extra}}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: {lookup_timeout}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -218,7 +218,7 @@ fn the_reconnect_wait_is_short_and_capped() {
 async fn both_client_configurations_carry_the_reconnect_strategy() {
     let want = semaffore_valkey::RECONNECT_STRATEGY;
     for (name, cluster) in [("standalone", false), ("cluster", true)] {
-        let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n";
+        let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
         let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
         let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
             panic!("no valkey connection");

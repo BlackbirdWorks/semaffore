@@ -813,7 +813,7 @@ impl ValkeyStore {
             connect_timeout,
             tls: roots.as_ref().map(dial::Roots::pems),
             credentials,
-            db: i64::from(conn.db.unwrap_or(0)),
+            db: conn.db.unwrap_or(0),
             read_only_endpoint: options.read_only_endpoint,
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
@@ -882,8 +882,10 @@ impl ValkeyStore {
         if conn.password.is_none() {
             return Ok(None);
         }
-        let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
+        let password = semaffore_core::secret::resolve_secret(conn.password.as_ref())
             .await
+            .ok()
+            .flatten()
             .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
         Ok(Some(
             match conn.username.as_deref().filter(|u| !u.is_empty()) {

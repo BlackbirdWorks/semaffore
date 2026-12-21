@@ -30,6 +30,10 @@ tasks:
     cmds:
       - cargo test --locked -p semaffore --features emulator --test emulator -j 3
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
+  bootstrap-coverage:
+    desc: Every key the bootstrap reader accepts is written in the differential base document
+    cmds:
+      - python3 tools/golden/bootstrap/coverage.py
   deny:
     desc: cargo-deny (CI job deny; needs cargo-deny installed)
     cmds:

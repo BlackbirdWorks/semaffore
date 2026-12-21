@@ -15,7 +15,7 @@ use semaffore_core::flush::{
 };
 use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
-use semaffore_core::ratelimit::{Limit, Monotonic};
+use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
@@ -55,6 +55,9 @@ pub enum WireError {
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
+    /// A value of `evaluation.contextEnrichment` that JSON cannot hold. The text names no key and no value.
+    #[error("evaluation.contextEnrichment: a value cannot be used as an attribute")]
+    Enrichment,
     /// The listeners of the file cannot be served.
     #[error("server.listeners: {0}")]
     Listeners(&'static str),
@@ -138,6 +141,7 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    crate::unapplied::warn(bootstrap);
     let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
@@ -151,12 +155,29 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                     .path
                     .clone()
                     .ok_or_else(|| WireError::NoPath(name.clone()))?;
-                sources.insert(name.clone(), Arc::new(FileSource::new(path)));
+                let source = FileSource::new(path);
+                match file
+                    .max_requests_per_second
+                    .filter(|l| *l > 0)
+                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
+                {
+                    Some(limit) => {
+                        let limited = Limited::new(source, limit, Monotonic::start());
+                        sources.insert(name.clone(), Arc::new(limited));
+                    }
+                    None => {
+                        sources.insert(name.clone(), Arc::new(source));
+                    }
+                }
             }
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3).await?;
                 // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = s3.max_requests_per_second.filter(|l| *l > 0) {
+                if let Some(limit) = s3
+                    .max_requests_per_second
+                    .filter(|l| *l > 0)
+                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
+                {
                     source = source
                         .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
                 }
@@ -184,7 +205,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let settings = settings_of(
         bootstrap,
         usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
-    );
+    )?;
     let address_of_ops = ops_address(bootstrap)?;
     let (main_tls, ops_tls) =
         identities(bootstrap, &address, address_of_ops.as_deref(), &settings).await?;
@@ -249,10 +270,13 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
 }
 
 /// The settings of the HTTP surface from the bootstrap file.
-fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settings {
+fn settings_of(
+    bootstrap: &Bootstrap,
+    usage: Option<Arc<UsageLedger>>,
+) -> Result<Settings, WireError> {
     let server = &bootstrap.server;
     let defaults = Settings::default();
-    Settings {
+    Ok(Settings {
         max_body_bytes: server
             .evaluation
             .and_then(|e| e.max_body_size)
@@ -260,9 +284,29 @@ fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settin
         allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        context_enrichment: enrichment_of(&bootstrap.evaluation)?,
         usage,
         ..defaults
+    })
+}
+
+/// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
+/// `flagruntime.newEnrichment`).
+fn enrichment_of(
+    evaluation: &semaffore_config::Evaluation,
+) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
+    let mut values = serde_json::Map::new();
+    for (key, value) in &evaluation.context_enrichment {
+        let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
+        values.insert(key.clone(), json);
     }
+    if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
+        values.insert(
+            "env".to_owned(),
+            serde_json::Value::String(environment.to_owned()),
+        );
+    }
+    Ok(values)
 }
 
 /// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the
@@ -311,10 +355,8 @@ async fn usage_exporter(
             "readConnection has no effect: semaffore has no usage read route"
         );
     }
-    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() || exporter.roll_up {
-        return Err(fail(
-            "maxBytes, blockTimeout and rollUp are not supported yet",
-        ));
+    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() {
+        return Err(fail("maxBytes and blockTimeout are not supported yet"));
     }
     if exporter
         .overflow_policy
@@ -365,7 +407,7 @@ async fn usage_exporter(
         Box::new(unix_seconds),
         &instance_id(),
     );
-    let settings = flush_settings(exporter);
+    let settings = flush_settings(name, exporter)?;
     let ledger = Arc::new(UsageLedger::new());
     let flusher = Arc::new(Flusher::new(
         name,
@@ -377,13 +419,18 @@ async fn usage_exporter(
 }
 
 /// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
-fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
+fn flush_settings(
+    name: &str,
+    exporter: &semaffore_config::Exporter,
+) -> Result<FlushSettings, WireError> {
+    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
     let mut settings = FlushSettings::default();
     if let Some(interval) = exporter.flush_interval {
         settings.interval = interval.get();
     }
     if let Some(max) = exporter.max_event_in_memory {
-        settings.max_in_memory = usize::try_from(max).unwrap_or(usize::MAX);
+        settings.max_in_memory =
+            usize::try_from(max).map_err(|_| fail("maxEventInMemory is out of range"))?;
     }
     if let Some(drain) = exporter.drain_timeout {
         settings.drain_timeout = drain.get();
@@ -391,7 +438,9 @@ fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
     if let Some(retry) = exporter.retry {
         let base = RetrySettings::default();
         settings.retry = RetrySettings {
-            max_attempts: retry.max_attempts.map_or(base.max_attempts, u32::from),
+            max_attempts: retry.max_attempts.map_or(Ok(base.max_attempts), |n| {
+                u32::try_from(n).map_err(|_| fail("retry.maxAttempts is out of range"))
+            })?,
             initial_backoff: retry
                 .initial_backoff
                 .map_or(base.initial_backoff, semaffore_config::Duration::get),
@@ -407,7 +456,7 @@ fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
             },
         };
     }
-    settings
+    Ok(settings)
 }
 
 /// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).
