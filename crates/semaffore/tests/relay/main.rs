@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod configsync;
 #[cfg(test)]
+mod enrichment;
+#[cfg(test)]
 mod golden;
 #[cfg(test)]
 mod http_surface;

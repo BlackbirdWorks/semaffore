@@ -55,6 +55,9 @@ pub enum WireError {
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
+    /// A value of `evaluation.contextEnrichment` that JSON cannot hold. The text names no key and no value.
+    #[error("evaluation.contextEnrichment: a value cannot be used as an attribute")]
+    Enrichment,
     /// The listeners of the file cannot be served.
     #[error("server.listeners: {0}")]
     Listeners(&'static str),
@@ -138,6 +141,7 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    crate::unapplied::warn(bootstrap);
     let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
@@ -201,7 +205,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let settings = settings_of(
         bootstrap,
         usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
-    );
+    )?;
     let address_of_ops = ops_address(bootstrap)?;
     let (main_tls, ops_tls) =
         identities(bootstrap, &address, address_of_ops.as_deref(), &settings).await?;
@@ -266,10 +270,13 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
 }
 
 /// The settings of the HTTP surface from the bootstrap file.
-fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settings {
+fn settings_of(
+    bootstrap: &Bootstrap,
+    usage: Option<Arc<UsageLedger>>,
+) -> Result<Settings, WireError> {
     let server = &bootstrap.server;
     let defaults = Settings::default();
-    Settings {
+    Ok(Settings {
         max_body_bytes: server
             .evaluation
             .and_then(|e| e.max_body_size)
@@ -277,9 +284,29 @@ fn settings_of(bootstrap: &Bootstrap, usage: Option<Arc<UsageLedger>>) -> Settin
         allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        context_enrichment: enrichment_of(&bootstrap.evaluation)?,
         usage,
         ..defaults
+    })
+}
+
+/// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
+/// `flagruntime.newEnrichment`).
+fn enrichment_of(
+    evaluation: &semaffore_config::Evaluation,
+) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
+    let mut values = serde_json::Map::new();
+    for (key, value) in &evaluation.context_enrichment {
+        let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
+        values.insert(key.clone(), json);
     }
+    if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
+        values.insert(
+            "env".to_owned(),
+            serde_json::Value::String(environment.to_owned()),
+        );
+    }
+    Ok(values)
 }
 
 /// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the

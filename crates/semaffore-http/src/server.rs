@@ -43,6 +43,10 @@ pub struct Settings {
     pub version: String,
     /// Keeps `semaphore_cacheable` and `semaphore_defaultRule` out of the metadata (`evaluation.disableSemaphoreMetadata`).
     pub disable_semaphore_metadata: bool,
+    /// The configured `evaluation.contextEnrichment` with `evaluation.environment` under `env`: merged into the
+    /// attributes of every evaluation context, winning over a request attribute of the same name (Go
+    /// `flagdef.NewEnrichedContext`).
+    pub context_enrichment: serde_json::Map<String, serde_json::Value>,
     /// Where the answers are counted for the usage exporters; none when no exporter is configured.
     pub usage: Option<Arc<UsageLedger>>,
     /// The check that a bulk evaluation behind the relay asks for (`server.configSync`); none: no request waits.
@@ -66,6 +70,7 @@ impl Default for Settings {
             version_header: true,
             version: format!("v{VERSION}"),
             disable_semaphore_metadata: false,
+            context_enrichment: serde_json::Map::new(),
             usage: None,
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),
