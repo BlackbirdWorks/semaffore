@@ -5,7 +5,7 @@
 pub enum ConfigError {
     /// The text is not YAML or does not fit the typed model (unknown key, wrong type, bad value).
     #[error("yaml: {0}")]
-    Yaml(#[from] serde_norway::Error),
+    Yaml(YamlError),
     /// A known key of semaphore that semaffore does not implement.
     #[error("{key}: not supported by semaffore")]
     NotSupported {
@@ -24,6 +24,59 @@ pub enum ConfigError {
     #[error("{}", join_lines(.0))]
     Many(Vec<Self>),
 }
+
+impl From<serde_norway::Error> for ConfigError {
+    fn from(error: serde_norway::Error) -> Self {
+        Self::Yaml(YamlError(error))
+    }
+}
+
+/// A YAML reading error whose text never holds a value of the document.
+///
+/// The reader's message quotes the offending value (`invalid type: string "..."`), which can be a secret, so only the
+/// position and the key names it reports are shown, in `Display` and in `Debug`.
+pub struct YamlError(serde_norway::Error);
+
+impl YamlError {
+    /// Where the document went wrong, when the reader knows.
+    #[must_use]
+    pub fn location(&self) -> Option<serde_norway::Location> {
+        self.0.location()
+    }
+
+    /// The part of the reader's message that holds no value: a field name or what was expected.
+    fn safe_text(&self) -> String {
+        let text = self.0.to_string();
+        let message = text.split(" at line ").next().unwrap_or("");
+        for key_only in ["unknown field", "missing field", "duplicate field"] {
+            if message.starts_with(key_only) {
+                return message.to_owned();
+            }
+        }
+        match message.split_once(", expected ") {
+            Some((_, expected)) => format!("invalid value, expected {expected}"),
+            None => "invalid value".to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for YamlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.safe_text())?;
+        if let Some(at) = self.0.location() {
+            write!(f, " at line {} column {}", at.line(), at.column())?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for YamlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "YamlError({self})")
+    }
+}
+
+impl std::error::Error for YamlError {}
 
 fn join_lines(errors: &[ConfigError]) -> String {
     errors
