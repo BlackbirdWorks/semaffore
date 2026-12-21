@@ -150,7 +150,8 @@ enum Step {
 use Step::{Delete, Put, Refuse};
 
 const BROKEN: &str = "f: [not a flag";
-const BROKEN_OTHER: &str = "g: {also not";
+// a text that is YAML and does not fit the model: its reason has no line, unlike the syntax error of BROKEN
+const BROKEN_OTHER: &str = "g: {variations: [not, a, map]}";
 const NOT_FAILING: &str = "is not failing any more";
 const VALID_AGAIN: &str = "is valid again";
 const CAP_SUMMARY: &str = "more flag set files are not usable than this log names";
