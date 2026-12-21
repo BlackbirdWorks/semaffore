@@ -3,9 +3,9 @@
 
 use semaffore_config::{Bootstrap, Connection};
 
-const HEAD: &str = "version: 2\nconnections:\n  c:\n    type: valkey\n    addresses: [\"cache.example.com:6379\"]\n";
+const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n  c:\n    type: valkey\n    addresses: [\"cache.example.com:6379\"]\n";
 
-type Block = Option<(Option<u8>, Option<std::time::Duration>)>;
+type Block = Option<(Option<i64>, Option<std::time::Duration>)>;
 
 fn read(retry: &str) -> Result<Block, String> {
     let bootstrap = Bootstrap::from_yaml(&format!("{HEAD}{retry}")).map_err(|e| e.to_string())?;
@@ -48,12 +48,16 @@ fn the_retry_block_is_checked_against_its_bounds() {
         Row {
             name: "attempts past the bound",
             retry: "    retry: {attempts: 11}\n",
-            want: Err("connections.c.retry.attempts: at most 10"),
+            want: Err(
+                "connections.c.retry.attempts: invalid value: expected an integer from 0 to 10",
+            ),
         },
         Row {
             name: "backoff past the bound",
             retry: "    retry: {backoff: 11s}\n",
-            want: Err("connections.c.retry.backoff: at most 10s"),
+            want: Err(
+                "connections.c.retry.backoff: invalid value: expected a duration of at most 10s",
+            ),
         },
     ];
     for row in rows {

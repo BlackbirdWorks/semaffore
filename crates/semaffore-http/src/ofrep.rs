@@ -239,7 +239,7 @@ fn strip_date(allow: bool, context: &mut Map<String, Value>) {
     }
 }
 
-fn eval_context(mut context: Map<String, Value>) -> Context {
+fn eval_context(mut context: Map<String, Value>, enrichment: &Map<String, Value>) -> Context {
     let key = match context.remove("targetingKey") {
         Some(Value::String(key)) => key,
         _ => String::new(),
@@ -247,6 +247,7 @@ fn eval_context(mut context: Map<String, Value>) -> Context {
     for value in context.values_mut() {
         whole_numbers(value, 0);
     }
+    context.extend(enrichment.iter().map(|(k, v)| (k.clone(), v.clone())));
     let anonymous = context.get("anonymous") == Some(&Value::Bool(true));
     Context {
         key,
@@ -403,7 +404,7 @@ pub async fn evaluate_one(
         );
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
-    let ctx = eval_context(context);
+    let ctx = eval_context(context, &state.settings.context_enrichment);
     let details_text = format!("Error while evaluating the flag: {flag_key}");
     let outcome = evaluate_in_span(set.as_deref(), &flag_key, &ctx, &state, trace).await;
     let Some(outcome) = outcome else {
@@ -537,7 +538,7 @@ pub async fn evaluate_bulk(
         Err(response) => return response,
     };
     let wanted = flag_list(&context);
-    let ctx = eval_context(context);
+    let ctx = eval_context(context, &state.settings.context_enrichment);
     let legacy_only = state.settings.disable_semaphore_metadata;
     // Go `AllFlagsState`: the span of the bulk evaluation, a child of the server span
     let mut span = trace

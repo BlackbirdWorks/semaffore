@@ -1,4 +1,5 @@
-//! `client.retryMode` of an S3 connection: standard (default) or adaptive, anything else refused at validation.
+//! `client.retryMode` of an S3 connection: standard (default) or adaptive, anything else is refused when the client is built
+//! (as semaphore does: the file loads, the start fails; see `refused_config.rs` of the relay crate).
 
 use semaffore_config::{Bootstrap, ConfigError};
 
@@ -37,18 +38,19 @@ fn the_retry_mode_is_standard_or_adaptive() {
             want: None,
         },
         Row {
-            name: "unknown",
-            client: "{retryMode: bogus}",
-            want: Some(
-                "connections.s3.client.retryMode: invalid client setting: expected standard or adaptive",
-            ),
+            name: "null is the default",
+            client: "{retryMode: null}",
+            want: None,
         },
         Row {
-            name: "not a string",
+            name: "unknown loads; the build refuses it",
+            client: "{retryMode: bogus}",
+            want: None,
+        },
+        Row {
+            name: "not a string loads; the build refuses it",
             client: "{retryMode: 3}",
-            want: Some(
-                "connections.s3.client.retryMode: invalid client setting: expected standard or adaptive",
-            ),
+            want: None,
         },
     ];
     for row in rows {

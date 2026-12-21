@@ -147,7 +147,7 @@ async fn an_error_reply_in_the_answer_fails_the_client_span() {
 
 async fn connect(server: &Server) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
         server.port
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();

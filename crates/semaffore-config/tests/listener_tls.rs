@@ -112,9 +112,15 @@ const BAD: [(&str, &str, &str); 15] = [
     ),
 ];
 
+/// An ops listener comes with the api listener that the file needs.
 fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
+    let api = if role == "ops" {
+        "    - {name: b, address: \"127.0.0.1:8081\"}\n"
+    } else {
+        ""
+    };
     Bootstrap::from_yaml(&format!(
-        "version: 2\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:0\", {extra}}}\n"
+        "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n{api}"
     ))
 }
 

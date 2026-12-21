@@ -1,0 +1,36 @@
+# Bootstrap differential
+
+`main.go` runs semaphore's own bootstrap loader (`bootstrap.Parse` plus the flag source check of `Load`) over a corpus
+and writes one JSON line for each document: `accept` or `refuse` and the key paths of the errors. The corpus is
+literal documents (`literals.json`: `[{"name","doc"}]`, taken from every document that semaphore's own bootstrap tests
+pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/golden/bootstrap_base.json` (each key
+deleted, set to 29 values of other types and sizes, and given an unknown sibling).
+
+The loader package is internal to semaphore, so the program runs in a throw-away copy of semaphore (`git archive`;
+the repository itself is not touched). `refresh.sh` does all of it:
+
+    tools/golden/bootstrap/refresh.sh <semaphore>
+
+It adds a hook to the copy's `Parse` that records every document the bootstrap tests pass to it, writes them sorted
+and numbered to `literals.json`, and runs `main.go` over the literals and the mutations to write `bootstrap_rows.jsonl`.
+The loader runs with the options of the relay (`AllowInlineSecrets` is off: the relay never sets it).
+The rows include the documents that use a feature semaffore leaves out by design; the test skips the rows that
+`semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`
+(one row name per line).
+The test
+`cargo test -p semaffore-config --test bootstrap_golden` needs no Go: it reads the rows and requires every row to agree
+with semaphore, except the rows of `bootstrap_gaps.txt` (rules not ported yet); a row that starts to agree must be
+removed from that list.
+
+`coverage.py` lists the keys the typed structs of `semaffore-config` read and the ones the base document (and
+`extra_rows.json`, mutations that need a place the base cannot hold, such as a second form of a secret) never writes:
+a mutation only reaches a key that is in the base document, so a missing key is a rule nobody tests. It exits 1 when a
+key is missing; run it after a key is added to a struct.
+
+`bootstrap_gaps.txt` is empty today: every row agrees on accept or refuse. A bad `client.retryMode` is refused where
+semaphore refuses it, when the S3 client is built (the file loads, the start fails; a row in `refused_config.rs`).
+
+Both sides refusing is also compared by key path: the paths Go names (`paths`) against the paths of the `ConfigError`
+(a YAML reading error names none and is skipped). A row where they differ is listed in `bootstrap_path_gaps.txt`
+(mostly semaffore naming a parent, such as `connections.c` for `connections.c.addresses`, or `flagSets` where
+semaphore names the first broken key); a listed row that starts to agree fails the test.

@@ -1,0 +1,280 @@
+{
+  "version": 2,
+  "startTimeout": "30s",
+  "connections": {
+    "a": {
+      "type": "s3",
+      "region": "us-east-1",
+      "bucket": "b",
+      "endpoint": "http://localhost:4566",
+      "pathStyle": true,
+      "credentials": {
+        "type": "static",
+        "accessKeyId": {
+          "fromEnv": "X"
+        },
+        "secretAccessKey": {
+          "fromEnv": "Y"
+        },
+        "sessionToken": {
+          "fromFile": "/tok"
+        }
+      },
+      "timeouts": {
+        "connect": "5s",
+        "request": "30s"
+      },
+      "retry": {
+        "maxAttempts": 3,
+        "maxBackoff": "20s"
+      },
+      "maxRequestsPerSecond": 10,
+      "caBundleFile": "/ca.pem",
+      "client": {
+        "retryMode": "standard"
+      },
+      "requestChecksumCalculation": "whenRequired",
+      "responseChecksumValidation": "whenSupported",
+      "startup": "skip"
+    },
+    "a2": {
+      "type": "s3",
+      "region": "us-east-1",
+      "bucket": "b2",
+      "credentials": {
+        "type": "assumeRole",
+        "roleArn": "arn:aws:iam::123456789012:role/r",
+        "sessionName": "s",
+        "externalId": {
+          "fromEnvB64": "X"
+        }
+      },
+      "startup": "skip"
+    },
+    "a3": {
+      "type": "s3",
+      "region": "us-east-1",
+      "bucket": "b3",
+      "credentials": {
+        "type": "webIdentity",
+        "roleArn": "arn:aws:iam::123456789012:role/r",
+        "tokenFile": "/token"
+      },
+      "startup": "skip"
+    },
+    "v": {
+      "type": "valkey",
+      "addresses": [
+        "h:6379"
+      ],
+      "db": 0,
+      "username": "u",
+      "password": {
+        "fromEnv": "X"
+      },
+      "tls": {
+        "enable": true,
+        "caBundleFile": "/ca.pem",
+        "serverName": "h"
+      },
+      "timeouts": {
+        "connect": "1s",
+        "io": "2s"
+      },
+      "retry": {
+        "attempts": 3,
+        "backoff": "1s"
+      },
+      "lookupTimeout": "1s",
+      "keyPrefix": "p:",
+      "pipelining": "auto",
+      "blockingPipeline": 1,
+      "atomic": true,
+      "startup": "skip",
+      "flagFiles": [
+        {
+          "key": "x.json"
+        },
+        {
+          "key": "y.json",
+          "prefix": "p/"
+        }
+      ],
+      "forceSingleClient": false
+    },
+    "f": {
+      "type": "file",
+      "path": "/data",
+      "startup": "skip"
+    }
+  },
+  "flags": {
+    "sources": [
+      {
+        "connection": "v",
+        "key": "f.json"
+      },
+      {
+        "connection": "a",
+        "prefix": "flags/"
+      }
+    ],
+    "segments": [
+      {
+        "connection": "v",
+        "key": "s.json"
+      },
+      {
+        "connection": "a",
+        "prefix": "seg/"
+      }
+    ],
+    "apiKeys": [
+      "k1"
+    ]
+  },
+  "flagSets": {
+    "pollInterval": "30s",
+    "jitter": 0.1,
+    "maxObjects": 100,
+    "sources": [
+      {
+        "connection": "a",
+        "prefix": "flagsets/"
+      },
+      {
+        "connection": "v",
+        "key": "fs.json"
+      }
+    ]
+  },
+  "segments": {
+    "waitForStores": false,
+    "lru": {
+      "maxEntries": 1000,
+      "shards": 4,
+      "ttl": "1m",
+      "negativeTtl": "10s"
+    },
+    "resolver": {
+      "callTimeout": "1s",
+      "shutdownGrace": "1s",
+      "maxOverdue": 10,
+      "maxIdBytes": 128,
+      "default": {
+        "breakerCooldown": "1s",
+        "breakerFailures": 3,
+        "normalize": "trimLower",
+        "noBreaker": false
+      }
+    }
+  },
+  "server": {
+    "listeners": [
+      {
+        "name": "api",
+        "address": ":8080",
+        "protocols": [
+          "http1",
+          "h2"
+        ],
+        "tls": {
+          "certFile": "/c.pem",
+          "keyFile": "/k.pem",
+          "minVersion": "1.2"
+        }
+      },
+      {
+        "name": "ops",
+        "address": ":9090",
+        "role": "ops",
+        "tls": {
+          "selfSigned": {
+            "hosts": [
+              "localhost",
+              "127.0.0.1"
+            ]
+          }
+        }
+      }
+    ],
+    "shutdown": {
+      "drainDelay": "5s",
+      "timeout": "30s"
+    },
+    "evaluation": {
+      "maxBodySize": "64KiB"
+    },
+    "configSync": {
+      "minInterval": "1s"
+    },
+    "allowContextDateTime": true,
+    "versionHeader": true,
+    "hideBanner": false
+  },
+  "observability": {
+    "logging": {
+      "level": "info",
+      "format": "json"
+    },
+    "tracing": {
+      "otlpEndpoint": "http://otel:4318",
+      "serviceName": "s",
+      "sampler": "always_on",
+      "skipPaths": [
+        "/health"
+      ],
+      "trustedCaller": false
+    },
+    "metrics": {
+      "enabled": true,
+      "legacyNames": false,
+      "perFlagLabels": true,
+      "perSegmentLabels": true,
+      "maxSegmentLabels": 10
+    }
+  },
+  "evaluation": {
+    "environment": "prod",
+    "disableSemaphoreMetadata": false,
+    "contextEnrichment": {
+      "a": 1
+    }
+  },
+  "auth": {
+    "adminKeys": [
+      "k"
+    ]
+  },
+  "exporters": {
+    "u": {
+      "kind": "valkey",
+      "connection": "v",
+      "keyPrefix": "x:",
+      "eventType": "usage",
+      "flushInterval": "10s",
+      "readConnection": "v",
+      "meta": {
+        "k": "v"
+      },
+      "maxEventInMemory": 1000,
+      "maxBytes": "1MiB",
+      "blockTimeout": "1s",
+      "drainTimeout": "5s",
+      "overflowPolicy": "block",
+      "hourlyRetention": "24h",
+      "dailyRetention": "720h",
+      "lastUsedRetention": "0",
+      "hourlyBuckets": true,
+      "dailyBuckets": true,
+      "retry": {
+        "maxAttempts": 3,
+        "initialBackoff": "1s",
+        "maxBackoff": "10s",
+        "maxElapsed": "1m",
+        "onExhausted": "keep"
+      }
+    }
+  },
+  "cacheDir": "/cache"
+}
