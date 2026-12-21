@@ -348,6 +348,14 @@ f:
 
 #[test]
 fn an_explicit_empty_bucketing_key_uses_the_targeting_key_even_when_it_is_empty() {
+    struct Case {
+        name: &'static str,
+        flag: &'static str,
+        plan: &'static str,
+        want_variation: &'static str,
+        want_reason: &'static str,
+        want_code: Option<&'static str>,
+    }
     // semaphore `GetBucketingKeyValue` returns the targeting key for `bucketingKey: ""` without the emptiness check
     let text = r#"
 min:
@@ -365,14 +373,6 @@ unset:
   variations: {a: a, b: b}
   defaultRule: {percentage: {a: 50, b: 50}}
 "#;
-    struct Case {
-        name: &'static str,
-        flag: &'static str,
-        plan: &'static str,
-        want_variation: &'static str,
-        want_reason: &'static str,
-        want_code: Option<&'static str>,
-    }
     let cases = [
         Case {
             name: "rule matches without a key",
