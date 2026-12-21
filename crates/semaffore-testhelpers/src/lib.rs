@@ -33,6 +33,7 @@ pub struct MemoryStore {
     meta_calls: AtomicU64,
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
+    refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
 }
@@ -94,6 +95,11 @@ impl MemoryStore {
         self.down.store(down, Ordering::SeqCst);
     }
 
+    /// Makes every command on `key` answer an error reply (a key of the wrong type, a command the user may not run).
+    pub fn refuse_key(&self, key: &str) {
+        lock(&self.refused).insert(key.to_owned());
+    }
+
     /// The number of lookup round trips received (failed ones included).
     #[must_use]
     pub fn calls(&self) -> u64 {
@@ -129,9 +135,15 @@ impl Store for MemoryStore {
             }
             let sets = lock(&self.sets);
             let keys = lock(&self.keys);
+            let refused = lock(&self.refused);
             Ok(commands
                 .iter()
                 .map(|command| match command {
+                    Command::Members { key, .. } | Command::Exists { key }
+                        if refused.contains(key) =>
+                    {
+                        Err(StoreError::Protocol)
+                    }
                     Command::Members { key, ids } => Ok(Reply::Flags(
                         ids.iter()
                             .map(|id| sets.get(key).is_some_and(|set| set.contains(id)))
