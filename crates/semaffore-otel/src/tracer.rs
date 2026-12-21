@@ -182,7 +182,7 @@ impl OtelTracer {
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
             .with_http_client(client);
-        if let Some(endpoint) = &settings.endpoint {
+        if let Some(endpoint) = crate::usable_endpoint(settings.endpoint.as_deref()) {
             builder = builder.with_endpoint(signal_url(endpoint, "v1/traces"));
         }
         let exporter = builder
