@@ -26,6 +26,9 @@ license = "MIT"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
+# the parser events of a flag file keep tag, style and text of each scalar, which serde_norway drops: variation values
+# resolve as yaml.v3 resolves them (semaphore)
+saphyr-parser = "0.4"
 thiserror = "2"
 base64 = "0.23"
 serde_json = { version = "1", features = ["float_roundtrip"] }

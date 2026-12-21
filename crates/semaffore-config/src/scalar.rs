@@ -247,7 +247,9 @@ impl<'de> Deserialize<'de> for ByteSize {
 
 impl<'de> Deserialize<'de> for crate::date::UtcTime {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
+        // a list or a map where a date belongs is refused with the reason of a date that does not read, as semaphore does
+        String::deserialize(deserializer)
+            .map_err(|_| D::Error::custom(ScalarError::Date))?
             .parse()
             .map_err(D::Error::custom)
     }

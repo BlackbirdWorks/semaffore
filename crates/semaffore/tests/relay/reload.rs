@@ -1,13 +1,12 @@
 //! Reload rows over an in-memory source: readiness after a first read that failed, what a bad file tells and when, and
 //! a reload loop against evaluations (newest state wins, nothing mixes two generations).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
+use crate::capture;
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
@@ -25,10 +24,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tracing_subscriber::fmt::MakeWriter;
 
 const KEY: &str = "reload-key";
-const TOLD: &str = "is not usable";
 
 /// A bucket in memory: put, delete, make reads fail, stop listings as the request limit does.
 #[derive(Default)]
@@ -143,67 +140,6 @@ fn flag_file(value: i64) -> String {
     format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
 }
 
-thread_local! {
-    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
-}
-
-/// The lines of the test thread. One subscriber serves the whole test binary (a per-thread subscriber would let the
-/// callsite cache of another test decide what is seen) and hands each line to the sink of the thread that logged it.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-struct ToSink;
-
-impl Write for ToSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        SINK.with(|sink| {
-            if let Some(sink) = sink.borrow().as_ref() {
-                sink.0.lock().unwrap().extend_from_slice(buf);
-            }
-        });
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for ToSink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        Self
-    }
-}
-
-impl Sink {
-    fn told(&self) -> usize {
-        self.count(TOLD)
-    }
-
-    fn count(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
-fn capture() -> Sink {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(ToSink)
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).unwrap();
-    });
-    let sink = Sink::default();
-    SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
-    sink
-}
-
 /// What a step does to the bucket before one pass.
 enum Step {
     Put(&'static str, String),
@@ -214,7 +150,8 @@ enum Step {
 use Step::{Delete, Put, Refuse};
 
 const BROKEN: &str = "f: [not a flag";
-const BROKEN_OTHER: &str = "g: {also not";
+// a text that is YAML and does not fit the model: its reason has no line, unlike the syntax error of BROKEN
+const BROKEN_OTHER: &str = "g: {variations: [not, a, map]}";
 const NOT_FAILING: &str = "is not failing any more";
 const VALID_AGAIN: &str = "is valid again";
 const CAP_SUMMARY: &str = "more flag set files are not usable than this log names";
@@ -494,7 +431,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Put("a.yaml", named("fa", 2)), broken("b.yaml")]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -507,7 +444,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: Some(1),
             want_b: None,
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -542,7 +479,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Delete("b.yaml"), Put("a.yaml", named("fa", 2))]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -551,7 +488,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![broken("a.yaml"), Delete("b.yaml")]],
             want_a: Some(1),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -586,6 +523,197 @@ async fn a_bad_flag_file_holds_only_itself() {
         assert_eq!(value(&rig, "fb").await, row.want_b, "{}: b", row.name);
         assert_eq!(rig.status.readiness(), row.want, "{}", row.name);
         assert_eq!(sink.count(NOT_FAILING), row.recovered, "{}", row.name);
+    }
+}
+
+/// A flag set file is read up to 1 MiB (`polling.DefaultMaxSetFileBytes`): at exactly the limit it is served, one byte
+/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `empty` at the first load, and at
+/// a reload the last good set stays and the relay says `serving`. Rows of a run of the Go relay.
+#[tokio::test]
+async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
+    struct Row {
+        name: &'static str,
+        size: usize,
+        first: Option<i64>,
+        first_readiness: Readiness,
+        reload: Option<i64>,
+        reload_readiness: Readiness,
+    }
+    const MIB: usize = 1 << 20;
+    let padded = |size: usize| {
+        let head = format!("{SET}# ");
+        let tail = size - head.len() - 1;
+        format!("{head}{}\n", "x".repeat(tail))
+    };
+    let rows = [
+        Row {
+            name: "exactly the limit",
+            size: MIB,
+            first: Some(1),
+            first_readiness: Readiness::Ready("serving"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+        Row {
+            name: "one byte over",
+            size: MIB + 1,
+            first: None,
+            first_readiness: Readiness::Ready("empty"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+        Row {
+            name: "1.5 MiB",
+            size: MIB + MIB / 2,
+            first: None,
+            first_readiness: Readiness::Ready("empty"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+    ];
+    for row in rows {
+        let set = padded(row.size);
+        assert_eq!(set.len(), row.size, "{}: the file has its size", row.name);
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", &set);
+        mem.put("f.yaml", &flag_file(1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            value(&rig, "f").await,
+            row.first,
+            "{}: first load",
+            row.name
+        );
+        assert_eq!(
+            rig.status.readiness(),
+            row.first_readiness,
+            "{}: first load",
+            row.name
+        );
+
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SET);
+        mem.put("f.yaml", &flag_file(1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        mem.put("sets/s.yaml", &set);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, row.reload, "{}: reload", row.name);
+        assert_eq!(
+            rig.status.readiness(),
+            row.reload_readiness,
+            "{}: reload",
+            row.name
+        );
+    }
+}
+
+/// The reasons and the wording of the warning for a refused file, as the Go relay logs them (run on Go: the reason with
+/// the kind and the `flags <place>:` prefix, the key errors, a set whose only flag file is refused is not served).
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of rows")]
+async fn a_refused_file_tells_the_words_of_the_go_relay() {
+    struct Row {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        want: Vec<&'static str>,
+    }
+    let bad = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n";
+    let four = (1..=4).fold(String::new(), |mut all, i| {
+        let _ = write!(
+            all,
+            "b{i}:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n"
+        );
+        all
+    });
+    let query = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n  targeting:\n    - query: \"(((\"\n      variation: a\n";
+    let set = |keys: &str, files: &[&str]| {
+        let flags = files.iter().fold(String::new(), |mut all, f| {
+            let _ = writeln!(all, "  - key: {f}");
+            all
+        });
+        format!("name: s\napiKeys: [{keys}]\nflags:\n{flags}")
+    };
+    let rows = [
+        Row {
+            name: "the only flag file is refused: the set is not served, the reason names kind and place",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", bad.to_owned()),
+            ],
+            want: vec![
+                "flags mem/bad.yaml: the object is not valid: 1 problems, first problem: undeclared-variation, in flags \"f\"",
+                "the flag set is not served until the file is fixed",
+            ],
+        },
+        Row {
+            name: "four flags are named three and one more",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", four),
+            ],
+            want: vec![
+                "the object is not valid: 4 problems, first problem: undeclared-variation, in flags \"b1\", \"b2\", \"b3\" and 1 more",
+            ],
+        },
+        Row {
+            name: "a query that does not parse is a flag check failure",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                ("bad.yaml", query.to_owned()),
+            ],
+            want: vec!["the object is not valid: 1 flags do not pass the flag check: \"f\""],
+        },
+        Row {
+            name: "one of two flag files is refused: the other is served",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml", "good.yaml"])),
+                ("bad.yaml", bad.to_owned()),
+                ("good.yaml", flag_file(1).replace("f:", "g:")),
+            ],
+            want: vec![
+                "the file is not served until it is fixed, the other files of the flag set are served",
+            ],
+        },
+        Row {
+            name: "a repeated key",
+            files: vec![
+                ("sets/s.yaml", set("k1, k1", &["f.yaml"])),
+                ("f.yaml", flag_file(1)),
+            ],
+            want: vec![
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]",
+            ],
+        },
+        Row {
+            name: "an empty key",
+            files: vec![
+                ("sets/s.yaml", set("k1, \"\"", &["f.yaml"])),
+                ("f.yaml", flag_file(1)),
+            ],
+            want: vec![
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: is empty",
+            ],
+        },
+    ];
+    for row in rows {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        for (key, body) in &row.files {
+            mem.put(key, body);
+        }
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let logged = sink.text().replace("\\\"", "\"");
+        for want in row.want {
+            assert!(
+                logged.contains(want),
+                "{}: {want} is not in {logged}",
+                row.name
+            );
+        }
     }
 }
 
@@ -1175,7 +1303,29 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     rig.loader.pass().await;
     assert!(defines_beta(&rig), "the segment is still defined");
     assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// A segments file that no longer decodes keeps its last good document, and the readiness stays `serving` on every
+/// pass: a refused file is not a source in trouble (the flag files and the flag set files behave so).
+#[tokio::test]
+async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    mem.put("segs.yaml", "segments: [not, a, document]");
+    for pass in 1..=3 {
+        rig.loader.pass().await;
+        assert!(
+            defines_beta(&rig),
+            "pass {pass}: the segment is still defined"
+        );
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "pass {pass}"
+        );
+    }
 }
 
 /// A segments file that never loaded refuses the whole flag set, and the log says so: the flag set is not served, not
@@ -1529,7 +1679,7 @@ async fn what_is_served_across_a_partial_pass_and_then_a_full_one() {
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(2), "the full pass applies a");
     assert_eq!(value(&rig, "fb").await, Some(1), "and holds the old b");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
 /// Low 4: while a flag set file is unusable and held whole, a flag file of it that was failing and reads again is not

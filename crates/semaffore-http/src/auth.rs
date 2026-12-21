@@ -56,7 +56,12 @@ fn bearer_token(value: &str) -> Option<&str> {
     is_key(token).then_some(token)
 }
 
-/// The flag set a request is allowed to read; `None` inside `Ok` is an empty relay with no flag set at all.
+/// The flag set a request is allowed to read.
+///
+/// The relay always requires a key where no flag set is public (semaphore:
+/// `APIKeys.AuthenticationEnabled` is true for a relay of flag sets): a relay that serves nothing, or whose sets were
+/// all refused, answers 401 like a wrong key does, and a key that no served flag set has is refused even when a public
+/// flag set exists. The value is `Some` whenever the request is allowed.
 ///
 /// # Errors
 /// [`Refusal`] when the request is not allowed.
@@ -64,9 +69,6 @@ pub fn authenticate(
     snapshot: &Snapshot,
     headers: &HeaderMap,
 ) -> Result<Option<Arc<FlagSetState>>, Refusal> {
-    if !snapshot.auth_required() {
-        return Ok(snapshot.public());
-    }
     let x_api_key = headers
         .get(X_API_KEY)
         .and_then(|v| v.to_str().ok())

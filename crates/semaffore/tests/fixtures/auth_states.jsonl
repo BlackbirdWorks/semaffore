@@ -1,0 +1,180 @@
+{"state": "none", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "none", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "none", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "none", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "none", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "none", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "none", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "k2", "route": "single", "status": 200, "want": "key:f"}
+{"state": "refused-k1+served-k2", "key": "k2", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "refused-k1+served-k2", "key": "k2", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "refused-k1+served-k2", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-k1+served-k2", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-k1+served-k2", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "refused-nokeys", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "refused-nokeys", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "k2", "route": "single", "status": 200, "want": "key:f"}
+{"state": "served-k2+refused-nokeys", "key": "k2", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "served-k2+refused-nokeys", "key": "k2", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "served-k2+refused-nokeys", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "served-k2+refused-nokeys", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "served-k2+refused-nokeys", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "public+refused-k1", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public+refused-k1", "key": "", "route": "single", "status": 200, "want": "key:f"}
+{"state": "public+refused-k1", "key": "", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "public+refused-k1", "key": "", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "public+refused-k1", "key": "   ", "route": "single", "status": 200, "want": "key:f"}
+{"state": "public+refused-k1", "key": "   ", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "public+refused-k1", "key": "   ", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "badname-k1", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "badname-k1", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "badname-k1", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "badname-k1", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "badname-k1", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "badname-k1", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "badname-k1", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "emptykeys", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "emptykeys", "key": "", "route": "single", "status": 200, "want": "key:f"}
+{"state": "emptykeys", "key": "", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "emptykeys", "key": "", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "emptykeys", "key": "   ", "route": "single", "status": 200, "want": "key:f"}
+{"state": "emptykeys", "key": "   ", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "emptykeys", "key": "   ", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "dup-key", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "dup-key", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "dup-key", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "dup-key", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "dup-key", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "dup-key", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "dup-key", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "k1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "k1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "k1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "empty-key", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "empty-key", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "k1", "route": "single", "status": 200, "want": "key:f"}
+{"state": "two-sets", "key": "k1", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "two-sets", "key": "k1", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "two-sets", "key": "k2", "route": "single", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: f\",\"key\":\"f\"}"}
+{"state": "two-sets", "key": "k2", "route": "singleg", "status": 200, "want": "key:g"}
+{"state": "two-sets", "key": "k2", "route": "bulk", "status": 200, "want": "flags:g"}
+{"state": "two-sets", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "   ", "route": "single", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "   ", "route": "singleg", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets", "key": "   ", "route": "bulk", "status": 401, "want": "{\"message\":\"missing value in request header\"}"}
+{"state": "two-sets-public", "key": "k1", "route": "single", "status": 200, "want": "key:f"}
+{"state": "two-sets-public", "key": "k1", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "two-sets-public", "key": "k1", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "two-sets-public", "key": "k2", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "k2", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "k2", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "wrong", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "wrong", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "wrong", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "", "route": "single", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: f\",\"key\":\"f\"}"}
+{"state": "two-sets-public", "key": "", "route": "singleg", "status": 200, "want": "key:g"}
+{"state": "two-sets-public", "key": "", "route": "bulk", "status": 200, "want": "flags:g"}
+{"state": "two-sets-public", "key": "   ", "route": "single", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: f\",\"key\":\"f\"}"}
+{"state": "two-sets-public", "key": "   ", "route": "singleg", "status": 200, "want": "key:g"}
+{"state": "two-sets-public", "key": "   ", "route": "bulk", "status": 200, "want": "flags:g"}
