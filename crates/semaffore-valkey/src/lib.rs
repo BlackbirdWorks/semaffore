@@ -425,6 +425,16 @@ pub fn classify(err: &GlideError) -> StoreError {
     }
 }
 
+/// The [`StoreError`] of the error reply of one command of a lookup call: `READONLY` is read-only, any other reply is
+/// not an answer of the command ([`classify`] words a failed call the same way).
+fn reply_error(code: &str) -> StoreError {
+    if code == "READONLY" {
+        StoreError::ReadOnly
+    } else {
+        StoreError::Protocol
+    }
+}
+
 /// The reply of the server to a write or a single read, by its code (semaphore `exporter/kvusage` `judge.go`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
@@ -1331,7 +1341,7 @@ impl ValkeyStore {
         let transaction = self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
-        let first = tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await;
+        let first = tokio::time::timeout(self.lookup_timeout, self.run_mode(&pipeline, true)).await;
         match first {
             Ok(Ok(values)) => {
                 span.ok();
@@ -1345,7 +1355,9 @@ impl ValkeyStore {
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
                 let mut plain = client_span(trace, Some("valkey"), false, commands);
-                match tokio::time::timeout(self.lookup_timeout, self.run(&pipeline)).await {
+                match tokio::time::timeout(self.lookup_timeout, self.run_mode(&pipeline, true))
+                    .await
+                {
                     Ok(Ok(values)) => {
                         plain.ok();
                         Ok(values)
@@ -1448,6 +1460,8 @@ impl ValkeyStore {
             .iter()
             .zip(values)
             .map(|(command, value)| match (command, value) {
+                // an error reply fails its own command only (semaphore `transaction`: one reply for each command)
+                (_, ValkeyValue::ServerError(err)) => Err(reply_error(err.err_code())),
                 (Command::Exists { .. }, ValkeyValue::Int(n)) => Ok(Reply::Exists(n > 0)),
                 (Command::Members { ids, .. }, ValkeyValue::Array(items))
                     if items.len() == ids.len() =>

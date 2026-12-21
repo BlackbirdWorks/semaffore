@@ -1423,6 +1423,82 @@ async fn a_refused_lookup_command_is_that_lookups_error_and_never_turns_the_tran
     assert_eq!(store.transaction_tries(), 0);
 }
 
+/// Go `TestContainsFailures`, row "one segment answers an error": the key of `w` has the wrong type, so the lookups of
+/// `w` are unknown and failed, and the healthy segment `s` of the same call is answered (in a transaction and without).
+#[tokio::test]
+async fn one_segment_answers_an_error() {
+    const YAML: &str = "segments:
+  - {name: s, connection: v, mode: lookup}
+  - {name: w, connection: v, mode: lookup, onError: unknown}
+";
+    for extra in ["", ", atomic: false"] {
+        let server = Server::start("one-error").await;
+        server.cli(&[
+            "SADD",
+            &default_key("", "s", semaffore_config::Layout::Set),
+            "alice",
+        ]);
+        server.cli(&[
+            "SET",
+            &default_key("", "w", semaffore_config::Layout::Set),
+            "x",
+        ]);
+        let segments = segments(server.store_with(extra).await, YAML);
+        let got = segments
+            .prefetch(&[("s", "alice"), ("w", "alice"), ("w", "zed")])
+            .await;
+        let has = |name: &str, id: &str| {
+            let subject = Value::String(id.to_owned());
+            (
+                got.state(name, Some(&subject)),
+                got.failed(name, Some(&subject)),
+            )
+        };
+        let want = [
+            (("s", "alice"), (SegmentState::Member, false)),
+            (("w", "alice"), (SegmentState::Unknown, true)),
+            (("w", "zed"), (SegmentState::Unknown, true)),
+        ];
+        for ((name, id), want) in want {
+            assert_eq!(has(name, id), want, "{name} {id} ({extra})");
+        }
+    }
+}
+
+/// Go `TestContainsFailures`, row "the key check of a set fails": the user may not run `EXISTS`, so the member of a
+/// `missingKey: unknown` set is still a member and only the non-member stays unknown.
+#[tokio::test]
+async fn the_key_check_of_a_set_fails() {
+    const YAML: &str = "segments:
+  - {name: gone, connection: v, mode: lookup, missingKey: unknown, onError: unknown}
+";
+    let server = Server::start("key-check").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "gone", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    server.cli(&["ACL", "SETUSER", "default", "-exists"]);
+    let segments = segments(server.store_with(", atomic: false").await, YAML);
+    let got = segments
+        .prefetch(&[("gone", "alice"), ("gone", "zed")])
+        .await;
+    for (id, want) in [
+        ("alice", (SegmentState::Member, false)),
+        ("zed", (SegmentState::Unknown, true)),
+    ] {
+        let subject = Value::String(id.to_owned());
+        assert_eq!(
+            (
+                got.state("gone", Some(&subject)),
+                got.failed("gone", Some(&subject))
+            ),
+            want,
+            "{id}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_user_without_exec_only_falls_back_to_the_plain_call() {
     let server = Server::start("no-exec").await;
