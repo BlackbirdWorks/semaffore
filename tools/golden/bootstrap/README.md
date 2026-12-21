@@ -21,3 +21,12 @@ The test
 `cargo test -p semaffore-config --test bootstrap_golden` needs no Go: it reads the rows and requires every row to agree
 with semaphore, except the rows of `bootstrap_gaps.txt` (rules not ported yet); a row that starts to agree must be
 removed from that list.
+
+`coverage.py` lists the keys the typed structs of `semaffore-config` read and the ones the base document (and
+`extra_rows.json`, mutations that need a place the base cannot hold, such as a second form of a secret) never writes:
+a mutation only reaches a key that is in the base document, so a missing key is a rule nobody tests. It exits 1 when a
+key is missing; run it after a key is added to a struct.
+
+The rows of `bootstrap_gaps.txt` today: `client.retryMode` values (semaphore refuses a bad mode when it builds the AWS
+client, semaffore at load; the start fails in both) and a fractional `observability.metrics.maxSegmentLabels` (semaphore
+accepts it, a Prometheus key outside this relay).

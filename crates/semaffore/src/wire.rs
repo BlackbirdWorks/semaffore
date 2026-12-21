@@ -328,10 +328,8 @@ async fn usage_exporter(
             "readConnection has no effect: semaffore has no usage read route"
         );
     }
-    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() || exporter.roll_up {
-        return Err(fail(
-            "maxBytes, blockTimeout and rollUp are not supported yet",
-        ));
+    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() {
+        return Err(fail("maxBytes and blockTimeout are not supported yet"));
     }
     if exporter
         .overflow_policy
@@ -382,7 +380,7 @@ async fn usage_exporter(
         Box::new(unix_seconds),
         &instance_id(),
     );
-    let settings = flush_settings(exporter);
+    let settings = flush_settings(name, exporter)?;
     let ledger = Arc::new(UsageLedger::new());
     let flusher = Arc::new(Flusher::new(
         name,
@@ -394,13 +392,18 @@ async fn usage_exporter(
 }
 
 /// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
-fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
+fn flush_settings(
+    name: &str,
+    exporter: &semaffore_config::Exporter,
+) -> Result<FlushSettings, WireError> {
+    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
     let mut settings = FlushSettings::default();
     if let Some(interval) = exporter.flush_interval {
         settings.interval = interval.get();
     }
     if let Some(max) = exporter.max_event_in_memory {
-        settings.max_in_memory = usize::try_from(max).unwrap_or(usize::MAX);
+        settings.max_in_memory =
+            usize::try_from(max).map_err(|_| fail("maxEventInMemory is out of range"))?;
     }
     if let Some(drain) = exporter.drain_timeout {
         settings.drain_timeout = drain.get();
@@ -408,9 +411,9 @@ fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
     if let Some(retry) = exporter.retry {
         let base = RetrySettings::default();
         settings.retry = RetrySettings {
-            max_attempts: retry
-                .max_attempts
-                .map_or(base.max_attempts, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            max_attempts: retry.max_attempts.map_or(Ok(base.max_attempts), |n| {
+                u32::try_from(n).map_err(|_| fail("retry.maxAttempts is out of range"))
+            })?,
             initial_backoff: retry
                 .initial_backoff
                 .map_or(base.initial_backoff, semaffore_config::Duration::get),
@@ -426,7 +429,7 @@ fn flush_settings(exporter: &semaffore_config::Exporter) -> FlushSettings {
             },
         };
     }
-    settings
+    Ok(settings)
 }
 
 /// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).

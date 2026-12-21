@@ -207,7 +207,7 @@ pub struct S3Connection {
     /// Retry.
     pub retry: Option<Retry>,
     /// More options of the AWS client, as semaphore documents them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub client: BTreeMap<String, Value>,
     /// Endpoint override.
     pub endpoint: Option<String>,
@@ -318,7 +318,7 @@ pub struct ValkeyConnection {
     /// Startup mode.
     pub startup: Option<Startup>,
     /// More client options, as semaphore documents them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub client: BTreeMap<String, Value>,
     /// Puts the commands of one lookup call in one `MULTI`/`EXEC`; unset means on, as in semaphore.
     pub atomic: Option<bool>,
@@ -462,7 +462,7 @@ pub struct SegmentTuning {
     /// Failures that open it, 1 or more.
     pub breaker_failures: Option<i64>,
     /// No breaker.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub no_breaker: bool,
     /// Normalisation.
     pub normalize: Option<Normalize>,
@@ -525,7 +525,7 @@ pub enum Protocol {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SelfSigned {
     /// Hosts.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
     pub hosts: Vec<String>,
 }
 
@@ -536,8 +536,10 @@ pub struct Tls {
     /// Self-signed.
     pub self_signed: Option<SelfSigned>,
     /// Certificate file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub cert_file: Option<String>,
     /// Key file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub key_file: Option<String>,
     /// `1.2` or `1.3`.
     pub min_version: Option<String>,
@@ -561,7 +563,7 @@ pub struct Listener {
     /// Role.
     pub role: Option<Role>,
     /// Protocols.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub protocols: Vec<Protocol>,
 }
 
@@ -683,13 +685,13 @@ pub struct Metrics {
     /// On (default true).
     pub enabled: Option<bool>,
     /// Also the legacy `gofeatureflag_` names.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub legacy_names: bool,
     /// Per-flag labels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub per_flag_labels: bool,
     /// Per-segment labels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub per_segment_labels: bool,
     /// Bound of segment labels.
     pub max_segment_labels: Option<i32>,
@@ -898,7 +900,7 @@ pub struct Exporter {
     pub read_connection: Option<String>,
     /// Free text pairs of the exporter. semaphore sends them only from its webhook exporter; a usage exporter on
     /// Valkey does nothing with them, here as there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::strict_string_map")]
     pub meta: BTreeMap<String, String>,
     /// Key prefix.
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
@@ -913,6 +915,7 @@ pub struct Exporter {
     /// Retry.
     pub retry: Option<ExporterRetry>,
     /// Queue bytes.
+    #[serde(default, deserialize_with = "crate::rules::strict_size")]
     pub max_bytes: Option<ByteSize>,
     /// Block timeout.
     pub block_timeout: Option<Duration>,
@@ -931,8 +934,7 @@ pub struct Exporter {
     /// Daily buckets (default on; `false` turns them off).
     pub daily_buckets: Option<bool>,
     /// Roll up.
-    #[serde(default)]
-    pub roll_up: bool,
+    pub roll_up: Option<bool>,
 }
 
 /// The bootstrap file.
@@ -946,6 +948,7 @@ pub struct Bootstrap {
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub exporters: BTreeMap<String, Exporter>,
     /// Directory for the optional disk cache.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub cache_dir: Option<String>,
     /// Bound of the start of everything that must come up.
     pub start_timeout: Option<Duration>,
@@ -1054,7 +1057,11 @@ impl Bootstrap {
             .chain(
                 self.exporters
                     .values()
-                    .flat_map(|e| e.connection.iter().chain(e.read_connection.iter()))
+                    .flat_map(|e| {
+                        e.connection
+                            .iter()
+                            .chain(e.read_connection.iter().filter(|c| !c.is_empty()))
+                    })
                     .map(String::as_str),
             );
         for connection in entries {
@@ -1131,6 +1138,11 @@ impl Bootstrap {
         }
         for (index, source) in sets.sources.iter().enumerate() {
             let base = format!("flagSets.sources[{index}]");
+            // semaphore keeps a plain string: an empty key or prefix is an unset one
+            let (key, prefix) = (
+                place_of(source.key.as_deref()),
+                place_of(source.prefix.as_deref()),
+            );
             // independent checks: a missing bucket and a forbidden key are both reported (semaphore `validate_refs.go`)
             if let Some(Connection::S3(s3)) = self.connections.get(&source.connection)
                 && s3.bucket.as_deref().is_none_or(str::is_empty)
@@ -1141,7 +1153,7 @@ impl Bootstrap {
                 ));
             }
             match self.connections.get(&source.connection) {
-                Some(Connection::S3(_) | Connection::File(_)) if source.key.is_some() => {
+                Some(Connection::S3(_) | Connection::File(_)) if key.is_some() => {
                     errs.push(ConfigError::invalid(
                         format!("{base}.key"),
                         format!(
@@ -1151,13 +1163,13 @@ impl Bootstrap {
                     ));
                 }
                 Some(Connection::Valkey(_)) => {
-                    if source.key.is_some() && source.prefix.is_some() {
+                    if key.is_some() && prefix.is_some() {
                         errs.push(ConfigError::invalid(&base, "set key or prefix, not both"));
                     }
-                    if let Some(key) = &source.key {
+                    if let Some(key) = key {
                         valkey_key(&base, key, errs);
                     }
-                    for (field, text) in [("key", &source.key), ("prefix", &source.prefix)] {
+                    for (field, text) in [("key", key), ("prefix", prefix)] {
                         if let Some(text) = text
                             && (text.len() > MAX_VALKEY_KEY_BYTES
                                 || text.chars().any(char::is_control))
@@ -1173,7 +1185,7 @@ impl Bootstrap {
                 }
                 _ => {}
             }
-            if let Some(prefix) = &source.prefix
+            if let Some(prefix) = prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
             {
                 errs.push(ConfigError::invalid(
@@ -1181,7 +1193,11 @@ impl Bootstrap {
                     "expected a key prefix without a leading slash and without ..",
                 ));
             }
-            if let Some(first) = sets.sources.iter().take(index).position(|s| s == source) {
+            if let Some(first) = sets.sources.iter().take(index).position(|s| {
+                s.connection == source.connection
+                    && place_of(s.key.as_deref()) == key
+                    && place_of(s.prefix.as_deref()) == prefix
+            }) {
                 errs.push(ConfigError::invalid(
                     base,
                     format!("same connection and prefix as flagSets.sources[{first}]"),
@@ -1457,6 +1473,10 @@ impl SelfSigned {
         }
         Ok(())
     }
+}
+
+fn place_of(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty())
 }
 
 fn valid_name(name: &str) -> bool {

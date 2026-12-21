@@ -2,14 +2,14 @@
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
 use std::collections::HashMap;
-use std::time::Duration as Std;
+use std::time;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
 
 use crate::bootstrap::{
-    Bootstrap, Connection, Credentials, CredentialsKind, DefaultFlagSet, FileConnection, FlagEntry,
-    Role, S3Connection, Secret, ValkeyConnection,
+    Bootstrap, Connection, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FileConnection,
+    FlagEntry, Role, S3Connection, Secret, ValkeyConnection,
 };
 use crate::error::ConfigError;
 use crate::scalar::{ByteSize, Duration};
@@ -22,22 +22,30 @@ const MAX_ATTEMPTS: i64 = 20;
 const MIN_SEGMENT_COUNT: i64 = 1;
 
 /// The range of a Valkey `timeouts.io` (`redisproto.MinConnWriteTimeout`, `MaxConnWriteTimeout`).
-const MIN_IO_TIMEOUT: Std = Std::from_secs(1);
-const MAX_IO_TIMEOUT: Std = Std::from_secs(60);
+const MIN_IO_TIMEOUT: time::Duration = time::Duration::from_secs(1);
+const MAX_IO_TIMEOUT: time::Duration = time::Duration::from_secs(60);
 
 /// The default of `lookupTimeout` (`lookupTimeoutOf`).
-const DEFAULT_LOOKUP_TIMEOUT: Std = Std::from_millis(100);
+const DEFAULT_LOOKUP_TIMEOUT: time::Duration = time::Duration::from_millis(100);
 
 /// The most `retry.attempts` and the longest `retry.backoff` of a store connection (`StoreRetry`).
 const MAX_STORE_ATTEMPTS: i64 = 10;
-const MAX_STORE_BACKOFF: Std = Std::from_secs(10);
+const MAX_STORE_BACKOFF: time::Duration = time::Duration::from_secs(10);
 
 /// The largest `server.evaluation.maxBodySize` (16 MiB) and the longest shutdown delay (`server_settings.go`).
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_SHUTDOWN: Std = Std::from_secs(600);
+const MAX_SHUTDOWN: time::Duration = time::Duration::from_secs(600);
 
 /// The longest key of a Valkey flag file (`storekit.MaxCloudKeyBytes`).
 const MAX_KEY_BYTES: usize = 1024;
+
+/// The bounds of an exporter entry (`Exporter` and `ExporterRetry` tags of `exporter.go`).
+const MIN_FLUSH_INTERVAL: time::Duration = time::Duration::from_millis(100);
+const MAX_BLOCK_TIMEOUT: time::Duration = time::Duration::from_secs(10);
+const MAX_DRAIN_TIMEOUT: time::Duration = time::Duration::from_secs(600);
+const MAX_EXPORTER_BACKOFF: time::Duration = time::Duration::from_secs(600);
+const MAX_EXPORTER_ELAPSED: time::Duration = time::Duration::from_secs(3600);
+const MAX_BATCH_BYTES: u64 = 1024 * 1024 * 1024;
 
 const MISSING: &str = "required value missing";
 
@@ -107,6 +115,50 @@ pub fn strict_opt_string<'de, D: Deserializer<'de>>(
         }
     }
     deserializer.deserialize_any(Text)
+}
+
+/// A list of texts written as YAML strings; `null` is an empty list.
+///
+/// # Errors
+/// The deserializer's error for an item that is not a string.
+pub fn strict_string_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let items: Option<Vec<StrictText>> = Option::deserialize(deserializer)?;
+    Ok(items.unwrap_or_default().into_iter().map(|t| t.0).collect())
+}
+
+/// A map of texts written as YAML strings; `null` is an empty map.
+///
+/// # Errors
+/// The deserializer's error for a value that is not a string.
+pub fn strict_string_map<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let items: Option<std::collections::BTreeMap<String, NullableText>> =
+        Option::deserialize(deserializer)?;
+    Ok(items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, v.0))
+        .collect())
+}
+
+/// A map value: a string, or `null` for the empty string.
+struct NullableText(String);
+
+impl<'de> Deserialize<'de> for NullableText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        strict_opt_string(deserializer).map(|t| Self(t.unwrap_or_default()))
+    }
+}
+
+struct StrictText(String);
+
+impl<'de> Deserialize<'de> for StrictText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        strict_string(deserializer).map(Self)
+    }
 }
 
 /// A section or list that may be written as `null`, which semaphore's reader takes as unset.
@@ -696,6 +748,93 @@ fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             errs.push(invalid(
                 format!("{path}.eventType"),
                 "a valkey exporter takes usage records only: set eventType: usage",
+            ));
+        }
+        exporter_bounds(exporter, &path, errs);
+    }
+}
+
+fn exporter_bounds(exporter: &Exporter, path: &str, errs: &mut Vec<ConfigError>) {
+    if exporter.roll_up.is_some() {
+        errs.push(invalid(
+            format!("{path}.rollUp"),
+            "key not allowed here: not valid for Kind \"valkey\"",
+        ));
+    }
+    if exporter
+        .flush_interval
+        .is_some_and(|d| d.get() < MIN_FLUSH_INTERVAL)
+    {
+        errs.push(invalid(
+            format!("{path}.flushInterval"),
+            "invalid value: expected a duration of at least 100ms",
+        ));
+    }
+    if exporter.max_event_in_memory.is_some_and(|n| n < 1) {
+        errs.push(invalid(
+            format!("{path}.maxEventInMemory"),
+            "invalid value: expected at least 1",
+        ));
+    }
+    if exporter
+        .max_bytes
+        .is_some_and(|b| b.bytes() > MAX_BATCH_BYTES)
+    {
+        errs.push(invalid(
+            format!("{path}.maxBytes"),
+            "invalid value: expected at most 1GiB",
+        ));
+    }
+    for (key, value, max) in [
+        ("blockTimeout", exporter.block_timeout, MAX_BLOCK_TIMEOUT),
+        ("drainTimeout", exporter.drain_timeout, MAX_DRAIN_TIMEOUT),
+    ] {
+        if value.is_some_and(|d| d.get() > max) {
+            errs.push(invalid(
+                format!("{path}.{key}"),
+                format!(
+                    "invalid value: expected a duration of at most {}s",
+                    max.as_secs()
+                ),
+            ));
+        }
+    }
+    let Some(retry) = exporter.retry else {
+        return;
+    };
+    if retry
+        .max_attempts
+        .is_some_and(|n| !(MIN_ATTEMPTS..=MAX_ATTEMPTS).contains(&n))
+    {
+        errs.push(invalid(
+            format!("{path}.retry.maxAttempts"),
+            "invalid value: expected an integer from 1 to 20",
+        ));
+    }
+    if let (Some(initial), Some(cap)) = (retry.initial_backoff, retry.max_backoff)
+        && initial.get() > cap.get()
+    {
+        errs.push(invalid(
+            format!("{path}.retry.initialBackoff"),
+            "invalid value: expected at most maxBackoff",
+        ));
+    }
+    for (key, value, max) in [
+        (
+            "initialBackoff",
+            retry.initial_backoff,
+            MAX_EXPORTER_BACKOFF,
+        ),
+        ("maxBackoff", retry.max_backoff, MAX_EXPORTER_BACKOFF),
+        ("maxElapsed", retry.max_elapsed, MAX_EXPORTER_ELAPSED),
+    ] {
+        if value.is_some_and(|d| d.get() > max) {
+            errs.push(invalid(
+                format!("{path}.retry.{key}"),
+                format!(
+                    "invalid value: expected a duration of at most {}s",
+                    max.as_secs()
+                ),
             ));
         }
     }

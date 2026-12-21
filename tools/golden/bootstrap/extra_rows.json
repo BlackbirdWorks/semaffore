@@ -1,0 +1,30 @@
+[
+ {
+  "name": "extra listener tls secrets",
+  "op": "set",
+  "path": [
+   "server",
+   "listeners",
+   1,
+   "tls"
+  ],
+  "value": {
+   "cert": {
+    "fromEnv": "X"
+   },
+   "key": {
+    "fromEnvB64": "X"
+   }
+  }
+ },
+ {
+  "name": "exporter rollUp on a valkey exporter",
+  "op": "set",
+  "path": [
+   "exporters",
+   "u",
+   "rollUp"
+  ],
+  "value": true
+ }
+]

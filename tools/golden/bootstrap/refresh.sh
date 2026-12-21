@@ -77,7 +77,6 @@ PY
 
 mkdir internal/relay/bootstrap/diffgen
 cp "$here/main.go" internal/relay/bootstrap/diffgen/
-echo '[]' > "$work/extra.json"
 GOWORK=off go run ./internal/relay/bootstrap/diffgen \
-    "$golden/bootstrap_base.json" "$here/literals.json" "$work/extra.json" > "$golden/bootstrap_rows.jsonl"
+    "$golden/bootstrap_base.json" "$here/literals.json" "$here/extra_rows.json" > "$golden/bootstrap_rows.jsonl"
 echo "rows: $(wc -l < "$golden/bootstrap_rows.jsonl")"

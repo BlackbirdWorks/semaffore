@@ -57,6 +57,9 @@ pub enum S3BuildError {
     /// A setting that this relay does not apply yet.
     #[error("S3 connection `{0}`: caBundleFile is not supported")]
     CaBundle(String),
+    /// `retry.maxAttempts` is outside what the client takes.
+    #[error("S3 connection `{0}`: retry.maxAttempts is out of range")]
+    Attempts(String),
     /// The credential provider cannot be built.
     #[error("S3 connection `{0}`: the credential provider cannot be built")]
     Provider(String),
@@ -198,7 +201,9 @@ impl S3Source {
         let attempts = connection
             .retry
             .and_then(|r| r.max_attempts)
-            .map_or(MAX_ATTEMPTS, |n| u32::try_from(n).unwrap_or(MAX_ATTEMPTS));
+            .map_or(Ok(MAX_ATTEMPTS), |n| {
+                u32::try_from(n).map_err(|_| S3BuildError::Attempts(name.to_owned()))
+            })?;
         let backoff = connection
             .retry
             .and_then(|r| r.max_backoff)
@@ -256,7 +261,6 @@ impl S3Source {
         base: &aws_config::SdkConfig,
         region: &Region,
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
-        use aws_sdk_s3::config::SharedCredentialsProvider as Shared;
         let incomplete = || S3BuildError::Credentials(name.to_owned());
         let Some(block) = connection.credentials.as_ref() else {
             return Ok(None);
@@ -270,13 +274,9 @@ impl S3Source {
                     return Err(S3BuildError::Secret(name.to_owned()));
                 };
                 let token = optional_secret(block.session_token.as_ref()).await;
-                Ok(Some(Shared::new(Credentials::new(
-                    key,
-                    secret,
-                    token,
-                    None,
-                    "semaffore",
-                ))))
+                Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                    Credentials::new(key, secret, token, None, "semaffore"),
+                )))
             }
             CredentialsKind::WebIdentity => {
                 let role = block.role_arn.clone().ok_or_else(incomplete)?;
@@ -296,7 +296,9 @@ impl S3Source {
                         })
                         .configure(&config)
                         .build();
-                Ok(Some(Shared::new(provider)))
+                Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                    provider,
+                )))
             }
             CredentialsKind::AssumeRole => {
                 let role = block.role_arn.clone().ok_or_else(incomplete)?;
@@ -311,7 +313,9 @@ impl S3Source {
                 if let Some(id) = optional_secret(block.external_id.as_ref()).await {
                     assume = assume.external_id(id);
                 }
-                Ok(Some(Shared::new(assume.build().await)))
+                Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
+                    assume.build().await,
+                )))
             }
         }
     }
