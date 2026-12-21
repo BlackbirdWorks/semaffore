@@ -39,25 +39,39 @@ pub fn decode_base64(text: &str) -> Option<String> {
     Some(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-async fn secret_text(secret: &Secret) -> Option<String> {
+/// A secret reference that is present in the file and cannot be resolved. Carries no variable content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the secret cannot be resolved")]
+pub struct Unresolved;
+
+async fn secret_text(secret: &Secret) -> Result<Option<String>, Unresolved> {
     if let Some(name) = secret.from_env.as_deref().filter(|n| !n.is_empty()) {
-        return std::env::var(name).ok();
+        return std::env::var(name).map(Some).map_err(|_| Unresolved);
     }
     if let Some(name) = secret.from_env_b64.as_deref().filter(|n| !n.is_empty()) {
-        return decode_base64(&std::env::var(name).ok()?);
+        let text = std::env::var(name).map_err(|_| Unresolved)?;
+        return decode_base64(&text).map(Some).ok_or(Unresolved);
     }
-    let path = secret.from_file.as_deref().filter(|p| !p.is_empty())?;
-    let text = tokio::fs::read_to_string(path).await.ok()?;
-    Some(text.trim_end_matches(['\r', '\n']).to_owned())
+    let Some(path) = secret.from_file.as_deref().filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let text = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|_| Unresolved)?;
+    Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
 }
 
-/// The text of an optional secret reference, as semaphore `Secret.Resolve` reads it.
+/// The text of a secret reference, as semaphore `Secret.Resolve` reads it.
 ///
-/// `fromEnv` as it is, `fromEnvB64` decoded, `fromFile` without its trailing line break; `None` when it is not set or
-/// cannot be read. The text is never logged.
-pub async fn optional_secret(secret: Option<&Secret>) -> Option<String> {
+/// `fromEnv` as it is, `fromEnvB64` decoded, `fromFile` without its trailing line break. `Ok(None)` when the key is
+/// absent or names no source. The text is never logged.
+///
+/// # Errors
+/// [`Unresolved`] when the reference is there and cannot be read: a variable that is not set, a value that is not
+/// base64, a file that is missing or unreadable (as `specCredentials` of semaphore, which fails the start).
+pub async fn resolve_secret(secret: Option<&Secret>) -> Result<Option<String>, Unresolved> {
     match secret {
         Some(s) => secret_text(s).await,
-        None => None,
+        None => Ok(None),
     }
 }

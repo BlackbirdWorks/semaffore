@@ -8,6 +8,10 @@ use std::process::Command;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 
 fn run(yaml: &str) -> (bool, String) {
+    run_with_env(yaml, &[])
+}
+
+fn run_with_env(yaml: &str, env: &[(&str, &str)]) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bootstrap.yaml");
     std::fs::File::create(&path)
@@ -17,6 +21,7 @@ fn run(yaml: &str) -> (bool, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .arg("--config")
         .arg(&path)
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     (
@@ -67,6 +72,99 @@ fn a_taken_address_names_the_listener_and_the_address() {
         assert!(
             stderr.contains(&format!("{role} listener {address}")),
             "{role}: {stderr}"
+        );
+    }
+}
+
+/// `specCredentials` of semaphore: a secret that is in the file and cannot be resolved fails the start, whichever key
+/// holds it, and the error names the key path and nothing of the variable.
+#[test]
+fn an_unreadable_credentials_secret_fails_the_start_with_its_key_path() {
+    struct Case {
+        name: &'static str,
+        block: String,
+        env: Vec<(&'static str, &'static str)>,
+        key: &'static str,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing").display().to_string();
+    let directory = dir.path().display().to_string();
+    let fine = [("SEMAFFORE_T_ID", "id"), ("SEMAFFORE_T_KEY", "key")];
+    let bad_b64 = [
+        ("SEMAFFORE_T_ID", "id"),
+        ("SEMAFFORE_T_KEY", "key"),
+        ("SEMAFFORE_T_BAD", "a!b-not-base64-marker"),
+    ];
+    let static_block = |extra: &str| {
+        format!(
+            "{{type: static, accessKeyId: {{fromEnv: SEMAFFORE_T_ID}}, secretAccessKey: {{fromEnv: SEMAFFORE_T_KEY}}, {extra}}}"
+        )
+    };
+    let role_block = |extra: &str| {
+        format!("{{type: assumeRole, roleArn: \"arn:aws:iam::123456789012:role/r\", {extra}}}")
+    };
+    let cases = vec![
+        Case {
+            name: "token file missing",
+            block: static_block(&format!("sessionToken: {{fromFile: \"{missing}\"}}")),
+            env: fine.to_vec(),
+            key: "credentials.sessionToken",
+        },
+        Case {
+            name: "token file unreadable",
+            block: static_block(&format!("sessionToken: {{fromFile: \"{directory}\"}}")),
+            env: fine.to_vec(),
+            key: "credentials.sessionToken",
+        },
+        Case {
+            name: "token variable unset",
+            block: static_block("sessionToken: {fromEnv: SEMAFFORE_T_UNSET}"),
+            env: fine.to_vec(),
+            key: "credentials.sessionToken",
+        },
+        Case {
+            name: "token base64 bad",
+            block: static_block("sessionToken: {fromEnvB64: SEMAFFORE_T_BAD}"),
+            env: bad_b64.to_vec(),
+            key: "credentials.sessionToken",
+        },
+        Case {
+            name: "external id file missing",
+            block: role_block(&format!("externalId: {{fromFile: \"{missing}\"}}")),
+            env: fine.to_vec(),
+            key: "credentials.externalId",
+        },
+        Case {
+            name: "external id file unreadable",
+            block: role_block(&format!("externalId: {{fromFile: \"{directory}\"}}")),
+            env: fine.to_vec(),
+            key: "credentials.externalId",
+        },
+        Case {
+            name: "external id variable unset",
+            block: role_block("externalId: {fromEnv: SEMAFFORE_T_UNSET}"),
+            env: fine.to_vec(),
+            key: "credentials.externalId",
+        },
+        Case {
+            name: "external id base64 bad",
+            block: role_block("externalId: {fromEnvB64: SEMAFFORE_T_BAD}"),
+            env: bad_b64.to_vec(),
+            key: "credentials.externalId",
+        },
+    ];
+    for case in cases {
+        let yaml = format!(
+            "version: 2\nconnections:\n  s: {{type: s3, region: us-east-1, bucket: b, credentials: {}}}\nflags: {{sources: [{{connection: s, key: a.json}}]}}\n",
+            case.block
+        );
+        let (ok, stderr) = run_with_env(&yaml, &case.env);
+        assert!(!ok, "{}: started", case.name);
+        assert!(stderr.contains(case.key), "{}: {stderr}", case.name);
+        assert!(
+            !stderr.contains("not-base64-marker"),
+            "{}: {stderr}",
+            case.name
         );
     }
 }

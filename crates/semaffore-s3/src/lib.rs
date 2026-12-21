@@ -26,7 +26,7 @@ use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
 use semaffore_core::ratelimit::{Limit, REFUSED};
-use semaffore_core::secret::optional_secret;
+use semaffore_core::secret::resolve_secret;
 use semaffore_core::source::{
     BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -51,6 +51,14 @@ pub enum S3BuildError {
     /// A secret of the connection cannot be read.
     #[error("S3 connection `{0}`: a secret cannot be read")]
     Secret(String),
+    /// A secret reference of the credentials block is in the file and cannot be resolved (the key path, never a value).
+    #[error("S3 connection `{connection}`: credentials.{key}: the secret cannot be resolved")]
+    SecretUnresolved {
+        /// Connection name.
+        connection: String,
+        /// Key of the credentials block.
+        key: &'static str,
+    },
     /// The credentials block lacks what its type needs.
     #[error("S3 connection `{0}`: the credentials block is incomplete")]
     Credentials(String),
@@ -254,6 +262,19 @@ impl S3Source {
         })
     }
 
+    async fn secret(
+        name: &str,
+        key: &'static str,
+        secret: Option<&semaffore_config::Secret>,
+    ) -> Result<Option<String>, S3BuildError> {
+        resolve_secret(secret)
+            .await
+            .map_err(|_| S3BuildError::SecretUnresolved {
+                connection: name.to_owned(),
+                key,
+            })
+    }
+
     /// The provider the credentials block names; `None` keeps the default chain.
     async fn provider(
         name: &str,
@@ -268,12 +289,14 @@ impl S3Source {
         match block.kind.unwrap_or(CredentialsKind::Chain) {
             CredentialsKind::Chain => Ok(None),
             CredentialsKind::Static => {
-                let key = optional_secret(block.access_key_id.as_ref()).await;
-                let secret = optional_secret(block.secret_access_key.as_ref()).await;
+                let key = Self::secret(name, "accessKeyId", block.access_key_id.as_ref()).await?;
+                let secret =
+                    Self::secret(name, "secretAccessKey", block.secret_access_key.as_ref()).await?;
                 let (Some(key), Some(secret)) = (key, secret) else {
                     return Err(S3BuildError::Secret(name.to_owned()));
                 };
-                let token = optional_secret(block.session_token.as_ref()).await;
+                let token =
+                    Self::secret(name, "sessionToken", block.session_token.as_ref()).await?;
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
                     Credentials::new(key, secret, token, None, "semaffore"),
                 )))
@@ -310,7 +333,9 @@ impl S3Source {
                             .unwrap_or_else(|| "semaffore".to_owned()),
                     )
                     .configure(base);
-                if let Some(id) = optional_secret(block.external_id.as_ref()).await {
+                if let Some(id) =
+                    Self::secret(name, "externalId", block.external_id.as_ref()).await?
+                {
                     assume = assume.external_id(id);
                 }
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(

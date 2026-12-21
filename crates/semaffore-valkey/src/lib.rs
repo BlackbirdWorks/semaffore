@@ -882,8 +882,10 @@ impl ValkeyStore {
         if conn.password.is_none() {
             return Ok(None);
         }
-        let password = semaffore_core::secret::optional_secret(conn.password.as_ref())
+        let password = semaffore_core::secret::resolve_secret(conn.password.as_ref())
             .await
+            .ok()
+            .flatten()
             .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
         Ok(Some(
             match conn.username.as_deref().filter(|u| !u.is_empty()) {
