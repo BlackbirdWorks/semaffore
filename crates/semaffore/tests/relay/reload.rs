@@ -1,13 +1,12 @@
 //! Reload rows over an in-memory source: readiness after a first read that failed, what a bad file tells and when, and
 //! a reload loop against evaluations (newest state wins, nothing mixes two generations).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
+use crate::capture;
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
@@ -25,10 +24,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tracing_subscriber::fmt::MakeWriter;
 
 const KEY: &str = "reload-key";
-const TOLD: &str = "is not usable";
 
 /// A bucket in memory: put, delete, make reads fail, stop listings as the request limit does.
 #[derive(Default)]
@@ -141,67 +138,6 @@ const SET: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n";
 
 fn flag_file(value: i64) -> String {
     format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
-}
-
-thread_local! {
-    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
-}
-
-/// The lines of the test thread. One subscriber serves the whole test binary (a per-thread subscriber would let the
-/// callsite cache of another test decide what is seen) and hands each line to the sink of the thread that logged it.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-struct ToSink;
-
-impl Write for ToSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        SINK.with(|sink| {
-            if let Some(sink) = sink.borrow().as_ref() {
-                sink.0.lock().unwrap().extend_from_slice(buf);
-            }
-        });
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for ToSink {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self {
-        Self
-    }
-}
-
-impl Sink {
-    fn told(&self) -> usize {
-        self.count(TOLD)
-    }
-
-    fn count(&self, needle: &str) -> usize {
-        String::from_utf8_lossy(&self.0.lock().unwrap())
-            .lines()
-            .filter(|line| line.contains(needle))
-            .count()
-    }
-}
-
-fn capture() -> Sink {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(ToSink)
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).unwrap();
-    });
-    let sink = Sink::default();
-    SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
-    sink
 }
 
 /// What a step does to the bucket before one pass.
