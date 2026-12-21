@@ -14,6 +14,7 @@ use std::time::Duration;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::source::Source;
 use semaffore_s3::S3Source;
+use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use semaffore_valkey::ValkeyStore;
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
@@ -192,7 +193,7 @@ async fn a_valkey_connect_logs_no_password() {
     let address = listener(b"-ERR refused\r\n", tx);
     let password = secret_file(PASSWORD);
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
         decode(USER),
         password.path().display()
     );
@@ -227,10 +228,11 @@ fn an_otlp_export_logs_no_header_value() {
     )
     .unwrap();
     let config = dir.path().join("bootstrap.yaml");
+    let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
         format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             dir.path().display()
         ),
     )

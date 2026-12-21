@@ -4,11 +4,32 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use serde::Deserialize;
+use serde::de::{Deserializer, Error, Visitor};
 
 /// A plain string API key. `Debug` and `Display` print a fixed placeholder, so a key cannot reach a log by accident.
-#[derive(Clone, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone)]
 pub struct ApiKey(String);
+
+/// A key is a YAML string: a number or a boolean is refused, as semaphore refuses it (`expected a string`).
+struct TextOnly;
+
+impl Visitor<'_> for TextOnly {
+    type Value = ApiKey;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<ApiKey, E> {
+        Ok(ApiKey(value.to_owned()))
+    }
+}
+
+impl<'de> Deserialize<'de> for ApiKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TextOnly)
+    }
+}
 
 impl ApiKey {
     /// The key text, for hashing and for comparison. Never log it.

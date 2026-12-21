@@ -11,7 +11,7 @@ use crate::error::ConfigError;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 
 /// The only schema version of the bootstrap file.
-pub const VERSION: u32 = 2;
+pub const VERSION: i64 = 2;
 
 /// The shortest `flagSets.pollInterval` and `server.configSync.minInterval` (`MinPollInterval`).
 pub const MIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -42,22 +42,44 @@ pub struct Secret {
 }
 
 impl Secret {
-    fn check(&self, path: &str) -> Result<(), ConfigError> {
+    pub(crate) fn check(&self, path: &str) -> Result<(), ConfigError> {
         // `parseSecretRef` (`secret.go`): one key with a non-empty value; a second key is refused even when empty
         let given = [&self.from_env, &self.from_env_b64, &self.from_file];
         let set = given.iter().filter(|v| v.is_some()).count();
         let filled = given
             .iter()
             .any(|v| v.as_deref().is_some_and(|s| !s.is_empty()));
-        if set == 1 && filled {
-            Ok(())
-        } else {
-            Err(ConfigError::invalid(
+        if set != 1 || !filled {
+            return Err(ConfigError::invalid(
                 path,
                 "a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
-            ))
+            ));
         }
+        // `secretRefInvalid` (`validate.go`): the name of a variable, reported at the key of the reference
+        for (key, name) in [
+            ("fromEnv", &self.from_env),
+            ("fromEnvB64", &self.from_env_b64),
+        ] {
+            if let Some(name) = name
+                && !valid_env_name(name)
+            {
+                return Err(ConfigError::invalid(
+                    format!("{path}.{key}"),
+                    "invalid secret: not a valid environment variable name",
+                ));
+            }
+        }
+        Ok(())
     }
+}
+
+/// `envNameRE`: `^[A-Za-z_][A-Za-z0-9_]*$`.
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// An admin key: a plain string or a secret reference.
@@ -75,7 +97,7 @@ pub enum AdminKey {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Auth {
     /// Admin keys.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub admin_keys: Vec<AdminKey>,
 }
 
@@ -84,12 +106,13 @@ pub struct Auth {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Evaluation {
     /// Merged into the context of every evaluation (user data by nature).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub context_enrichment: BTreeMap<String, Value>,
     /// Added to the enrichment under the key `env`.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub environment: Option<String>,
     /// Keeps `semaphore_cacheable` out of the OFREP metadata.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub disable_semaphore_metadata: bool,
 }
 
@@ -99,7 +122,8 @@ pub struct Evaluation {
 pub enum Startup {
     /// Fail the start at `startTimeout` when the connection is not up.
     Wait,
-    /// Only check; never block the start.
+    /// Only check; never block the start (also written as the empty string, which semaphore reads as unset).
+    #[serde(alias = "")]
     Skip,
 }
 
@@ -156,7 +180,7 @@ pub struct Timeouts {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Retry {
     /// Attempts, 1 to 20 (default 3).
-    pub max_attempts: Option<u8>,
+    pub max_attempts: Option<i64>,
     /// Longest backoff.
     pub max_backoff: Option<Duration>,
 }
@@ -183,7 +207,7 @@ pub struct S3Connection {
     /// Retry.
     pub retry: Option<Retry>,
     /// More options of the AWS client, as semaphore documents them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub client: BTreeMap<String, Value>,
     /// Endpoint override.
     pub endpoint: Option<String>,
@@ -192,7 +216,7 @@ pub struct S3Connection {
     /// CA bundle file.
     pub ca_bundle_file: Option<String>,
     /// Requests per second limit.
-    pub max_requests_per_second: Option<u32>,
+    pub max_requests_per_second: Option<i64>,
     /// Bucket.
     pub bucket: Option<String>,
     /// Request checksum calculation.
@@ -200,9 +224,10 @@ pub struct S3Connection {
     /// Response checksum validation.
     pub response_checksum_validation: Option<ChecksumMode>,
     /// Path-style addressing.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub path_style: bool,
-    /// Startup mode.
+    /// Startup mode; only `skip` is taken (nothing to wait for).
+    #[serde(default, deserialize_with = "crate::rules::skip_only")]
     pub startup: Option<Startup>,
 }
 
@@ -241,36 +266,10 @@ pub struct ValkeyTimeouts {
 pub struct StoreRetry {
     /// 0 to 10, refused outside it. `0` turns the network retry off; any other value, or no value, turns it on. The
     /// number itself is not used: the `lookupTimeout` bounds the tries.
-    pub attempts: Option<u8>,
+    pub attempts: Option<i64>,
     /// Up to 10 s, refused above it. Accepted and not used: the pause between two tries is fixed (see above).
     pub backoff: Option<Duration>,
 }
-
-impl StoreRetry {
-    fn problems(&self, connection: &str) -> Vec<ConfigError> {
-        let path = format!("connections.{connection}.retry");
-        let mut errs = Vec::new();
-        if self.attempts.is_some_and(|n| n > MAX_RETRY_ATTEMPTS) {
-            errs.push(ConfigError::invalid(
-                format!("{path}.attempts"),
-                "at most 10",
-            ));
-        }
-        if self.backoff.is_some_and(|b| b.get() > MAX_RETRY_BACKOFF) {
-            errs.push(ConfigError::invalid(
-                format!("{path}.backoff"),
-                "at most 10s",
-            ));
-        }
-        errs
-    }
-}
-
-/// Most attempts the `retry` block of a connection accepts.
-const MAX_RETRY_ATTEMPTS: u8 = 10;
-
-/// Longest backoff the `retry` block of a connection accepts.
-const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Sentinel settings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -292,7 +291,8 @@ pub struct StoreSentinel {
 pub enum Pipelining {
     /// Always pipeline.
     Always,
-    /// Decide by load (default).
+    /// Decide by load (default); the empty string means the same.
+    #[serde(alias = "")]
     Auto,
 }
 
@@ -311,7 +311,7 @@ pub struct RedisFlagFile {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ValkeyConnection {
     /// Requests per second limit.
-    pub max_requests_per_second: Option<u32>,
+    pub max_requests_per_second: Option<i64>,
     /// TLS.
     pub tls: Option<StoreTls>,
     /// Timeouts.
@@ -319,7 +319,7 @@ pub struct ValkeyConnection {
     /// Startup mode.
     pub startup: Option<Startup>,
     /// More client options, as semaphore documents them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub client: BTreeMap<String, Value>,
     /// Puts the commands of one lookup call in one `MULTI`/`EXEC`; unset means on, as in semaphore.
     pub atomic: Option<bool>,
@@ -336,7 +336,7 @@ pub struct ValkeyConnection {
     /// Password reference.
     pub password: Option<Secret>,
     /// Flag files held in keys.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub flag_files: Vec<RedisFlagFile>,
     /// Sentinel.
     pub sentinel: Option<StoreSentinel>,
@@ -344,11 +344,11 @@ pub struct ValkeyConnection {
     #[serde(default)]
     pub addresses: Vec<String>,
     /// Database number.
-    pub db: Option<u32>,
+    pub db: Option<i64>,
     /// Blocking pipeline size.
-    pub blocking_pipeline: Option<u32>,
+    pub blocking_pipeline: Option<i64>,
     /// One client only.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub force_single_client: bool,
 }
 
@@ -356,8 +356,13 @@ pub struct ValkeyConnection {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FileConnection {
+    /// Requests per second limit.
+    pub max_requests_per_second: Option<i64>,
     /// Root directory; object keys are resolved below it and cannot leave it.
     pub path: Option<String>,
+    /// Startup mode; only `skip` is taken (nothing to wait for).
+    #[serde(default, deserialize_with = "crate::rules::skip_only")]
+    pub startup: Option<Startup>,
 }
 
 /// A connection of the bootstrap file, by its `type`.
@@ -381,6 +386,7 @@ pub struct FlagEntry {
     /// One object.
     pub key: Option<String>,
     /// Every object below a prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub prefix: Option<String>,
 }
 
@@ -391,10 +397,10 @@ pub struct DefaultFlagSet {
     /// Flag files.
     pub sources: Vec<FlagEntry>,
     /// Segments files.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub segments: Vec<FlagEntry>,
     /// Plain string API keys; none means public.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub api_keys: Vec<ApiKey>,
 }
 
@@ -405,6 +411,7 @@ pub struct FlagSetSource {
     /// Connection name.
     pub connection: String,
     /// Key prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub prefix: Option<String>,
     /// One object.
     pub key: Option<String>,
@@ -419,8 +426,9 @@ pub struct FlagSets {
     /// Poll spread, 0 up to (not including) 1; default 0.1.
     pub jitter: Option<f64>,
     /// Object budget of one source per look.
-    pub max_objects: Option<u32>,
+    pub max_objects: Option<i64>,
     /// Sources.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub sources: Vec<FlagSetSource>,
 }
 
@@ -429,9 +437,9 @@ pub struct FlagSets {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LruSettings {
     /// Cached answers, 1 or more.
-    pub max_entries: Option<u64>,
+    pub max_entries: Option<i64>,
     /// Locks, 1 or more.
-    pub shards: Option<u64>,
+    pub shards: Option<i64>,
     /// Time a member is cached.
     pub ttl: Option<Duration>,
     /// Time a non-member is cached.
@@ -456,9 +464,9 @@ pub struct SegmentTuning {
     /// Cooldown.
     pub breaker_cooldown: Option<Duration>,
     /// Failures that open it, 1 or more.
-    pub breaker_failures: Option<u32>,
+    pub breaker_failures: Option<i64>,
     /// No breaker.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub no_breaker: bool,
     /// Normalisation.
     pub normalize: Option<Normalize>,
@@ -473,9 +481,9 @@ pub struct SegmentResolver {
     /// Grace at shutdown.
     pub shutdown_grace: Option<Duration>,
     /// Overdue limit.
-    pub max_overdue: Option<u32>,
+    pub max_overdue: Option<i64>,
     /// Longest id.
-    pub max_id_bytes: Option<u32>,
+    pub max_id_bytes: Option<i64>,
     /// Default tuning.
     pub default: Option<SegmentTuning>,
 }
@@ -485,7 +493,7 @@ pub struct SegmentResolver {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Segments {
     /// Wait for the stores at start.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub wait_for_stores: bool,
     /// Cache defaults.
     pub lru: Option<LruSettings>,
@@ -494,7 +502,7 @@ pub struct Segments {
 }
 
 /// Listener role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
     /// Client API (default).
@@ -521,7 +529,7 @@ pub enum Protocol {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SelfSigned {
     /// Hosts.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
     pub hosts: Vec<String>,
 }
 
@@ -532,8 +540,10 @@ pub struct Tls {
     /// Self-signed.
     pub self_signed: Option<SelfSigned>,
     /// Certificate file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub cert_file: Option<String>,
     /// Key file.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub key_file: Option<String>,
     /// `1.2` or `1.3`.
     pub min_version: Option<String>,
@@ -550,13 +560,14 @@ pub struct Listener {
     /// TLS.
     pub tls: Option<Tls>,
     /// Name, `^[a-z][a-z0-9-]{0,62}$`.
+    #[serde(default, deserialize_with = "crate::rules::strict_string")]
     pub name: String,
     /// Address `host:port`.
     pub address: Option<String>,
     /// Role.
     pub role: Option<Role>,
     /// Protocols.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub protocols: Vec<Protocol>,
 }
 
@@ -592,6 +603,7 @@ pub struct Ops {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvaluationEndpoints {
     /// Largest body.
+    #[serde(default, deserialize_with = "crate::rules::strict_size")]
     pub max_body_size: Option<ByteSize>,
 }
 
@@ -607,12 +619,15 @@ pub struct ConfigSync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Server {
+    /// `inProcessEvaluation`: only `false` is read (a `true` or a block is refused as not supported before this).
+    #[serde(default)]
+    pub in_process_evaluation: Option<bool>,
     /// Unix socket of the api.
     pub unix_socket_path: Option<String>,
     /// Octal mode of the socket (default `0660`).
     pub unix_socket_mode: Option<String>,
     /// Listeners.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub listeners: Vec<Listener>,
     /// Shutdown.
     pub shutdown: Option<Shutdown>,
@@ -627,7 +642,7 @@ pub struct Server {
     /// Send the version headers (default true).
     pub version_header: Option<bool>,
     /// Hide the banner.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub hide_banner: bool,
 }
 
@@ -674,16 +689,17 @@ pub struct Metrics {
     /// On (default true).
     pub enabled: Option<bool>,
     /// Also the legacy `gofeatureflag_` names.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub legacy_names: bool,
     /// Per-flag labels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub per_flag_labels: bool,
     /// Per-segment labels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub per_segment_labels: bool,
     /// Bound of segment labels.
-    pub max_segment_labels: Option<u32>,
+    #[serde(default, deserialize_with = "crate::rules::truncating_opt_i32")]
+    pub max_segment_labels: Option<i32>,
 }
 
 /// Span attribute lists.
@@ -727,16 +743,17 @@ pub struct Tracing {
     /// OTLP endpoint.
     pub otlp_endpoint: Option<String>,
     /// Service name.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub service_name: Option<String>,
     /// Sampler.
     pub sampler: Option<Sampler>,
     /// Paths that start no span.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub skip_paths: Vec<String>,
     /// Span attributes.
     pub span_attributes: Option<SpanAttributes>,
     /// Trust the trace context of the caller.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub trusted_caller: bool,
 }
 
@@ -753,18 +770,50 @@ impl Tracing {
             }
         }
         if let Some(endpoint) = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty())
-            && !valid_otlp_endpoint(endpoint)
+            && let Some(reason) = otlp_endpoint_problem(endpoint)
         {
             return Err(ConfigError::invalid(
                 "observability.tracing.otlpEndpoint",
-                "expected an http or https URL with a host and no user name or password",
+                reason,
             ));
         }
         Ok(())
     }
 }
 
-fn valid_otlp_endpoint(endpoint: &str) -> bool {
+/// The `endpoint` rule of semaphore (`pkgs/validate`): a URL (it has `://`) is an http or https URL with a host and no
+/// user name or password; anything else is a `host:port` without credentials, the port written in plain digits.
+fn otlp_endpoint_problem(endpoint: &str) -> Option<&'static str> {
+    if endpoint.contains("://") {
+        return if valid_otlp_url(endpoint) {
+            None
+        } else {
+            Some("expected an http or https URL with a host and no user name or password")
+        };
+    }
+    if endpoint.contains('@') {
+        return Some("credentials in the address are not allowed");
+    }
+    let plain_port = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (port == "0" || !port.starts_with('0'))
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    };
+    match endpoint.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && plain_port(port)
+                && (host.starts_with('[') && host.ends_with(']')
+                    || !host.contains([':', '[', ']'])) =>
+        {
+            None
+        }
+        _ => Some("expected host:port"),
+    }
+}
+
+fn valid_otlp_url(endpoint: &str) -> bool {
     let Some(rest) = endpoint
         .strip_prefix("http://")
         .or_else(|| endpoint.strip_prefix("https://"))
@@ -832,7 +881,7 @@ pub enum OnExhausted {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExporterRetry {
     /// Attempts, 1 to 20 (default 5).
-    pub max_attempts: Option<u8>,
+    pub max_attempts: Option<i64>,
     /// First backoff.
     pub initial_backoff: Option<Duration>,
     /// Largest backoff.
@@ -856,19 +905,22 @@ pub struct Exporter {
     pub read_connection: Option<String>,
     /// Free text pairs of the exporter. semaphore sends them only from its webhook exporter; a usage exporter on
     /// Valkey does nothing with them, here as there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::strict_string_map")]
     pub meta: BTreeMap<String, String>,
     /// Key prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub key_prefix: Option<String>,
     /// Event type the exporter takes.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub event_type: Option<String>,
     /// Flush interval.
     pub flush_interval: Option<Duration>,
     /// Events held in memory (default 100000).
-    pub max_event_in_memory: Option<u64>,
+    pub max_event_in_memory: Option<i64>,
     /// Retry.
     pub retry: Option<ExporterRetry>,
     /// Queue bytes.
+    #[serde(default, deserialize_with = "crate::rules::strict_size")]
     pub max_bytes: Option<ByteSize>,
     /// Block timeout.
     pub block_timeout: Option<Duration>,
@@ -887,8 +939,7 @@ pub struct Exporter {
     /// Daily buckets (default on; `false` turns them off).
     pub daily_buckets: Option<bool>,
     /// Roll up.
-    #[serde(default)]
-    pub roll_up: bool,
+    pub roll_up: Option<bool>,
 }
 
 /// The bootstrap file.
@@ -899,9 +950,10 @@ pub struct Bootstrap {
     #[serde(default)]
     pub connections: BTreeMap<String, Connection>,
     /// Exporters by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub exporters: BTreeMap<String, Exporter>,
     /// Directory for the optional disk cache.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub cache_dir: Option<String>,
     /// Bound of the start of everything that must come up.
     pub start_timeout: Option<Duration>,
@@ -912,19 +964,19 @@ pub struct Bootstrap {
     /// Segments settings.
     pub segments: Option<Segments>,
     /// Server.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub server: Server,
     /// Observability.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub observability: Observability,
     /// Evaluation.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub evaluation: Evaluation,
     /// Auth.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub auth: Auth,
     /// Schema version, must be 2.
-    pub version: u32,
+    pub version: i64,
 }
 
 impl Bootstrap {
@@ -938,7 +990,21 @@ impl Bootstrap {
         refuse_out_of_scope(&tree)?;
         let parsed: Self = serde_norway::from_str(text)?;
         parsed.validate()?;
+        if !parsed.has_flag_sources() {
+            return Err(ConfigError::invalid(
+                "flagSets",
+                "the bootstrap file has neither flagSets.sources nor flags.sources",
+            ));
+        }
         Ok(parsed)
+    }
+
+    /// `HasFlagSources`: the file names a place to read flags from. semaphore's `Load` refuses a file without one.
+    fn has_flag_sources(&self) -> bool {
+        self.flag_sets
+            .as_ref()
+            .is_some_and(|f| !f.sources.is_empty())
+            || self.flags.as_ref().is_some_and(|f| !f.sources.is_empty())
     }
 
     /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
@@ -955,15 +1021,6 @@ impl Bootstrap {
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
             }
-            if let Connection::S3(s3) = connection
-                && let Some(mode) = s3.client.get("retryMode")
-                && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
-            {
-                errs.push(ConfigError::invalid(
-                    format!("connections.{name}.client.retryMode"),
-                    "invalid client setting: expected standard or adaptive",
-                ));
-            }
             if let Connection::Valkey(valkey) = connection {
                 if valkey.sentinel.is_some() {
                     return Err(ConfigError::not_supported(format!(
@@ -976,18 +1033,11 @@ impl Bootstrap {
                         "a valkey connection needs addresses or sentinel",
                     ));
                 }
-                if valkey.addresses.iter().any(|a| !valid_address(a)) {
-                    errs.push(ConfigError::invalid(
-                        format!("connections.{name}.addresses"),
-                        "an address is host:port",
-                    ));
-                }
                 if let Some(password) = &valkey.password
                     && let Err(err) = password.check(&format!("connections.{name}.password"))
                 {
                     errs.push(err);
                 }
-                errs.extend(valkey.retry.iter().flat_map(|retry| retry.problems(name)));
             }
         }
         let entries = self
@@ -1003,7 +1053,11 @@ impl Bootstrap {
             .chain(
                 self.exporters
                     .values()
-                    .flat_map(|e| e.connection.iter().chain(e.read_connection.iter()))
+                    .flat_map(|e| {
+                        e.connection
+                            .iter()
+                            .chain(e.read_connection.iter().filter(|c| !c.is_empty()))
+                    })
                     .map(String::as_str),
             );
         for connection in entries {
@@ -1014,6 +1068,7 @@ impl Bootstrap {
                 ));
             }
         }
+        self.validate_sections(&mut errs);
         self.validate_flag_sets(&mut errs);
         self.validate_config_sync(&mut errs);
         for (index, listener) in self.server.listeners.iter().enumerate() {
@@ -1065,7 +1120,7 @@ impl Bootstrap {
                 "expected at least 1s",
             ));
         }
-        if sets.max_objects == Some(0) {
+        if sets.max_objects.is_some_and(|n| n < 1) {
             errs.push(ConfigError::invalid(
                 "flagSets.maxObjects",
                 "expected a positive integer",
@@ -1079,6 +1134,11 @@ impl Bootstrap {
         }
         for (index, source) in sets.sources.iter().enumerate() {
             let base = format!("flagSets.sources[{index}]");
+            // semaphore keeps a plain string: an empty key or prefix is an unset one
+            let (key, prefix) = (
+                place_of(source.key.as_deref()),
+                place_of(source.prefix.as_deref()),
+            );
             // independent checks: a missing bucket and a forbidden key are both reported (semaphore `validate_refs.go`)
             if let Some(Connection::S3(s3)) = self.connections.get(&source.connection)
                 && s3.bucket.as_deref().is_none_or(str::is_empty)
@@ -1089,7 +1149,7 @@ impl Bootstrap {
                 ));
             }
             match self.connections.get(&source.connection) {
-                Some(Connection::S3(_) | Connection::File(_)) if source.key.is_some() => {
+                Some(Connection::S3(_) | Connection::File(_)) if key.is_some() => {
                     errs.push(ConfigError::invalid(
                         format!("{base}.key"),
                         format!(
@@ -1099,13 +1159,13 @@ impl Bootstrap {
                     ));
                 }
                 Some(Connection::Valkey(_)) => {
-                    if source.key.is_some() && source.prefix.is_some() {
+                    if key.is_some() && prefix.is_some() {
                         errs.push(ConfigError::invalid(&base, "set key or prefix, not both"));
                     }
-                    if let Some(key) = &source.key {
+                    if let Some(key) = key {
                         valkey_key(&base, key, errs);
                     }
-                    for (field, text) in [("key", &source.key), ("prefix", &source.prefix)] {
+                    for (field, text) in [("key", key), ("prefix", prefix)] {
                         if let Some(text) = text
                             && (text.len() > MAX_VALKEY_KEY_BYTES
                                 || text.chars().any(char::is_control))
@@ -1121,7 +1181,7 @@ impl Bootstrap {
                 }
                 _ => {}
             }
-            if let Some(prefix) = &source.prefix
+            if let Some(prefix) = prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
             {
                 errs.push(ConfigError::invalid(
@@ -1129,7 +1189,11 @@ impl Bootstrap {
                     "expected a key prefix without a leading slash and without ..",
                 ));
             }
-            if let Some(first) = sets.sources.iter().take(index).position(|s| s == source) {
+            if let Some(first) = sets.sources.iter().take(index).position(|s| {
+                s.connection == source.connection
+                    && place_of(s.key.as_deref()) == key
+                    && place_of(s.prefix.as_deref()) == prefix
+            }) {
                 errs.push(ConfigError::invalid(
                     base,
                     format!("same connection and prefix as flagSets.sources[{first}]"),
@@ -1407,20 +1471,15 @@ impl SelfSigned {
     }
 }
 
+fn place_of(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty())
+}
+
 fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 63
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-fn valid_address(address: &str) -> bool {
-    address.rsplit_once(':').is_some_and(|(host, port)| {
-        !host.is_empty()
-            && !host.contains(char::is_whitespace)
-            && !port.is_empty()
-            && port.chars().all(|c| c.is_ascii_digit())
-    })
 }
 
 // Keys that semaphore knows and semaffore does not implement: refused by name, never ignored.

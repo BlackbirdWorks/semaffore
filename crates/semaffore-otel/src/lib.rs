@@ -83,6 +83,20 @@ pub(crate) fn resource(service_name: Option<&str>, version: &str) -> Resource {
         .build()
 }
 
+/// The endpoint of the file when the HTTP exporter can use it. semaphore accepts `host:port` at load but its default
+/// (HTTP) exporter cannot read it: the SDK logs that the URL is invalid and sends to its default endpoint. The same
+/// here: the value is not used and not quoted (it can carry a token), the default endpoint of the SDK stands.
+pub(crate) fn usable_endpoint(endpoint: Option<&str>) -> Option<&str> {
+    let endpoint = endpoint?;
+    if endpoint.contains("://") {
+        return Some(endpoint);
+    }
+    tracing::warn!(
+        "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used"
+    );
+    None
+}
+
 /// The URL of an OTLP signal for the base endpoint of the file (`/v1/traces`, `/v1/metrics`): the signal path goes on
 /// the path of the base, before a query (OpenTelemetry specification: `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL, and
 /// the signal path is appended to its path). A fragment is not sent, so it is dropped.

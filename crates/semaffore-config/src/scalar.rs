@@ -142,7 +142,7 @@ impl FromStr for DelayOrZero {
 
 impl<'de> Deserialize<'de> for DelayOrZero {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
+        crate::rules::strict_string(deserializer)?
             .parse()
             .map_err(D::Error::custom)
     }

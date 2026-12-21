@@ -72,9 +72,9 @@ pub struct SegmentVersion {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SegmentLru {
     /// Cached answers.
-    pub max_entries: Option<u64>,
+    pub max_entries: Option<i64>,
     /// Locks.
-    pub shards: Option<u64>,
+    pub shards: Option<i64>,
     /// Member time to live.
     pub ttl: Option<Duration>,
     /// Non-member time to live.
@@ -284,7 +284,7 @@ fn validate_dynamic(path: &str, seg: &SegmentDefinition) -> Result<(), ConfigErr
         ));
     }
     if let Some(lru) = &seg.lru
-        && (lru.max_entries == Some(0) || lru.shards == Some(0))
+        && (lru.max_entries.is_some_and(|n| n < 1) || lru.shards.is_some_and(|n| n < 1))
     {
         return Err(ConfigError::invalid(
             format!("{path}.lru"),

@@ -365,7 +365,7 @@ fn valkey_atomic_unset_stays_unset_for_the_store_default() {
     ];
     for (extra, want) in table {
         let yaml = format!(
-            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"h:1\"]{extra}}}\n"
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"h:1\"]{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
         );
         let boot = Bootstrap::from_yaml(&yaml).unwrap();
         let Some(Connection::Valkey(conn)) = boot.connections.get("v") else {

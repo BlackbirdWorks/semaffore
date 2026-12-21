@@ -182,7 +182,7 @@ async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> A
         .collect::<Vec<_>>()
         .join(", ");
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], retry: {{attempts: 1}}, lookupTimeout: 2s{extra}}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], retry: {{attempts: 1}}, lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {

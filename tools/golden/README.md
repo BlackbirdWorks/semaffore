@@ -19,3 +19,19 @@ in-memory provider fed from `members.json` (healthy client for `seg-*` flags, a 
 
 `rows/main.go` also writes the rules with `segment(`: every term takes one membership (`states`), and `want` is
 yes/no/unknown/error. `cargo test -p semaffore-relay --test golden_segments` and `-p semaffore-rules --test go_corpus_rows`.
+
+## Rule text with line breaks
+
+`text/main.go` runs rule texts with line breaks through `evalcore.StrTrim` and the parser and prints the one-line form,
+whether the text parses as written, whether its one-line form parses, and the answers for a few contexts. Usage (run it
+from a scratch module that replaces the semaphore module with the semaphore tree, which is only read):
+
+    GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/rule_text_rows.json
+
+`cargo test -p semaffore-rules --test rule_text` asserts every field.
+
+## Request bodies
+
+`body/main.go` decodes request bodies as the OFREP routes of semaphore do (`jsonkit.Unmarshal` into the request type) and
+prints the context each gives, or an error. Run it like `text/main.go`, into
+`crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request_body` asserts every row.

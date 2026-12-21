@@ -4,16 +4,19 @@
 use semaffore::wire::{WireError, from_bootstrap};
 use semaffore_config::Bootstrap;
 use semaffore_http::tls::TlsError;
+use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 
 #[cfg(test)]
 fn bootstrap(api: &str, ops: &str) -> Bootstrap {
+    let api_port = semaffore_testhelpers::free_port();
+    let ops_port = semaffore_testhelpers::free_port();
     let ops_listener = if ops.is_empty() {
         String::new()
     } else {
-        format!("    - {{name: o, role: ops, address: \"127.0.0.1:0\", {ops}}}\n")
+        format!("    - {{name: o, role: ops, address: \"127.0.0.2:{ops_port}\", {ops}}}\n")
     };
     Bootstrap::from_yaml(&format!(
-        "version: 2\nserver:\n  listeners:\n    - {{name: a, address: \"127.0.0.1:0\", {api}}}\n{ops_listener}"
+        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n    - {{name: a, address: \"127.0.0.1:{api_port}\", {api}}}\n{ops_listener}"
     ))
     .expect("bootstrap")
 }

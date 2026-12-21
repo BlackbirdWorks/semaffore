@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod configsync;
 #[cfg(test)]
+mod enrichment;
+#[cfg(test)]
 mod golden;
 #[cfg(test)]
 mod http_surface;
@@ -98,8 +100,9 @@ impl Rig {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, text).unwrap();
         }
+        let api_port = semaffore_testhelpers::free_port();
         let yaml = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:0\"}}\n{extra}",
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n{extra}",
             dir.path().display()
         );
         let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
