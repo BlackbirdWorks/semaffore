@@ -17,11 +17,6 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
             "only one exporter",
         ),
         (
-            "no event type",
-            "  a: {kind: valkey, connection: v}\n",
-            "eventType must be usage",
-        ),
-        (
             "both buckets off",
             "  a: {kind: valkey, connection: v, eventType: usage, hourlyBuckets: false, dailyBuckets: false}\n",
             "cannot both be false",

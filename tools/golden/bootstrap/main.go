@@ -144,7 +144,7 @@ func collect(err error, paths *[]string) {
 
 func run(doc string) (string, []string, string) {
 	opts := bootstrap.LoadOptions{
-		AllowInlineSecrets: true,
+		AllowInlineSecrets: false,
 		LookupEnv:          func(name string) (string, bool) {
 			if len(name) == 1 {
 				return "x", true

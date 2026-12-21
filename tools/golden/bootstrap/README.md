@@ -6,15 +6,18 @@ literal documents (`literals.json`: `[{"name","doc"}]`, taken from every documen
 pass to `Parse`) and one-key mutations of `crates/semaffore-config/tests/golden/bootstrap_base.json` (each key
 deleted, set to 29 values of other types and sizes, and given an unknown sibling).
 
-The loader package is internal to semaphore, so the program is copied into a throw-away checkout of semaphore and run
-there:
+The loader package is internal to semaphore, so the program runs in a throw-away copy of semaphore (`git archive`;
+the repository itself is not touched). `refresh.sh` does all of it:
 
-    mkdir <semaphore>/internal/relay/bootstrap/diffgen && cp main.go <semaphore>/internal/relay/bootstrap/diffgen/
-    cd <semaphore> && GOWORK=off go run ./internal/relay/bootstrap/diffgen \
-        <semaffore>/crates/semaffore-config/tests/golden/bootstrap_base.json literals.json extra.json > rows.jsonl
+    tools/golden/bootstrap/refresh.sh <semaphore>
 
-`extra.json` is a list of more mutation rows (`{"name","op":"set|delete|add","path":[...],"value":...}`).
-Copy the rows that `semaffore-config` does not refuse as "not supported" to `bootstrap_rows.jsonl`. The test
+It adds a hook to the copy's `Parse` that records every document the bootstrap tests pass to it, writes them sorted
+and numbered to `literals.json`, and runs `main.go` over the literals and the mutations to write `bootstrap_rows.jsonl`.
+The loader runs with the options of the relay (`AllowInlineSecrets` is off: the relay never sets it).
+The rows include the documents that use a feature semaffore leaves out by design; the test skips the rows that
+`semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`
+(one row name per line).
+The test
 `cargo test -p semaffore-config --test bootstrap_golden` needs no Go: it reads the rows and requires every row to agree
 with semaphore, except the rows of `bootstrap_gaps.txt` (rules not ported yet); a row that starts to agree must be
 removed from that list.

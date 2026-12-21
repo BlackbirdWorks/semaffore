@@ -67,6 +67,47 @@ pub fn strict_size<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(Text)
 }
 
+/// A text written as a YAML string: semaphore's reader does not turn a number or a boolean into one (`tagMatches`).
+///
+/// # Errors
+/// The deserializer's error for a number, a boolean or anything that is not a string.
+pub fn strict_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    struct Text;
+    impl Visitor<'_> for Text {
+        type Value = String;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string")
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(value.to_owned())
+        }
+    }
+    deserializer.deserialize_any(Text)
+}
+
+/// [`strict_string`] for a key that may be absent or null.
+///
+/// # Errors
+/// The deserializer's error for a number, a boolean or anything that is not a string.
+pub fn strict_opt_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    struct Text;
+    impl Visitor<'_> for Text {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string")
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(Some(value.to_owned()))
+        }
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(Text)
+}
+
 fn filled(text: Option<&str>) -> bool {
     text.is_some_and(|t| !t.trim().is_empty())
 }
@@ -627,6 +668,26 @@ fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     }
 }
 
+/// `exporter` and `usageStoreExporter` (`validate_refs.go`) for the valkey kind: the connection is named and the
+/// exporter takes usage records only.
+fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+    for (name, exporter) in &boot.exporters {
+        let path = format!("exporters.{name}");
+        if exporter.connection.as_deref().is_none_or(str::is_empty) {
+            errs.push(invalid(
+                format!("{path}.connection"),
+                format!("{MISSING}: name a connection of type valkey"),
+            ));
+        }
+        if exporter.event_type.as_deref() != Some("usage") {
+            errs.push(invalid(
+                format!("{path}.eventType"),
+                "a valkey exporter takes usage records only: set eventType: usage",
+            ));
+        }
+    }
+}
+
 /// `segments`: the minimums of the cache and of the resolver (`flagspec.LRUSettings.Problems`, the `min=1` tags of
 /// `bootstrap.Segments`).
 fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
@@ -711,5 +772,6 @@ impl Bootstrap {
         server_limits(self, errs);
         segments(self, errs);
         metrics(self, errs);
+        exporters(self, errs);
     }
 }

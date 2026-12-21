@@ -49,15 +49,37 @@ impl Secret {
         let filled = given
             .iter()
             .any(|v| v.as_deref().is_some_and(|s| !s.is_empty()));
-        if set == 1 && filled {
-            Ok(())
-        } else {
-            Err(ConfigError::invalid(
+        if set != 1 || !filled {
+            return Err(ConfigError::invalid(
                 path,
                 "a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
-            ))
+            ));
         }
+        // `secretRefInvalid` (`validate.go`): the name of a variable, reported at the key of the reference
+        for (key, name) in [
+            ("fromEnv", &self.from_env),
+            ("fromEnvB64", &self.from_env_b64),
+        ] {
+            if let Some(name) = name
+                && !valid_env_name(name)
+            {
+                return Err(ConfigError::invalid(
+                    format!("{path}.{key}"),
+                    "invalid secret: not a valid environment variable name",
+                ));
+            }
+        }
+        Ok(())
     }
+}
+
+/// `envNameRE`: `^[A-Za-z_][A-Za-z0-9_]*$`.
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// An admin key: a plain string or a secret reference.
@@ -87,6 +109,7 @@ pub struct Evaluation {
     #[serde(default)]
     pub context_enrichment: BTreeMap<String, Value>,
     /// Added to the enrichment under the key `env`.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub environment: Option<String>,
     /// Keeps `semaphore_cacheable` out of the OFREP metadata.
     #[serde(default)]
@@ -351,6 +374,7 @@ pub struct FlagEntry {
     /// One object.
     pub key: Option<String>,
     /// Every object below a prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub prefix: Option<String>,
 }
 
@@ -375,6 +399,7 @@ pub struct FlagSetSource {
     /// Connection name.
     pub connection: String,
     /// Key prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub prefix: Option<String>,
     /// One object.
     pub key: Option<String>,
@@ -520,6 +545,7 @@ pub struct Listener {
     /// TLS.
     pub tls: Option<Tls>,
     /// Name, `^[a-z][a-z0-9-]{0,62}$`.
+    #[serde(default, deserialize_with = "crate::rules::strict_string")]
     pub name: String,
     /// Address `host:port`.
     pub address: Option<String>,
@@ -698,6 +724,7 @@ pub struct Tracing {
     /// OTLP endpoint.
     pub otlp_endpoint: Option<String>,
     /// Service name.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub service_name: Option<String>,
     /// Sampler.
     pub sampler: Option<Sampler>,
@@ -830,8 +857,10 @@ pub struct Exporter {
     #[serde(default)]
     pub meta: BTreeMap<String, String>,
     /// Key prefix.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub key_prefix: Option<String>,
     /// Event type the exporter takes.
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     pub event_type: Option<String>,
     /// Flush interval.
     pub flush_interval: Option<Duration>,
