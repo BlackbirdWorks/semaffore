@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::Rig;
 
 const SET: &str = "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
-const SEGMENTS: &str = "segments:\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: staff, members: [carol]}\n";
+const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: staff, members: [carol]}\n";
 const FLAGS: &str = "
 gated:
   variations: {a: A, b: B}

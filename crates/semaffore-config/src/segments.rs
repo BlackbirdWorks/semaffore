@@ -129,10 +129,13 @@ impl SegmentsDocument {
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Self::from_yaml_noting(text).map(|(doc, _)| doc)
+        let doc: Self = serde_norway::from_str(text)?;
+        doc.validate()?;
+        Ok(doc)
     }
 
-    /// As [`SegmentsDocument::from_yaml`], with the paths of the keys the document does not know
+    /// As [`SegmentsDocument::from_yaml`] for a file as the relay reads it: `apiVersion` and `kind` must be there
+    /// (`flagspec.UnmarshalSegments`), and the result lists the paths of the keys the document does not know
     /// (`segments[0].onEror`; never a value), the keys of each mapping in sorted order. Such a key is not an error.
     /// A merge key (`<<`) is not expanded for this list.
     ///
@@ -140,11 +143,24 @@ impl SegmentsDocument {
     /// A YAML error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
         let doc: Self = serde_norway::from_str(text)?;
+        doc.require_header()?;
         doc.validate()?;
         let tree: serde_norway::Value = serde_norway::from_str(text)?;
         let mut unknown = Vec::new();
         note_unknown(&tree, &DOCUMENT_KEYS, "", &mut unknown);
         Ok((doc, unknown))
+    }
+
+    /// A file names its kind and version (`flagspec.UnmarshalSegments`); only a document built in memory may leave them
+    /// empty (`ValidateSegments`).
+    fn require_header(&self) -> Result<(), ConfigError> {
+        if self.kind.as_deref() != Some("Segments") {
+            return Err(ConfigError::invalid("kind", "kind must be Segments"));
+        }
+        if self.api_version.as_deref() != Some(API_VERSION) {
+            return Err(ConfigError::invalid("apiVersion", "unsupported apiVersion"));
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
