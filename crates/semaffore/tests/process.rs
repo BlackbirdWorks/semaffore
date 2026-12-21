@@ -4,9 +4,11 @@
 #![cfg(test)]
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
@@ -820,4 +822,72 @@ fn the_one_argument_is_version() {
             relay.output()
         );
     }
+}
+
+/// A server that takes every connection and never answers: a call into it is held open. The row reads how many
+/// connections came.
+struct Hung {
+    address: String,
+    accepted: Arc<AtomicUsize>,
+}
+
+impl Hung {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                count.fetch_add(1, Ordering::SeqCst);
+                // the connection is held open and read until the peer goes away; nothing is ever answered
+                std::thread::spawn(move || {
+                    let mut buffer = [0_u8; 64];
+                    while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
+                });
+            }
+        });
+        Self { address, accepted }
+    }
+
+    fn reached(&self) -> bool {
+        until(|| self.accepted.load(Ordering::SeqCst) > 0)
+    }
+}
+
+/// The second signal ends the last stage, the stop of the exporters (Go `TestShutdownSecondSignalEndsTheLastStage`):
+/// the collector never answers.
+#[test]
+fn a_second_signal_ends_the_last_stage() {
+    let port = free_port();
+    let collector = Hung::start();
+    let site = Site::new(
+        port,
+        &format!(
+            "  shutdown: {{drainDelay: 0s, timeout: 60s}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
+            collector.address
+        ),
+    );
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    relay.signal("TERM");
+    assert!(
+        relay.has_logged("shutdown: the exporters are stopping"),
+        "{}",
+        relay.output()
+    );
+    assert!(collector.reached(), "the last spans were not sent");
+    assert!(
+        relay.child.try_wait().unwrap().is_none(),
+        "the last stage ended without the second signal: {}",
+        relay.output()
+    );
+    relay.signal("INT");
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert!(relay.output().contains("stopped hard by a second signal"));
 }
