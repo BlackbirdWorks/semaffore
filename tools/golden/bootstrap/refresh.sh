@@ -65,12 +65,15 @@ func marshalString(s string) ([]byte, error) { return json.Marshal(s) }
 GO
 
 captured=$work/captured.jsonl
-GOWORK=off SEMAFFORE_CAPTURE=$captured go test -count=1 ./internal/relay/bootstrap/... >/dev/null || true
+# a failing test would leave a partial capture: stop, publish nothing
+GOWORK=off SEMAFFORE_CAPTURE=$captured go test -count=1 ./internal/relay/bootstrap/... >/dev/null
 
 # a stable order and numbering: the documents sorted, each once. A value that looks like a credential (a scanner of a
 # company trips on fake ones too) is replaced by a neutral placeholder BEFORE both sides run; orig.json keeps the
 # documents as captured, only to show that the answer of semaphore did not change.
-python3 - "$captured" "$here/literals.json" "$work/orig.json" <<'PY'
+staged=$work/staged
+mkdir "$staged"
+python3 - "$captured" "$staged/literals.json" "$work/orig.json" <<'PY'
 import json, re, sys
 
 marks = {}
@@ -79,7 +82,7 @@ def neutral(doc):
     # a marker token becomes a short one ("m-1"): one document keeps its markers apart, none looks like a password
     doc = re.sub(r"CANARY-[A-Za-z0-9-]+", lambda m: marks.setdefault(m.group(0), "m-%d" % (len(marks) + 1)), doc)
     doc = doc.replace("CANARY", "MARKER").replace("PASSW0RD", "WORD")
-    doc = doc.replace("AKIA", "KEYID")
+    doc = doc.replace("AKIA", "KEYID").replace("hunter2", "m-pw")
     # the password of a userinfo: scheme://user:password@host
     return re.sub(r'(://[^:/@\s"\\]+):[^@/\s"\\]+@', r"\1:x@", doc)
 
@@ -95,10 +98,10 @@ PY
 mkdir internal/relay/bootstrap/diffgen
 cp "$here/main.go" internal/relay/bootstrap/diffgen/
 GOWORK=off go run ./internal/relay/bootstrap/diffgen \
-    "$golden/bootstrap_base.json" "$here/literals.json" "$here/extra_rows.json" > "$golden/bootstrap_rows.jsonl"
+    "$golden/bootstrap_base.json" "$staged/literals.json" "$here/extra_rows.json" > "$staged/bootstrap_rows.jsonl"
 GOWORK=off go run ./internal/relay/bootstrap/diffgen \
     "$golden/bootstrap_base.json" "$work/orig.json" "$here/extra_rows.json" > "$work/orig_rows.jsonl"
-python3 - "$golden/bootstrap_rows.jsonl" "$work/orig_rows.jsonl" <<'PY'
+python3 - "$staged/bootstrap_rows.jsonl" "$work/orig_rows.jsonl" <<'PY'
 import json, sys
 new = {r["name"]: r["go"] for r in map(json.loads, open(sys.argv[1])) if r["name"].startswith("go-test-")}
 old = {r["name"]: r["go"] for r in map(json.loads, open(sys.argv[2])) if r["name"].startswith("go-test-")}
@@ -109,4 +112,8 @@ if different:
     print("changed:", ", ".join(different[:20]))
     sys.exit(1)
 PY
+# every step ended well: only now are the checked-in files replaced
+[ -s "$staged/literals.json" ] && [ -s "$staged/bootstrap_rows.jsonl" ]
+mv "$staged/literals.json" "$here/literals.json"
+mv "$staged/bootstrap_rows.jsonl" "$golden/bootstrap_rows.jsonl"
 echo "rows: $(wc -l < "$golden/bootstrap_rows.jsonl")"

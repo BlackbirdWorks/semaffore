@@ -2233,7 +2233,7 @@
 },
 {
 "name": "go-test-0558",
-"doc": "version: 2\nconnections:\n  c: {type: redis, addresses: [\"h:1\"], password: hunter2}\n"
+"doc": "version: 2\nconnections:\n  c: {type: redis, addresses: [\"h:1\"], password: m-pw}\n"
 },
 {
 "name": "go-test-0559",
@@ -2281,7 +2281,7 @@
 },
 {
 "name": "go-test-0570",
-"doc": "version: 2\nconnections:\n  c: {type: redis, sentinel: {masterName: m, addresses: [\"s:1\"], password: hunter2}}\n"
+"doc": "version: 2\nconnections:\n  c: {type: redis, sentinel: {masterName: m, addresses: [\"s:1\"], password: m-pw}}\n"
 },
 {
 "name": "go-test-0571",
@@ -2389,7 +2389,7 @@
 },
 {
 "name": "go-test-0597",
-"doc": "version: 2\nconnections:\n  c: {type: valkey, sentinel: {masterName: m, addresses: [\"s:1\"], password: hunter2}}\n"
+"doc": "version: 2\nconnections:\n  c: {type: valkey, sentinel: {masterName: m, addresses: [\"s:1\"], password: m-pw}}\n"
 },
 {
 "name": "go-test-0598",
@@ -10181,7 +10181,7 @@
 },
 {
 "name": "go-test-2545",
-"doc": "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:1\"], password: hunter2}\n"
+"doc": "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:1\"], password: m-pw}\n"
 },
 {
 "name": "go-test-2546",
@@ -11093,7 +11093,7 @@
 },
 {
 "name": "go-test-2773",
-"doc": "version: 2\nexporters:\n  e:\n    kind: kafka\n    kafka:\n      topic: t\n      addresses: [\"h:9092\"]\n      net: {sasl: {mechanism: GSSAPI, gssapi: {password: hunter2}}}\n"
+"doc": "version: 2\nexporters:\n  e:\n    kind: kafka\n    kafka:\n      topic: t\n      addresses: [\"h:9092\"]\n      net: {sasl: {mechanism: GSSAPI, gssapi: {password: m-pw}}}\n"
 },
 {
 "name": "go-test-2774",
@@ -11105,7 +11105,7 @@
 },
 {
 "name": "go-test-2776",
-"doc": "version: 2\nexporters:\n  e:\n    kind: kafka\n    kafka:\n      topic: t\n      addresses: [\"h:9092\"]\n      net: {sasl: {password: hunter2}}\n"
+"doc": "version: 2\nexporters:\n  e:\n    kind: kafka\n    kafka:\n      topic: t\n      addresses: [\"h:9092\"]\n      net: {sasl: {password: m-pw}}\n"
 },
 {
 "name": "go-test-2777",

@@ -100,6 +100,10 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
     }
 }
 
+/// A truncated or empty corpus must fail, not pass with nothing compared. The checked-in corpus compares a little over
+/// this many rows; a refresh that loses more than a few rows fails here.
+const MIN_COMPARED: usize = 7_000;
+
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 
 const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
@@ -114,6 +118,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
     let path_gaps: std::collections::BTreeSet<&str> = PATH_GAPS.lines().collect();
     let mut wrong = Vec::new();
     let mut wrong_paths = Vec::new();
+    let mut compared = 0_usize;
     for line in ROWS.lines() {
         let row: Value = serde_norway::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -127,6 +132,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         if out_of_scope {
             continue;
         }
+        compared += 1;
         if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
             let mut go_paths: Vec<String> = row["paths"]
                 .as_sequence()
@@ -155,6 +161,10 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
             ));
         }
     }
+    assert!(
+        compared >= MIN_COMPARED,
+        "only {compared} rows compared, at least {MIN_COMPARED} expected: the corpus is truncated"
+    );
     assert!(
         wrong.is_empty(),
         "{} rows:\n{}",

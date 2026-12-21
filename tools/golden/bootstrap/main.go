@@ -215,6 +215,9 @@ func main() {
 		}
 		seen[doc] = true
 		r.Go, r.Paths, r.Text = run(doc)
-		_ = enc.Encode(r)
+		if err := enc.Encode(r); err != nil {
+			fmt.Fprintln(os.Stderr, "writing a row:", err)
+			os.Exit(1)
+		}
 	}
 }
