@@ -231,6 +231,50 @@ fn check_flags(flags: &Flags) -> Result<(), String> {
     ))
 }
 
+/// What `claimsOf` and `flagspec.validateAPIKeys` refuse in a flag set file: a name that is not a valid flag set name
+/// or is the reserved `default`, an empty API key and a repeated one.
+fn check_set_file(file: &SetFile, key: &str) -> Result<(), String> {
+    let name = file
+        .name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| stem(key));
+    if !is_set_name(&name) {
+        return Err(format!(
+            "the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$"
+        ));
+    }
+    if name == "default" {
+        return Err(
+            "the flag set name \"default\" is the one of the flags section of the bootstrap file"
+                .to_owned(),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for api_key in &file.api_keys {
+        let text = api_key.expose();
+        if text.is_empty() || !seen.insert(text) {
+            return Err(
+                "the object is not valid: 1 problems, first problem: ".to_owned()
+                    + if text.is_empty() {
+                        "invalid-value"
+                    } else {
+                        "duplicate-key"
+                    },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `flagspec.ValidName`: `^[a-z][a-z0-9-]{0,62}$`.
+fn is_set_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
 const NOT_UTF8: &str = "the object is not a valid document: decode error";
 
@@ -850,7 +894,8 @@ impl Loader {
         self.refusals.remove(&id);
         let parsed = std::str::from_utf8(&object.body)
             .map_err(|_| NOT_UTF8.to_owned())
-            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)));
+            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)))
+            .and_then(|file| check_set_file(&file, &info.key).map(|()| file));
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);
