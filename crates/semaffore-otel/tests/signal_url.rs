@@ -1,11 +1,11 @@
-//! The URL an exporter posts to: the signal path goes on the path of the base, and no query or fragment is sent (the Go
-//! exporter builds it from the scheme, host and path).
+//! The URL an exporter posts to for the base of the file: the signal path goes on the path, before a query, and a
+//! fragment is not sent.
 #![cfg(test)]
 
 use semaffore_otel::signal_url;
 
 #[test]
-fn the_signal_path_goes_on_the_path_and_the_query_is_not_sent() {
+fn the_signal_path_goes_on_the_path_before_the_query() {
     struct Case {
         name: &'static str,
         base: &'static str,
@@ -25,12 +25,12 @@ fn the_signal_path_goes_on_the_path_and_the_query_is_not_sent() {
         Case {
             name: "a query",
             base: "http://collector/base/p?token=zz",
-            want: "http://collector/base/p/v1/traces",
+            want: "http://collector/base/p/v1/traces?token=zz",
         },
         Case {
             name: "a query and a fragment",
             base: "http://collector/base?a=b#frag",
-            want: "http://collector/base/v1/traces",
+            want: "http://collector/base/v1/traces?a=b",
         },
     ];
     for case in cases {
