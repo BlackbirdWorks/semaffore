@@ -3064,6 +3064,7 @@ name = "semaffore-eval"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "proptest",
  "semaffore-config",
  "semaffore-rules",
  "serde_json",
