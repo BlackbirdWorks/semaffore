@@ -40,7 +40,10 @@ fn main() -> ExitCode {
         }
     }
     // the one place that reads the environment; the rest of the relay is handed the values
-    let resolved = resolve(&Environment::read(|name| std::env::var(name).ok()));
+    // a value that is not UTF-8 is not dropped as unset: it reaches its check (which refuses it, naming the variable)
+    let resolved = resolve(&Environment::read(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }));
     let Some(config) = resolved.config else {
         let _ = writeln!(
             std::io::stderr(),
@@ -58,7 +61,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let code = match runtime.block_on(Box::pin(app::run_with(&config, &resolved.overrides))) {
+    let result = runtime.block_on(Box::pin(app::run_with(&config, &resolved.overrides)));
+    let code = match &result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %err, "the relay stopped");
@@ -67,6 +71,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    if matches!(result, Err(app::RunError::HardStop)) {
+        // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
+        runtime.shutdown_background();
+    } else {
+        runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    }
     code
 }

@@ -39,7 +39,8 @@ const ALL_VARIABLES: [&str; 8] = [
 pub struct Environment(BTreeMap<String, String>);
 
 impl Environment {
-    /// Read the variables of the relay through `lookup` (the binary passes `std::env::var`).
+    /// Read the variables of the relay through `lookup` (the binary passes the process environment).
+    #[must_use]
     pub fn read(lookup: impl Fn(&str) -> Option<String>) -> Self {
         Self(
             ALL_VARIABLES

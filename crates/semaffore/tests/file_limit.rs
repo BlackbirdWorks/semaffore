@@ -5,6 +5,8 @@
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
+use semaffore_core::ratelimit::REFUSED;
+use semaffore_core::source::SourceError;
 
 const CALLS: usize = 40;
 
@@ -22,11 +24,18 @@ async fn refused(extra: &str) -> usize {
         .await
         .unwrap();
     let source = parts.sources.get("control").unwrap();
-    let mut results = Vec::with_capacity(CALLS);
+    let mut refused = 0;
     for _ in 0..CALLS {
-        results.push(source.list("flagsets/").await.is_err());
+        match source.list("flagsets/").await {
+            Ok(_) => {}
+            // any other failure is a broken listing, not the limit
+            Err(SourceError::Failed(text)) if text == REFUSED => {
+                refused = usize::saturating_add(refused, 1);
+            }
+            Err(other) => panic!("the listing failed for another reason: {other}"),
+        }
     }
-    results.into_iter().filter(|failed| *failed).count()
+    refused
 }
 
 #[tokio::test(start_paused = true)]

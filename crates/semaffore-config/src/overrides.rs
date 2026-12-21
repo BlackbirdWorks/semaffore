@@ -1,4 +1,4 @@
-//! The command line flags and the `SEMAPHORE_*` variables that override the bootstrap file (semaphore
+//! The `SEMAPHORE_*` variables that override the bootstrap file (semaphore
 //! `bootstrap.Overrides` and `applyOverrides`).
 
 use std::collections::BTreeMap;
@@ -8,8 +8,8 @@ use crate::bootstrap::{Bootstrap, Listener, LogFormat, LogLevel, Logging, Role, 
 use crate::error::ConfigError;
 use crate::scalar::{DelayOrZero, Duration};
 
-/// One value from the command line or the environment, with the text that names where it came from, for the error of a
-/// bad value (`flag --listen`, `environment variable SEMAPHORE_LISTEN`).
+/// One value from the environment, with the text that names where it came from, for the error of a
+/// bad value (`environment variable SEMAPHORE_LISTEN`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
     /// The value as it was written.
@@ -29,7 +29,19 @@ impl Given {
     }
 }
 
-/// What the command line and the environment say; each is already resolved flag over variable.
+/// What the environment says: the values that win over the bootstrap file, each with where it came from.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Given, Overrides};
+///
+/// let overrides = Overrides {
+///     listen: Some(Given::new("127.0.0.1:9000", "environment variable SEMAPHORE_LISTEN")),
+///     ..Overrides::default()
+/// };
+/// let yaml = "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
+/// let boot = Bootstrap::from_yaml_with(yaml, &overrides).unwrap();
+/// assert_eq!(boot.server.listeners[0].address.as_deref(), Some("127.0.0.1:9000"));
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
     /// `observability.logging.level`.
@@ -198,7 +210,7 @@ fn listener(name: &str, address: &str, role: Role) -> Listener {
 
 impl ConfigError {
     /// Name the source in the error of an overridden value (`sources` maps its path to where it came from):
-    /// `path: invalid value: set by flag --listen: expected ...`.
+    /// `path: invalid value: set by environment variable SEMAPHORE_LISTEN: expected ...`.
     pub(crate) fn naming(self, sources: &BTreeMap<String, String>) -> Self {
         let Self::Invalid { path, reason } = self else {
             return self;

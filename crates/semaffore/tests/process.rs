@@ -214,8 +214,14 @@ fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
         &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
     );
     assert!(ready(&mut relay, port));
+    let signalled = Instant::now();
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(0));
+    assert!(
+        signalled.elapsed() >= Duration::from_secs(1),
+        "the relay ended before its drain delay of 1s: {:?}",
+        signalled.elapsed()
+    );
 }
 
 #[test]
@@ -652,7 +658,7 @@ fn a_bad_variable_is_refused_with_its_source() {
         },
         Case {
             name: "SEMAPHORE_SHUTDOWN_TIMEOUT zero",
-            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "0s")],
+            env: &[("SEMAPHORE_SHUTDOWN_TIMEOUT", "0ms")],
             want: "server.shutdown.timeout: invalid duration: set by environment variable SEMAPHORE_SHUTDOWN_TIMEOUT",
         },
         Case {
@@ -674,7 +680,75 @@ fn a_bad_variable_is_refused_with_its_source() {
             case.name,
             relay.output()
         );
+        // the error names the variable and never gives its value back
+        for (_, value) in case.env {
+            assert!(
+                !relay.output().contains(value),
+                "{}: the value is in the output: {}",
+                case.name,
+                relay.output()
+            );
+        }
     }
+}
+
+#[test]
+fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
+    use std::os::unix::ffi::OsStrExt;
+    struct Case {
+        name: &'static str,
+        variable: &'static str,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "log level",
+            variable: "SEMAPHORE_LOG_LEVEL",
+            want: "set by environment variable SEMAPHORE_LOG_LEVEL",
+        },
+        Case {
+            name: "listen address",
+            variable: "SEMAPHORE_LISTEN",
+            want: "set by environment variable SEMAPHORE_LISTEN",
+        },
+    ];
+    for case in cases {
+        let site = Site::new(free_port(), "");
+        let log = site.dir.path().join("relay.log");
+        let file = std::fs::File::create(&log).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env_clear()
+            .env("SEMAPHORE_CONFIG", site.config())
+            .env(case.variable, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file))
+            .spawn()
+            .unwrap();
+        let code = child.wait().unwrap().code();
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(code, Some(1), "{}: {output}", case.name);
+        assert!(output.contains(case.want), "{}: {output}", case.name);
+    }
+}
+
+#[test]
+fn a_sighup_reads_the_file_with_the_variables_of_the_start() {
+    let (file_port, port) = (free_port(), free_port());
+    let site = Site::new(file_port, "");
+    let config = site.config().display().to_string();
+    let listen = format!("127.0.0.1:{port}");
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", &config), ("SEMAPHORE_LISTEN", &listen)],
+    );
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("nothing that needs a restart changed"),
+        "the variable was not applied again: {}",
+        relay.output()
+    );
 }
 
 #[test]
@@ -701,6 +775,18 @@ fn the_one_argument_is_version() {
         Case {
             name: "version with more",
             args: &["--version", "--help"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "version with a value",
+            args: &["--version=1"],
+            code: 2,
+            out: "no arguments are taken",
+        },
+        Case {
+            name: "an empty argument",
+            args: &[""],
             code: 2,
             out: "no arguments are taken",
         },

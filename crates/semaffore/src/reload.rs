@@ -19,7 +19,19 @@ pub enum Outcome {
     NeedsRestart(Vec<&'static str>),
 }
 
-/// Read the file again with the same flags and variables as the start, and check it against what runs.
+/// Read the file again with the same variables as the start, and check it against what runs.
+///
+/// ```no_run
+/// use semaffore::reload::{Outcome, read_again};
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// # async fn check(running: &Bootstrap) {
+/// let outcome = read_again(std::path::Path::new("bootstrap.yaml"), &Overrides::default(), running).await;
+/// if let Ok(Outcome::NeedsRestart(settings)) = outcome {
+///     assert!(!settings.is_empty());
+/// }
+/// # }
+/// ```
 ///
 /// # Errors
 /// [`RunError`] when the file cannot be read, does not load, or names a connection that does not run: the relay keeps
@@ -130,7 +142,7 @@ fn connections_named(boot: &Bootstrap) -> Vec<&str> {
     names.extend(
         boot.flags
             .iter()
-            .flat_map(|f| f.sources.iter())
+            .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
             .map(|s| s.connection.as_str()),
     );
     names

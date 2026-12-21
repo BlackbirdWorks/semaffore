@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, SegmentDefinition, SegmentsDocument, SetFile,
-    require_yaml,
+    require_yaml, valid_name,
 };
 use semaffore_eval::{Queries, validate_flags};
 use semaffore_rules::SegmentTerm;
@@ -102,6 +102,7 @@ const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
     "flag data: more flag set files are not usable than this log names; /info lists the first ones";
 const MSG_FILE_RECOVERED: &str = "flag data: a file of a flag set is not failing any more";
+const MSG_SET_NAME: &str = "the name of the flag set does not match ^[a-z][a-z0-9-]{0,62}$";
 const MSG_SET_VALID: &str = "flag data: a flag set file that was reported is valid again";
 
 /// The name of an object in a log: connection and key.
@@ -793,7 +794,20 @@ impl Loader {
         self.refusals.remove(&id);
         let parsed = std::str::from_utf8(&object.body)
             .map_err(|_| NOT_UTF8.to_owned())
-            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)));
+            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)))
+            .and_then(|file| {
+                // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
+                let name = file
+                    .name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| stem(&info.key));
+                if valid_name(&name) {
+                    Ok(file)
+                } else {
+                    Err(MSG_SET_NAME.to_owned())
+                }
+            });
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);

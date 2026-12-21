@@ -220,6 +220,14 @@ fn make_loader(
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
 /// stops the relay at once. SIGHUP reads the bootstrap file again.
 ///
+/// ```no_run
+/// use semaffore_config::Overrides;
+///
+/// # async fn serve() -> Result<(), semaffore::app::RunError> {
+/// semaffore::app::run_with(std::path::Path::new("bootstrap.yaml"), &Overrides::default()).await
+/// # }
+/// ```
+///
 /// # Errors
 /// [`RunError`] for a bootstrap file that cannot be used, a listener that fails, a start that times out, or a hard
 /// stop.
@@ -464,8 +472,9 @@ fn spawn_reload(
     (stop, signals): (&watch::Sender<bool>, &Signals),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
-    let config = config.to_path_buf();
-    let overrides = overrides.clone();
+    let config: Arc<Path> = Arc::from(config);
+    let overrides = Arc::new(overrides.clone());
+    let running = Arc::new(running);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
@@ -478,7 +487,26 @@ fn spawn_reload(
                 _ = stop.wait_for(|stopped| *stopped) => return,
                 _ = signalled.wait_for(|signalled| *signalled) => return,
             }
-            match reload::read_again(&config, &overrides, &running).await {
+            // the read runs as a task of its own, so a panic in it is caught here and the next SIGHUP still reloads
+            let job = tokio::spawn({
+                let (config, overrides, running) = (
+                    Arc::clone(&config),
+                    Arc::clone(&overrides),
+                    Arc::clone(&running),
+                );
+                async move { reload::read_again(&config, &overrides, &running).await }
+            });
+            let read = match job.await {
+                Ok(read) => read,
+                Err(ended) if ended.is_panic() => {
+                    tracing::error!(
+                        "the reload of the bootstrap file panicked, the relay keeps its settings"
+                    );
+                    continue;
+                }
+                Err(_) => return,
+            };
+            match read {
                 Ok(reload::Outcome::Unchanged) => {
                     told.clear();
                     tracing::info!(
@@ -951,8 +979,8 @@ impl Telemetry {
     }
 
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
-    async fn shutdown(self, bound: Duration) {
-        let Self { otel, metrics, .. } = self;
+    async fn shutdown(mut self, bound: Duration) {
+        let (otel, metrics) = (self.otel.take(), self.metrics.take());
         // the SDK does not hold its own deadline (the batch worker can sit in a request): the end runs on a thread of its
         // own and is given up at `bound`, so the process stops on time (the thread dies with it)
         let (done, ended) = tokio::sync::oneshot::channel();
@@ -984,6 +1012,20 @@ impl Telemetry {
                 tracing::warn!(error = %error, "the last runtime metrics were not all exported");
             }
         }
+    }
+}
+
+impl Drop for Telemetry {
+    /// A provider that is dropped as its last owner shuts down by itself and blocks (the SDK waits up to five seconds
+    /// for the collector), so a cut shutdown hands the parts to a thread and does not drop them on the runtime.
+    fn drop(&mut self) {
+        let parts = (self.tracer.take(), self.otel.take(), self.metrics.take());
+        if parts.0.is_none() && parts.1.is_none() && parts.2.is_none() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("telemetry-drop".to_owned())
+            .spawn(move || drop(parts));
     }
 }
 
