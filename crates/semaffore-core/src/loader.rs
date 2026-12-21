@@ -7,7 +7,7 @@
 //! - flag sets are independent: each is built from its own files, a set whose file fails does not block the others;
 //! - first wins on overlap: a name or an API key claimed by an earlier flag set is not given to a later one, and in a
 //!   flag set a later flag file wins on a flag key;
-//! - a flag file with validation findings drops only the bad flags and keeps the good ones;
+//! - a flag file with a flag that fails validation is refused as a whole (`flagcheck.Error`), like a file that does not decode;
 //! - an unreadable, missing or invalid flag file keeps the last good content of that file, the other files of the flag
 //!   set serve what they read now (semaphore: `Consumer.variantOf` with `Consumer.serve`); a file that never loaded is
 //!   left out; the flag set fails as a whole only when none of its files is readable and valid now, and then it serves
@@ -76,8 +76,6 @@ pub struct PassReport {
     pub flags: usize,
     /// Reads or listings that failed (an object that does not exist is not a failure).
     pub failures: usize,
-    /// Flags dropped by validation in the files that were loaded by this pass.
-    pub rejected: usize,
 }
 
 /// A rule that uses a segment which is not defined (see [`Loader::undefined_segments`]).
@@ -183,6 +181,54 @@ fn redact(err: &ConfigError) -> String {
     }
 }
 
+/// Semaphore refuses a flag file as a whole when one flag does not pass the flag check (`flagcheck.Error`, `redact`):
+/// the count and the first few keys of the flags, each on one line and cut.
+fn check_flags(flags: &Flags) -> Result<(), String> {
+    const NAMED: usize = 3;
+    const NAME_RUNES: usize = 80;
+    let findings = validate_flags(flags);
+    let mut bad: Vec<&str> = Vec::new();
+    for finding in &findings {
+        if !bad.contains(&finding.flag.as_str()) {
+            bad.push(finding.flag.as_str());
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = bad
+        .iter()
+        .take(NAMED)
+        .map(|key| {
+            let line = key
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let shown = if line.chars().count() > NAME_RUNES {
+                let cut: String = line.chars().take(NAME_RUNES - 1).collect();
+                format!("{cut}\u{2026}")
+            } else {
+                line
+            };
+            format!("{shown:?}")
+        })
+        .collect();
+    let more = bad.len().saturating_sub(NAMED);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "the object is not valid: {} flags do not pass the flag check: {}{tail}",
+        bad.len(),
+        named.join(", ")
+    ))
+}
+
 /// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
 const NOT_UTF8: &str = "the object is not a valid document: decode error";
 
@@ -262,7 +308,6 @@ struct CachedFlags {
     good: bool,
     flags: Arc<BTreeMap<String, Flag>>,
     queries: Arc<Queries>,
-    rejected: usize,
     refused: Option<Version>,
 }
 
@@ -843,7 +888,6 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         failures: &mut usize,
-        rejected: &mut usize,
     ) -> Option<(FlagFile, bool, Version)> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
@@ -889,23 +933,11 @@ impl Loader {
         let parsed = require_yaml(&info.key)
             .map_err(|e| redact(&e))
             .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| Flags::from_yaml(text).map_err(|e| redact(&e)));
+            .and_then(|text| Flags::from_yaml(text).map_err(|e| redact(&e)))
+            .and_then(|flags| check_flags(&flags).map(|()| flags));
         match parsed {
             Ok(flags) => {
-                let findings = validate_flags(&flags);
-                let mut bad: Vec<&str> = findings.iter().map(|f| f.flag.as_str()).collect();
-                bad.dedup();
-                let dropped = bad.len();
-                let kept: BTreeMap<String, Flag> = flags
-                    .0
-                    .iter()
-                    .filter(|(key, _)| !bad.contains(&key.as_str()))
-                    .map(|(key, flag)| (key.clone(), flag.clone()))
-                    .collect();
-                if dropped > 0 {
-                    *rejected = rejected.saturating_add(dropped);
-                    tracing::warn!(file = %label(&id), rejected = dropped, findings = findings.len(), kept = kept.len(), "flag file loaded with rejected flags");
-                }
+                let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(Queries::for_flags(kept.values()));
                 self.stats.queries_parsed =
                     self.stats.queries_parsed.saturating_add(queries.parses());
@@ -919,7 +951,6 @@ impl Loader {
                         good: true,
                         flags: Arc::clone(&kept),
                         queries: Arc::clone(&queries),
-                        rejected: dropped,
                         refused: None,
                     },
                 );
@@ -956,7 +987,6 @@ impl Loader {
                     good: false,
                     flags: Arc::new(BTreeMap::new()),
                     queries: Arc::new(Queries::default()),
-                    rejected: 0,
                     refused: Some(read),
                 },
             );
@@ -1087,12 +1117,7 @@ impl Loader {
         previous
     }
 
-    async fn build(
-        &mut self,
-        def: &SetDef,
-        failures: &mut usize,
-        rejected: &mut usize,
-    ) -> FlagSetState {
+    async fn build(&mut self, def: &SetDef, failures: &mut usize) -> FlagSetState {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
@@ -1142,9 +1167,8 @@ impl Loader {
             }
             for info in &objects {
                 self.build_modified = self.build_modified.max(modified_of(info));
-                if let Some(((file, file_queries), fresh, content)) = self
-                    .flag_file(&owner, &connection, info, failures, rejected)
-                    .await
+                if let Some(((file, file_queries), fresh, content)) =
+                    self.flag_file(&owner, &connection, info, failures).await
                 {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
@@ -1495,10 +1519,7 @@ impl Loader {
         let unread = self.spec_read.iter().any(|read| !read);
         let degraded = failures > 0
             || !self.pass_problems.is_empty()
-            || self
-                .flag_files
-                .values()
-                .any(|c| c.rejected > 0 || c.refused.is_some());
+            || self.flag_files.values().any(|c| c.refused.is_some());
         (unread, degraded)
     }
 
@@ -1674,7 +1695,6 @@ impl Loader {
 
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
-        let mut rejected = 0_usize;
         self.begin_pass(only);
         self.listing_failures.clear();
         self.incomplete = false;
@@ -1708,7 +1728,7 @@ impl Loader {
             self.build_fresh = 0;
             self.no_segments = false;
             let failed_before = failures;
-            let mut state = Box::pin(self.build(def, &mut failures, &mut rejected)).await;
+            let mut state = Box::pin(self.build(def, &mut failures)).await;
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
@@ -1752,7 +1772,6 @@ impl Loader {
                 sets,
                 flags,
                 failures,
-                rejected,
             };
         }
         self.registry
@@ -1762,7 +1781,6 @@ impl Loader {
                 sets,
                 flags,
                 failures,
-                rejected,
             };
         }
         self.tell_problems(&live_sets);
@@ -1771,7 +1789,6 @@ impl Loader {
             sets,
             flags,
             failures,
-            rejected,
         }
     }
 }

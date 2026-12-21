@@ -20,21 +20,62 @@ fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
         .map_or_else(Vec::new, |s| s.flags.keys().cloned().collect())
 }
 
+/// One invalid flag refuses the whole flag file (`flagcheck.Error`); the only file of the flag set is gone with it, so
+/// the set is absent (its key answers 401). `onError: bogus` is not a finding and serves everything.
 #[tokio::test]
-async fn a_bad_flag_drops_only_itself() {
-    let broken = format!(
-        "{FLAGS_A}broken-flag:\n  variations: {{a: 1, b: \"text\"}}\n  defaultRule: {{name: d, variation: a}}\n"
-    );
-    let files = vec![
-        ("flagsets/tenant.yaml", tenant_set()),
-        ("flags-a.yaml", broken),
+async fn one_invalid_flag_refuses_the_whole_file() {
+    struct Case {
+        name: &'static str,
+        bad: &'static str,
+        want_flags: usize,
+    }
+    let cases = [
+        Case {
+            name: "default rule names an unknown variation",
+            bad: "{variations: {a: 1, b: 2}, defaultRule: {variation: zzz}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "variations of mixed types",
+            bad: "{variations: {a: 1, b: \"x\"}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a query that does not parse",
+            bad: "{variations: {a: 1, b: 2}, targeting: [{query: 'size gt 10 and', variation: b}], defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a null variation",
+            bad: "{variations: {a: 1, b: ~}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "trackEvents that is not a boolean",
+            bad: "{trackEvents: maybe, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
+            want_flags: 0,
+        },
+        Case {
+            name: "a flag-level onError is not a key of the flag and is not rejected",
+            bad: "{onError: bogus, variations: {a: 1, b: 2}, defaultRule: {variation: a}}",
+            want_flags: 10,
+        },
     ];
-    let rig = Rig::start(&files, "").await;
-    let flags = flags_of(&rig, TENANT);
-    assert!(flags.contains(&"bool-flag".to_owned()));
-    assert!(!flags.contains(&"broken-flag".to_owned()));
-    assert_eq!(flags.len(), 9);
-    rig.stop().await;
+    for case in cases {
+        let broken = format!("{FLAGS_A}broken-flag: {}\n", case.bad);
+        let files = vec![
+            ("flagsets/tenant.yaml", tenant_set()),
+            ("flags-a.yaml", broken),
+        ];
+        let rig = Rig::start(&files, "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_flags,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
 }
 
 #[tokio::test]
