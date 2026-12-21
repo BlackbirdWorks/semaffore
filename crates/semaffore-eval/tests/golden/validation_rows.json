@@ -273,5 +273,143 @@
   "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'v gt 1.2.3.4'\n      variation: on\n",
   "want": "validating the flag: invalid query: parsing the query: invalid rule \"v gt 1.2.3.4\": unexpected input \".\"",
   "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator co with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x co [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator sw with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x sw [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x sw [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator ew with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x ew [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x ew [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator CO with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x CO [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x CO [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator SW with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x SW [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x SW [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1,2]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1.0]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1.0]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: Invalid operation on the type",
+  "flag": "flag-a"
+ },
+ {
+  "name": "string operator EW with list [1, 2.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x EW [1, 2.5]'\n      variation: on\n",
+  "want": "validating the flag: invalid query: parsing the query: invalid rule \"x EW [1, 2.5]\": line 1:9 mismatched input '2.5' expecting INT",
+  "flag": "flag-a"
+ },
+ {
+  "name": "list operand x co [\"a\"]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co [\"a\"]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x in [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x in [1,2]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x in [1.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x in [1.5]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x eq [1,2]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x eq [1,2]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x gt [1.5]",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x gt [1.5]'\n      variation: on\n",
+  "want": "valid"
+ },
+ {
+  "name": "list operand x co \"a\"",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x co \"a\"'\n      variation: on\n",
+  "want": "valid"
  }
 ]

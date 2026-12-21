@@ -179,7 +179,7 @@ fn float_eq(left: f64, right: f64) -> bool {
 const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
     match right {
         Literal::Null | Literal::Bool(_) => !matches!(op, CompareOp::Eq | CompareOp::Ne),
-        Literal::Int(_) | Literal::Float(_) => {
+        Literal::Int(_) | Literal::Float(_) | Literal::Ints(_) | Literal::Floats(_) => {
             matches!(op, CompareOp::Co | CompareOp::Sw | CompareOp::Ew)
         }
         Literal::Version(_) => matches!(
