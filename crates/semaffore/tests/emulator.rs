@@ -176,8 +176,9 @@ fn bootstrap_with_sources(
     connection_extra: &str,
     sources: &str,
 ) -> Bootstrap {
+    let api_port = semaffore_testhelpers::free_port();
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1031\"}}\n"
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     );
     Bootstrap::from_yaml(&yaml).unwrap()
 }

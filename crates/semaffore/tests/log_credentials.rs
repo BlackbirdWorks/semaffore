@@ -223,10 +223,11 @@ fn an_otlp_export_logs_no_header_value() {
     )
     .unwrap();
     let config = dir.path().join("bootstrap.yaml");
+    let api_port = semaffore_testhelpers::free_port();
     std::fs::write(
         &config,
         format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1031\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nobservability:\n  logging: {{level: debug}}\n  tracing: {{otlpEndpoint: \"http://{address}\"}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             dir.path().display()
         ),
     )

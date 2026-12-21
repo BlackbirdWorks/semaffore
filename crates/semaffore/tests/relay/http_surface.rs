@@ -439,6 +439,8 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
 
 #[tokio::test]
 async fn listeners_and_keys_are_refused_with_a_clear_message() {
+    let api_port = semaffore_testhelpers::free_port();
+    let ops_port = semaffore_testhelpers::free_port();
     let base =
         format!("version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n");
     let rows = [
@@ -450,14 +452,14 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         (
             "two api listeners",
             format!(
-                "{base}    - {{name: a, address: \"127.0.0.1:1031\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:1032\"}}\n"
+                "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: b, role: api, address: \"127.0.0.2:{ops_port}\"}}\n"
             ),
             "the relay serves one api listener, server.listeners[0] is one",
         ),
         (
             "two ops listeners",
             format!(
-                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:1031\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:1032\"}}\n"
+                "{base}    - {{name: a, role: ops, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: b, role: ops, address: \"127.0.0.2:{ops_port}\"}}\n"
             ),
             "the relay serves one ops listener, server.listeners[0] is one",
         ),
@@ -475,12 +477,15 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         assert!(outcome.contains(want), "{name}: {outcome}");
     }
     let ok = format!(
-        "{base}    - {{name: a, address: \"127.0.0.1:1031\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:1032\"}}\n"
+        "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:{ops_port}\"}}\n"
     );
     let parts = from_bootstrap(&Bootstrap::from_yaml(&ok).unwrap())
         .await
         .unwrap();
-    assert_eq!(parts.ops_address.as_deref(), Some("127.0.0.1:1032"));
+    assert_eq!(
+        parts.ops_address.as_deref(),
+        Some(format!("127.0.0.1:{ops_port}").as_str())
+    );
     let none = from_bootstrap(
         &Bootstrap::from_yaml(&format!(
             "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}"
