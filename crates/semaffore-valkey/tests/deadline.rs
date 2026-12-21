@@ -127,12 +127,12 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
     }
 }
 
-/// What the retry of the connection does with a store that is down (valkey-go `DoMulti`: a batch is read again after a
-/// network error only when every command of it is a read, and `MULTI` and `EXEC` are not, so a transaction answers at
-/// once and only the plain batch is tried again until the deadline). Rows: `retry` block present or absent, `atomic`
+/// A store that never made its connection is refused at once, whatever the retry block and `atomic` say: the read
+/// retries are for a connection that was made (the row of an established connection that is lost is in the emulator
+/// rows, `a_lost_connection_is_read_again_until_the_deadline`). Rows: `retry` block present or absent, `atomic`
 /// on (the default) or off; the sends are counted by the store, the time is the paused clock.
 #[tokio::test]
-async fn a_store_that_is_down_is_tried_again_only_for_a_batch_without_a_transaction() {
+async fn a_store_that_never_connected_is_refused_without_a_retry() {
     struct Row {
         name: &'static str,
         extra: &'static str,
@@ -167,7 +167,7 @@ async fn a_store_that_is_down_is_tried_again_only_for_a_batch_without_a_transact
         Row {
             name: "retry block, atomic false",
             extra: ", atomic: false, retry: {attempts: 3}",
-            again: true,
+            again: false,
         },
         Row {
             name: "retry block with attempts 0, atomic false",

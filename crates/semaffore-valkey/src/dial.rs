@@ -104,6 +104,7 @@ impl Roots {
 }
 
 /// What the relay dials, kept from the connection settings.
+#[derive(Clone)]
 pub struct Dial {
     host: String,
     port: u16,
