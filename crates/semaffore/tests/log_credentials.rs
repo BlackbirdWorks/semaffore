@@ -123,16 +123,21 @@ fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
     address
 }
 
-/// An OTLP/HTTP answer of a collector: 200, JSON (the exporter of this build decodes JSON: the OpenTelemetry crates of
-/// the Valkey client turn `http-json` on, and it is the default protocol), one rejected span with `text` as the message.
+/// An OTLP/HTTP answer of a collector: 200, protobuf (the exporter of this build has `http-proto` only, and it is the
+/// default protocol), one rejected span with `text` as the message. Encoded by hand: `ExportTraceServiceResponse`
+/// field 1 is the partial success, whose field 1 is the rejected span count and field 2 the message.
 fn partial_success_reply(text: &str) -> &'static [u8] {
-    let body =
-        format!("{{\"partialSuccess\":{{\"rejectedSpans\":1,\"errorMessage\":\"{text}\"}}}}");
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let mut partial = vec![0x08, 0x01, 0x12, u8::try_from(text.len()).unwrap()];
+    partial.extend_from_slice(text.as_bytes());
+    let mut body = vec![0x0a, u8::try_from(partial.len()).unwrap()];
+    body.extend_from_slice(&partial);
+    let mut reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    );
-    Box::leak(reply.into_bytes().into_boxed_slice())
+    )
+    .into_bytes();
+    reply.extend_from_slice(&body);
+    Box::leak(reply.into_boxed_slice())
 }
 
 /// Copy what a pipe of the child says into `sink` until it closes.
