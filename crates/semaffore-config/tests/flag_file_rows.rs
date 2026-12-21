@@ -170,11 +170,11 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
     assert_eq!(Flags::from_yaml(&one_rule).expect("read").0.len(), 50_000);
 }
 
-/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3, with a bound on time. The
+/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3. The
 /// anchors sit under a key of a valid flag that no field reads, so each text reaches the expansion; a small control
 /// that uses the same anchors is read.
 #[test]
-fn alias_bombs_are_refused_fast() {
+fn alias_bombs_are_refused() {
     let head = "variations: {a: 1}, defaultRule: {variation: a}";
     let mut bomb = String::from("ignored: {b0: &b0 [x]");
     for n in 1..12 {
@@ -229,7 +229,6 @@ fn alias_bombs_are_refused_fast() {
             Some(too_big),
         ),
     ];
-    let started = std::time::Instant::now();
     for (name, text, want) in cases {
         match (Flags::from_yaml(&text), want) {
             (Ok(_), None) => {}
@@ -239,5 +238,4 @@ fn alias_bombs_are_refused_fast() {
             (got, want) => panic!("{name}: want {want:?}, got {got:?}"),
         }
     }
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }

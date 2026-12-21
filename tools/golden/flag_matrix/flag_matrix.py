@@ -11,7 +11,25 @@ files match). The flag key of each file is made unique (`c<n>_f`) for the relay 
 """
 import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.request
 
-import json
+
+class Number(str):
+    """A JSON number kept as the text the relay wrote (`-0` and `1e21` stay as they are)."""
+
+
+def read_json(raw):
+    return json.loads(raw, parse_int=Number, parse_float=Number)
+
+
+def write_json(value):
+    if isinstance(value, Number):
+        return str(value)
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json.dumps(k)}: {write_json(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(write_json(v) for v in value) + "]"
+    return json.dumps(value)
+
+
 ANC = "zz: {s: &s abc, i: &i 5, m: &m {a: 1}, l: &l [1], n: &n ~}"
 RULE = "query: 'k eq \"x\"'"
 D1, D2 = "2030-01-01T00:00:00Z", "2031-01-01T00:00:00Z"
@@ -117,7 +135,7 @@ def run(relay, work, out, port):
             req.add_header("X-API-Key", f"key-{i}-abcdefgh")
             try:
                 r = urllib.request.urlopen(req, timeout=30)
-                return r.status, json.loads(r.read())
+                return r.status, read_json(r.read())
             except urllib.error.HTTPError as e:
                 return e.code, None
 
@@ -135,7 +153,7 @@ def run(relay, work, out, port):
                             for item in sorted(body["flags"], key=lambda item: item["key"])
                         ]
                     )
-                rows.write(json.dumps({"s": c["slot"], "y": c["yaml"].replace("@", ""), "ok": answers is not None, "a": answers}) + "\n")
+                rows.write(write_json({"s": c["slot"], "y": c["yaml"].replace("@", ""), "ok": answers is not None, "a": answers}) + "\n")
     finally:
         proc.send_signal(signal.SIGTERM)
         proc.wait(10)

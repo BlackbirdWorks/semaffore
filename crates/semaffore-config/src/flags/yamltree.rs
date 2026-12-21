@@ -525,7 +525,7 @@ const fn allowed_alias_ratio(decodes: usize) -> usize {
 fn check_directives(text: &str) -> Result<(), &'static str> {
     for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim_end();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         if !line.starts_with('%') {
