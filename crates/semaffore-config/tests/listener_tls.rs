@@ -3,7 +3,7 @@
 
 use semaffore_config::{Bootstrap, ConfigError};
 
-const SERVED: [(&str, &str); 9] = [
+const SERVED: [(&str, &str); 10] = [
     (
         "self signed",
         "tls: {selfSigned: {hosts: [localhost, 10.0.0.1, \"*.example.com\"]}}",
@@ -18,6 +18,10 @@ const SERVED: [(&str, &str); 9] = [
         "tls: {cert: {fromEnv: C}, key: {fromEnvB64: K}}",
     ),
     ("minimum version 1.3", "tls: {minVersion: \"1.3\"}"),
+    (
+        "empty minimum version is the default",
+        "tls: {minVersion: \"\"}",
+    ),
     ("minimum version 1.2", "tls: {minVersion: \"1.2\"}"),
     (
         "h2 alone is TLS with a generated certificate",
@@ -30,7 +34,7 @@ const SERVED: [(&str, &str); 9] = [
     ),
 ];
 
-const BAD: [(&str, &str, &str); 14] = [
+const BAD: [(&str, &str, &str); 15] = [
     (
         "files and references",
         "tls: {certFile: a.pem, keyFile: b.pem, cert: {fromEnv: C}, key: {fromEnv: K}}",
@@ -94,6 +98,11 @@ const BAD: [(&str, &str, &str); 14] = [
     (
         "secret with two forms",
         "tls: {cert: {fromEnv: C, fromEnvB64: D}, key: {fromEnv: K}}",
+        "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
+    ),
+    (
+        "secret with an empty and a filled form",
+        "tls: {cert: {fromEnv: \"\", fromEnvB64: D}, key: {fromEnv: K}}",
         "server.listeners[0].tls.cert: a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
     ),
     (

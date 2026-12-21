@@ -13,7 +13,7 @@ mod rows {
     use std::time::Duration;
 
     use axum::Router;
-    use axum::routing::get;
+    use axum::routing::{get, post};
     use futures_util::StreamExt;
     use semaffore_http::listen::{
         DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, READ_HEADER_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT,
@@ -53,6 +53,10 @@ mod rows {
                     )));
                     axum::body::Body::from_stream(head.chain(futures_util::stream::pending()))
                 }),
+            )
+            .route(
+                "/sink",
+                post(|body: axum::body::Bytes| async move { body.len().to_string() }),
             )
             .route("/big", get(|| async { vec![b'a'; BIG] }))
             .route("/stuck", get(|| async { pending::<&'static str>().await }))
@@ -196,6 +200,58 @@ mod rows {
         total
     }
 
+    /// Reads the response head, then counts the body bytes until `BIG` or the end of the connection.
+    async fn body_len(stream: &mut TcpStream) -> usize {
+        let mut head = Vec::new();
+        let mut chunk = vec![0_u8; 1 << 16];
+        let mut body = 0_usize;
+        let mut in_body = false;
+        while body < BIG {
+            let Ok(count) = stream.read(&mut chunk).await else {
+                break;
+            };
+            if count == 0 {
+                break;
+            }
+            let data = chunk.get(..count).unwrap_or_default();
+            if in_body {
+                body = body.saturating_add(count);
+                continue;
+            }
+            head.extend_from_slice(data);
+            if let Some(end) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                in_body = true;
+                body = head.len().saturating_sub(end.saturating_add(4));
+            }
+        }
+        body
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_starts_late_gets_only_what_is_left_of_the_whole_request_time() {
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let mut client = connect(server.address).await;
+        let slow = Duration::from_secs(9);
+        client
+            .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n")
+            .await
+            .expect("write");
+        tokio::time::sleep(slow).await;
+        client.write_all(b"\r\nabc").await.expect("write");
+        // the 30 seconds count from the first byte of the request: 21 seconds are left, not 30
+        let left = READ_TIMEOUT.saturating_sub(slow);
+        assert!(
+            still_open(&mut client, left.saturating_sub(Duration::from_secs(2))).await,
+            "the connection lives until the whole-request limit"
+        );
+        let seen = tokio::time::timeout(Duration::from_secs(4), until_closed(&mut client))
+            .await
+            .expect("closed at the whole-request limit, not 30 seconds after the headers");
+        assert!(seen.is_empty(), "no status: {seen:?}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_response_body_that_the_client_does_not_read_is_cut_at_the_write_time() {
         let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
@@ -222,28 +278,26 @@ mod rows {
             .await
             .expect("write");
         tokio::time::sleep(WRITE_TIMEOUT.saturating_sub(Duration::from_secs(10))).await;
-        let got = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut total = 0_usize;
-            let mut chunk = vec![0_u8; 1 << 16];
-            while total < BIG {
-                match client.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(count) => total = total.saturating_add(count),
-                }
-            }
-            total
-        })
-        .await
-        .expect("read");
-        assert!(got > BIG, "head and body: {got}");
+        let got = tokio::time::timeout(Duration::from_secs(5), body_len(&mut client))
+            .await
+            .expect("read");
+        assert_eq!(got, BIG, "the body is whole");
         drop(server.stop);
         server.task.await.expect("ends");
     }
 
-    #[tokio::test(start_paused = true)]
+    /// Real time with a short limit: the paused clock jumps over socket reads, so it cannot say when a reset arrived.
+    #[tokio::test]
     async fn an_h2_response_body_that_stalls_is_reset_at_the_write_time() {
-        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let write = Duration::from_secs(3);
+        let server = start(Limits {
+            write: Some(write),
+            ..Limits::api(true, DEFAULT_DRAIN)
+        })
+        .await;
+        // the client timeout is far past the server limit, so only the server can end the stream
         let client = http_client(true);
+        let began = tokio::time::Instant::now();
         let mut response = client
             .get(format!("http://{}/trickle", server.address))
             .send()
@@ -254,10 +308,17 @@ mod rows {
             response.chunk().await.expect("first").as_deref(),
             Some(b"a".as_slice())
         );
-        let next = tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(5), response.chunk())
+        let early = tokio::time::timeout(Duration::from_secs(1), response.chunk()).await;
+        assert!(early.is_err(), "the stream is open before the limit");
+        let next = tokio::time::timeout(Duration::from_secs(10), response.chunk())
             .await
             .expect("the stream ends at the write limit, it does not hang");
         assert!(next.is_err(), "the stream was reset: {next:?}");
+        assert!(
+            began.elapsed() >= write,
+            "not before the limit: {:?}",
+            began.elapsed()
+        );
         drop(server.stop);
         server.task.await.expect("ends");
     }

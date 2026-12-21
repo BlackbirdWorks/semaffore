@@ -43,11 +43,13 @@ pub struct Secret {
 
 impl Secret {
     fn check(&self, path: &str) -> Result<(), ConfigError> {
-        let set = [&self.from_env, &self.from_env_b64, &self.from_file]
+        // `parseSecretRef` (`secret.go`): one key with a non-empty value; a second key is refused even when empty
+        let given = [&self.from_env, &self.from_env_b64, &self.from_file];
+        let set = given.iter().filter(|v| v.is_some()).count();
+        let filled = given
             .iter()
-            .filter(|v| v.as_deref().is_some_and(|s| !s.is_empty()))
-            .count();
-        if set == 1 {
+            .any(|v| v.as_deref().is_some_and(|s| !s.is_empty()));
+        if set == 1 && filled {
             Ok(())
         } else {
             Err(ConfigError::invalid(
@@ -1338,7 +1340,8 @@ impl Tls {
             }
             self_signed.validate(&format!("{base}.selfSigned.hosts"))?;
         }
-        if let Some(version) = self.min_version.as_deref()
+        // `applyDefaults` (`defaults.go`) turns an empty minVersion into 1.2 before the check
+        if let Some(version) = self.min_version.as_deref().filter(|v| !v.is_empty())
             && !matches!(version, "1.2" | "1.3")
         {
             return Err(ConfigError::invalid(

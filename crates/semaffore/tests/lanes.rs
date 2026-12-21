@@ -426,15 +426,18 @@ enum Fault {
 }
 
 impl Fault {
-    /// Start the fault in `double`, run one pass into it and wait until the pass ended failed.
+    /// Start the fault in `double`, release one scheduled pass into it and wait until the pass ended failed. The
+    /// fault is on before the pass is released, so the pass cannot run healthy.
     async fn hit(self, double: &Arc<Double>, rig: &Rig, passes: u64) {
         match self {
             Self::Panic => {
                 double.panics.store(true, Ordering::SeqCst);
+                rig.schedule.tick();
                 double.parked().await;
             }
             Self::Bound => {
                 double.hang.store(true, Ordering::SeqCst);
+                rig.schedule.tick();
                 double.parked().await;
                 rig.bound.tick();
             }
@@ -527,8 +530,6 @@ async fn a_place_that_served_and_then_fails_every_pass_is_degraded() {
         rig.schedule.tick();
         rig.passes(before.saturating_add(1)).await;
         let before = rig.status.passes();
-        // the tick above started a good pass; the fault hits the next one
-        rig.schedule.tick();
         case.fault.hit(&a, &rig, before.saturating_add(1)).await;
         assert_eq!(
             rig.status.readiness(),

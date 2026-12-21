@@ -576,6 +576,9 @@ struct Requests {
     ended: AtomicUsize,
     /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none.
     write_until: AtomicU64,
+    /// When the headers of the next request began to arrive, as `write_until` is encoded; zero when unknown (HTTP/2, or
+    /// already taken by a request). The whole-request read limit counts from here, not from the end of the headers.
+    read_from: AtomicU64,
     base: tokio::time::Instant,
     /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
     /// has nothing to read.
@@ -588,6 +591,7 @@ impl Requests {
             active: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             write_until: AtomicU64::new(0),
+            read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
         }
@@ -598,6 +602,23 @@ impl Requests {
             .unwrap_or(u64::MAX);
         self.write_until
             .store(nanos.saturating_add(1), Ordering::Release);
+    }
+
+    fn mark_read_from(&self, at: tokio::time::Instant) {
+        let nanos =
+            u64::try_from(at.saturating_duration_since(self.base).as_nanos()).unwrap_or(u64::MAX);
+        self.read_from
+            .store(nanos.saturating_add(1), Ordering::Release);
+    }
+
+    /// The start of the request that is being served, taken once; `None` when the connection did not note it.
+    fn take_read_from(&self) -> Option<tokio::time::Instant> {
+        let raw = self.read_from.swap(0, Ordering::AcqRel);
+        if raw == 0 {
+            return None;
+        }
+        self.base
+            .checked_add(Duration::from_nanos(raw.saturating_sub(1)))
     }
 
     /// The write limit of the latest request: its marker (changes with each request) and its end.
@@ -746,6 +767,9 @@ impl<S> Guarded<S> {
         } else {
             limits.read_header
         };
+        if phase == Phase::Reading {
+            requests.mark_read_from(tokio::time::Instant::now());
+        }
         Self {
             inner,
             requests,
@@ -777,6 +801,7 @@ impl<S> Guarded<S> {
         } else if seen == H2_PREFACE_START.len() {
             self.h2 = Some(true);
             self.phase = Phase::Waiting;
+            self.requests.read_from.store(0, Ordering::Release);
         }
     }
 
@@ -835,6 +860,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                             self.arm(idle);
                         } else {
                             self.phase = Phase::Reading;
+                            self.requests.mark_read_from(tokio::time::Instant::now());
                             let header = self.limits.read_header;
                             self.arm(header);
                         }
@@ -931,6 +957,11 @@ async fn run<I, S>(
         let mut service = service.clone();
         let entered = Enter::new(&active, &flight);
         let started = tokio::time::Instant::now();
+        let read_left = active.take_read_from().map_or(limits.read, |from| {
+            limits
+                .read
+                .saturating_sub(started.saturating_duration_since(from))
+        });
         let until = limits
             .write
             .map(|limit| started.checked_add(limit).unwrap_or(started));
@@ -958,7 +989,10 @@ async fn run<I, S>(
                         .unwrap_or_else(|never: Infallible| match never {})
                 },
                 &done,
-                limits,
+                Limits {
+                    read: read_left,
+                    ..limits
+                },
             )
             .await?;
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until)))

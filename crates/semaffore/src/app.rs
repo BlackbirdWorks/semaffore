@@ -434,8 +434,9 @@ async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError
 }
 
 /// What a start line says of a listener: TLS on or off, and the protocols it speaks.
-const fn protocols_of(tls: Option<&Identity>) -> (bool, &'static str) {
+const fn protocols_of(tls: Option<&Identity>, h2c: bool) -> (bool, &'static str) {
     match tls {
+        None if h2c => (false, "h2c,http1"),
         None => (false, "http1"),
         Some(identity) if identity.http2() => (true, "h2,http1"),
         Some(_) => (true, "http1"),
@@ -450,9 +451,9 @@ async fn bind_all(
     (main_limits, ops_limits): (Limits, Limits),
 ) -> Result<Listeners, RunError> {
     let listener = bind("main", address).await?;
-    let (tls, protocols) = protocols_of(main_tls.as_ref());
+    let (tls, protocols) = protocols_of(main_tls.as_ref(), main_limits.h2c);
     tracing::info!(address = %address, tls, protocols, "listening");
-    let ops = bind_ops(ops_address, ops_tls.as_ref()).await?;
+    let ops = bind_ops(ops_address, ops_tls.as_ref(), ops_limits.h2c).await?;
     Ok(Listeners {
         main: (listener, address.to_owned(), main_tls, main_limits),
         ops: ops
@@ -540,12 +541,13 @@ fn spawn_poller(
 async fn bind_ops(
     address: Option<&str>,
     identity: Option<&Identity>,
+    h2c: bool,
 ) -> Result<Option<TcpListener>, RunError> {
     let Some(address) = address else {
         return Ok(None);
     };
     let bound = bind("ops", address).await?;
-    let (tls, protocols) = protocols_of(identity);
+    let (tls, protocols) = protocols_of(identity, h2c);
     tracing::info!(address = %address, tls, protocols, "ops listening");
     Ok(Some(bound))
 }
