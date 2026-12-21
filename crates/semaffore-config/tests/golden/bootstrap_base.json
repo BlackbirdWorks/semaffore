@@ -34,7 +34,8 @@
         "retryMode": "standard"
       },
       "requestChecksumCalculation": "whenRequired",
-      "responseChecksumValidation": "whenSupported"
+      "responseChecksumValidation": "whenSupported",
+      "startup": "skip"
     },
     "a2": {
       "type": "s3",
@@ -47,7 +48,8 @@
         "externalId": {
           "fromEnvB64": "X"
         }
-      }
+      },
+      "startup": "skip"
     },
     "a3": {
       "type": "s3",
@@ -57,7 +59,8 @@
         "type": "webIdentity",
         "roleArn": "arn:aws:iam::123456789012:role/r",
         "tokenFile": "/token"
-      }
+      },
+      "startup": "skip"
     },
     "v": {
       "type": "valkey",
@@ -101,7 +104,8 @@
     },
     "f": {
       "type": "file",
-      "path": "/data"
+      "path": "/data",
+      "startup": "skip"
     }
   },
   "flags": {

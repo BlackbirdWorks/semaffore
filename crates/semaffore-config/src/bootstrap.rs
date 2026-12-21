@@ -226,7 +226,8 @@ pub struct S3Connection {
     /// Path-style addressing.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub path_style: bool,
-    /// Startup mode.
+    /// Startup mode; only `skip` is taken (nothing to wait for).
+    #[serde(default, deserialize_with = "crate::rules::skip_only")]
     pub startup: Option<Startup>,
 }
 
@@ -359,6 +360,9 @@ pub struct FileConnection {
     pub max_requests_per_second: Option<i64>,
     /// Root directory; object keys are resolved below it and cannot leave it.
     pub path: Option<String>,
+    /// Startup mode; only `skip` is taken (nothing to wait for).
+    #[serde(default, deserialize_with = "crate::rules::skip_only")]
+    pub startup: Option<Startup>,
 }
 
 /// A connection of the bootstrap file, by its `type`.

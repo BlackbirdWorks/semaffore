@@ -3,8 +3,6 @@ go-test-0031
 go-test-0036
 go-test-0063
 go-test-0072
-go-test-0398
-go-test-0400
 go-test-0587
 go-test-0653
 go-test-0664

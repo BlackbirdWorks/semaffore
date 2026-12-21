@@ -117,6 +117,32 @@ pub fn strict_opt_string<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(Text)
 }
 
+/// `startup` of a connection that has no start-up check (`decode.go` `refuseKey`): only the text `skip` is taken, as it
+/// changes nothing; `null`, the empty text and every other value are refused.
+///
+/// # Errors
+/// The deserializer's error for anything but the text `skip`.
+pub fn skip_only<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::bootstrap::Startup>, D::Error> {
+    struct Skip;
+    impl Visitor<'_> for Skip {
+        type Value = Option<crate::bootstrap::Startup>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the text skip")
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+            if value == "skip" {
+                return Ok(Some(crate::bootstrap::Startup::Skip));
+            }
+            Err(E::custom(
+                "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it",
+            ))
+        }
+    }
+    deserializer.deserialize_any(Skip)
+}
+
 /// A list of texts written as YAML strings; `null` is an empty list.
 ///
 /// # Errors
@@ -324,17 +350,6 @@ fn s3(name: &str, conn: &S3Connection, errs: &mut Vec<ConfigError>) {
             "invalid value: expected an integer from 1 to 20",
         ));
     }
-    if conn.startup.is_some() {
-        errs.push(startup_refused(&base));
-    }
-}
-
-/// `decode.go`: only valkey and redis connections take `startup`.
-fn startup_refused(base: &str) -> ConfigError {
-    invalid(
-        format!("{base}.startup"),
-        "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it",
-    )
 }
 
 fn file(name: &str, conn: &FileConnection, errs: &mut Vec<ConfigError>) {
