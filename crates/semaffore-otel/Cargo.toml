@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace", "metrics", "internal-logs"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
 opentelemetry-otlp = { version = "=0.32.0", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics"] }
 opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
 async-trait = "0.1"
