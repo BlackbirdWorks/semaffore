@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use semaffore_config::Flags;
-use serde_json::Value as Json;
+use semaffore_config::{ConfigError, Flags};
+use serde_json::Value;
 
 const ROWS: &str = include_str!("fixtures/flag_file_rows.jsonl");
 const GAPS: &str = include_str!("fixtures/flag_file_gaps.jsonl");
 
 /// What this reader serves for a file: the value of the default variation of each flag, or `None` when it refuses.
-fn read(text: &str) -> Option<BTreeMap<String, Json>> {
+fn read(text: &str) -> Option<BTreeMap<String, Value>> {
     let flags = Flags::from_yaml(text).ok()?;
     let mut served = BTreeMap::new();
     for (key, flag) in flags.0 {
@@ -29,23 +29,23 @@ fn read(text: &str) -> Option<BTreeMap<String, Json>> {
     Some(served)
 }
 
-fn same(left: &Json, right: &Json) -> bool {
+fn same(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        (Json::Number(a), Json::Number(b)) => a == b,
-        (Json::Array(a), Json::Array(b)) => {
+        (Value::Number(a), Value::Number(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
         }
-        (Json::Object(a), Json::Object(b)) => {
+        (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
         }
         _ => left == right,
     }
 }
 
-fn differs(want: &Json, got: Option<&BTreeMap<String, Json>>) -> bool {
+fn differs(want: &Value, got: Option<&BTreeMap<String, Value>>) -> bool {
     match (want, got) {
-        (Json::String(s), None) if s == "refuse" => false,
-        (Json::Object(o), Some(got)) => o["flags"].as_object().is_none_or(|flags| {
+        (Value::String(s), None) if s == "refuse" => false,
+        (Value::Object(o), Some(got)) => o["flags"].as_object().is_none_or(|flags| {
             flags.len() != got.len()
                 || flags
                     .iter()
@@ -59,7 +59,7 @@ fn differs(want: &Json, got: Option<&BTreeMap<String, Json>>) -> bool {
 fn flag_file_rows_agree_with_the_go_relay() {
     let gaps: BTreeMap<String, String> = GAPS
         .lines()
-        .filter_map(|line| serde_json::from_str::<Json>(line).ok())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|row| {
             (
                 row["yaml"].as_str().unwrap_or_default().to_owned(),
@@ -71,7 +71,7 @@ fn flag_file_rows_agree_with_the_go_relay() {
     let mut fixed = Vec::new();
     let mut count = 0usize;
     for line in ROWS.lines() {
-        let row: Json = serde_json::from_str(line).expect("row");
+        let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
         let got = read(&input);
@@ -170,42 +170,74 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
     assert_eq!(Flags::from_yaml(&one_rule).expect("read").0.len(), 50_000);
 }
 
-/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3, with a bound on time.
+/// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3, with a bound on time. The
+/// anchors sit under a key of a valid flag that no field reads, so each text reaches the expansion; a small control
+/// that uses the same anchors is read.
 #[test]
 fn alias_bombs_are_refused_fast() {
     let head = "variations: {a: 1}, defaultRule: {variation: a}";
-    let mut bomb = String::from("b0: &b0 [x]\n");
+    let mut bomb = String::from("ignored: {b0: &b0 [x]");
     for n in 1..12 {
         let row = vec![format!("*b{}", n - 1); 9].join(", ");
-        let _ = writeln!(bomb, "b{n}: &b{n} [{row}]");
+        let _ = write!(bomb, ", b{n}: &b{n} [{row}]");
     }
-    let mut merge = String::from("m0: &m0 {k0: 1}\n");
+    bomb.push('}');
+    let mut merge = String::from("ignored: {m0: &m0 {k0: 1}");
     for n in 1..40 {
-        let _ = writeln!(
+        let _ = write!(
             merge,
-            "m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
+            ", m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
             n - 1,
             n - 1
         );
     }
+    merge.push('}');
+    let anchors = |kind: &str| format!("a: {{{head}, {kind}}}\n");
+    let too_big = "the document is too deep or too large";
     let cases = [
         (
             "alias bomb",
-            format!("{bomb}f: {{{head}, metadata: {{m: *b11}}}}\n"),
+            format!("{}f: {{{head}, metadata: {{m: *b11}}}}\n", anchors(&bomb)),
+            Some(too_big),
         ),
         (
             "alias bomb in a variation",
-            format!("{bomb}f: {{variations: {{a: *b11}}, defaultRule: {{variation: a}}}}\n"),
+            format!(
+                "{}f: {{variations: {{a: *b11}}, defaultRule: {{variation: a}}}}\n",
+                anchors(&bomb)
+            ),
+            Some(too_big),
         ),
-        ("merge bomb", format!("{merge}f: {{<<: *m39, {head}}}\n")),
+        (
+            "alias bomb, small control",
+            format!("{}f: {{{head}, metadata: {{m: *b2}}}}\n", anchors(&bomb)),
+            None,
+        ),
+        (
+            "merge bomb",
+            format!("{}f: {{<<: *m39, {head}}}\n", anchors(&merge)),
+            Some(too_big),
+        ),
+        (
+            "merge bomb, small control",
+            format!("{}f: {{<<: *m3, {head}}}\n", anchors(&merge)),
+            None,
+        ),
         (
             "sequence cycle",
             format!("f: &f {{{head}, metadata: {{m: &c [*c, *c]}}}}\n"),
+            Some(too_big),
         ),
     ];
     let started = std::time::Instant::now();
-    for (name, text) in cases {
-        assert!(Flags::from_yaml(&text).is_err(), "{name} was read");
+    for (name, text, want) in cases {
+        match (Flags::from_yaml(&text), want) {
+            (Ok(_), None) => {}
+            (Err(ConfigError::Invalid { reason, .. }), Some(want)) => {
+                assert_eq!(reason, want, "{name}");
+            }
+            (got, want) => panic!("{name}: want {want:?}, got {got:?}"),
+        }
     }
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }

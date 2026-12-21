@@ -88,7 +88,7 @@ fn variation_scalars_resolve_as_yaml_v3_does() {
         let got = read(input);
         match want {
             Refused => assert!(
-                matches!(got, Err(ConfigError::Invalid { .. })),
+                matches!(got, Err(ConfigError::Read(_))),
                 "{input}: want the file refused, got {got:?}"
             ),
             Int(n) => assert_eq!(got.ok(), Some(Value::from(n)), "{input}"),

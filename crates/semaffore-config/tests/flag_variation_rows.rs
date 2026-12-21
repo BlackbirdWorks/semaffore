@@ -6,38 +6,38 @@
 use std::collections::BTreeMap;
 
 use semaffore_config::Flags;
-use serde_json::Value as Json;
+use serde_json::Value;
 
 const ROWS: &str = include_str!("fixtures/variation_rows.jsonl");
 const GAPS: &str = include_str!("fixtures/variation_gaps.jsonl");
 
-fn read(input: &str) -> Option<Json> {
+fn read(input: &str) -> Option<Value> {
     let text = format!("f:\n  variations:\n    a: {input}\n  defaultRule:\n    variation: a\n");
     let flags = Flags::from_yaml(&text).ok()?;
     let value = flags.0.get("f")?.variations.as_ref()?.get("a")?.clone();
     serde_json::to_value(value).ok()
 }
 
-fn same(left: &Json, right: &Json) -> bool {
+fn same(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        (Json::Number(a), Json::Number(b)) => a == b,
-        (Json::Array(a), Json::Array(b)) => {
+        (Value::Number(a), Value::Number(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
         }
-        (Json::Object(a), Json::Object(b)) => {
+        (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len() && a.iter().all(|(k, x)| b.get(k).is_some_and(|y| same(x, y)))
         }
         _ => left == right,
     }
 }
 
-fn differs(row: &Json) -> bool {
+fn differs(row: &Value) -> bool {
     let input = row["yaml"].as_str().unwrap_or_default();
     let want = &row["want"];
     let got = read(input);
     match (want, got) {
-        (Json::String(s), None) if s == "refuse" => false,
-        (Json::Object(o), Some(got)) => o.get("value").is_none_or(|w| !same(w, &got)),
+        (Value::String(s), None) if s == "refuse" => false,
+        (Value::Object(o), Some(got)) => o.get("value").is_none_or(|w| !same(w, &got)),
         _ => true,
     }
 }
@@ -46,7 +46,7 @@ fn differs(row: &Json) -> bool {
 fn variation_rows_agree_with_the_go_relay() {
     let gaps: BTreeMap<String, String> = GAPS
         .lines()
-        .filter_map(|line| serde_json::from_str::<Json>(line).ok())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|row| {
             (
                 row["yaml"].as_str().unwrap_or_default().to_owned(),
@@ -58,7 +58,7 @@ fn variation_rows_agree_with_the_go_relay() {
     let mut fixed = Vec::new();
     let mut count = 0usize;
     for line in ROWS.lines() {
-        let row: Json = serde_json::from_str(line).expect("row");
+        let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
         let differs = differs(&row);
