@@ -29,3 +29,9 @@ from a scratch module that replaces the semaphore module with the semaphore tree
     GOWORK=off go run . > <semaffore>/crates/semaffore-rules/tests/rule_text_rows.json
 
 `cargo test -p semaffore-rules --test rule_text` asserts every field.
+
+## Request bodies
+
+`body/main.go` decodes request bodies as the OFREP routes of semaphore do (`jsonkit.Unmarshal` into the request type) and
+prints the context each gives, or an error. Run it like `text/main.go`, into
+`crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request_body` asserts every row.
