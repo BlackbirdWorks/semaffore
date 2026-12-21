@@ -6,6 +6,12 @@ mod port;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
 
+/// One entry for the `connections:` section: a file connection that a flag source can name.
+pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: flags}\n";
+
+/// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
+pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};

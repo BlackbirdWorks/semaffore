@@ -6,8 +6,7 @@ use semaffore::wire::{WireError, from_bootstrap};
 use semaffore_config::Bootstrap;
 use semaffore_testhelpers::capture_logs;
 
-const BASE: &str =
-    "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\nexporters:\n";
+const BASE: &str = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n";
 
 #[tokio::test]
 async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message() {

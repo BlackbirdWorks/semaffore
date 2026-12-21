@@ -4,6 +4,7 @@
 use semaffore::wire::{WireError, from_bootstrap};
 use semaffore_config::Bootstrap;
 use semaffore_http::tls::TlsError;
+use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 
 #[cfg(test)]
 fn bootstrap(api: &str, ops: &str) -> Bootstrap {
@@ -13,7 +14,7 @@ fn bootstrap(api: &str, ops: &str) -> Bootstrap {
         format!("    - {{name: o, role: ops, address: \"127.0.0.2:1032\", {ops}}}\n")
     };
     Bootstrap::from_yaml(&format!(
-        "version: 2\nserver:\n  listeners:\n    - {{name: a, address: \"127.0.0.1:1031\", {api}}}\n{ops_listener}"
+        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n    - {{name: a, address: \"127.0.0.1:1031\", {api}}}\n{ops_listener}"
     ))
     .expect("bootstrap")
 }

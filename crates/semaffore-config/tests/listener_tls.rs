@@ -120,7 +120,7 @@ fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
         ""
     };
     Bootstrap::from_yaml(&format!(
-        "version: 2\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n{api}"
+        "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n{api}"
     ))
 }
 

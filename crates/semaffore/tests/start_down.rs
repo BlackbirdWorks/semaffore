@@ -10,7 +10,7 @@ use semaffore_valkey::DISCOVERY_BOUND;
 #[tokio::test(start_paused = true)]
 async fn a_store_that_is_down_holds_the_start_for_no_more_than_the_discovery_bound() {
     // 192.0.2.1 is a documentation address (TEST-NET-1): nothing answers there
-    let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"192.0.2.1:6379\"]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
+    let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"192.0.2.1:6379\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
     let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
@@ -31,7 +31,7 @@ async fn a_store_that_is_down_holds_the_start_for_no_more_than_the_discovery_bou
 #[tokio::test(start_paused = true)]
 async fn a_store_that_refuses_the_connection_is_held_to_the_same_bound_and_does_not_stop_the_start()
 {
-    let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
+    let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
     let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();

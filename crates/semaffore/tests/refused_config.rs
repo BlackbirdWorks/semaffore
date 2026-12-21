@@ -5,6 +5,8 @@
 use std::io::Write;
 use std::process::Command;
 
+use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
+
 fn run(yaml: &str) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bootstrap.yaml");
@@ -49,13 +51,13 @@ fn a_taken_address_names_the_listener_and_the_address() {
         (
             "main",
             format!(
-                "version: 2\nserver:\n  listeners:\n    - {{name: api, address: \"{address}\"}}\n"
+                "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n    - {{name: api, address: \"{address}\"}}\n"
             ),
         ),
         (
             "ops",
             format!(
-                "version: 2\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{free}\"}}\n    - {{name: o, role: ops, address: \"{address}\"}}\n"
+                "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{free}\"}}\n    - {{name: o, role: ops, address: \"{address}\"}}\n"
             ),
         ),
     ];

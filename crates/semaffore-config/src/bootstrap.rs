@@ -909,7 +909,21 @@ impl Bootstrap {
         refuse_out_of_scope(&tree)?;
         let parsed: Self = serde_norway::from_str(text)?;
         parsed.validate()?;
+        if !parsed.has_flag_sources() {
+            return Err(ConfigError::invalid(
+                "flagSets",
+                "the bootstrap file has neither flagSets.sources nor flags.sources",
+            ));
+        }
         Ok(parsed)
+    }
+
+    /// `HasFlagSources`: the file names a place to read flags from. semaphore's `Load` refuses a file without one.
+    fn has_flag_sources(&self) -> bool {
+        self.flag_sets
+            .as_ref()
+            .is_some_and(|f| !f.sources.is_empty())
+            || self.flags.as_ref().is_some_and(|f| !f.sources.is_empty())
     }
 
     /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
