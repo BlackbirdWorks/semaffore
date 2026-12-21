@@ -41,8 +41,14 @@ name: Release
 # `images`, `release` or a cancel stopped the run before `publish` ran, the failed run deletes its own staging image (job `cleanup-staging`, which never deletes
 # a package version that carries a version tag), so a failed run is repeated by a new run, not by re-running its jobs.
 # Only when `publish` failed (the version tag is set by then), re-running the failed job finishes the release.
-# The tag is annotated and created by github-actions[bot] with `git tag -a`, pushed with the workflow token, the same way
-# semaphore's release does it; it carries no signature, so GitHub does not show it as verified.
+# The tag is annotated and created through the REST API (git/tags, then git/refs; .github/ci-scripts/create-tag.sh) as
+# github-actions[bot] with the workflow token; it carries no signature, so GitHub does not show it as verified. A
+# `git push` of the tag is refused for the workflow token ("refusing to allow a GitHub App to create or update workflow
+# .github/workflows/release.yaml without workflows permission"). If the API refuses it too, the job fails with the
+# fallback: push a signed tag by hand on the planned commit and start the run again; the plan then reuses that tag.
+# Every job whose `if` must hold when an ancestor job was skipped (`create-tag` is skipped on a repeated run) names a
+# status function: without one GitHub adds success(), which is false when any ancestor was skipped. The last job
+# (`outcome`) fails a real release that neither published nor failed.
 # gh: the runner's preinstalled gh is used; `verify` refuses a gh older than GH_MIN_VERSION (the oldest one whose
 # attestation verify flags were checked).
 #
@@ -148,8 +154,8 @@ jobs:
           [[ "$conclusion" == success ]] || { echo "::error::ci-ok is '${conclusion:-missing}' on $COMMIT: release a commit whose CI passed"; exit 1; }
 
   # Creates the ANNOTATED tag on the commit this run built (main), and only after `build` succeeded: a build that fails
-  # leaves no tag. Same as semaphore's release: `git tag -a` by github-actions[bot], pushed with the workflow token (so
-  # it starts no other workflow). It is not signed (the project has no signing key), so GitHub does not mark it verified.
+  # leaves no tag. It is made through the REST API with the workflow token (so it starts no other workflow). It is not
+  # signed (the project has no signing key), so GitHub does not mark it verified.
   # Skipped when the plan reused the tag that already exists on this commit (a repeated run).
   create-tag:
     name: create tag
@@ -159,34 +165,28 @@ jobs:
     timeout-minutes: 5
     environment: release # deployment branch rule: main only
     permissions:
-      contents: write # push the tag
+      contents: write # create the tag object and the ref
     steps:
       - name: Checkout the commit that was built
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 1
-          persist-credentials: false # the token is passed to the push below, through the environment
-      - name: Create and push the annotated tag
+          persist-credentials: false # the API calls below take the token from the environment
+      - name: Create the annotated tag through the API
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit"; exit 1; }
-          # Re-check right before pushing: the plan job ran earlier.
+          # Re-check right before creating: the plan job ran earlier. The API refuses an existing ref too (422).
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
             echo "::error::tag $TAG already exists"; exit 1
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG" "$COMMIT"
-          header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::$header"
-          # The credential goes through git's environment configuration, not through a command line.
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header" \
-            git push origin "refs/tags/$TAG"
+          .github/ci-scripts/create-tag.sh
 
   # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
@@ -375,9 +375,10 @@ jobs:
     name: sign and attest ${{ matrix.image.digest }}
     needs: [release]
     environment: release # deployment branch rule: main only
-    # Skipped with `release` (every dry run). GitHub evaluates a job's `if` before its matrix, and a job that
+    # Skipped with `release` (every dry run). The status function matters: without one GitHub adds success(), which is
+    # false when `create-tag` (an ancestor through `release`) was skipped on a repeated run. GitHub evaluates a job's `if` before its matrix, and a job that
     # needs a skipped job is skipped; the `|| '[]'` keeps the matrix expression valid even if it were evaluated.
-    if: ${{ needs.release.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -549,13 +550,15 @@ jobs:
   #
   # Which job runs (dry = plan.outputs.dry-run; s=success, f=failure, k=skipped, c=cancelled; "not s" = f, k or c):
   #   release  images  verify | verify runs | publish runs | cleanup-staging runs
-  #   not s    any     any    | no          | no           | yes (needs publish finished first; it is skipped)
-  #   s        not s   any    | no          | no           | yes
-  #   s        s       not s  | yes         | no           | yes (verify failed, or the run was cancelled)
-  #   s        s       s      | yes         | yes          | no when publish ends s or f; yes when publish is c or k
+  #   f or c   any     any    | no          | no           | yes (needs publish finished first; it is skipped)
+  #   k        any     any    | no          | no           | no (nothing was pushed: build or create-tag failed first)
+  #   s        f or c  any    | no          | no           | yes
+  #   s        s       f or c | yes         | no           | yes (verify failed, or the run was cancelled)
+  #   s        s       s      | yes         | yes          | no when publish ends s or f; yes when publish is c
   #   dry run (dry = true)    | none        | none         | none
   # `publish` needs images AND verify to have succeeded, `cleanup-staging` waits for `publish` (always()) and runs only
-  # when publish did not finish (skipped or cancelled): the two never run at the same time. A cancelled run cleans up
+  # when a job before `publish` failed or was cancelled, or `publish` itself was cancelled: the two never run at the
+  # same time, and a `publish` that was skipped although everything succeeded cleans nothing (`outcome` fails the run). A cancelled run cleans up
   # (always() survives cancellation); the cleanup never deletes a package version that carries a version tag, so a
   # cancel during `publish` after the version tag was set deletes nothing.
   publish:
@@ -646,8 +649,10 @@ jobs:
     name: remove the staging image of a failed run
     needs: [plan, release, images, verify, publish]
     # Waits for `publish` so it never runs beside it; publish success or failure (it may have set the version tag) means no
-    # cleanup. The plan result guard: a failed plan has no outputs and pushed nothing.
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' && needs.publish.result != 'success' && needs.publish.result != 'failure' }}
+    # cleanup. A skipped `publish` is not a failure by itself: the run really failed or was cancelled before it when
+    # release, images or verify failed or were cancelled, or when publish was cancelled. A skipped `release` pushed
+    # nothing. The plan result guard: a failed plan has no outputs and pushed nothing.
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' && needs.publish.result != 'success' && needs.publish.result != 'failure' && (needs.publish.result == 'cancelled' || contains(fromJSON('["failure","cancelled"]'), needs.release.result) || contains(fromJSON('["failure","cancelled"]'), needs.images.result) || contains(fromJSON('["failure","cancelled"]'), needs.verify.result)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release # deployment branch rule: main only (the job holds a write token)
@@ -668,14 +673,33 @@ jobs:
           PACKAGE: semaffore
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          staging="staging-${VERSION}-${RUN_ID}"
-          # Only versions whose tags are exactly this run's staging tag are selected (staging-versions.sh).
-          ids=$(gh api --paginate "/orgs/$OWNER/packages/container/$PACKAGE/versions" < /dev/null | .github/ci-scripts/staging-versions.sh "$staging")
-          if [[ -z "$ids" ]]; then echo "no package version is tagged $staging"; exit 0; fi
-          while IFS= read -r id; do
-            [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected version id"; exit 1; }
-            echo "deleting package version $id ($staging)"
-            gh api -X DELETE "/orgs/$OWNER/packages/container/$PACKAGE/versions/$id" < /dev/null \
-              || echo "::warning::could not delete package version $id; delete it by hand"
-          done <<< "$ids"
+          STAGING="staging-${VERSION}-${RUN_ID}" .github/ci-scripts/cleanup-staging.sh
+
+  # The last word of the run: fails a real release that neither published nor failed (for example a job skipped by a
+  # condition), so a green run always means the release is public (or a dry run built everything).
+  outcome:
+    name: outcome of the run
+    needs: [plan, dry-run, build, create-tag, release, images, verify, publish, cleanup-staging]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # the checkout of the script
+    steps:
+      - name: Checkout repository (the script of .github/ci-scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fail a run that did not publish and did not fail
+        env:
+          DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+          R_PLAN: ${{ needs.plan.result }}
+          R_DRY_RUN_JOB: ${{ needs.dry-run.result }}
+          R_BUILD: ${{ needs.build.result }}
+          R_CREATE_TAG: ${{ needs.create-tag.result }}
+          R_RELEASE: ${{ needs.release.result }}
+          R_IMAGES: ${{ needs.images.result }}
+          R_VERIFY: ${{ needs.verify.result }}
+          R_PUBLISH: ${{ needs.publish.result }}
+          R_CLEANUP: ${{ needs.cleanup-staging.result }}
+        run: .github/ci-scripts/release-outcome.sh
