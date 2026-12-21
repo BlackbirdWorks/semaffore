@@ -2533,8 +2533,14 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
             },
         )
         .await;
+        let segments_store = Arc::clone(&store);
         let segments = segments(store, &defs);
-        // no call before the pause: the first call connects to every node, one of them hung
+        // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
+        // node that hangs while the client connects holds the whole connect (see the cold row below)
+        assert!(
+            segments_store.wait_up(Duration::from_secs(30)).await,
+            "{atomic}: the cluster did not connect"
+        );
         stores.push((atomic, segments));
     }
     servers.get(1).unwrap().signal("pause");
@@ -2573,4 +2579,205 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         }
     }
     servers.get(1).unwrap().signal("unpause");
+}
+
+/// A connection with its own lookup timeout, to the addresses given.
+async fn connect_timed(
+    addresses: &[String],
+    lookup: &str,
+    extra: &str,
+    options: &GlideOptions,
+) -> Arc<ValkeyStore> {
+    let list = addresses
+        .iter()
+        .map(|a| format!("\"{a}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], lookupTimeout: {lookup}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    Arc::new(ValkeyStore::connect_with("v", conn, options).await.unwrap())
+}
+
+const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown}\n";
+
+/// A store whose connect takes `delay` (nothing is answered before it): the first lookup waits for the dial and
+/// answers the true membership (semaphore `connection.await`); the lookups after it use the connection made.
+async fn slow_connect_answers(delay: Duration) {
+    let server = Server::start("slow").await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
+    let proxy = semaffore_testhelpers::DelayProxy::start(Some(server.port), delay)
+        .await
+        .unwrap();
+    let store = connect_timed(&[proxy.address()], "5s", "", &GlideOptions::default()).await;
+    let segments = segments(store, ONE_SET);
+    let started = Instant::now();
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false),
+        "{delay:?}: first"
+    );
+    let first = started.elapsed();
+    assert!(
+        first >= delay && first < delay.saturating_add(Duration::from_secs(2)),
+        "{delay:?}: the first lookup took {first:?}"
+    );
+    let started = Instant::now();
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false),
+        "{delay:?}: later"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "{delay:?}: a later lookup took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_store_with_a_slow_connect_is_answered_after_the_dial_300ms() {
+    slow_connect_answers(Duration::from_millis(300)).await;
+}
+
+#[tokio::test]
+async fn a_store_with_a_slow_connect_is_answered_after_the_dial_600ms() {
+    slow_connect_answers(Duration::from_millis(600)).await;
+}
+
+/// A store that takes the connection and never answers: the first lookup waits one lookup timeout and answers by its
+/// `onError`; every lookup after that fails at once while the dial runs, and 200 at the same time make no connection of
+/// their own: the one dial is the only one, shared by all.
+#[tokio::test]
+async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
+    let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+        .await
+        .unwrap();
+    let store = connect_timed(
+        &[proxy.address()],
+        "300ms",
+        ", timeouts: {connect: 3s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = Arc::new(segments(store, ONE_SET));
+    let started = Instant::now();
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    let first = started.elapsed();
+    assert!(
+        first >= Duration::from_millis(250) && first < Duration::from_millis(1500),
+        "the first lookup took {first:?}"
+    );
+    let started = Instant::now();
+    let rows = futures::future::join_all((0..200).map(|_| {
+        let segments = Arc::clone(&segments);
+        async move { state(&segments, "s", "alice").await }
+    }))
+    .await;
+    assert!(rows.iter().all(|r| *r == (SegmentState::Unknown, true)));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "200 lookups took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        proxy.accepted() <= 4,
+        "{} connections for one dial",
+        proxy.accepted()
+    );
+}
+
+/// A store that is down when the relay starts and comes up later: the lookups fail at once while it is down (the
+/// refusal is told at once, not after the client's own tries), and answer the true membership soon after it is up.
+#[tokio::test]
+async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
+    let port = free_port();
+    let store = connect_timed(
+        &[format!("127.0.0.1:{port}")],
+        "2s",
+        "",
+        &GlideOptions::default(),
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    let started = Instant::now();
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "refused: the first lookup took {:?}",
+        started.elapsed()
+    );
+    let server = Server::start_with("late", port, &[], &[]).await;
+    let key = default_key("", "s", semaffore_config::Layout::Set);
+    assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
+    let up = Instant::now();
+    let mut answer = (SegmentState::Unknown, true);
+    while answer.0 != SegmentState::Member && up.elapsed() < Duration::from_secs(5) {
+        answer = state(&segments, "s", "alice").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(answer, (SegmentState::Member, false));
+    assert!(
+        up.elapsed() < Duration::from_millis(2500),
+        "the answer came {:?} after the store was up",
+        up.elapsed()
+    );
+}
+
+/// After the first dial of a store that never answers has ended (the connect timeout), the lookups still fail at once
+/// and nothing dials again until the retry wait of the connection is over: the dial of the next try is the one
+/// connection, never one for each request.
+#[tokio::test]
+async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() {
+    let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
+        .await
+        .unwrap();
+    let waiter = Arc::new(semaffore_testhelpers::ManualWaiter::new());
+    let store = connect_timed(
+        &[proxy.address()],
+        "300ms",
+        ", timeouts: {connect: 500ms}",
+        &GlideOptions {
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    let segments = segments(store, ONE_SET);
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true),
+        "first"
+    );
+    // the dial ends at its bound and waits for the retry tick, which the test holds back
+    while waiter.waits() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let dials = proxy.accepted();
+    for round in 0..5 {
+        let started = Instant::now();
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "round {round}: {:?}",
+            started.elapsed()
+        );
+    }
+    assert_eq!(proxy.accepted(), dials, "no dial without the retry tick");
+    assert_eq!(waiter.delays(), vec![Duration::from_secs(1)]);
 }
