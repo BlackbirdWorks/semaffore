@@ -69,6 +69,10 @@ pub fn keys(bootstrap: &Bootstrap) -> Vec<String> {
             segments.wait_for_stores,
             "segments.waitForStores".to_owned(),
         );
+        note(
+            segments.lru.is_some_and(|lru| lru.shards.is_some()),
+            "segments.lru.shards".to_owned(),
+        );
         if let Some(resolver) = &segments.resolver {
             note(
                 resolver.max_overdue.is_some(),

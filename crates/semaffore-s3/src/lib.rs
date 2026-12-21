@@ -59,6 +59,9 @@ pub enum S3BuildError {
         /// Key of the credentials block.
         key: &'static str,
     },
+    /// `client.retryMode` is neither `standard` nor `adaptive` (semaphore checks it when it builds the client).
+    #[error("S3 connection `{0}`: client.retryMode: expected standard or adaptive")]
+    RetryMode(String),
     /// The credentials block lacks what its type needs.
     #[error("S3 connection `{0}`: the credentials block is incomplete")]
     Credentials(String),
@@ -183,7 +186,7 @@ fn timeouts(connection: &S3Connection, attempts: u32) -> TimeoutConfig {
         .build()
 }
 
-/// `client.retryMode: adaptive` (the config reader refused any other value than `standard`).
+/// `client.retryMode: adaptive`; the other values are refused by [`S3Source::connect`].
 fn adaptive(connection: &S3Connection) -> bool {
     connection
         .client
@@ -205,6 +208,13 @@ impl S3Source {
             .ok_or_else(|| S3BuildError::NoBucket(name.to_owned()))?;
         if connection.ca_bundle_file.is_some() {
             return Err(S3BuildError::CaBundle(name.to_owned()));
+        }
+        // as `clientsection.go`: unset, null and the empty text are the default
+        if let Some(mode) = connection.client.get("retryMode")
+            && !mode.is_null()
+            && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
+        {
+            return Err(S3BuildError::RetryMode(name.to_owned()));
         }
         let attempts = connection
             .retry

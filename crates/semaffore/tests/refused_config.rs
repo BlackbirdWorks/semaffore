@@ -168,3 +168,16 @@ fn an_unreadable_credentials_secret_fails_the_start_with_its_key_path() {
         );
     }
 }
+
+/// `clientsection.go`: a retry mode other than standard or adaptive fails the start, where the client is built.
+#[test]
+fn a_bad_retry_mode_fails_the_start_with_its_key_path() {
+    for mode in ["bogus", "Standard", "3", "legacy"] {
+        let yaml = format!(
+            "version: 2\nconnections:\n  s: {{type: s3, region: us-east-1, bucket: b, client: {{retryMode: {mode}}}}}\nflags: {{sources: [{{connection: s, key: a.json}}]}}\n"
+        );
+        let (ok, stderr) = run(&yaml);
+        assert!(!ok, "{mode}: started");
+        assert!(stderr.contains("client.retryMode"), "{mode}: {stderr}");
+    }
+}

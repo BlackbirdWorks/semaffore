@@ -27,9 +27,8 @@ removed from that list.
 a mutation only reaches a key that is in the base document, so a missing key is a rule nobody tests. It exits 1 when a
 key is missing; run it after a key is added to a struct.
 
-The rows of `bootstrap_gaps.txt` today: `client.retryMode` values (semaphore refuses a bad mode when it builds the AWS
-client, semaffore at load; the start fails in both) and a fractional `observability.metrics.maxSegmentLabels` (semaphore
-accepts it, a Prometheus key outside this relay).
+`bootstrap_gaps.txt` is empty today: every row agrees on accept or refuse. A bad `client.retryMode` is refused where
+semaphore refuses it, when the S3 client is built (the file loads, the start fails; a row in `refused_config.rs`).
 
 Both sides refusing is also compared by key path: the paths Go names (`paths`) against the paths of the `ConfigError`
 (a YAML reading error names none and is skipped). A row where they differ is listed in `bootstrap_path_gaps.txt`

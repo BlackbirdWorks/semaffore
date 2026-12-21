@@ -143,6 +143,43 @@ pub fn skip_only<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(Skip)
 }
 
+/// An `int32` key read as semaphore's YAML reader reads it: a whole or fractional number that fits, the fraction cut
+/// off (`2.0` and `1.5` load), `null` unset; text, booleans and out-of-range values are errors.
+///
+/// # Errors
+/// The deserializer's error for a value that is not a number that fits an `i32`.
+pub fn truncating_opt_i32<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    struct Number;
+    impl Visitor<'_> for Number {
+        type Value = Option<i32>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a 32-bit integer")
+        }
+        fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+            i32::try_from(value)
+                .map(Some)
+                .map_err(|_| E::custom("out of range"))
+        }
+        fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+            i32::try_from(value)
+                .map(Some)
+                .map_err(|_| E::custom("out of range"))
+        }
+        fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
+            format!("{:.0}", value.trunc())
+                .parse::<i32>()
+                .map(Some)
+                .map_err(|_| E::custom("out of range"))
+        }
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(Number)
+}
+
 /// A list of texts written as YAML strings; `null` is an empty list.
 ///
 /// # Errors

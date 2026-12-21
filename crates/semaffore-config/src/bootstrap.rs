@@ -698,6 +698,7 @@ pub struct Metrics {
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub per_segment_labels: bool,
     /// Bound of segment labels.
+    #[serde(default, deserialize_with = "crate::rules::truncating_opt_i32")]
     pub max_segment_labels: Option<i32>,
 }
 
@@ -1018,15 +1019,6 @@ impl Bootstrap {
                 errs.push(ConfigError::invalid(
                     format!("connections.{name}"),
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
-                ));
-            }
-            if let Connection::S3(s3) = connection
-                && let Some(mode) = s3.client.get("retryMode")
-                && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
-            {
-                errs.push(ConfigError::invalid(
-                    format!("connections.{name}.client.retryMode"),
-                    "invalid client setting: expected standard or adaptive",
                 ));
             }
             if let Connection::Valkey(valkey) = connection {

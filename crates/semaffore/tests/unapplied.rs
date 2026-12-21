@@ -50,6 +50,11 @@ fn only_a_key_that_nothing_applies_is_named() {
             ],
         },
         Case {
+            name: "lru shards",
+            extra: "segments: {lru: {maxEntries: 10, shards: 4}}\n",
+            want: &["segments.lru.shards"],
+        },
+        Case {
             name: "false flags are not set",
             extra: "segments: {waitForStores: false}\nserver: {hideBanner: true}\n",
             want: &[],
