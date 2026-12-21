@@ -11,8 +11,11 @@ use std::time::Duration;
 /// ```
 #[must_use]
 pub fn slow_factor() -> u32 {
-    std::env::var("SEMAFFORE_TEST_SLOW")
-        .ok()
+    factor_of(std::env::var("SEMAFFORE_TEST_SLOW").ok().as_deref())
+}
+
+fn factor_of(value: Option<&str>) -> u32 {
+    value
         .and_then(|value| value.trim().parse::<u32>().ok())
         .map_or(1, |factor| factor.max(1))
 }
@@ -30,5 +33,101 @@ pub fn slow_factor() -> u32 {
 /// ```
 #[must_use]
 pub fn scaled(bound: Duration) -> Duration {
-    bound.saturating_mul(slow_factor())
+    times(bound, slow_factor())
+}
+
+const fn times(bound: Duration, factor: u32) -> Duration {
+    bound.saturating_mul(factor)
+}
+
+// In the source: the environment of a test cannot be set, so the rules are reached through the private functions.
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{factor_of, times};
+
+    #[test]
+    fn the_factor_is_a_whole_number_from_one() {
+        struct Case {
+            name: &'static str,
+            input: Option<&'static str>,
+            want: u32,
+        }
+        let cases = [
+            Case {
+                name: "unset",
+                input: None,
+                want: 1,
+            },
+            Case {
+                name: "empty",
+                input: Some(""),
+                want: 1,
+            },
+            Case {
+                name: "not a number",
+                input: Some("slow"),
+                want: 1,
+            },
+            Case {
+                name: "negative",
+                input: Some("-2"),
+                want: 1,
+            },
+            Case {
+                name: "a fraction",
+                input: Some("2.5"),
+                want: 1,
+            },
+            Case {
+                name: "zero",
+                input: Some("0"),
+                want: 1,
+            },
+            Case {
+                name: "a factor",
+                input: Some("5"),
+                want: 5,
+            },
+            Case {
+                name: "spaces around",
+                input: Some(" 10\n"),
+                want: 10,
+            },
+        ];
+        for case in cases {
+            assert_eq!(factor_of(case.input), case.want, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn a_bound_is_multiplied_and_saturates() {
+        struct Case {
+            name: &'static str,
+            input: (Duration, u32),
+            want: Duration,
+        }
+        let cases = [
+            Case {
+                name: "factor one",
+                input: (Duration::from_secs(5), 1),
+                want: Duration::from_secs(5),
+            },
+            Case {
+                name: "a factor",
+                input: (Duration::from_millis(1500), 10),
+                want: Duration::from_secs(15),
+            },
+            Case {
+                name: "past the largest duration",
+                input: (Duration::MAX, 2),
+                want: Duration::MAX,
+            },
+        ];
+        for case in cases {
+            let (bound, factor) = case.input;
+            assert_eq!(times(bound, factor), case.want, "{}", case.name);
+        }
+    }
 }
