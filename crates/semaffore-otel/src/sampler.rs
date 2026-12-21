@@ -3,7 +3,7 @@
 //! The file wins over `OTEL_TRACES_SAMPLER`. The name is read without case and spaces; an unknown name gives
 //! `parentbased_always_on`, and a ratio that is not a number from 0 to 1 gives 1, as the Go SDK takes them.
 
-use opentelemetry_sdk::trace::Sampler as SdkSampler;
+use opentelemetry_sdk::trace;
 use semaffore_config::Sampler;
 
 const DEFAULT: &str = "parentbased_always_on";
@@ -81,15 +81,15 @@ impl SamplerChoice {
 
     /// The sampler of the SDK that runs.
     #[must_use]
-    pub fn sdk(&self) -> SdkSampler {
-        let parent = |inner| SdkSampler::ParentBased(Box::new(inner));
+    pub fn sdk(&self) -> trace::Sampler {
+        let parent = |inner| trace::Sampler::ParentBased(Box::new(inner));
         match self.kind {
-            Kind::AlwaysOn => SdkSampler::AlwaysOn,
-            Kind::AlwaysOff => SdkSampler::AlwaysOff,
-            Kind::Ratio(ratio) => SdkSampler::TraceIdRatioBased(ratio),
-            Kind::ParentAlwaysOn => parent(SdkSampler::AlwaysOn),
-            Kind::ParentAlwaysOff => parent(SdkSampler::AlwaysOff),
-            Kind::ParentRatio(ratio) => parent(SdkSampler::TraceIdRatioBased(ratio)),
+            Kind::AlwaysOn => trace::Sampler::AlwaysOn,
+            Kind::AlwaysOff => trace::Sampler::AlwaysOff,
+            Kind::Ratio(ratio) => trace::Sampler::TraceIdRatioBased(ratio),
+            Kind::ParentAlwaysOn => parent(trace::Sampler::AlwaysOn),
+            Kind::ParentAlwaysOff => parent(trace::Sampler::AlwaysOff),
+            Kind::ParentRatio(ratio) => parent(trace::Sampler::TraceIdRatioBased(ratio)),
         }
     }
 }

@@ -26,8 +26,15 @@ pub const NAMES: [&str; 10] = [
 /// assert_eq!(variables.get("OTEL_SERVICE_NAME"), Some("relay"));
 /// assert_eq!(variables.get("OTEL_TRACES_SAMPLER"), None);
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Variables(BTreeMap<String, String>);
+
+/// A collector URL can carry a password or a token, so only the names that are set are shown.
+impl std::fmt::Debug for Variables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
 
 impl Variables {
     /// Read the variables through `lookup` (the binary passes the process environment).

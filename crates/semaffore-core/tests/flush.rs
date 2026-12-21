@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageLedger};
+use semaffore_core::source::BoxFuture;
+use semaffore_core::usage::{
+    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 
@@ -510,5 +513,38 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
         log.lines_with("maxEventInMemory"),
         3,
         "still told once: the episode did not end"
+    );
+}
+
+/// A sink whose write never ends, as a store that does not answer.
+struct Silent;
+
+impl UsageSink for Silent {
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
+    let ledger = Arc::new(UsageLedger::new());
+    let settings = FlushSettings {
+        drain_timeout: Duration::from_millis(50),
+        ..FlushSettings::default()
+    };
+    let flusher = Flusher::new("usage", Arc::clone(&ledger), Arc::new(Silent), settings);
+    ledger.count("one", "a", 5);
+    ledger.count("two", "b", 6);
+    let (stop, stopped) = watch::channel(false);
+    stop.send(true).unwrap();
+    flusher.run(&ManualWaiter::new(), stopped).await;
+    assert_eq!(
+        flusher.owed_count(),
+        2,
+        "the counts that were never confirmed are still owed"
     );
 }

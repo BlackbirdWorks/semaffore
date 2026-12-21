@@ -192,6 +192,9 @@ pub struct Flusher {
     read_only: AtomicBool,
     /// True while the owed records are over `max_in_memory`: the warning is told once for each such episode.
     over_bound: AtomicBool,
+    /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
+    /// by the drain window leaves here what it had not finished, so [`Flusher::owed_count`] still tells of it.
+    in_flight: AtomicI64,
     tracer: OnceLock<SharedTracer>,
 }
 
@@ -229,6 +232,7 @@ impl Flusher {
             stats: Arc::new(FlushStats::default()),
             read_only: AtomicBool::new(false),
             over_bound: AtomicBool::new(false),
+            in_flight: AtomicI64::new(0),
             tracer: OnceLock::new(),
         }
     }
@@ -244,7 +248,7 @@ impl Flusher {
         Arc::clone(&self.stats)
     }
 
-    /// The uses that are owed: taken from the ledger and not yet written.
+    /// The uses that are owed: taken from the ledger and not yet written, including those of a flush that was cut off.
     #[must_use]
     pub fn owed_count(&self) -> i64 {
         let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -252,7 +256,7 @@ impl Flusher {
         owed.iter()
             .chain(parked.iter().flat_map(|p| p.records.iter()))
             .map(|r| r.count)
-            .fold(0, i64::saturating_add)
+            .fold(self.in_flight.load(Ordering::Relaxed), i64::saturating_add)
     }
 
     /// The window of the last flush at shutdown (`drainTimeout`).
@@ -371,16 +375,33 @@ impl Flusher {
         // the ledger is drained on every flush, whatever is parked
         let chunks = cut(self.take_owed());
         let mut stopped_at = chunks.len();
+        self.in_flight.store(
+            chunks
+                .iter()
+                .flat_map(|chunk| chunk.records.iter())
+                .map(|r| r.count)
+                .fold(0, i64::saturating_add),
+            Ordering::Relaxed,
+        );
         for (position, chunk) in chunks.iter().enumerate() {
+            let settled = chunk
+                .records
+                .iter()
+                .map(|r| r.count)
+                .fold(0, i64::saturating_add);
             let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
             if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {
                 self.keep(&chunk.records);
+                self.in_flight.fetch_sub(settled, Ordering::Relaxed);
                 continue;
             }
             match self.send(&chunk.records, chunk.index, waiter).await {
-                Sent::Done => {}
+                Sent::Done => {
+                    self.in_flight.fetch_sub(settled, Ordering::Relaxed);
+                }
                 // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
                 Sent::Parked => {
+                    self.in_flight.fetch_sub(settled, Ordering::Relaxed);
                     failed = true;
                     blocked.extend(flag_set);
                 }
@@ -394,6 +415,7 @@ impl Flusher {
         for rest in chunks.iter().skip(stopped_at) {
             self.keep(&rest.records);
         }
+        self.in_flight.store(0, Ordering::Relaxed);
         failed || self.stats.dropped.load(Ordering::Relaxed) > dropped_before
     }
 
