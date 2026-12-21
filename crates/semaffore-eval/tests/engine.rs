@@ -345,3 +345,90 @@ f:
         }]
     );
 }
+
+#[test]
+fn an_explicit_empty_bucketing_key_uses_the_targeting_key_even_when_it_is_empty() {
+    struct Case {
+        name: &'static str,
+        flag: &'static str,
+        plan: &'static str,
+        want_variation: &'static str,
+        want_reason: &'static str,
+        want_code: Option<&'static str>,
+    }
+    // semaphore `GetBucketingKeyValue` returns the targeting key for `bucketingKey: ""` without the emptiness check
+    let text = r#"
+min:
+  variations: {a: a, b: b}
+  bucketingKey: ""
+  targeting:
+    - query: 'plan eq "pro"'
+      variation: a
+  defaultRule: {percentage: {a: 50, b: 50}}
+min3:
+  variations: {a: a, b: b}
+  bucketingKey: ""
+  defaultRule: {percentage: {a: 50, b: 50}}
+unset:
+  variations: {a: a, b: b}
+  defaultRule: {percentage: {a: 50, b: 50}}
+"#;
+    let cases = [
+        Case {
+            name: "rule matches without a key",
+            flag: "min",
+            plan: "pro",
+            want_variation: "a",
+            want_reason: "TARGETING_MATCH",
+            want_code: None,
+        },
+        Case {
+            name: "percentage needs a key",
+            flag: "min",
+            plan: "free",
+            want_variation: "SdkDefault",
+            want_reason: "ERROR",
+            want_code: Some("FLAG_CONFIG"),
+        },
+        Case {
+            name: "default percentage needs a key",
+            flag: "min3",
+            plan: "pro",
+            want_variation: "SdkDefault",
+            want_reason: "ERROR",
+            want_code: Some("FLAG_CONFIG"),
+        },
+        Case {
+            name: "unset bucketing key keeps the missing key answer",
+            flag: "unset",
+            plan: "pro",
+            want_variation: "SdkDefault",
+            want_reason: "ERROR",
+            want_code: Some("TARGETING_KEY_MISSING"),
+        },
+    ];
+    let flags = Flags::from_yaml(text).unwrap().0;
+    for case in cases {
+        let ctx = Context {
+            attributes: serde_json::from_str(&format!(r#"{{"plan":"{}"}}"#, case.plan)).unwrap(),
+            ..Context::default()
+        };
+        let flag = flags.get(case.flag).unwrap();
+        let got = evaluate(
+            flag,
+            case.flag,
+            &ctx,
+            &Fixed,
+            &Queries::for_flags([flag]),
+            &semaffore_rules::NoSegments,
+        );
+        assert_eq!(got.variation, case.want_variation, "{}", case.name);
+        assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);
+        assert_eq!(
+            got.error_code.map(semaffore_eval::ErrorCode::as_str),
+            case.want_code,
+            "{}",
+            case.name
+        );
+    }
+}

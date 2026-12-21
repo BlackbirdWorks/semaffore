@@ -179,7 +179,7 @@ fn float_eq(left: f64, right: f64) -> bool {
 const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
     match right {
         Literal::Null | Literal::Bool(_) => !matches!(op, CompareOp::Eq | CompareOp::Ne),
-        Literal::Int(_) | Literal::Float(_) => {
+        Literal::Int(_) | Literal::Float(_) | Literal::Ints(_) | Literal::Floats(_) => {
             matches!(op, CompareOp::Co | CompareOp::Sw | CompareOp::Ew)
         }
         Literal::Version(_) => matches!(
@@ -212,7 +212,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = have.to_lowercase();
+            let have = crate::fold::lower(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
@@ -361,24 +361,27 @@ impl Query {
                 let result = self.node(inner, ctx, segments, invalid)?;
                 Ok(if *not { result.not() } else { result })
             }
-            Node::Logical { or, left, right } => {
-                let (decisive, neutral) = if *or {
-                    (Match::Yes, Match::No)
-                } else {
-                    (Match::No, Match::Yes)
-                };
-                let left = self.node(left, ctx, segments, invalid)?;
-                if left == decisive {
-                    return Ok(decisive);
+            Node::Logical { first, rest } => {
+                let mut acc = self.node(first, ctx, segments, invalid)?;
+                for link in rest {
+                    let (decisive, neutral) = if link.or {
+                        (Match::Yes, Match::No)
+                    } else {
+                        (Match::No, Match::Yes)
+                    };
+                    if acc == decisive {
+                        continue;
+                    }
+                    let right = self.node(&link.operand, ctx, segments, invalid)?;
+                    acc = if right == decisive {
+                        decisive
+                    } else if acc == neutral && right == neutral {
+                        neutral
+                    } else {
+                        Match::Unknown
+                    };
                 }
-                let right = self.node(right, ctx, segments, invalid)?;
-                Ok(if right == decisive {
-                    decisive
-                } else if left == neutral && right == neutral {
-                    neutral
-                } else {
-                    Match::Unknown
-                })
+                Ok(acc)
             }
             Node::Present(path) => Ok(Match::of(!matches!(
                 resolve(ctx, path)?.operand(),
