@@ -525,6 +525,89 @@ async fn a_bad_flag_file_holds_only_itself() {
     }
 }
 
+/// A flag set file is read up to 1 MiB (`polling.DefaultMaxSetFileBytes`): at exactly the limit it is served, one byte
+/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `empty` at the first load, and at
+/// a reload the last good set stays and the relay says `serving`. Rows of a run of the Go relay.
+#[tokio::test]
+async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
+    struct Row {
+        name: &'static str,
+        size: usize,
+        first: Option<i64>,
+        first_readiness: Readiness,
+        reload: Option<i64>,
+        reload_readiness: Readiness,
+    }
+    const MIB: usize = 1 << 20;
+    let padded = |size: usize| {
+        let head = format!("{SET}# ");
+        let tail = size - head.len() - 1;
+        format!("{head}{}\n", "x".repeat(tail))
+    };
+    let rows = [
+        Row {
+            name: "exactly the limit",
+            size: MIB,
+            first: Some(1),
+            first_readiness: Readiness::Ready("serving"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+        Row {
+            name: "one byte over",
+            size: MIB + 1,
+            first: None,
+            first_readiness: Readiness::Ready("empty"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+        Row {
+            name: "1.5 MiB",
+            size: MIB + MIB / 2,
+            first: None,
+            first_readiness: Readiness::Ready("empty"),
+            reload: Some(1),
+            reload_readiness: Readiness::Ready("serving"),
+        },
+    ];
+    for row in rows {
+        let set = padded(row.size);
+        assert_eq!(set.len(), row.size, "{}: the file has its size", row.name);
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", &set);
+        mem.put("f.yaml", &flag_file(1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            value(&rig, "f").await,
+            row.first,
+            "{}: first load",
+            row.name
+        );
+        assert_eq!(
+            rig.status.readiness(),
+            row.first_readiness,
+            "{}: first load",
+            row.name
+        );
+
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SET);
+        mem.put("f.yaml", &flag_file(1));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        mem.put("sets/s.yaml", &set);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, row.reload, "{}: reload", row.name);
+        assert_eq!(
+            rig.status.readiness(),
+            row.reload_readiness,
+            "{}: reload",
+            row.name
+        );
+    }
+}
+
 /// A flag file named by its key whose LISTING failed is not a missing object (the store was down): the other file
 /// serves, the relay is ready and degraded, and the next complete pass tells nothing about a missing file.
 #[tokio::test]
