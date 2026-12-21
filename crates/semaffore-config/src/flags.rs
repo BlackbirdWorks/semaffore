@@ -8,6 +8,7 @@ use serde_norway::Value;
 
 use crate::date::UtcTime;
 use crate::error::ConfigError;
+mod yamlscalar;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -84,6 +85,7 @@ pub struct ScheduledStep {
     /// Version.
     pub version: Option<String>,
     /// Variations (flag values, free by nature).
+    #[serde(default, deserialize_with = "variation_names")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting.
     pub targeting: Option<Vec<Rule>>,
@@ -122,6 +124,7 @@ pub struct Flag {
     /// Converter.
     pub converter: Option<String>,
     /// Variation values by name (flag values, free by nature).
+    #[serde(default, deserialize_with = "variation_names")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting rules.
     pub targeting: Option<Vec<Rule>>,
@@ -150,6 +153,76 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Ok(serde_norway::from_str(text)?)
+        let mut flags: Self = serde_norway::from_str(text)?;
+        let overlays = yamlscalar::overlays(text)?;
+        for (key, flag) in &mut flags.0 {
+            let Some(overlay) = overlays.get(key) else {
+                continue;
+            };
+            if let Some(variations) = &mut flag.variations {
+                patch(variations, &overlay.variations);
+            }
+            for (step, read) in flag
+                .scheduled_rollout
+                .iter_mut()
+                .flatten()
+                .zip(&overlay.steps)
+            {
+                if let Some(variations) = &mut step.variations {
+                    patch(variations, read);
+                }
+            }
+        }
+        Ok(flags)
+    }
+}
+
+/// The names of a map, its values read and dropped.
+struct Names(Vec<String>);
+
+impl<'de> Deserialize<'de> for Names {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NamesVisitor;
+        impl<'de> serde::de::Visitor<'de> for NamesVisitor {
+            type Value = Names;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Names, A::Error> {
+                let mut names = Vec::new();
+                while let Some(name) = map.next_key::<String>()? {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    names.push(name);
+                }
+                Ok(Names(names))
+            }
+        }
+        deserializer.deserialize_map(NamesVisitor)
+    }
+}
+
+/// The first pass reads the names only: the values are read by `yamlscalar`, which sees how each scalar was written.
+fn variation_names<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
+    let names: Option<Names> = Option::deserialize(deserializer)?;
+    Ok(names.map(|names| {
+        names
+            .0
+            .into_iter()
+            .map(|name| (name, Value::Null))
+            .collect()
+    }))
+}
+
+/// Put the variations of the second pass in place of those of the first.
+fn patch(variations: &mut BTreeMap<String, Value>, read: &BTreeMap<String, Value>) {
+    for (name, value) in read {
+        if let Some(slot) = variations.get_mut(name) {
+            slot.clone_from(value);
+        }
     }
 }
