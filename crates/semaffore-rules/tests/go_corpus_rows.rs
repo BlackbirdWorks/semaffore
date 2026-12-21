@@ -64,22 +64,59 @@ fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool)
     (format!("{got:?}"), ok)
 }
 
-/// Rows to read; the nightly Miri job sets `SEMAFFORE_SAMPLE` to a bound, every other run reads all of them. Zero is
-/// no bound.
+/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
+/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
+/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
 fn sample() -> Option<usize> {
-    std::env::var("SEMAFFORE_SAMPLE")
-        .ok()?
-        .parse()
+    let set = std::env::var("SEMAFFORE_SAMPLE")
         .ok()
+        .and_then(|rows| rows.parse().ok());
+    set.or_else(|| cfg!(miri).then_some(300))
         .filter(|rows| *rows > 0)
+}
+
+/// Every `step`th row, so that the sample spreads over the whole corpus (the rows are grouped by flag or by case).
+fn step(total: usize) -> usize {
+    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+}
+
+const ROWS: &str = include_str!("go_corpus_rows.json");
+const ROW_START: &str = r#"{"name":""#;
+
+/// The sampled rows and the number of rows in the file. The file is one line, and parsing all of it is what takes Miri
+/// minutes, so the array is cut at its row boundaries first: `},{"name":"` cannot occur inside a string, whose quotes
+/// are escaped, and only the rows kept are parsed. A run that reads every row also parses the whole file and checks
+/// that the cut found the same rows.
+fn read_rows() -> Option<(Vec<Value>, usize)> {
+    let body = ROWS.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let pieces: Vec<&str> = body.split(format!("}},{ROW_START}").as_str()).collect();
+    let last = pieces.len().checked_sub(1)?;
+    let rows = pieces
+        .iter()
+        .enumerate()
+        .step_by(step(pieces.len()))
+        .map(|(at, piece)| {
+            let start = if at == 0 { "" } else { ROW_START };
+            let end = if at == last { "" } else { "}" };
+            serde_json::from_str(&format!("{start}{piece}{end}")).ok()
+        })
+        .collect::<Option<Vec<Value>>>()?;
+    Some((rows, pieces.len()))
 }
 
 #[test]
 fn go_corpus_rows() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("go_corpus_rows.json")).unwrap();
+    let (rows, total) = read_rows().unwrap();
+    if sample().is_none() {
+        let whole: Vec<Value> = serde_json::from_str(ROWS).unwrap();
+        assert_eq!(
+            whole, rows,
+            "the cut of the file at row boundaries differs from the parse"
+        );
+    }
     let mut failures = Vec::new();
     let mut compared = 0_usize;
-    for row in rows.iter().take(sample().unwrap_or(usize::MAX)) {
+    for row in &rows {
         let query = row["query"].as_str().unwrap();
         let attrs: Map<String, Value> = row["context"].as_object().unwrap().clone();
         // Go reads the key from the attributes `key` and `targetingKey`; here it is a separate field of the context,
@@ -119,7 +156,7 @@ fn go_corpus_rows() {
         failures.is_empty(),
         "{} of {} rows differ:\n{}",
         failures.len(),
-        rows.len(),
+        total,
         {
             let mut seen: Vec<String> = Vec::new();
             for f in &failures {

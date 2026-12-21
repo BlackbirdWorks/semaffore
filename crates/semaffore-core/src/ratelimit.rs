@@ -6,7 +6,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 
@@ -19,7 +21,7 @@ pub trait Elapsed: Send + Sync {
     fn elapsed(&self) -> Duration;
 }
 
-/// The real clock.
+/// The real clock. It reads the tokio clock, which a test with paused time holds still.
 #[derive(Debug)]
 pub struct Monotonic(Instant);
 

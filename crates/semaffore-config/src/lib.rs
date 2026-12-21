@@ -6,6 +6,7 @@ mod bootstrap;
 mod date;
 mod error;
 mod flags;
+mod overrides;
 pub mod rules;
 mod scalar;
 mod segments;
@@ -19,6 +20,7 @@ pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
     ScheduledStep,
 };
+pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{
     Layout, MissingKey, Mode, OnError as SegmentOnError, SegmentDefinition, SegmentLru,
