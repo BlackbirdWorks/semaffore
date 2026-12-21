@@ -99,6 +99,12 @@ pub enum StoreError {
 
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// Is the endpoint known to be read-only (a replica with no primary)? It can turn true after the start: the look
+    /// for a primary goes on beside it.
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// The `db.system` of the client spans of a call to this store (`valkey`); `None`: no client span.
     fn system(&self) -> Option<&'static str> {
         None

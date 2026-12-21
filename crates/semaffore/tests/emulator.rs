@@ -294,7 +294,7 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
     rig.registry
         .load()
         .resolve(&format!("{TENANT_KEY}-{i}"))
-        .map(|s| s.flags.clone())
+        .map(|s| (*s.flags).clone())
 }
 
 fn served(rig: &Rig, i: usize) -> Option<String> {
