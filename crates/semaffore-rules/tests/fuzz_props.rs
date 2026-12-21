@@ -2,13 +2,11 @@
 //! no stack overflow on any text, and the answers are stable. The seed is the Go corpus entry plus the queries of the
 //! Go table rows; a crash found by a run becomes a row of `REGRESSIONS`.
 
-#[path = "../../semaffore-testhelpers/src/gofuzz.rs"]
-mod gofuzz;
-
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use semaffore_rules::{EvalContext, Query};
+use semaffore_testhelpers::gofuzz;
 use serde_json::{Map, Value};
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -21,7 +19,6 @@ const REGRESSIONS: &[(&str, &str)] = &[];
 /// Parse `text` both ways and evaluate it against `context`; the answers must be the same twice.
 fn exercise(text: String, context: Map<String, Value>) {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let start = Instant::now();
         for parsed in [Query::parse(&text), Query::parse_rule(&text)] {
             let Ok(query) = parsed else { continue };
             for key in ["", "user-1"] {
@@ -36,7 +33,6 @@ fn exercise(text: String, context: Map<String, Value>) {
             }
             assert_eq!(query.segment_names().count(), query.segment_names().count());
         }
-        assert!(start.elapsed() < LIMIT);
     });
 }
 
@@ -228,6 +224,7 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
         texts.push((*text).to_owned());
     }
     for text in texts {
+        exercise(text.clone(), Map::new());
         for cut in 0..=text.len().min(300) {
             if text.is_char_boundary(cut) {
                 exercise(text[..cut].to_owned(), Map::new());

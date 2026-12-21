@@ -16,6 +16,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde_json.workspace = true
 
 [lints]

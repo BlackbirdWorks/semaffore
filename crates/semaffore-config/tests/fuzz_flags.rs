@@ -2,13 +2,11 @@
 //! semaphore): arbitrary bytes and generated YAML with anchors, aliases and merges: no panic, no hang. A crash found by
 //! a run becomes a row of `REGRESSIONS`.
 
-#[path = "../../semaffore-testhelpers/src/gofuzz.rs"]
-mod gofuzz;
-
 use std::time::Duration;
 
 use proptest::prelude::*;
 use semaffore_config::Flags;
+use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -89,21 +87,60 @@ fn generated() -> impl Strategy<Value = String> {
     })
 }
 
-/// A billion-laughs shape: each level has the previous one several times.
-fn explosive() -> impl Strategy<Value = String> {
-    (1usize..12, 2usize..6).prop_map(|(levels, fan)| {
-        let mut lines = vec!["a0: &a0 [x, x]\n".to_owned()];
-        for level in 1..levels {
-            let before = level.saturating_sub(1);
-            let aliases = vec![format!("*a{before}"); fan].join(", ");
-            lines.push(format!("a{level}: &a{level} [{aliases}]\n"));
-        }
-        let last = levels.saturating_sub(1);
-        lines.push(format!(
-            "f:\n  variations: {{a: *a{last}}}\n  defaultRule: {{variation: a}}\n"
-        ));
-        lines.concat()
-    })
+/// A billion-laughs shape inside the variations of one flag: each level has the previous one `fan` times.
+fn explosive(levels: usize, fan: usize) -> String {
+    let mut lines = vec!["f:\n  variations:\n    a0: &a0 [x, x]\n".to_owned()];
+    for level in 1..levels {
+        let before = level.saturating_sub(1);
+        let aliases = vec![format!("*a{before}"); fan].join(", ");
+        lines.push(format!("    a{level}: &a{level} [{aliases}]\n"));
+    }
+    lines.push("  defaultRule: {variation: a0}\n".to_owned());
+    lines.concat()
+}
+
+/// Small expansions are read, large ones are refused: both reach the aliases.
+#[test]
+fn an_alias_explosion_is_expanded_up_to_a_bound() {
+    struct Case {
+        levels: usize,
+        fan: usize,
+        accepted: bool,
+    }
+    let cases = [
+        Case {
+            levels: 2,
+            fan: 2,
+            accepted: true,
+        },
+        Case {
+            levels: 4,
+            fan: 5,
+            accepted: true,
+        },
+        Case {
+            levels: 10,
+            fan: 5,
+            accepted: false,
+        },
+        Case {
+            levels: 11,
+            fan: 5,
+            accepted: false,
+        },
+    ];
+    for Case {
+        levels,
+        fan,
+        accepted,
+    } in cases
+    {
+        assert_eq!(
+            read(explosive(levels, fan)),
+            accepted,
+            "{levels} levels of {fan}"
+        );
+    }
 }
 
 fn damaged() -> impl Strategy<Value = String> {
@@ -166,8 +203,8 @@ proptest! {
     }
 
     #[test]
-    fn an_alias_explosion_is_bounded(text in explosive()) {
-        read(text);
+    fn an_alias_explosion_is_bounded(levels in 1usize..12, fan in 2usize..6) {
+        read(explosive(levels, fan));
     }
 
     #[test]

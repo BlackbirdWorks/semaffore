@@ -1,17 +1,6 @@
 //! Reader of Go fuzz corpus files.
 //!
-//! A file is `go test fuzz v1` and one typed value per line: the seeds of `semaphore` under `testdata/fuzz/`. This file
-//! has no dependency, so a crate that must not depend on the helper crate includes it by path.
-
-#![allow(
-    dead_code,
-    unreachable_pub,
-    missing_docs,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::must_use_candidate,
-    clippy::missing_panics_doc
-)]
+//! A file is `go test fuzz v1` and one typed value per line: the seeds of `semaphore` under `testdata/fuzz/`.
 
 /// One value of a corpus entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +14,7 @@ pub enum Arg {
 }
 
 /// The values of one corpus file; `None` when the header is not `go test fuzz v1`.
+#[must_use]
 pub fn parse(text: &str) -> Option<Vec<Arg>> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "go test fuzz v1" {
@@ -45,18 +35,20 @@ pub fn parse(text: &str) -> Option<Vec<Arg>> {
 }
 
 /// The text and byte values of one corpus file, in order.
+#[must_use]
 pub fn bytes(text: &str) -> Vec<Vec<u8>> {
     parse(text)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|a| match a {
             Arg::Bytes(b) => Some(b),
-            _ => None,
+            Arg::Float(_) | Arg::Other(_) => None,
         })
         .collect()
 }
 
 /// A Go interpreted string literal (with its quotes) as bytes.
+#[must_use]
 pub fn unquote(literal: &str) -> Option<Vec<u8>> {
     let body = literal.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = Vec::new();
@@ -112,7 +104,15 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
 
 /// Run `work` on a thread with the given stack and wait at most `limit` for it.
 ///
-/// A hang fails the test with a message instead of stalling the run. A panic of `work` is a panic of the caller.
+/// A hang fails the test with a message instead of stalling the run.
+///
+/// # Panics
+/// When `work` gives no answer within `limit` or no thread can be started; a panic of `work` is passed on to the caller.
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test helper reports a failure by panicking"
+)]
 pub fn bounded<T: Send + 'static>(
     limit: std::time::Duration,
     stack: usize,
@@ -139,6 +139,7 @@ pub fn bounded<T: Send + 'static>(
 
 /// `text` with the `len` characters from character `at` (counted modulo its length) replaced by `piece`: the edit that
 /// the property tests apply to a valid document to make it nearly valid.
+#[must_use]
 pub fn damage(text: &str, at: usize, len: usize, piece: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let start = at.checked_rem(chars.len().saturating_add(1)).unwrap_or(0);

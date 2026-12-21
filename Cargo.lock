@@ -3032,6 +3032,7 @@ dependencies = [
  "jiff",
  "proptest",
  "saphyr-parser",
+ "semaffore-testhelpers",
  "serde",
  "serde_json",
  "serde_norway",
@@ -3067,6 +3068,7 @@ dependencies = [
  "proptest",
  "semaffore-config",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "serde_json",
  "serde_norway",
  "thiserror 2.0.21",
@@ -3143,6 +3145,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "semaffore-testhelpers",
  "serde_json",
  "thiserror 2.0.21",
 ]

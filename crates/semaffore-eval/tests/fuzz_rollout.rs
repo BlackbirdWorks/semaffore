@@ -1,14 +1,11 @@
 //! Property tests of the percentage rollout (`FuzzPercentageRollout` in semaphore): the shares come from a flag file and
 //! the bucketing key from a request. A crash or a broken property found by a run becomes a row of `REGRESSIONS`.
 
-// included by path: the helper crate depends on this one
-#[path = "../../semaffore-testhelpers/src/gofuzz.rs"]
-mod gofuzz;
-
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 use semaffore_eval::bucket::{MULTIPLIER, hash, percentage_variation};
+use semaffore_testhelpers::gofuzz;
 
 /// Rollouts that once broke a property, by name: flag key, bucketing key and the shares of `A`, `B`, `C`.
 const REGRESSIONS: &[(&str, &str, &str, [f64; 3])] = &[];
@@ -22,11 +19,11 @@ fn shares(values: [f64; 3]) -> BTreeMap<String, f64> {
 }
 
 /// What the validation of a flag file lets through (and what Go's fuzz target skips): finite shares, none negative,
-/// with a sum of at least one bucket that fits 32 bits.
+/// with a sum above zero whose bucket count fits 32 bits (a sum below one bucket gives a count of zero).
 fn accepted(values: [f64; 3]) -> bool {
     let buckets: f64 = values.iter().sum::<f64>() * MULTIPLIER;
     values.iter().all(|v| v.is_finite() && *v >= 0.0)
-        && buckets >= 1.0
+        && buckets > 0.0
         && buckets <= f64::from(u32::MAX)
 }
 
@@ -77,6 +74,7 @@ fn the_go_corpus_and_seeds_serve_a_share() {
         ("my-flag", "user-2", [100.0, 0.0, 0.0]),
         ("", "", [33.3, 33.3, 33.4]),
         ("other-flag", "user-3", [0.5, 0.25, 0.25]),
+        ("my-flag", "user-1", [0.000_1, 0.0, 0.0]),
     ] {
         serves_a_share(flag, key, values);
     }

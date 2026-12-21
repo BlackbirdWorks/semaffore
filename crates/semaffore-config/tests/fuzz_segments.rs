@@ -1,13 +1,11 @@
 //! Property tests of the segments document reader (`FuzzSegmentsDocument` in semaphore): no panic, no hang, a document
 //! read twice reads the same. A crash found by a run becomes a row of `REGRESSIONS`.
 
-#[path = "../../semaffore-testhelpers/src/gofuzz.rs"]
-mod gofuzz;
-
 use std::time::Duration;
 
 use proptest::prelude::*;
 use semaffore_config::SegmentsDocument;
+use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;

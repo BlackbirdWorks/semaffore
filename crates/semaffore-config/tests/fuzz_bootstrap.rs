@@ -2,13 +2,11 @@
 //! has the same exposure: text from outside): no panic, no hang, and a document that was read is read the same twice.
 //! A crash found by a run becomes a row of `REGRESSIONS`.
 
-#[path = "../../semaffore-testhelpers/src/gofuzz.rs"]
-mod gofuzz;
-
 use std::time::Duration;
 
 use proptest::prelude::*;
 use semaffore_config::Bootstrap;
+use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(20);
