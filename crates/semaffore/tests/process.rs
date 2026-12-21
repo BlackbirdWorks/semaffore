@@ -960,5 +960,14 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
             case.name,
             relay.output()
         );
+        // left to its own bound the stage ends with the same code, and says so
+        assert!(
+            !relay
+                .output()
+                .contains("did not stop within the shutdown bound"),
+            "{}: the second signal did not cut the stage: {}",
+            case.name,
+            relay.output()
+        );
     }
 }
