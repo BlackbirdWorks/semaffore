@@ -69,6 +69,12 @@ pub enum FindingKind {
     /// A progressive rollout without both steps.
     #[error("invalid progressive rollout, initial and end steps are required")]
     ProgressiveStepsRequired,
+    /// A step of a progressive rollout has no date (a null one is none).
+    #[error("invalid progressive rollout, a step needs a date")]
+    ProgressiveDateRequired,
+    /// A step of a progressive rollout has no variation.
+    #[error("invalid progressive rollout, a step needs a variation")]
+    ProgressiveVariationRequired,
     /// The end percentage is lower than the initial one.
     #[error("invalid progressive rollout, initial percentage should be lower than end percentage")]
     RolloutInitialNotLowerThanEnd,
@@ -111,6 +117,38 @@ pub fn validate_flags(flags: &Flags) -> Vec<FlagFinding> {
     let mut out = Vec::new();
     for (key, flag) in &flags.0 {
         for (path, kind) in validate_flag(flag) {
+            out.push(FlagFinding {
+                flag: key.clone(),
+                path,
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// What the loader runs on a flag file.
+///
+/// The checks of the flag model ([`validate_flags`]) and the checks of `flagspec.ValidateFlags` on the scheduled steps
+/// of each flag, which the flag model does not make.
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::validate_flag_file;
+///
+/// let flags = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
+/// assert!(validate_flag_file(&flags).is_empty());
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
+#[must_use]
+pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
+    let mut out = Vec::new();
+    for (key, flag) in &flags.0 {
+        let mut found = validate_flag(flag);
+        if let Some(variations) = flag.variations.as_ref().filter(|v| !v.is_empty()) {
+            check_steps(flag, variations, &mut found);
+        }
+        for (path, kind) in found {
             out.push(FlagFinding {
                 flag: key.clone(),
                 path,
@@ -286,6 +324,16 @@ fn check_progressive(
         found.push((path.to_owned(), FindingKind::ProgressiveStepsRequired));
         return;
     };
+    for step in [initial, end] {
+        if step.date.is_none() {
+            found.push((path.to_owned(), FindingKind::ProgressiveDateRequired));
+            return;
+        }
+        if step.variation.is_none() {
+            found.push((path.to_owned(), FindingKind::ProgressiveVariationRequired));
+            return;
+        }
+    }
     let initial_pct = initial.percentage.unwrap_or(0.0);
     if initial_pct < 0.0 || !initial_pct.is_finite() {
         found.push((
@@ -494,6 +542,84 @@ fn check_rollout_complete(
         return;
     }
     check_progressive(rule, variations, path, found);
+}
+
+/// `flagspec.ValidateFlags` on the steps of a flag: the variations of a step that has some of its own are checked like
+/// those of the flag, and its rules, which may leave out what the rule they update holds, are checked for what they
+/// set, against the variations of the step or else of the flag. A disabled targeting rule is not checked.
+fn check_steps(flag: &Flag, flag_variations: &BTreeMap<String, Value>, found: &mut Found) {
+    for (index, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
+        let path = format!("scheduledRollout[{index}]");
+        let own = step.variations.as_ref().filter(|v| !v.is_empty());
+        if let Some(variations) = own {
+            let mut judged = Found::new();
+            check_variations(variations, &mut judged);
+            found.extend(judged.into_iter().map(|(_, kind)| (path.clone(), kind)));
+        }
+        let variations = own.unwrap_or(flag_variations);
+        let default = step.default_rule.iter().map(|rule| (rule, true));
+        let targeting = step.targeting.iter().flatten().map(|rule| (rule, false));
+        for (rule, is_default) in default.chain(targeting) {
+            if !is_default && rule.disable == Some(true) {
+                continue;
+            }
+            check_percentages(rule, variations, &path, found);
+            check_partial_progressive(rule, variations, &path, found);
+            let unknown = rule
+                .variation
+                .as_ref()
+                .filter(|name| !variations.contains_key(*name));
+            if let (None, None, Some(name)) = (&rule.percentage, &rule.progressive_rollout, unknown)
+            {
+                found.push((path.clone(), FindingKind::InvalidVariation(name.clone())));
+            }
+        }
+    }
+}
+
+/// The progressive rollout of a rule of a step: each half it brings is judged, none is required.
+fn check_partial_progressive(
+    rule: &Rule,
+    variations: &BTreeMap<String, Value>,
+    path: &str,
+    found: &mut Found,
+) {
+    let Some(rollout) = &rule.progressive_rollout else {
+        return;
+    };
+    let halves = [
+        (&rollout.initial, true, "initial step percentage"),
+        (&rollout.end, false, "end step percentage"),
+    ];
+    for (half, is_initial, what) in halves {
+        let Some(half) = half else { continue };
+        if let Some(name) = half
+            .variation
+            .as_ref()
+            .filter(|n| !variations.contains_key(*n))
+        {
+            let kind = if is_initial {
+                FindingKind::ProgressiveInitialVariationUnknown(name.clone())
+            } else {
+                FindingKind::ProgressiveEndVariationUnknown(name.clone())
+            };
+            found.push((path.to_owned(), kind));
+        }
+        if half.percentage.is_some_and(|p| p < 0.0 || !p.is_finite()) {
+            found.push((
+                path.to_owned(),
+                FindingKind::InvalidPercentage(what.to_owned()),
+            ));
+        }
+    }
+    let both = rollout
+        .initial
+        .as_ref()
+        .and_then(|i| i.percentage)
+        .zip(rollout.end.as_ref().and_then(|e| e.percentage));
+    if both.is_some_and(|(initial, end)| end < initial) {
+        found.push((path.to_owned(), FindingKind::RolloutInitialNotLowerThanEnd));
+    }
 }
 
 fn validate_flag(flag: &Flag) -> Found {

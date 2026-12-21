@@ -1,0 +1,1309 @@
+//! The flag file as `gopkg.in/yaml.v3` and semaphore's reader see it: one reader for the structure and for the values.
+//! The text is read once, as events (`saphyr-parser`, which keeps the tag, the style and the text of a scalar), into a
+//! tree whose aliases stay aliases (an anchor is known from the start of its node, so an alias may name a node that is
+//! still open, as in yaml.v3). The typed flag structs are then deserialized from that tree by [`Tree::deserializer`]:
+//! it follows an alias when it reaches one, expands a merge key as the walker of semaphore does (an explicit key wins,
+//! the first of the merged maps wins, a list of maps is merged in order, a duplicate explicit key is refused) and
+//! resolves each scalar by the rules of yaml.v3. A key the typed structs do not know is never read, so a cycle that no
+//! struct field reaches costs nothing, as in Go; a cycle that a field reaches ends at the depth bound.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use base64::Engine as _;
+use saphyr_parser::{Event, Parser, ScalarStyle, Tag};
+use serde::Deserialize;
+use serde::de::value::StrDeserializer;
+use serde::de::{self, IntoDeserializer, Visitor};
+use serde_norway::{Number, Value};
+
+use crate::error::{ConfigError, ReadFault};
+
+/// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
+/// expansion; from the upper bound on, 10%. Plain nodes need no budget: the size of the input bounds them.
+const ALIAS_RATIO_LOW: usize = 400_000;
+const ALIAS_RATIO_HIGH: usize = 4_000_000;
+/// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
+const ALIAS_MIN_COUNT: usize = 100;
+const ALIAS_MIN_DECODES: usize = 1_000;
+/// The deepest nesting the Go reader walks.
+const MAX_DEPTH: usize = 200;
+/// The deepest nesting the parser of yaml.v3 reads (`max_flow_level`, `max_indents`); a deeper one is not a document.
+const MAX_PARSE_DEPTH: usize = 10_000;
+/// The struct name that tells the deserializer the values of the map are variation values.
+pub(super) const VARIATIONS: &str = "$variations";
+/// The struct name that tells the deserializer the values of the map are metadata: a timestamp stays a timestamp.
+pub(super) const METADATA: &str = "$metadata";
+
+/// What the values of a map are, for the scalars that read differently there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Values {
+    /// Any other value.
+    Plain,
+    /// A variation value: a timestamp or an unsigned integer is refused as a whole value.
+    Variation,
+    /// A metadata value: a timestamp is not a string (the answer leaves it out, as semaphore's does).
+    Metadata,
+}
+
+const TOO_BIG: &str = "the document is too deep or too large";
+const NOT_YAML: &str = "the file is not valid YAML";
+const NOT_STRING: &str = "a key of a variation is not a string";
+
+/// The reason of a variation that `semaphore` refuses in its flag check, not in its decoder (the log names the flag).
+const UNSIGNED: &str = "a variation is an unsigned integer";
+const TIMESTAMP: &str = "a variation is a timestamp";
+/// The line `yaml.v3` reports for a scalar whose text does not fit its tag: the decoder works on a node of its own.
+const TAG_LINE: usize = 1;
+const MISFIT: &str = "a variation does not fit its tag";
+/// How the reason of a date that does not read begins (`ScalarError::Date`); `semaphore` names the path for these.
+const DATE_EXPECTED: &str = "expected a timestamp:";
+
+/// Why a flag file is not read: a reason of the Go reader, or the text of a decode failure.
+#[derive(Debug)]
+pub(super) enum ReadError {
+    Reason(&'static str),
+    Decode(String),
+    /// An error with the place the reader found it: the line of the node, the path to it and the flag it lies in.
+    Marked(Box<Marked>),
+}
+
+#[derive(Debug)]
+pub(super) struct Marked {
+    error: ReadError,
+    line: Option<usize>,
+    /// The steps of the path, innermost first.
+    path: Vec<String>,
+    flag: Option<String>,
+}
+
+impl ReadError {
+    fn marked(self) -> Marked {
+        match self {
+            Self::Marked(marked) => *marked,
+            error => Marked {
+                error,
+                line: None,
+                path: Vec::new(),
+                flag: None,
+            },
+        }
+    }
+
+    /// The error at `line`, unless it already has the line of a deeper node.
+    fn at(self, line: usize) -> Self {
+        let mut marked = self.marked();
+        marked.line = marked.line.or(Some(line));
+        Self::Marked(Box::new(marked))
+    }
+
+    /// The error one step further out: the key or index that led to the node.
+    fn through(self, step: String) -> Self {
+        let mut marked = self.marked();
+        marked.path.push(step);
+        Self::Marked(Box::new(marked))
+    }
+
+    /// The error inside the flag `key`; the first (innermost) flag wins.
+    fn in_flag(self, key: &str) -> Self {
+        let mut marked = self.marked();
+        if marked.flag.is_none() {
+            marked.flag = Some(key.to_owned());
+        }
+        Self::Marked(Box::new(marked))
+    }
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reason(reason) => f.write_str(reason),
+            Self::Decode(text) => f.write_str(text),
+            Self::Marked(marked) => marked.error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl de::Error for ReadError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self::Decode(msg.to_string())
+    }
+}
+
+/// The path of a marked error as `semaphore` writes it: keys joined by a dot, an index in brackets.
+fn path_text(steps: &[String]) -> String {
+    let mut text = String::new();
+    for step in steps.iter().rev() {
+        if !text.is_empty() && !step.starts_with('[') {
+            text.push('.');
+        }
+        text.push_str(step);
+    }
+    text
+}
+
+impl From<ReadError> for ConfigError {
+    fn from(error: ReadError) -> Self {
+        let Marked {
+            error,
+            line,
+            path,
+            flag,
+        } = error.marked();
+        match error {
+            ReadError::Reason(TOO_BIG) => Self::invalid("variations", TOO_BIG),
+            ReadError::Reason(UNSIGNED | TIMESTAMP) => Self::Read(ReadFault::Value { flag }),
+            ReadError::Decode(text) if text.starts_with(DATE_EXPECTED) => {
+                Self::Read(ReadFault::Date {
+                    path: path_text(&path),
+                    reason: text,
+                    line,
+                })
+            }
+            ReadError::Reason(_) | ReadError::Decode(_) | ReadError::Marked(_) => {
+                Self::Read(ReadFault::Decode { line })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Scalar {
+    text: String,
+    style: ScalarStyle,
+    /// The tag as `yaml.v3` keeps it: `!!str` for a tag of the core schema, `!custom`, or none.
+    tag: Option<String>,
+}
+
+type Id = usize;
+
+/// A key, its value node, and whether the value is read through an alias.
+type Entry<'a> = (&'a str, Id, bool);
+
+#[derive(Debug)]
+enum Node {
+    /// A collection that is still open: only an alias inside it can name it.
+    Open,
+    Scalar(Scalar),
+    Seq(Vec<Id>, Option<String>),
+    Map(Vec<(Id, Id)>, Option<String>),
+    Alias(Id),
+}
+
+/// The first document of a flag file.
+#[derive(Debug)]
+pub(super) struct Tree {
+    nodes: Vec<Node>,
+    /// The line each node starts on, as the parser reports it.
+    lines: Vec<usize>,
+    root: Option<Id>,
+    decodes: Cell<usize>,
+    aliased: Cell<usize>,
+}
+
+fn tag_text(tag: &Tag) -> String {
+    if tag.handle == "tag:yaml.org,2002:" {
+        return format!("!!{}", tag.suffix);
+    }
+    if let Some(core) = tag.suffix.strip_prefix("tag:yaml.org,2002:") {
+        return format!("!!{core}");
+    }
+    format!("{}{}", tag.handle, tag.suffix)
+}
+
+enum Frame {
+    Seq(Id, Vec<Id>, Option<String>),
+    Map(Id, Vec<(Id, Id)>, Option<Id>, Option<String>),
+}
+
+impl Tree {
+    fn fill(&mut self, id: Id, node: Node) {
+        if let Some(slot) = self.nodes.get_mut(id) {
+            *slot = node;
+        }
+    }
+
+    fn add(&mut self, node: Node, line: usize) -> Id {
+        self.nodes.push(node);
+        self.lines.push(line);
+        self.nodes.len().saturating_sub(1)
+    }
+
+    /// Read the first document of `text`; a second document, a syntax error and a size over the bounds are refused.
+    ///
+    /// # Errors
+    /// The reason the file is refused.
+    pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
+        let mut refused_at = None;
+        Self::build(text, &mut refused_at).map_err(|reason| {
+            // a syntax error keeps the line of the reader of the text, or the line the tree builder refused it at
+            if reason == NOT_YAML {
+                if let Err(error) = serde_norway::from_str::<de::IgnoredAny>(text) {
+                    return ConfigError::from(error);
+                }
+                if refused_at.is_some() {
+                    return ConfigError::Read(ReadFault::Decode { line: refused_at });
+                }
+            }
+            ConfigError::invalid("variations", reason)
+        })
+    }
+
+    fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, &'static str> {
+        check_directives(text)?;
+        let mut parser = Parser::new_from_str(text).keep_tags(true);
+        let mut tree = Self {
+            nodes: Vec::new(),
+            lines: Vec::new(),
+            root: None,
+            decodes: Cell::new(0),
+            aliased: Cell::new(0),
+        };
+        let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut closed = false;
+        while let Some(event) = parser.next_event() {
+            let Ok((event, span)) = event else {
+                return Err(NOT_YAML);
+            };
+            if stack.len() > MAX_PARSE_DEPTH {
+                return Err(TOO_BIG);
+            }
+            if closed {
+                match event {
+                    Event::DocumentStart(_) => {
+                        return Err("only one YAML document is allowed");
+                    }
+                    Event::StreamEnd => break,
+                    _ => continue,
+                }
+            }
+            let line = span.start.line();
+            let done = match event {
+                Event::Scalar(text, style, anchor, tag) => {
+                    // the scanner reads a block scalar header inside a flow collection as a plain scalar (`{m: | 1}`);
+                    // a plain scalar cannot start with `|` or `>` and yaml.v3 refuses the text
+                    if style == ScalarStyle::Plain && text.starts_with(['|', '>']) {
+                        *refused_at = Some(line);
+                        return Err(NOT_YAML);
+                    }
+                    let id = tree.add(
+                        Node::Scalar(Scalar {
+                            text: text.into_owned(),
+                            style,
+                            tag: tag.as_deref().map(tag_text),
+                        }),
+                        line,
+                    );
+                    note_anchor(&mut anchors, anchor, id);
+                    Some(id)
+                }
+                Event::Alias(anchor) => {
+                    let target = *anchors.get(&anchor).ok_or("an alias names no anchor")?;
+                    Some(tree.add(Node::Alias(target), line))
+                }
+                Event::SequenceStart(anchor, tag) => {
+                    let id = tree.add(Node::Open, line);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Seq(id, Vec::new(), tag.as_deref().map(tag_text)));
+                    None
+                }
+                Event::MappingStart(anchor, tag) => {
+                    let id = tree.add(Node::Open, line);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Map(
+                        id,
+                        Vec::new(),
+                        None,
+                        tag.as_deref().map(tag_text),
+                    ));
+                    None
+                }
+                Event::SequenceEnd | Event::MappingEnd => match stack.pop() {
+                    Some(Frame::Seq(id, items, tag)) => {
+                        tree.fill(id, Node::Seq(items, tag));
+                        Some(id)
+                    }
+                    Some(Frame::Map(id, pairs, _, tag)) => {
+                        tree.fill(id, Node::Map(pairs, tag));
+                        Some(id)
+                    }
+                    None => return Err(NOT_YAML),
+                },
+                Event::DocumentEnd => {
+                    closed = true;
+                    None
+                }
+                Event::Nothing
+                | Event::StreamStart
+                | Event::StreamEnd
+                | Event::DocumentStart(_) => None,
+            };
+            let Some(id) = done else {
+                continue;
+            };
+            match stack.last_mut() {
+                None => tree.root = Some(id),
+                Some(Frame::Seq(_, items, _)) => items.push(id),
+                Some(Frame::Map(_, pairs, pending, _)) => match pending.take() {
+                    Some(key) => pairs.push((key, id)),
+                    None => *pending = Some(id),
+                },
+            }
+        }
+        Ok(tree)
+    }
+
+    /// The deserializer of the root, or `None` for a file without a document.
+    pub(super) fn deserializer(&self) -> Option<Reader<'_>> {
+        self.root.map(|id| Reader {
+            tree: self,
+            id,
+            depth: 0,
+            top: Values::Plain,
+            aliased: false,
+        })
+    }
+
+    fn line(&self, id: Id) -> usize {
+        self.lines.get(id).copied().unwrap_or(TAG_LINE)
+    }
+
+    /// The node an alias names, the node itself otherwise.
+    fn target(&self, mut id: Id) -> Id {
+        while let Some(Node::Alias(next)) = self.nodes.get(id) {
+            id = *next;
+        }
+        id
+    }
+
+    /// One decode of a node, as `decoder.unmarshal` of `yaml.v3` counts it: a node reached through an alias (or a merge)
+    /// also counts as alias-driven, and a document whose alias-driven share is too large is refused.
+    fn step(&self, aliased: bool) -> Result<(), ReadError> {
+        let decodes = self.decodes.get().saturating_add(1);
+        self.decodes.set(decodes);
+        if !aliased {
+            return Ok(());
+        }
+        let through = self.aliased.get().saturating_add(1);
+        self.aliased.set(through);
+        if through > ALIAS_MIN_COUNT
+            && decodes > ALIAS_MIN_DECODES
+            && through.saturating_mul(1_000_000)
+                > allowed_alias_ratio(decodes).saturating_mul(decodes)
+        {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        Ok(())
+    }
+
+    /// The entries of the map `id`, merge keys expanded as the walker of semaphore does it (`walker.entries`). Each
+    /// entry says whether it is read through an alias, so that its descendants count against the alias ratio.
+    fn entries(
+        &self,
+        id: Id,
+        text_keys: bool,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        if merging > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
+            return Err(ReadError::Reason("a merge key needs a mapping"));
+        };
+        let mut explicit: BTreeSet<&str> = BTreeSet::new();
+        // the decoder of yaml.v3 refuses a mapping with two keys of one text, a merge key included
+        let mut written: BTreeSet<&str> = BTreeSet::new();
+        let mut list: Vec<Entry<'_>> = Vec::with_capacity(pairs.len());
+        let mut merged: Vec<Entry<'_>> = Vec::new();
+        for (key, value) in pairs {
+            self.step(aliased)?;
+            let key_line = self.line(*key);
+            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key)) else {
+                return Err(ReadError::Reason(NOT_STRING).at(key_line));
+            };
+            if !written.insert(key.text.as_str()) {
+                return Err(ReadError::Reason("a key of a variation is repeated").at(key_line));
+            }
+            let tag = node_tag(key);
+            if is_merge_key(key, &tag) {
+                let brought = self
+                    .merged(*value, text_keys, merging, aliased)
+                    .map_err(|error| error.at(self.line(*value)))?;
+                merged.extend(brought);
+                continue;
+            }
+            let text_key = matches!(tag.as_str(), "!!bool" | "!!int" | "!!float" | "!!timestamp");
+            if tag != "!!str" && !(text_keys && text_key) {
+                return Err(ReadError::Reason(NOT_STRING).at(key_line));
+            }
+            explicit.insert(key.text.as_str());
+            list.push((key.text.as_str(), *value, aliased));
+        }
+        for entry in merged {
+            if explicit.insert(entry.0) {
+                list.push(entry);
+            }
+        }
+        Ok(list)
+    }
+
+    /// The entries a merge key brings in: a map, or a list of maps (`walker.mergeEntries`; the decoder of yaml.v3
+    /// takes no list inside the list, nor an alias that names anything but a map). Only what is reached through an
+    /// alias counts as alias-driven, as in `yaml.v3`.
+    fn merged(
+        &self,
+        value: Id,
+        text_keys: bool,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        let target = self.target(value);
+        let through = aliased || matches!(self.nodes.get(value), Some(Node::Alias(_)));
+        match self.nodes.get(target) {
+            Some(Node::Map(..)) => self.merged_map(target, text_keys, merging, through),
+            // `failWantMap` of yaml.v3 has no node, so its line is the first
+            Some(Node::Seq(..)) if value != target => {
+                Err(ReadError::Reason("a merge key needs a mapping").at(TAG_LINE))
+            }
+            Some(Node::Seq(items, _)) => {
+                let mut all = Vec::new();
+                for item in items {
+                    let item_through =
+                        through || matches!(self.nodes.get(*item), Some(Node::Alias(_)));
+                    let item = self.target(*item);
+                    if !matches!(self.nodes.get(item), Some(Node::Map(..))) {
+                        return Err(ReadError::Reason("a merge key needs a mapping"));
+                    }
+                    all.extend(self.merged_map(item, text_keys, merging, item_through)?);
+                }
+                Ok(all)
+            }
+            _ => Err(ReadError::Reason("a merge key needs a mapping")),
+        }
+    }
+
+    fn merged_map(
+        &self,
+        id: Id,
+        text_keys: bool,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        self.step(aliased)?;
+        self.entries(id, text_keys, merging.saturating_add(1), aliased)
+    }
+
+    fn is_null(&self, id: Id) -> bool {
+        match self.nodes.get(id) {
+            Some(Node::Scalar(scalar)) => matches!(scalar_value(scalar), Ok(Resolved::Null)),
+            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => tag == "!!null",
+            _ => false,
+        }
+    }
+}
+
+/// `allowedAliasRatio` of `yaml.v3`, in millionths.
+const fn allowed_alias_ratio(decodes: usize) -> usize {
+    if decodes <= ALIAS_RATIO_LOW {
+        return 990_000;
+    }
+    if decodes >= ALIAS_RATIO_HIGH {
+        return 100_000;
+    }
+    let past = decodes.saturating_sub(ALIAS_RATIO_LOW);
+    990_000_usize
+        .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
+}
+
+/// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
+fn check_directives(text: &str) -> Result<(), &'static str> {
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line.starts_with('%') {
+            break;
+        }
+        let mut words = line.split_ascii_whitespace();
+        match (words.next(), words.next()) {
+            (Some("%YAML"), Some("1.1")) | (Some("%TAG"), _) => {}
+            _ => return Err("the file has a directive that is not read"),
+        }
+    }
+    Ok(())
+}
+
+fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
+    if anchor != 0 {
+        anchors.insert(anchor, id);
+    }
+}
+
+fn is_merge_key(key: &Scalar, tag: &str) -> bool {
+    tag == "!!merge" || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
+}
+
+/// The deserializer of one node of the tree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reader<'a> {
+    tree: &'a Tree,
+    id: Id,
+    depth: usize,
+    /// The node is the value of a variation: a timestamp or an unsigned integer is refused as a whole value.
+    top: Values,
+    /// The node lies below an alias, so each decode of it counts against the alias ratio.
+    aliased: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn child(&self, id: Id, top: Values) -> Self {
+        Reader {
+            tree: self.tree,
+            id,
+            depth: self.depth.saturating_add(1),
+            top,
+            aliased: self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))),
+        }
+    }
+
+    /// The node after aliases, counted against the bounds.
+    fn node(&self) -> Result<(Id, &'a Node), ReadError> {
+        self.tree
+            .step(self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))))?;
+        if self.depth > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let id = self.tree.target(self.id);
+        let node = self.tree.nodes.get(id).ok_or(ReadError::Reason(NOT_YAML))?;
+        Ok((id, node))
+    }
+}
+
+fn visit_value<'de, V: Visitor<'de>>(value: Value, visitor: V) -> Result<V::Value, ReadError> {
+    match value {
+        Value::Null => visitor.visit_unit(),
+        Value::Bool(b) => visitor.visit_bool(b),
+        Value::String(text) => visitor.visit_str(&text),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                visitor.visit_i64(i)
+            } else if let Some(u) = n.as_u64() {
+                visitor.visit_u64(u)
+            } else {
+                visitor.visit_f64(n.as_f64().unwrap_or(f64::NAN))
+            }
+        }
+        Value::Tagged(_) => de::Deserializer::deserialize_any(value, visitor)
+            .map_err(|_| ReadError::Reason(NOT_YAML)),
+        Value::Sequence(_) | Value::Mapping(_) => Err(ReadError::Reason(NOT_YAML)),
+    }
+}
+
+impl<'de> de::Deserializer<'de> for Reader<'de> {
+    type Error = ReadError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        if self.tree.is_null(id) {
+            return visitor.visit_unit();
+        }
+        match node {
+            Node::Scalar(scalar) => visit_value(
+                scalar_to_value(scalar, self.top).map_err(|reason| {
+                    let error = ReadError::Reason(reason);
+                    if reason == MISFIT {
+                        error.at(TAG_LINE)
+                    } else {
+                        error
+                    }
+                })?,
+                visitor,
+            ),
+            Node::Seq(items, _) => visitor.visit_seq(Items {
+                parent: self,
+                ids: items.iter(),
+                next: 0,
+            }),
+            Node::Map(..) => self.map(id, false, Values::Plain, visitor),
+            Node::Open | Node::Alias(_) => Err(ReadError::Reason(NOT_YAML)),
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, _) = self.node()?;
+        if self.tree.is_null(id) {
+            return visitor.visit_none();
+        }
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => visitor.visit_str(&text_of(scalar)?),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("a collection"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        visitor.visit_unit()
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.map_or_null(true, Values::Plain, visitor)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let values = match name {
+            VARIATIONS => Values::Variation,
+            METADATA => Values::Metadata,
+            _ => Values::Plain,
+        };
+        self.map_or_null(values != Values::Plain, values, visitor)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Seq(items, _) => visitor.visit_seq(Items {
+                parent: self,
+                ids: items.iter(),
+                next: 0,
+            }),
+            _ if self.tree.is_null(id) => visitor.visit_seq(Items {
+                parent: self,
+                ids: [].iter(),
+                next: 0,
+            }),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("not a list"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => visitor.visit_enum(
+                IntoDeserializer::<ReadError>::into_deserializer(text_of(scalar)?.as_str()),
+            ),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("a collection"),
+                &visitor,
+            )),
+        }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(false, visitor)
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(true, visitor)
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(true, visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 char bytes byte_buf unit unit_struct
+        tuple tuple_struct
+    }
+}
+
+/// The text a scalar gives a string or enum field, as `yaml.v3` decodes it: a tag the text does not fit is refused, a
+/// `!!binary` is decoded from base64, any other scalar keeps its written text.
+fn text_of(scalar: &Scalar) -> Result<String, ReadError> {
+    if scalar.tag.as_deref() == Some("!!binary") {
+        let compact: String = scalar.text.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(compact)
+            .map_err(|_| {
+                ReadError::Decode("a !!binary value is not base64".to_owned()).at(TAG_LINE)
+            })?;
+        return String::from_utf8(bytes).map_err(|_| {
+            ReadError::Decode("a !!binary value is not text".to_owned()).at(TAG_LINE)
+        });
+    }
+    scalar_value(scalar)
+        .map_err(|()| ReadError::Decode("a value does not fit its tag".to_owned()).at(TAG_LINE))?;
+    Ok(scalar.text.clone())
+}
+
+impl<'de> Reader<'de> {
+    /// A bool or a float field: a null is the zero value, as `yaml.v3` sets it; any other node goes the way of any value.
+    fn number_or_zero<V: Visitor<'de>>(
+        self,
+        float: bool,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (id, _) = self.node()?;
+        if self.tree.is_null(id) {
+            return if float {
+                visitor.visit_f64(0.0)
+            } else {
+                visitor.visit_bool(false)
+            };
+        }
+        de::Deserializer::deserialize_any(self, visitor)
+    }
+
+    fn map<V: Visitor<'de>>(
+        &self,
+        id: Id,
+        text_keys: bool,
+        top_values: Values,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let entries = self.tree.entries(id, text_keys, 0, self.aliased)?;
+        visitor.visit_map(Entries {
+            parent: *self,
+            pairs: entries.into_iter(),
+            value: None,
+            top_values,
+        })
+    }
+
+    /// A map or a struct; a null is an empty one, as yaml.v3 decodes it.
+    fn map_or_null<V: Visitor<'de>>(
+        self,
+        text_keys: bool,
+        top_values: Values,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Map(..) if !self.tree.is_null(id) => self.map(id, text_keys, top_values, visitor),
+            _ if self.tree.is_null(id) => visitor.visit_map(Entries {
+                parent: self,
+                pairs: Vec::new().into_iter(),
+                value: None,
+                top_values,
+            }),
+            _ => Err(de::Error::invalid_type(
+                de::Unexpected::Other("not a mapping"),
+                &visitor,
+            )),
+        }
+    }
+}
+
+struct Items<'a> {
+    parent: Reader<'a>,
+    ids: std::slice::Iter<'a, Id>,
+    next: usize,
+}
+
+impl<'de> de::SeqAccess<'de> for Items<'de> {
+    type Error = ReadError;
+
+    fn next_element_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, ReadError> {
+        let Some(id) = self.ids.next() else {
+            return Ok(None);
+        };
+        let index = self.next;
+        self.next = index.saturating_add(1);
+        seed.deserialize(self.parent.child(*id, Values::Plain))
+            .map(Some)
+            .map_err(|error| {
+                error
+                    .at(self.parent.tree.line(*id))
+                    .through(format!("[{index}]"))
+            })
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.ids.len())
+    }
+}
+
+struct Entries<'a> {
+    parent: Reader<'a>,
+    pairs: std::vec::IntoIter<Entry<'a>>,
+    value: Option<(Id, &'a str, bool)>,
+    top_values: Values,
+}
+
+impl<'de> de::MapAccess<'de> for Entries<'de> {
+    type Error = ReadError;
+
+    fn next_key_seed<K: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, ReadError> {
+        let Some((key, value, aliased)) = self.pairs.next() else {
+            return Ok(None);
+        };
+        self.value = Some((value, key, aliased));
+        let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
+        seed.deserialize(key).map(Some)
+    }
+
+    fn next_value_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<T::Value, ReadError> {
+        let (id, key, aliased) = self.value.take().ok_or(ReadError::Reason(NOT_YAML))?;
+        let mut child = self.parent.child(id, self.top_values);
+        child.aliased |= aliased;
+        seed.deserialize(child).map_err(|error| {
+            let error = error.at(self.parent.tree.line(id)).through(key.to_owned());
+            if self.parent.depth == 0 {
+                error.in_flag(key)
+            } else {
+                error
+            }
+        })
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        Some(self.pairs.len())
+    }
+}
+
+/// Read `T` from the first document, as the walker and the decoder of the Go reader do.
+///
+/// # Errors
+/// [`ConfigError::Invalid`] for a reason of the Go reader, [`ConfigError::Yaml`] for a text that does not fit.
+pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, ConfigError> {
+    tree.deserializer()
+        .map(|reader| {
+            let line = tree.line(reader.id);
+            T::deserialize(reader).map_err(|error| ConfigError::from(error.at(line)))
+        })
+        .transpose()
+}
+
+/// What a scalar resolves to.
+#[derive(Debug, PartialEq)]
+enum Resolved {
+    Null,
+    Bool(bool),
+    Str(String),
+    Int(i64),
+    /// Above `i64::MAX`: an unsigned integer, which a variation does not accept.
+    Unsigned(u64),
+    Float(f64),
+    Time(Stamp),
+    Merge,
+}
+
+/// A timestamp as `yaml.v3` reads it, served as Go formats a `time.Time` in JSON.
+#[derive(Debug, PartialEq)]
+struct Stamp(String);
+
+/// The tag of a scalar as `yaml.v3` keeps it in the node: the tag written, else `!!str` for a quoted or block scalar,
+/// else what its text resolves to.
+fn node_tag(scalar: &Scalar) -> String {
+    match scalar.tag.as_deref() {
+        Some(tag) if tag != "!" => tag.to_owned(),
+        _ if scalar.style != ScalarStyle::Plain => "!!str".to_owned(),
+        _ => resolve("", &scalar.text).map_or_else(|()| "!!str".to_owned(), |(tag, _)| tag),
+    }
+}
+
+/// The value of a scalar: a string for a tag `!!str`, a quoted or block scalar without a tag, else `resolve`.
+fn scalar_value(scalar: &Scalar) -> Result<Resolved, ()> {
+    let tag = node_tag(scalar);
+    let indicated = tag == "!!str";
+    if indicated {
+        return Ok(Resolved::Str(scalar.text.clone()));
+    }
+    resolve(&tag, &scalar.text).map(|(_, resolved)| resolved)
+}
+
+fn is_resolvable(tag: &str) -> bool {
+    matches!(
+        tag,
+        "" | "!!str" | "!!bool" | "!!int" | "!!float" | "!!null" | "!!timestamp"
+    )
+}
+
+/// `resolve` of yaml.v3: the tag the text resolves to and its value; an error where yaml.v3 fails to decode.
+fn resolve(tag: &str, text: &str) -> Result<(String, Resolved), ()> {
+    if !is_resolvable(tag) {
+        return Ok((tag.to_owned(), Resolved::Str(text.to_owned())));
+    }
+    let (rtag, value) = resolve_text(tag, text);
+    match (tag, rtag) {
+        ("" | "!!str", _) => Ok((rtag.to_owned(), value)),
+        (want, got) if want == got => Ok((rtag.to_owned(), value)),
+        ("!!float", "!!int") => match value {
+            Resolved::Int(n) => Ok(("!!float".to_owned(), Resolved::Float(float_of(n)))),
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+/// `float64(n)`: the nearest float, ties to even, which the decimal parse gives too.
+fn float_of(n: i64) -> f64 {
+    n.to_string().parse().unwrap_or(f64::NAN)
+}
+
+fn resolve_text(tag: &str, text: &str) -> (&'static str, Resolved) {
+    let first = text.as_bytes().first().copied();
+    let hint = match first {
+        None => b'N',
+        Some(b'+' | b'-') => b'S',
+        Some(b'0'..=b'9') => b'D',
+        Some(b'y' | b'Y' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'o' | b'O' | b'~' | b'<') => {
+            b'M'
+        }
+        Some(b'.') => b'.',
+        Some(_) => 0,
+    };
+    if hint == 0 || tag == "!!str" {
+        return ("!!str", Resolved::Str(text.to_owned()));
+    }
+    if let Some(item) = resolve_map(text) {
+        return item;
+    }
+    match hint {
+        b'.' => {
+            if let Ok(f) = text.parse::<f64>()
+                && f.is_finite()
+            {
+                return ("!!float", Resolved::Float(f));
+            }
+        }
+        b'D' | b'S' => {
+            if let Some(found) = resolve_number(tag, text) {
+                return found;
+            }
+        }
+        _ => {}
+    }
+    ("!!str", Resolved::Str(text.to_owned()))
+}
+
+fn resolve_map(text: &str) -> Option<(&'static str, Resolved)> {
+    Some(match text {
+        "true" | "True" | "TRUE" => ("!!bool", Resolved::Bool(true)),
+        "false" | "False" | "FALSE" => ("!!bool", Resolved::Bool(false)),
+        "" | "~" | "null" | "Null" | "NULL" => ("!!null", Resolved::Null),
+        ".nan" | ".NaN" | ".NAN" => ("!!float", Resolved::Float(f64::NAN)),
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => {
+            ("!!float", Resolved::Float(f64::INFINITY))
+        }
+        "-.inf" | "-.Inf" | "-.INF" => ("!!float", Resolved::Float(f64::NEG_INFINITY)),
+        "<<" => ("!!merge", Resolved::Merge),
+        _ => return None,
+    })
+}
+
+fn resolve_number(tag: &str, text: &str) -> Option<(&'static str, Resolved)> {
+    if (tag.is_empty() || tag == "!!timestamp")
+        && let Some(stamp) = parse_timestamp(text)
+    {
+        return Some(("!!timestamp", Resolved::Time(Stamp(stamp))));
+    }
+    let plain: String = text.chars().filter(|c| *c != '_').collect();
+    match parse_int(&plain) {
+        Some(Int::Fits(n)) => return Some(("!!int", Resolved::Int(n))),
+        Some(Int::Unsigned(n)) => return Some(("!!int", Resolved::Unsigned(n))),
+        None => {}
+    }
+    if is_yaml_float(&plain)
+        && let Ok(f) = plain.parse::<f64>()
+        && f.is_finite()
+    {
+        return Some(("!!float", Resolved::Float(f)));
+    }
+    None
+}
+
+enum Int {
+    Fits(i64),
+    Unsigned(u64),
+}
+
+/// `strconv.ParseInt(s, 0, 64)` and then `ParseUint(s, 0, 64)`.
+fn parse_int(plain: &str) -> Option<Int> {
+    let (negative, body) = match plain.as_bytes().first()? {
+        b'-' => (true, plain.get(1..)?),
+        b'+' => (false, plain.get(1..)?),
+        _ => (false, plain),
+    };
+    let (radix, digits) = match body.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, body.get(2..)?),
+        [b'0', b'b' | b'B', ..] => (2, body.get(2..)?),
+        [b'0', b'o' | b'O', ..] => (8, body.get(2..)?),
+        [b'0', _, ..] => (8, body.get(1..)?),
+        _ => (10, body),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let magnitude = u128::from_str_radix(digits, radix).ok()?;
+    if negative {
+        let n = i128::try_from(magnitude).ok()?.checked_neg()?;
+        return i64::try_from(n).ok().map(Int::Fits);
+    }
+    if let Ok(n) = i64::try_from(magnitude) {
+        return Some(Int::Fits(n));
+    }
+    // `ParseUint` takes no sign, so a signed text above `i64::MAX` is a float
+    if plain.starts_with('+') {
+        return None;
+    }
+    u64::try_from(magnitude).ok().map(Int::Unsigned)
+}
+
+/// `^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`
+fn is_yaml_float(s: &str) -> bool {
+    let s = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let (mantissa, exponent) = s
+        .split_once(['e', 'E'])
+        .map_or((s, None), |(mantissa, exponent)| (mantissa, Some(exponent)));
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok = match mantissa.split_once('.') {
+        None => digits(mantissa),
+        Some(("", fraction)) => digits(fraction),
+        Some((whole, fraction)) => digits(whole) && (fraction.is_empty() || digits(fraction)),
+    };
+    let exponent_ok = exponent.is_none_or(|e| digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
+    mantissa_ok && exponent_ok
+}
+
+/// The value of a scalar as the walker of semaphore lets it into a free-form position: a tag outside the core scalars,
+/// NaN and infinity are refused; a timestamp and an unsigned integer are refused as the whole value of a variation.
+fn scalar_to_value(scalar: &Scalar, top: Values) -> Result<Value, &'static str> {
+    let tag = node_tag(scalar);
+    if !matches!(
+        tag.as_str(),
+        "!!str" | "!!bool" | "!!timestamp" | "!!int" | "!!null" | "!!float"
+    ) {
+        return Err("a variation has a type that is not a flag value");
+    }
+    let resolved = scalar_value(scalar).map_err(|()| MISFIT)?;
+    Ok(match resolved {
+        Resolved::Null => Value::Null,
+        Resolved::Bool(b) => Value::Bool(b),
+        Resolved::Int(n) => Value::Number(Number::from(n)),
+        Resolved::Unsigned(_) if top == Values::Variation => {
+            return Err(UNSIGNED);
+        }
+        Resolved::Unsigned(n) => Value::Number(Number::from(n)),
+        Resolved::Float(f) if !f.is_finite() => return Err("a number is not finite"),
+        Resolved::Float(f) => float_value(f),
+        Resolved::Time(_) if top == Values::Variation => return Err(TIMESTAMP),
+        Resolved::Time(Stamp(text)) if top == Values::Metadata => {
+            Value::Tagged(Box::new(serde_norway::value::TaggedValue {
+                tag: serde_norway::value::Tag::new("timestamp"),
+                value: Value::String(text),
+            }))
+        }
+        Resolved::Str(text) | Resolved::Time(Stamp(text)) => Value::String(text),
+        Resolved::Merge => return Err("a merge indicator is not a value"),
+    })
+}
+
+/// semaphore serves a float that has no fraction without one (`1000`); a whole float is kept as an integer so the
+/// served text is the same. Negative zero stays a float: Go writes it as `-0`, an integer has no sign for it.
+fn float_value(f: f64) -> Value {
+    let negative_zero = f == 0.0 && f.is_sign_negative();
+    let whole = (f.fract() == 0.0 && f.abs() < 9e15 && !negative_zero)
+        .then(|| format!("{f}").parse::<i64>().ok())
+        .flatten();
+    whole.map_or_else(
+        || Value::Number(Number::from(f)),
+        |n| Value::Number(Number::from(n)),
+    )
+}
+
+/// `parseTimestamp` of yaml.v3 and the JSON text of the `time.Time` it gives.
+fn parse_timestamp(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let lead = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    if lead != 4 || lead == b.len() || b.get(4) != Some(&b'-') {
+        return None;
+    }
+    let mut cur = Cursor { rest: b };
+    cur.timestamp()
+}
+
+struct Cursor<'a> {
+    rest: &'a [u8],
+}
+
+fn digit_value(n: u32, digit: u8) -> u32 {
+    n.saturating_mul(10)
+        .saturating_add(u32::from(digit.saturating_sub(b'0')))
+}
+
+impl Cursor<'_> {
+    const fn peek(&self) -> Option<u8> {
+        self.rest.first().copied()
+    }
+
+    fn bump(&mut self) {
+        self.rest = self.rest.get(1..).unwrap_or_default();
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        let hit = self.peek() == Some(c);
+        if hit {
+            self.bump();
+        }
+        hit
+    }
+
+    /// One or two digits (Go `getnum` without a fixed width), within `lo..=hi`.
+    fn num(&mut self, lo: u32, hi: u32) -> Option<u32> {
+        let mut n = 0u32;
+        let mut width = 0u8;
+        while width < 2 {
+            let Some(d) = self.peek().filter(u8::is_ascii_digit) else {
+                break;
+            };
+            n = digit_value(n, d);
+            self.bump();
+            width = width.saturating_add(1);
+        }
+        (width > 0 && (lo..=hi).contains(&n)).then_some(n)
+    }
+
+    fn fixed(&mut self, width: usize) -> Option<u32> {
+        let (digits, rest) = self.rest.split_at_checked(width)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        self.rest = rest;
+        Some(digits.iter().fold(0, |n, d| digit_value(n, *d)))
+    }
+
+    fn timestamp(&mut self) -> Option<String> {
+        let year = self.fixed(4)?;
+        if !self.eat(b'-') {
+            return None;
+        }
+        let month = self.num(1, 12)?;
+        if !self.eat(b'-') {
+            return None;
+        }
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let day = self.num(1, days)?;
+        let mut text = format!("{year:04}-{month:02}-{day:02}");
+        match self.peek() {
+            None => text.push_str("T00:00:00Z"),
+            Some(b'T' | b't') => {
+                self.bump();
+                let clock = self.clock()?;
+                let zone = self.zone()?;
+                self.peek().is_none().then_some(())?;
+                write!(text, "T{clock}{zone}").ok()?;
+            }
+            Some(b' ') => {
+                self.bump();
+                let clock = self.clock()?;
+                self.peek().is_none().then_some(())?;
+                write!(text, "T{clock}Z").ok()?;
+            }
+            Some(_) => return None,
+        }
+        Some(text)
+    }
+
+    /// `hh:mm:ss` and the fraction without its trailing zeros, as `RFC3339Nano` writes it.
+    fn clock(&mut self) -> Option<String> {
+        let hour = self.num(0, 23)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let minute = self.num(0, 59)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let second = self.num(0, 59)?;
+        let mut text = format!("{hour:02}:{minute:02}:{second:02}");
+        let fraction = matches!(self.peek(), Some(b'.' | b','))
+            && self.rest.get(1).is_some_and(u8::is_ascii_digit);
+        if fraction {
+            self.bump();
+            let mut digits = String::new();
+            while let Some(d) = self.peek().filter(u8::is_ascii_digit) {
+                digits.push(char::from(d));
+                self.bump();
+            }
+            digits.truncate(9);
+            let trimmed = digits.trim_end_matches('0');
+            if !trimmed.is_empty() {
+                text.push('.');
+                text.push_str(trimmed);
+            }
+        }
+        Some(text)
+    }
+
+    fn zone(&mut self) -> Option<String> {
+        if self.eat(b'Z') {
+            return Some("Z".to_owned());
+        }
+        let sign = if self.eat(b'+') {
+            '+'
+        } else if self.eat(b'-') {
+            '-'
+        } else {
+            return None;
+        };
+        let hours = self.fixed(2)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let minutes = self.fixed(2)?;
+        (hours <= 24 && minutes <= 60).then_some(())?;
+        if hours == 0 && minutes == 0 {
+            return Some("Z".to_owned());
+        }
+        Some(format!("{sign}{hours:02}:{minutes:02}"))
+    }
+}

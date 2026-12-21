@@ -35,3 +35,19 @@ from a scratch module that replaces the semaphore module with the semaphore tree
 `body/main.go` decodes request bodies as the OFREP routes of semaphore do (`jsonkit.Unmarshal` into the request type) and
 prints the context each gives, or an error. Run it like `text/main.go`, into
 `crates/semaffore-http/tests/request_body_rows.json`; `cargo test -p semaffore-http --test request_body` asserts every row.
+
+## Flag file matrix
+
+`flag_matrix/flag_matrix.py` builds one flag file for each field of the flag model and each way a YAML value can be
+written (plain, quoted, each core tag, YAML 1.1 forms, null forms, a map, a list, an alias), serves each from its own
+keyed flag set to a built Go relay of semaphore, and writes one row for each file: its text, whether the relay served
+it, and the bulk-route answer for two contexts. Usage:
+
+    python3 -I <semaffore>/tools/golden/flag_matrix/flag_matrix.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl [port]
+
+`cargo test -p semaffore-eval --test flag_matrix` asserts that this reader and engine serve or refuse each file as Go
+does and give the same value, variant, reason, error code and metadata; the rows that differ are in
+`flag_matrix_gaps.jsonl` with the reason.
+
+The generator keeps every number as the text the relay wrote (`parse_int` and `parse_float` keep the literal, and the row
+writer prints it unchanged), so `-0` stays `-0` and `1e21` stays `1e21`; a rerun gives the file byte for byte.

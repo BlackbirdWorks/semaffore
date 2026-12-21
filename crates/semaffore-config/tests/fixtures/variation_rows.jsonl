@@ -1,0 +1,2594 @@
+{"yaml": "0", "class": "top", "want": {"value": 0}}
+{"yaml": "[0]", "class": "list", "want": {"value": [0]}}
+{"yaml": "{k: 0}", "class": "mapval", "want": {"value": {"k": 0}}}
+{"yaml": "{0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1", "class": "top", "want": {"value": 1}}
+{"yaml": "[1]", "class": "list", "want": {"value": [1]}}
+{"yaml": "{k: 1}", "class": "mapval", "want": {"value": {"k": 1}}}
+{"yaml": "{1: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-1", "class": "top", "want": {"value": -1}}
+{"yaml": "[-1]", "class": "list", "want": {"value": [-1]}}
+{"yaml": "{k: -1}", "class": "mapval", "want": {"value": {"k": -1}}}
+{"yaml": "{-1: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "+1", "class": "top", "want": {"value": 1}}
+{"yaml": "[+1]", "class": "list", "want": {"value": [1]}}
+{"yaml": "{k: +1}", "class": "mapval", "want": {"value": {"k": 1}}}
+{"yaml": "{+1: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "007", "class": "top", "want": {"value": 7}}
+{"yaml": "[007]", "class": "list", "want": {"value": [7]}}
+{"yaml": "{k: 007}", "class": "mapval", "want": {"value": {"k": 7}}}
+{"yaml": "{007: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "010", "class": "top", "want": {"value": 8}}
+{"yaml": "[010]", "class": "list", "want": {"value": [8]}}
+{"yaml": "{k: 010}", "class": "mapval", "want": {"value": {"k": 8}}}
+{"yaml": "{010: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "08", "class": "top", "want": {"value": 8}}
+{"yaml": "[08]", "class": "list", "want": {"value": [8]}}
+{"yaml": "{k: 08}", "class": "mapval", "want": {"value": {"k": 8}}}
+{"yaml": "{08: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "09", "class": "top", "want": {"value": 9}}
+{"yaml": "[09]", "class": "list", "want": {"value": [9]}}
+{"yaml": "{k: 09}", "class": "mapval", "want": {"value": {"k": 9}}}
+{"yaml": "{09: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0o10", "class": "top", "want": {"value": 8}}
+{"yaml": "[0o10]", "class": "list", "want": {"value": [8]}}
+{"yaml": "{k: 0o10}", "class": "mapval", "want": {"value": {"k": 8}}}
+{"yaml": "{0o10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0O10", "class": "top", "want": {"value": 8}}
+{"yaml": "[0O10]", "class": "list", "want": {"value": [8]}}
+{"yaml": "{k: 0O10}", "class": "mapval", "want": {"value": {"k": 8}}}
+{"yaml": "{0O10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x10", "class": "top", "want": {"value": 16}}
+{"yaml": "[0x10]", "class": "list", "want": {"value": [16]}}
+{"yaml": "{k: 0x10}", "class": "mapval", "want": {"value": {"k": 16}}}
+{"yaml": "{0x10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0X1F", "class": "top", "want": {"value": 31}}
+{"yaml": "[0X1F]", "class": "list", "want": {"value": [31]}}
+{"yaml": "{k: 0X1F}", "class": "mapval", "want": {"value": {"k": 31}}}
+{"yaml": "{0X1F: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0b101", "class": "top", "want": {"value": 5}}
+{"yaml": "[0b101]", "class": "list", "want": {"value": [5]}}
+{"yaml": "{k: 0b101}", "class": "mapval", "want": {"value": {"k": 5}}}
+{"yaml": "{0b101: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0B11", "class": "top", "want": {"value": 3}}
+{"yaml": "[0B11]", "class": "list", "want": {"value": [3]}}
+{"yaml": "{k: 0B11}", "class": "mapval", "want": {"value": {"k": 3}}}
+{"yaml": "{0B11: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-0x10", "class": "top", "want": {"value": -16}}
+{"yaml": "[-0x10]", "class": "list", "want": {"value": [-16]}}
+{"yaml": "{k: -0x10}", "class": "mapval", "want": {"value": {"k": -16}}}
+{"yaml": "{-0x10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "+0x10", "class": "top", "want": {"value": 16}}
+{"yaml": "[+0x10]", "class": "list", "want": {"value": [16]}}
+{"yaml": "{k: +0x10}", "class": "mapval", "want": {"value": {"k": 16}}}
+{"yaml": "{+0x10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-010", "class": "top", "want": {"value": -8}}
+{"yaml": "[-010]", "class": "list", "want": {"value": [-8]}}
+{"yaml": "{k: -010}", "class": "mapval", "want": {"value": {"k": -8}}}
+{"yaml": "{-010: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-0b11", "class": "top", "want": {"value": -3}}
+{"yaml": "[-0b11]", "class": "list", "want": {"value": [-3]}}
+{"yaml": "{k: -0b11}", "class": "mapval", "want": {"value": {"k": -3}}}
+{"yaml": "{-0b11: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1_0", "class": "top", "want": {"value": 10}}
+{"yaml": "[1_0]", "class": "list", "want": {"value": [10]}}
+{"yaml": "{k: 1_0}", "class": "mapval", "want": {"value": {"k": 10}}}
+{"yaml": "{1_0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1_000", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1_000]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1_000}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1_000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x1_0", "class": "top", "want": {"value": 16}}
+{"yaml": "[0x1_0]", "class": "list", "want": {"value": [16]}}
+{"yaml": "{k: 0x1_0}", "class": "mapval", "want": {"value": {"k": 16}}}
+{"yaml": "{0x1_0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0b1_1", "class": "top", "want": {"value": 3}}
+{"yaml": "[0b1_1]", "class": "list", "want": {"value": [3]}}
+{"yaml": "{k: 0b1_1}", "class": "mapval", "want": {"value": {"k": 3}}}
+{"yaml": "{0b1_1: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0o1_7", "class": "top", "want": {"value": 15}}
+{"yaml": "[0o1_7]", "class": "list", "want": {"value": [15]}}
+{"yaml": "{k: 0o1_7}", "class": "mapval", "want": {"value": {"k": 15}}}
+{"yaml": "{0o1_7: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1__0", "class": "top", "want": {"value": 10}}
+{"yaml": "[1__0]", "class": "list", "want": {"value": [10]}}
+{"yaml": "{k: 1__0}", "class": "mapval", "want": {"value": {"k": 10}}}
+{"yaml": "{1__0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1_", "class": "top", "want": {"value": 1}}
+{"yaml": "[1_]", "class": "list", "want": {"value": [1]}}
+{"yaml": "{k: 1_}", "class": "mapval", "want": {"value": {"k": 1}}}
+{"yaml": "{1_: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "_1", "class": "top", "want": {"value": "_1"}}
+{"yaml": "[_1]", "class": "list", "want": {"value": ["_1"]}}
+{"yaml": "{k: _1}", "class": "mapval", "want": {"value": {"k": "_1"}}}
+{"yaml": "{_1: v}", "class": "mapkey", "want": {"value": {"_1": "v"}}}
+{"yaml": "1.5", "class": "top", "want": {"value": 1.5}}
+{"yaml": "[1.5]", "class": "list", "want": {"value": [1.5]}}
+{"yaml": "{k: 1.5}", "class": "mapval", "want": {"value": {"k": 1.5}}}
+{"yaml": "{1.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-1.5", "class": "top", "want": {"value": -1.5}}
+{"yaml": "[-1.5]", "class": "list", "want": {"value": [-1.5]}}
+{"yaml": "{k: -1.5}", "class": "mapval", "want": {"value": {"k": -1.5}}}
+{"yaml": "{-1.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "+1.5", "class": "top", "want": {"value": 1.5}}
+{"yaml": "[+1.5]", "class": "list", "want": {"value": [1.5]}}
+{"yaml": "{k: +1.5}", "class": "mapval", "want": {"value": {"k": 1.5}}}
+{"yaml": "{+1.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1.", "class": "top", "want": {"value": 1}}
+{"yaml": "[1.]", "class": "list", "want": {"value": [1]}}
+{"yaml": "{k: 1.}", "class": "mapval", "want": {"value": {"k": 1}}}
+{"yaml": "{1.: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".5", "class": "top", "want": {"value": 0.5}}
+{"yaml": "[.5]", "class": "list", "want": {"value": [0.5]}}
+{"yaml": "{k: .5}", "class": "mapval", "want": {"value": {"k": 0.5}}}
+{"yaml": "{.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-.5", "class": "top", "want": {"value": -0.5}}
+{"yaml": "[-.5]", "class": "list", "want": {"value": [-0.5]}}
+{"yaml": "{k: -.5}", "class": "mapval", "want": {"value": {"k": -0.5}}}
+{"yaml": "{-.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1e3", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1e3]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1e3}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1e3: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1E3", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1E3]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1E3}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1E3: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1e+3", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1e+3]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1e+3}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1e+3: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1e-3", "class": "top", "want": {"value": 0.001}}
+{"yaml": "[1e-3]", "class": "list", "want": {"value": [0.001]}}
+{"yaml": "{k: 1e-3}", "class": "mapval", "want": {"value": {"k": 0.001}}}
+{"yaml": "{1e-3: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1_0e2", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1_0e2]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1_0e2}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1_0e2: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1.5e3", "class": "top", "want": {"value": 1500}}
+{"yaml": "[1.5e3]", "class": "list", "want": {"value": [1500]}}
+{"yaml": "{k: 1.5e3}", "class": "mapval", "want": {"value": {"k": 1500}}}
+{"yaml": "{1.5e3: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1000.0", "class": "top", "want": {"value": 1000}}
+{"yaml": "[1000.0]", "class": "list", "want": {"value": [1000]}}
+{"yaml": "{k: 1000.0}", "class": "mapval", "want": {"value": {"k": 1000}}}
+{"yaml": "{1000.0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1.0", "class": "top", "want": {"value": 1}}
+{"yaml": "[1.0]", "class": "list", "want": {"value": [1]}}
+{"yaml": "{k: 1.0}", "class": "mapval", "want": {"value": {"k": 1}}}
+{"yaml": "{1.0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0.0", "class": "top", "want": {"value": 0}}
+{"yaml": "[0.0]", "class": "list", "want": {"value": [0]}}
+{"yaml": "{k: 0.0}", "class": "mapval", "want": {"value": {"k": 0}}}
+{"yaml": "{0.0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-0.0", "class": "top", "want": {"value": -0.0}}
+{"yaml": "[-0.0]", "class": "list", "want": {"value": [-0.0]}}
+{"yaml": "{k: -0.0}", "class": "mapval", "want": {"value": {"k": -0.0}}}
+{"yaml": "{-0.0: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "1e400", "class": "top", "want": {"value": "1e400"}}
+{"yaml": "[1e400]", "class": "list", "want": {"value": ["1e400"]}}
+{"yaml": "{k: 1e400}", "class": "mapval", "want": {"value": {"k": "1e400"}}}
+{"yaml": "{1e400: v}", "class": "mapkey", "want": {"value": {"1e400": "v"}}}
+{"yaml": "-1e400", "class": "top", "want": {"value": "-1e400"}}
+{"yaml": "[-1e400]", "class": "list", "want": {"value": ["-1e400"]}}
+{"yaml": "{k: -1e400}", "class": "mapval", "want": {"value": {"k": "-1e400"}}}
+{"yaml": "{-1e400: v}", "class": "mapkey", "want": {"value": {"-1e400": "v"}}}
+{"yaml": ".inf", "class": "top", "want": "refuse"}
+{"yaml": "[.inf]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .inf}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.inf: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-.inf", "class": "top", "want": "refuse"}
+{"yaml": "[-.inf]", "class": "list", "want": "refuse"}
+{"yaml": "{k: -.inf}", "class": "mapval", "want": "refuse"}
+{"yaml": "{-.inf: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "+.inf", "class": "top", "want": "refuse"}
+{"yaml": "[+.inf]", "class": "list", "want": "refuse"}
+{"yaml": "{k: +.inf}", "class": "mapval", "want": "refuse"}
+{"yaml": "{+.inf: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".Inf", "class": "top", "want": "refuse"}
+{"yaml": "[.Inf]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .Inf}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.Inf: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".INF", "class": "top", "want": "refuse"}
+{"yaml": "[.INF]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .INF}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.INF: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".nan", "class": "top", "want": "refuse"}
+{"yaml": "[.nan]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .nan}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.nan: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".NaN", "class": "top", "want": "refuse"}
+{"yaml": "[.NaN]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .NaN}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.NaN: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": ".NAN", "class": "top", "want": "refuse"}
+{"yaml": "[.NAN]", "class": "list", "want": "refuse"}
+{"yaml": "{k: .NAN}", "class": "mapval", "want": "refuse"}
+{"yaml": "{.NAN: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "inf", "class": "top", "want": {"value": "inf"}}
+{"yaml": "[inf]", "class": "list", "want": {"value": ["inf"]}}
+{"yaml": "{k: inf}", "class": "mapval", "want": {"value": {"k": "inf"}}}
+{"yaml": "{inf: v}", "class": "mapkey", "want": {"value": {"inf": "v"}}}
+{"yaml": "nan", "class": "top", "want": {"value": "nan"}}
+{"yaml": "[nan]", "class": "list", "want": {"value": ["nan"]}}
+{"yaml": "{k: nan}", "class": "mapval", "want": {"value": {"k": "nan"}}}
+{"yaml": "{nan: v}", "class": "mapkey", "want": {"value": {"nan": "v"}}}
+{"yaml": "9223372036854775807", "class": "top", "want": {"value": 9223372036854775807}}
+{"yaml": "[9223372036854775807]", "class": "list", "want": {"value": [9223372036854775807]}}
+{"yaml": "{k: 9223372036854775807}", "class": "mapval", "want": {"value": {"k": 9223372036854775807}}}
+{"yaml": "{9223372036854775807: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "9223372036854775808", "class": "top", "want": "refuse"}
+{"yaml": "[9223372036854775808]", "class": "list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: 9223372036854775808}", "class": "mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "{9223372036854775808: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "18446744073709551615", "class": "top", "want": "refuse"}
+{"yaml": "[18446744073709551615]", "class": "list", "want": {"value": [18446744073709551615]}}
+{"yaml": "{k: 18446744073709551615}", "class": "mapval", "want": {"value": {"k": 18446744073709551615}}}
+{"yaml": "{18446744073709551615: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "18446744073709551616", "class": "top", "want": {"value": 18446744073709552000}}
+{"yaml": "[18446744073709551616]", "class": "list", "want": {"value": [18446744073709552000]}}
+{"yaml": "{k: 18446744073709551616}", "class": "mapval", "want": {"value": {"k": 18446744073709552000}}}
+{"yaml": "{18446744073709551616: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-9223372036854775808", "class": "top", "want": {"value": -9223372036854775808}}
+{"yaml": "[-9223372036854775808]", "class": "list", "want": {"value": [-9223372036854775808]}}
+{"yaml": "{k: -9223372036854775808}", "class": "mapval", "want": {"value": {"k": -9223372036854775808}}}
+{"yaml": "{-9223372036854775808: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-9223372036854775809", "class": "top", "want": {"value": -9223372036854776000}}
+{"yaml": "[-9223372036854775809]", "class": "list", "want": {"value": [-9223372036854776000]}}
+{"yaml": "{k: -9223372036854775809}", "class": "mapval", "want": {"value": {"k": -9223372036854776000}}}
+{"yaml": "{-9223372036854775809: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "123456789012345678901234567890", "class": "top", "want": {"value": 1.2345678901234568e+29}}
+{"yaml": "[123456789012345678901234567890]", "class": "list", "want": {"value": [1.2345678901234568e+29]}}
+{"yaml": "{k: 123456789012345678901234567890}", "class": "mapval", "want": {"value": {"k": 1.2345678901234568e+29}}}
+{"yaml": "{123456789012345678901234567890: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x7FFFFFFFFFFFFFFF", "class": "top", "want": {"value": 9223372036854775807}}
+{"yaml": "[0x7FFFFFFFFFFFFFFF]", "class": "list", "want": {"value": [9223372036854775807]}}
+{"yaml": "{k: 0x7FFFFFFFFFFFFFFF}", "class": "mapval", "want": {"value": {"k": 9223372036854775807}}}
+{"yaml": "{0x7FFFFFFFFFFFFFFF: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x8000000000000000", "class": "top", "want": "refuse"}
+{"yaml": "[0x8000000000000000]", "class": "list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: 0x8000000000000000}", "class": "mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "{0x8000000000000000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0xFFFFFFFFFFFFFFFF", "class": "top", "want": "refuse"}
+{"yaml": "[0xFFFFFFFFFFFFFFFF]", "class": "list", "want": {"value": [18446744073709551615]}}
+{"yaml": "{k: 0xFFFFFFFFFFFFFFFF}", "class": "mapval", "want": {"value": {"k": 18446744073709551615}}}
+{"yaml": "{0xFFFFFFFFFFFFFFFF: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x10000000000000000", "class": "top", "want": {"value": "0x10000000000000000"}}
+{"yaml": "[0x10000000000000000]", "class": "list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{k: 0x10000000000000000}", "class": "mapval", "want": {"value": {"k": "0x10000000000000000"}}}
+{"yaml": "{0x10000000000000000: v}", "class": "mapkey", "want": {"value": {"0x10000000000000000": "v"}}}
+{"yaml": "0xFFFFFFFFFFFFFFFFFFFF", "class": "top", "want": {"value": "0xFFFFFFFFFFFFFFFFFFFF"}}
+{"yaml": "[0xFFFFFFFFFFFFFFFFFFFF]", "class": "list", "want": {"value": ["0xFFFFFFFFFFFFFFFFFFFF"]}}
+{"yaml": "{k: 0xFFFFFFFFFFFFFFFFFFFF}", "class": "mapval", "want": {"value": {"k": "0xFFFFFFFFFFFFFFFFFFFF"}}}
+{"yaml": "{0xFFFFFFFFFFFFFFFFFFFF: v}", "class": "mapkey", "want": {"value": {"0xFFFFFFFFFFFFFFFFFFFF": "v"}}}
+{"yaml": "-0x8000000000000000", "class": "top", "want": {"value": -9223372036854775808}}
+{"yaml": "[-0x8000000000000000]", "class": "list", "want": {"value": [-9223372036854775808]}}
+{"yaml": "{k: -0x8000000000000000}", "class": "mapval", "want": {"value": {"k": -9223372036854775808}}}
+{"yaml": "{-0x8000000000000000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-0x8000000000000001", "class": "top", "want": {"value": "-0x8000000000000001"}}
+{"yaml": "[-0x8000000000000001]", "class": "list", "want": {"value": ["-0x8000000000000001"]}}
+{"yaml": "{k: -0x8000000000000001}", "class": "mapval", "want": {"value": {"k": "-0x8000000000000001"}}}
+{"yaml": "{-0x8000000000000001: v}", "class": "mapkey", "want": {"value": {"-0x8000000000000001": "v"}}}
+{"yaml": "-0xFFFFFFFFFFFFFFFF", "class": "top", "want": {"value": "-0xFFFFFFFFFFFFFFFF"}}
+{"yaml": "[-0xFFFFFFFFFFFFFFFF]", "class": "list", "want": {"value": ["-0xFFFFFFFFFFFFFFFF"]}}
+{"yaml": "{k: -0xFFFFFFFFFFFFFFFF}", "class": "mapval", "want": {"value": {"k": "-0xFFFFFFFFFFFFFFFF"}}}
+{"yaml": "{-0xFFFFFFFFFFFFFFFF: v}", "class": "mapkey", "want": {"value": {"-0xFFFFFFFFFFFFFFFF": "v"}}}
+{"yaml": "0o777777777777777777777", "class": "top", "want": {"value": 9223372036854775807}}
+{"yaml": "[0o777777777777777777777]", "class": "list", "want": {"value": [9223372036854775807]}}
+{"yaml": "{k: 0o777777777777777777777}", "class": "mapval", "want": {"value": {"k": 9223372036854775807}}}
+{"yaml": "{0o777777777777777777777: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0o1000000000000000000000", "class": "top", "want": "refuse"}
+{"yaml": "[0o1000000000000000000000]", "class": "list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: 0o1000000000000000000000}", "class": "mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "{0o1000000000000000000000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0o2000000000000000000000", "class": "top", "want": {"value": "0o2000000000000000000000"}}
+{"yaml": "[0o2000000000000000000000]", "class": "list", "want": {"value": ["0o2000000000000000000000"]}}
+{"yaml": "{k: 0o2000000000000000000000}", "class": "mapval", "want": {"value": {"k": "0o2000000000000000000000"}}}
+{"yaml": "{0o2000000000000000000000: v}", "class": "mapkey", "want": {"value": {"0o2000000000000000000000": "v"}}}
+{"yaml": "0777777777777777777777", "class": "top", "want": {"value": 9223372036854775807}}
+{"yaml": "[0777777777777777777777]", "class": "list", "want": {"value": [9223372036854775807]}}
+{"yaml": "{k: 0777777777777777777777}", "class": "mapval", "want": {"value": {"k": 9223372036854775807}}}
+{"yaml": "{0777777777777777777777: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "01000000000000000000000", "class": "top", "want": "refuse"}
+{"yaml": "[01000000000000000000000]", "class": "list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: 01000000000000000000000}", "class": "mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "{01000000000000000000000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0b1111111111111111111111111111111111111111111111111111111111111111", "class": "top", "want": "refuse"}
+{"yaml": "[0b1111111111111111111111111111111111111111111111111111111111111111]", "class": "list", "want": {"value": [18446744073709551615]}}
+{"yaml": "{k: 0b1111111111111111111111111111111111111111111111111111111111111111}", "class": "mapval", "want": {"value": {"k": 18446744073709551615}}}
+{"yaml": "{0b1111111111111111111111111111111111111111111111111111111111111111: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0b10000000000000000000000000000000000000000000000000000000000000000", "class": "top", "want": {"value": "0b10000000000000000000000000000000000000000000000000000000000000000"}}
+{"yaml": "[0b10000000000000000000000000000000000000000000000000000000000000000]", "class": "list", "want": {"value": ["0b10000000000000000000000000000000000000000000000000000000000000000"]}}
+{"yaml": "{k: 0b10000000000000000000000000000000000000000000000000000000000000000}", "class": "mapval", "want": {"value": {"k": "0b10000000000000000000000000000000000000000000000000000000000000000"}}}
+{"yaml": "{0b10000000000000000000000000000000000000000000000000000000000000000: v}", "class": "mapkey", "want": {"value": {"0b10000000000000000000000000000000000000000000000000000000000000000": "v"}}}
+{"yaml": "0b111111111111111111111111111111111111111111111111111111111111111", "class": "top", "want": {"value": 9223372036854775807}}
+{"yaml": "[0b111111111111111111111111111111111111111111111111111111111111111]", "class": "list", "want": {"value": [9223372036854775807]}}
+{"yaml": "{k: 0b111111111111111111111111111111111111111111111111111111111111111}", "class": "mapval", "want": {"value": {"k": 9223372036854775807}}}
+{"yaml": "{0b111111111111111111111111111111111111111111111111111111111111111: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0b1000000000000000000000000000000000000000000000000000000000000000", "class": "top", "want": "refuse"}
+{"yaml": "[0b1000000000000000000000000000000000000000000000000000000000000000]", "class": "list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: 0b1000000000000000000000000000000000000000000000000000000000000000}", "class": "mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "{0b1000000000000000000000000000000000000000000000000000000000000000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "true", "class": "top", "want": {"value": true}}
+{"yaml": "[true]", "class": "list", "want": {"value": [true]}}
+{"yaml": "{k: true}", "class": "mapval", "want": {"value": {"k": true}}}
+{"yaml": "{true: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "false", "class": "top", "want": {"value": false}}
+{"yaml": "[false]", "class": "list", "want": {"value": [false]}}
+{"yaml": "{k: false}", "class": "mapval", "want": {"value": {"k": false}}}
+{"yaml": "{false: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "True", "class": "top", "want": {"value": true}}
+{"yaml": "[True]", "class": "list", "want": {"value": [true]}}
+{"yaml": "{k: True}", "class": "mapval", "want": {"value": {"k": true}}}
+{"yaml": "{True: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "False", "class": "top", "want": {"value": false}}
+{"yaml": "[False]", "class": "list", "want": {"value": [false]}}
+{"yaml": "{k: False}", "class": "mapval", "want": {"value": {"k": false}}}
+{"yaml": "{False: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "TRUE", "class": "top", "want": {"value": true}}
+{"yaml": "[TRUE]", "class": "list", "want": {"value": [true]}}
+{"yaml": "{k: TRUE}", "class": "mapval", "want": {"value": {"k": true}}}
+{"yaml": "{TRUE: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "FALSE", "class": "top", "want": {"value": false}}
+{"yaml": "[FALSE]", "class": "list", "want": {"value": [false]}}
+{"yaml": "{k: FALSE}", "class": "mapval", "want": {"value": {"k": false}}}
+{"yaml": "{FALSE: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "yes", "class": "top", "want": {"value": "yes"}}
+{"yaml": "[yes]", "class": "list", "want": {"value": ["yes"]}}
+{"yaml": "{k: yes}", "class": "mapval", "want": {"value": {"k": "yes"}}}
+{"yaml": "{yes: v}", "class": "mapkey", "want": {"value": {"yes": "v"}}}
+{"yaml": "no", "class": "top", "want": {"value": "no"}}
+{"yaml": "[no]", "class": "list", "want": {"value": ["no"]}}
+{"yaml": "{k: no}", "class": "mapval", "want": {"value": {"k": "no"}}}
+{"yaml": "{no: v}", "class": "mapkey", "want": {"value": {"no": "v"}}}
+{"yaml": "Yes", "class": "top", "want": {"value": "Yes"}}
+{"yaml": "[Yes]", "class": "list", "want": {"value": ["Yes"]}}
+{"yaml": "{k: Yes}", "class": "mapval", "want": {"value": {"k": "Yes"}}}
+{"yaml": "{Yes: v}", "class": "mapkey", "want": {"value": {"Yes": "v"}}}
+{"yaml": "No", "class": "top", "want": {"value": "No"}}
+{"yaml": "[No]", "class": "list", "want": {"value": ["No"]}}
+{"yaml": "{k: No}", "class": "mapval", "want": {"value": {"k": "No"}}}
+{"yaml": "{No: v}", "class": "mapkey", "want": {"value": {"No": "v"}}}
+{"yaml": "YES", "class": "top", "want": {"value": "YES"}}
+{"yaml": "[YES]", "class": "list", "want": {"value": ["YES"]}}
+{"yaml": "{k: YES}", "class": "mapval", "want": {"value": {"k": "YES"}}}
+{"yaml": "{YES: v}", "class": "mapkey", "want": {"value": {"YES": "v"}}}
+{"yaml": "NO", "class": "top", "want": {"value": "NO"}}
+{"yaml": "[NO]", "class": "list", "want": {"value": ["NO"]}}
+{"yaml": "{k: NO}", "class": "mapval", "want": {"value": {"k": "NO"}}}
+{"yaml": "{NO: v}", "class": "mapkey", "want": {"value": {"NO": "v"}}}
+{"yaml": "on", "class": "top", "want": {"value": "on"}}
+{"yaml": "[on]", "class": "list", "want": {"value": ["on"]}}
+{"yaml": "{k: on}", "class": "mapval", "want": {"value": {"k": "on"}}}
+{"yaml": "{on: v}", "class": "mapkey", "want": {"value": {"on": "v"}}}
+{"yaml": "off", "class": "top", "want": {"value": "off"}}
+{"yaml": "[off]", "class": "list", "want": {"value": ["off"]}}
+{"yaml": "{k: off}", "class": "mapval", "want": {"value": {"k": "off"}}}
+{"yaml": "{off: v}", "class": "mapkey", "want": {"value": {"off": "v"}}}
+{"yaml": "On", "class": "top", "want": {"value": "On"}}
+{"yaml": "[On]", "class": "list", "want": {"value": ["On"]}}
+{"yaml": "{k: On}", "class": "mapval", "want": {"value": {"k": "On"}}}
+{"yaml": "{On: v}", "class": "mapkey", "want": {"value": {"On": "v"}}}
+{"yaml": "Off", "class": "top", "want": {"value": "Off"}}
+{"yaml": "[Off]", "class": "list", "want": {"value": ["Off"]}}
+{"yaml": "{k: Off}", "class": "mapval", "want": {"value": {"k": "Off"}}}
+{"yaml": "{Off: v}", "class": "mapkey", "want": {"value": {"Off": "v"}}}
+{"yaml": "ON", "class": "top", "want": {"value": "ON"}}
+{"yaml": "[ON]", "class": "list", "want": {"value": ["ON"]}}
+{"yaml": "{k: ON}", "class": "mapval", "want": {"value": {"k": "ON"}}}
+{"yaml": "{ON: v}", "class": "mapkey", "want": {"value": {"ON": "v"}}}
+{"yaml": "OFF", "class": "top", "want": {"value": "OFF"}}
+{"yaml": "[OFF]", "class": "list", "want": {"value": ["OFF"]}}
+{"yaml": "{k: OFF}", "class": "mapval", "want": {"value": {"k": "OFF"}}}
+{"yaml": "{OFF: v}", "class": "mapkey", "want": {"value": {"OFF": "v"}}}
+{"yaml": "y", "class": "top", "want": {"value": "y"}}
+{"yaml": "[y]", "class": "list", "want": {"value": ["y"]}}
+{"yaml": "{k: y}", "class": "mapval", "want": {"value": {"k": "y"}}}
+{"yaml": "{y: v}", "class": "mapkey", "want": {"value": {"y": "v"}}}
+{"yaml": "n", "class": "top", "want": {"value": "n"}}
+{"yaml": "[n]", "class": "list", "want": {"value": ["n"]}}
+{"yaml": "{k: n}", "class": "mapval", "want": {"value": {"k": "n"}}}
+{"yaml": "{n: v}", "class": "mapkey", "want": {"value": {"n": "v"}}}
+{"yaml": "Y", "class": "top", "want": {"value": "Y"}}
+{"yaml": "[Y]", "class": "list", "want": {"value": ["Y"]}}
+{"yaml": "{k: Y}", "class": "mapval", "want": {"value": {"k": "Y"}}}
+{"yaml": "{Y: v}", "class": "mapkey", "want": {"value": {"Y": "v"}}}
+{"yaml": "N", "class": "top", "want": {"value": "N"}}
+{"yaml": "[N]", "class": "list", "want": {"value": ["N"]}}
+{"yaml": "{k: N}", "class": "mapval", "want": {"value": {"k": "N"}}}
+{"yaml": "{N: v}", "class": "mapkey", "want": {"value": {"N": "v"}}}
+{"yaml": "t", "class": "top", "want": {"value": "t"}}
+{"yaml": "[t]", "class": "list", "want": {"value": ["t"]}}
+{"yaml": "{k: t}", "class": "mapval", "want": {"value": {"k": "t"}}}
+{"yaml": "{t: v}", "class": "mapkey", "want": {"value": {"t": "v"}}}
+{"yaml": "f", "class": "top", "want": {"value": "f"}}
+{"yaml": "[f]", "class": "list", "want": {"value": ["f"]}}
+{"yaml": "{k: f}", "class": "mapval", "want": {"value": {"k": "f"}}}
+{"yaml": "{f: v}", "class": "mapkey", "want": {"value": {"f": "v"}}}
+{"yaml": "T", "class": "top", "want": {"value": "T"}}
+{"yaml": "[T]", "class": "list", "want": {"value": ["T"]}}
+{"yaml": "{k: T}", "class": "mapval", "want": {"value": {"k": "T"}}}
+{"yaml": "{T: v}", "class": "mapkey", "want": {"value": {"T": "v"}}}
+{"yaml": "F", "class": "top", "want": {"value": "F"}}
+{"yaml": "[F]", "class": "list", "want": {"value": ["F"]}}
+{"yaml": "{k: F}", "class": "mapval", "want": {"value": {"k": "F"}}}
+{"yaml": "{F: v}", "class": "mapkey", "want": {"value": {"F": "v"}}}
+{"yaml": "null", "class": "top", "want": "refuse"}
+{"yaml": "[null]", "class": "list", "want": {"value": [null]}}
+{"yaml": "{k: null}", "class": "mapval", "want": {"value": {"k": null}}}
+{"yaml": "{null: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "Null", "class": "top", "want": "refuse"}
+{"yaml": "[Null]", "class": "list", "want": {"value": [null]}}
+{"yaml": "{k: Null}", "class": "mapval", "want": {"value": {"k": null}}}
+{"yaml": "{Null: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "NULL", "class": "top", "want": "refuse"}
+{"yaml": "[NULL]", "class": "list", "want": {"value": [null]}}
+{"yaml": "{k: NULL}", "class": "mapval", "want": {"value": {"k": null}}}
+{"yaml": "{NULL: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "~", "class": "top", "want": "refuse"}
+{"yaml": "[~]", "class": "list", "want": {"value": [null]}}
+{"yaml": "{k: ~}", "class": "mapval", "want": {"value": {"k": null}}}
+{"yaml": "{~: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "nul", "class": "top", "want": {"value": "nul"}}
+{"yaml": "[nul]", "class": "list", "want": {"value": ["nul"]}}
+{"yaml": "{k: nul}", "class": "mapval", "want": {"value": {"k": "nul"}}}
+{"yaml": "{nul: v}", "class": "mapkey", "want": {"value": {"nul": "v"}}}
+{"yaml": "2001-12-14", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14]", "class": "list", "want": {"value": ["2001-12-14T00:00:00Z"]}}
+{"yaml": "{k: 2001-12-14}", "class": "mapval", "want": {"value": {"k": "2001-12-14T00:00:00Z"}}}
+{"yaml": "{2001-12-14: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14T01:00:00Z", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14T01:00:00Z]", "class": "list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: 2001-12-14T01:00:00Z}", "class": "mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "{2001-12-14T01:00:00Z: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14t21:59:43.10-05:00", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14t21:59:43.10-05:00]", "class": "list", "want": {"value": ["2001-12-14T21:59:43.1-05:00"]}}
+{"yaml": "{k: 2001-12-14t21:59:43.10-05:00}", "class": "mapval", "want": {"value": {"k": "2001-12-14T21:59:43.1-05:00"}}}
+{"yaml": "{2001-12-14t21:59:43.10-05:00: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14T21:59:43.1", "class": "top", "want": {"value": "2001-12-14T21:59:43.1"}}
+{"yaml": "[2001-12-14T21:59:43.1]", "class": "list", "want": {"value": ["2001-12-14T21:59:43.1"]}}
+{"yaml": "{k: 2001-12-14T21:59:43.1}", "class": "mapval", "want": {"value": {"k": "2001-12-14T21:59:43.1"}}}
+{"yaml": "{2001-12-14T21:59:43.1: v}", "class": "mapkey", "want": {"value": {"2001-12-14T21:59:43.1": "v"}}}
+{"yaml": "21:59:43.10", "class": "top", "want": {"value": "21:59:43.10"}}
+{"yaml": "[21:59:43.10]", "class": "list", "want": {"value": ["21:59:43.10"]}}
+{"yaml": "{k: 21:59:43.10}", "class": "mapval", "want": {"value": {"k": "21:59:43.10"}}}
+{"yaml": "{21:59:43.10: v}", "class": "mapkey", "want": {"value": {"21:59:43.10": "v"}}}
+{"yaml": "-5", "class": "top", "want": {"value": -5}}
+{"yaml": "[-5]", "class": "list", "want": {"value": [-5]}}
+{"yaml": "{k: -5}", "class": "mapval", "want": {"value": {"k": -5}}}
+{"yaml": "{-5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "+5:00", "class": "top", "want": {"value": "+5:00"}}
+{"yaml": "[+5:00]", "class": "list", "want": {"value": ["+5:00"]}}
+{"yaml": "{k: +5:00}", "class": "mapval", "want": {"value": {"k": "+5:00"}}}
+{"yaml": "{+5:00: v}", "class": "mapkey", "want": {"value": {"+5:00": "v"}}}
+{"yaml": "2001-12-14T01:00:00+02:00", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14T01:00:00+02:00]", "class": "list", "want": {"value": ["2001-12-14T01:00:00+02:00"]}}
+{"yaml": "{k: 2001-12-14T01:00:00+02:00}", "class": "mapval", "want": {"value": {"k": "2001-12-14T01:00:00+02:00"}}}
+{"yaml": "{2001-12-14T01:00:00+02:00: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14T01:00:00+0200", "class": "top", "want": {"value": "2001-12-14T01:00:00+0200"}}
+{"yaml": "[2001-12-14T01:00:00+0200]", "class": "list", "want": {"value": ["2001-12-14T01:00:00+0200"]}}
+{"yaml": "{k: 2001-12-14T01:00:00+0200}", "class": "mapval", "want": {"value": {"k": "2001-12-14T01:00:00+0200"}}}
+{"yaml": "{2001-12-14T01:00:00+0200: v}", "class": "mapkey", "want": {"value": {"2001-12-14T01:00:00+0200": "v"}}}
+{"yaml": "2001-1-1", "class": "top", "want": "refuse"}
+{"yaml": "[2001-1-1]", "class": "list", "want": {"value": ["2001-01-01T00:00:00Z"]}}
+{"yaml": "{k: 2001-1-1}", "class": "mapval", "want": {"value": {"k": "2001-01-01T00:00:00Z"}}}
+{"yaml": "{2001-1-1: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-01-01T00:00:00", "class": "top", "want": {"value": "2001-01-01T00:00:00"}}
+{"yaml": "[2001-01-01T00:00:00]", "class": "list", "want": {"value": ["2001-01-01T00:00:00"]}}
+{"yaml": "{k: 2001-01-01T00:00:00}", "class": "mapval", "want": {"value": {"k": "2001-01-01T00:00:00"}}}
+{"yaml": "{2001-01-01T00:00:00: v}", "class": "mapkey", "want": {"value": {"2001-01-01T00:00:00": "v"}}}
+{"yaml": "2001-02-30", "class": "top", "want": {"value": "2001-02-30"}}
+{"yaml": "[2001-02-30]", "class": "list", "want": {"value": ["2001-02-30"]}}
+{"yaml": "{k: 2001-02-30}", "class": "mapval", "want": {"value": {"k": "2001-02-30"}}}
+{"yaml": "{2001-02-30: v}", "class": "mapkey", "want": {"value": {"2001-02-30": "v"}}}
+{"yaml": "2001-13-01", "class": "top", "want": {"value": "2001-13-01"}}
+{"yaml": "[2001-13-01]", "class": "list", "want": {"value": ["2001-13-01"]}}
+{"yaml": "{k: 2001-13-01}", "class": "mapval", "want": {"value": {"k": "2001-13-01"}}}
+{"yaml": "{2001-13-01: v}", "class": "mapkey", "want": {"value": {"2001-13-01": "v"}}}
+{"yaml": "12:30:45", "class": "top", "want": {"value": "12:30:45"}}
+{"yaml": "[12:30:45]", "class": "list", "want": {"value": ["12:30:45"]}}
+{"yaml": "{k: 12:30:45}", "class": "mapval", "want": {"value": {"k": "12:30:45"}}}
+{"yaml": "{12:30:45: v}", "class": "mapkey", "want": {"value": {"12:30:45": "v"}}}
+{"yaml": "1:30", "class": "top", "want": {"value": "1:30"}}
+{"yaml": "[1:30]", "class": "list", "want": {"value": ["1:30"]}}
+{"yaml": "{k: 1:30}", "class": "mapval", "want": {"value": {"k": "1:30"}}}
+{"yaml": "{1:30: v}", "class": "mapkey", "want": {"value": {"1:30": "v"}}}
+{"yaml": "1:30:00", "class": "top", "want": {"value": "1:30:00"}}
+{"yaml": "[1:30:00]", "class": "list", "want": {"value": ["1:30:00"]}}
+{"yaml": "{k: 1:30:00}", "class": "mapval", "want": {"value": {"k": "1:30:00"}}}
+{"yaml": "{1:30:00: v}", "class": "mapkey", "want": {"value": {"1:30:00": "v"}}}
+{"yaml": "190:20:30", "class": "top", "want": {"value": "190:20:30"}}
+{"yaml": "[190:20:30]", "class": "list", "want": {"value": ["190:20:30"]}}
+{"yaml": "{k: 190:20:30}", "class": "mapval", "want": {"value": {"k": "190:20:30"}}}
+{"yaml": "{190:20:30: v}", "class": "mapkey", "want": {"value": {"190:20:30": "v"}}}
+{"yaml": "abc", "class": "top", "want": {"value": "abc"}}
+{"yaml": "[abc]", "class": "list", "want": {"value": ["abc"]}}
+{"yaml": "{k: abc}", "class": "mapval", "want": {"value": {"k": "abc"}}}
+{"yaml": "{abc: v}", "class": "mapkey", "want": {"value": {"abc": "v"}}}
+{"yaml": "hello", "class": "top", "want": {"value": "hello"}}
+{"yaml": "[hello]", "class": "list", "want": {"value": ["hello"]}}
+{"yaml": "{k: hello}", "class": "mapval", "want": {"value": {"k": "hello"}}}
+{"yaml": "{hello: v}", "class": "mapkey", "want": {"value": {"hello": "v"}}}
+{"yaml": ".5.5", "class": "top", "want": {"value": ".5.5"}}
+{"yaml": "[.5.5]", "class": "list", "want": {"value": [".5.5"]}}
+{"yaml": "{k: .5.5}", "class": "mapval", "want": {"value": {"k": ".5.5"}}}
+{"yaml": "{.5.5: v}", "class": "mapkey", "want": {"value": {".5.5": "v"}}}
+{"yaml": "1.2.3", "class": "top", "want": {"value": "1.2.3"}}
+{"yaml": "[1.2.3]", "class": "list", "want": {"value": ["1.2.3"]}}
+{"yaml": "{k: 1.2.3}", "class": "mapval", "want": {"value": {"k": "1.2.3"}}}
+{"yaml": "{1.2.3: v}", "class": "mapkey", "want": {"value": {"1.2.3": "v"}}}
+{"yaml": "1,000", "class": "top", "want": {"value": "1,000"}}
+{"yaml": "[1,000]", "class": "list", "want": {"value": [1, 0]}}
+{"yaml": "{k: 1,000}", "class": "mapval", "want": "refuse"}
+{"yaml": "{1,000: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0xZ", "class": "top", "want": {"value": "0xZ"}}
+{"yaml": "[0xZ]", "class": "list", "want": {"value": ["0xZ"]}}
+{"yaml": "{k: 0xZ}", "class": "mapval", "want": {"value": {"k": "0xZ"}}}
+{"yaml": "{0xZ: v}", "class": "mapkey", "want": {"value": {"0xZ": "v"}}}
+{"yaml": "0x", "class": "top", "want": {"value": "0x"}}
+{"yaml": "[0x]", "class": "list", "want": {"value": ["0x"]}}
+{"yaml": "{k: 0x}", "class": "mapval", "want": {"value": {"k": "0x"}}}
+{"yaml": "{0x: v}", "class": "mapkey", "want": {"value": {"0x": "v"}}}
+{"yaml": "0b", "class": "top", "want": {"value": "0b"}}
+{"yaml": "[0b]", "class": "list", "want": {"value": ["0b"]}}
+{"yaml": "{k: 0b}", "class": "mapval", "want": {"value": {"k": "0b"}}}
+{"yaml": "{0b: v}", "class": "mapkey", "want": {"value": {"0b": "v"}}}
+{"yaml": "0o", "class": "top", "want": {"value": "0o"}}
+{"yaml": "[0o]", "class": "list", "want": {"value": ["0o"]}}
+{"yaml": "{k: 0o}", "class": "mapval", "want": {"value": {"k": "0o"}}}
+{"yaml": "{0o: v}", "class": "mapkey", "want": {"value": {"0o": "v"}}}
+{"yaml": "0b2", "class": "top", "want": {"value": "0b2"}}
+{"yaml": "[0b2]", "class": "list", "want": {"value": ["0b2"]}}
+{"yaml": "{k: 0b2}", "class": "mapval", "want": {"value": {"k": "0b2"}}}
+{"yaml": "{0b2: v}", "class": "mapkey", "want": {"value": {"0b2": "v"}}}
+{"yaml": "0o8", "class": "top", "want": {"value": "0o8"}}
+{"yaml": "[0o8]", "class": "list", "want": {"value": ["0o8"]}}
+{"yaml": "{k: 0o8}", "class": "mapval", "want": {"value": {"k": "0o8"}}}
+{"yaml": "{0o8: v}", "class": "mapkey", "want": {"value": {"0o8": "v"}}}
+{"yaml": "1e", "class": "top", "want": {"value": "1e"}}
+{"yaml": "[1e]", "class": "list", "want": {"value": ["1e"]}}
+{"yaml": "{k: 1e}", "class": "mapval", "want": {"value": {"k": "1e"}}}
+{"yaml": "{1e: v}", "class": "mapkey", "want": {"value": {"1e": "v"}}}
+{"yaml": "1e+", "class": "top", "want": {"value": "1e+"}}
+{"yaml": "[1e+]", "class": "list", "want": {"value": ["1e+"]}}
+{"yaml": "{k: 1e+}", "class": "mapval", "want": {"value": {"k": "1e+"}}}
+{"yaml": "{1e+: v}", "class": "mapkey", "want": {"value": {"1e+": "v"}}}
+{"yaml": "e5", "class": "top", "want": {"value": "e5"}}
+{"yaml": "[e5]", "class": "list", "want": {"value": ["e5"]}}
+{"yaml": "{k: e5}", "class": "mapval", "want": {"value": {"k": "e5"}}}
+{"yaml": "{e5: v}", "class": "mapkey", "want": {"value": {"e5": "v"}}}
+{"yaml": "+.5", "class": "top", "want": {"value": 0.5}}
+{"yaml": "[+.5]", "class": "list", "want": {"value": [0.5]}}
+{"yaml": "{k: +.5}", "class": "mapval", "want": {"value": {"k": 0.5}}}
+{"yaml": "{+.5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-.e1", "class": "top", "want": {"value": "-.e1"}}
+{"yaml": "[-.e1]", "class": "list", "want": {"value": ["-.e1"]}}
+{"yaml": "{k: -.e1}", "class": "mapval", "want": {"value": {"k": "-.e1"}}}
+{"yaml": "{-.e1: v}", "class": "mapkey", "want": {"value": {"-.e1": "v"}}}
+{"yaml": "1_e5", "class": "top", "want": {"value": 100000}}
+{"yaml": "[1_e5]", "class": "list", "want": {"value": [100000]}}
+{"yaml": "{k: 1_e5}", "class": "mapval", "want": {"value": {"k": 100000}}}
+{"yaml": "{1_e5: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "-.inf0", "class": "top", "want": {"value": "-.inf0"}}
+{"yaml": "[-.inf0]", "class": "list", "want": {"value": ["-.inf0"]}}
+{"yaml": "{k: -.inf0}", "class": "mapval", "want": {"value": {"k": "-.inf0"}}}
+{"yaml": "{-.inf0: v}", "class": "mapkey", "want": {"value": {"-.inf0": "v"}}}
+{"yaml": "12abc", "class": "top", "want": {"value": "12abc"}}
+{"yaml": "[12abc]", "class": "list", "want": {"value": ["12abc"]}}
+{"yaml": "{k: 12abc}", "class": "mapval", "want": {"value": {"k": "12abc"}}}
+{"yaml": "{12abc: v}", "class": "mapkey", "want": {"value": {"12abc": "v"}}}
+{"yaml": "0.1.1", "class": "top", "want": {"value": "0.1.1"}}
+{"yaml": "[0.1.1]", "class": "list", "want": {"value": ["0.1.1"]}}
+{"yaml": "{k: 0.1.1}", "class": "mapval", "want": {"value": {"k": "0.1.1"}}}
+{"yaml": "{0.1.1: v}", "class": "mapkey", "want": {"value": {"0.1.1": "v"}}}
+{"yaml": "+-", "class": "top", "want": {"value": "+-"}}
+{"yaml": "[+-]", "class": "list", "want": {"value": ["+-"]}}
+{"yaml": "{k: +-}", "class": "mapval", "want": {"value": {"k": "+-"}}}
+{"yaml": "{+-: v}", "class": "mapkey", "want": {"value": {"+-": "v"}}}
+{"yaml": "++1", "class": "top", "want": {"value": "++1"}}
+{"yaml": "[++1]", "class": "list", "want": {"value": ["++1"]}}
+{"yaml": "{k: ++1}", "class": "mapval", "want": {"value": {"k": "++1"}}}
+{"yaml": "{++1: v}", "class": "mapkey", "want": {"value": {"++1": "v"}}}
+{"yaml": "--1", "class": "top", "want": {"value": "--1"}}
+{"yaml": "[--1]", "class": "list", "want": {"value": ["--1"]}}
+{"yaml": "{k: --1}", "class": "mapval", "want": {"value": {"k": "--1"}}}
+{"yaml": "{--1: v}", "class": "mapkey", "want": {"value": {"--1": "v"}}}
+{"yaml": "@a", "class": "top", "want": "refuse"}
+{"yaml": "[@a]", "class": "list", "want": "refuse"}
+{"yaml": "{k: @a}", "class": "mapval", "want": "refuse"}
+{"yaml": "{@a: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14 21:59:43.10", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14 21:59:43.10]", "class": "list", "want": {"value": ["2001-12-14T21:59:43.1Z"]}}
+{"yaml": "{k: 2001-12-14 21:59:43.10}", "class": "mapval", "want": {"value": {"k": "2001-12-14T21:59:43.1Z"}}}
+{"yaml": "{2001-12-14 21:59:43.10: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "2001-12-14 21:59:43.10 -5", "class": "top", "want": {"value": "2001-12-14 21:59:43.10 -5"}}
+{"yaml": "[2001-12-14 21:59:43.10 -5]", "class": "list", "want": {"value": ["2001-12-14 21:59:43.10 -5"]}}
+{"yaml": "{k: 2001-12-14 21:59:43.10 -5}", "class": "mapval", "want": {"value": {"k": "2001-12-14 21:59:43.10 -5"}}}
+{"yaml": "{2001-12-14 21:59:43.10 -5: v}", "class": "mapkey", "want": {"value": {"2001-12-14 21:59:43.10 -5": "v"}}}
+{"yaml": "2001-12-14 21:59:43.10 +5:00", "class": "top", "want": {"value": "2001-12-14 21:59:43.10 +5:00"}}
+{"yaml": "[2001-12-14 21:59:43.10 +5:00]", "class": "list", "want": {"value": ["2001-12-14 21:59:43.10 +5:00"]}}
+{"yaml": "{k: 2001-12-14 21:59:43.10 +5:00}", "class": "mapval", "want": {"value": {"k": "2001-12-14 21:59:43.10 +5:00"}}}
+{"yaml": "{2001-12-14 21:59:43.10 +5:00: v}", "class": "mapkey", "want": {"value": {"2001-12-14 21:59:43.10 +5:00": "v"}}}
+{"yaml": "2001-12-14 01:00:00", "class": "top", "want": "refuse"}
+{"yaml": "[2001-12-14 01:00:00]", "class": "list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: 2001-12-14 01:00:00}", "class": "mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "{2001-12-14 01:00:00: v}", "class": "mapkey", "want": "refuse"}
+{"yaml": "0x 10", "class": "top", "want": {"value": "0x 10"}}
+{"yaml": "[0x 10]", "class": "list", "want": {"value": ["0x 10"]}}
+{"yaml": "{k: 0x 10}", "class": "mapval", "want": {"value": {"k": "0x 10"}}}
+{"yaml": "{0x 10: v}", "class": "mapkey", "want": {"value": {"0x 10": "v"}}}
+{"yaml": "1 000", "class": "top", "want": {"value": "1 000"}}
+{"yaml": "[1 000]", "class": "list", "want": {"value": ["1 000"]}}
+{"yaml": "{k: 1 000}", "class": "mapval", "want": {"value": {"k": "1 000"}}}
+{"yaml": "{1 000: v}", "class": "mapkey", "want": {"value": {"1 000": "v"}}}
+{"yaml": "a b", "class": "top", "want": {"value": "a b"}}
+{"yaml": "[a b]", "class": "list", "want": {"value": ["a b"]}}
+{"yaml": "{k: a b}", "class": "mapval", "want": {"value": {"k": "a b"}}}
+{"yaml": "{a b: v}", "class": "mapkey", "want": {"value": {"a b": "v"}}}
+{"yaml": "\"1\"", "class": "quoted", "want": {"value": "1"}}
+{"yaml": "[\"1\"]", "class": "quoted-list", "want": {"value": ["1"]}}
+{"yaml": "{\"1\": v}", "class": "quoted-key", "want": {"value": {"1": "v"}}}
+{"yaml": "'1'", "class": "quoted", "want": {"value": "1"}}
+{"yaml": "['1']", "class": "quoted-list", "want": {"value": ["1"]}}
+{"yaml": "{'1': v}", "class": "quoted-key", "want": {"value": {"1": "v"}}}
+{"yaml": "|\n      1", "class": "literal", "want": {"value": "1\n"}}
+{"yaml": ">\n      1", "class": "folded", "want": {"value": "1\n"}}
+{"yaml": "\"1_0\"", "class": "quoted", "want": {"value": "1_0"}}
+{"yaml": "[\"1_0\"]", "class": "quoted-list", "want": {"value": ["1_0"]}}
+{"yaml": "{\"1_0\": v}", "class": "quoted-key", "want": {"value": {"1_0": "v"}}}
+{"yaml": "'1_0'", "class": "quoted", "want": {"value": "1_0"}}
+{"yaml": "['1_0']", "class": "quoted-list", "want": {"value": ["1_0"]}}
+{"yaml": "{'1_0': v}", "class": "quoted-key", "want": {"value": {"1_0": "v"}}}
+{"yaml": "|\n      1_0", "class": "literal", "want": {"value": "1_0\n"}}
+{"yaml": ">\n      1_0", "class": "folded", "want": {"value": "1_0\n"}}
+{"yaml": "\"010\"", "class": "quoted", "want": {"value": "010"}}
+{"yaml": "[\"010\"]", "class": "quoted-list", "want": {"value": ["010"]}}
+{"yaml": "{\"010\": v}", "class": "quoted-key", "want": {"value": {"010": "v"}}}
+{"yaml": "'010'", "class": "quoted", "want": {"value": "010"}}
+{"yaml": "['010']", "class": "quoted-list", "want": {"value": ["010"]}}
+{"yaml": "{'010': v}", "class": "quoted-key", "want": {"value": {"010": "v"}}}
+{"yaml": "|\n      010", "class": "literal", "want": {"value": "010\n"}}
+{"yaml": ">\n      010", "class": "folded", "want": {"value": "010\n"}}
+{"yaml": "\"0x10\"", "class": "quoted", "want": {"value": "0x10"}}
+{"yaml": "[\"0x10\"]", "class": "quoted-list", "want": {"value": ["0x10"]}}
+{"yaml": "{\"0x10\": v}", "class": "quoted-key", "want": {"value": {"0x10": "v"}}}
+{"yaml": "'0x10'", "class": "quoted", "want": {"value": "0x10"}}
+{"yaml": "['0x10']", "class": "quoted-list", "want": {"value": ["0x10"]}}
+{"yaml": "{'0x10': v}", "class": "quoted-key", "want": {"value": {"0x10": "v"}}}
+{"yaml": "|\n      0x10", "class": "literal", "want": {"value": "0x10\n"}}
+{"yaml": ">\n      0x10", "class": "folded", "want": {"value": "0x10\n"}}
+{"yaml": "\"true\"", "class": "quoted", "want": {"value": "true"}}
+{"yaml": "[\"true\"]", "class": "quoted-list", "want": {"value": ["true"]}}
+{"yaml": "{\"true\": v}", "class": "quoted-key", "want": {"value": {"true": "v"}}}
+{"yaml": "'true'", "class": "quoted", "want": {"value": "true"}}
+{"yaml": "['true']", "class": "quoted-list", "want": {"value": ["true"]}}
+{"yaml": "{'true': v}", "class": "quoted-key", "want": {"value": {"true": "v"}}}
+{"yaml": "|\n      true", "class": "literal", "want": {"value": "true\n"}}
+{"yaml": ">\n      true", "class": "folded", "want": {"value": "true\n"}}
+{"yaml": "\"null\"", "class": "quoted", "want": {"value": "null"}}
+{"yaml": "[\"null\"]", "class": "quoted-list", "want": {"value": ["null"]}}
+{"yaml": "{\"null\": v}", "class": "quoted-key", "want": {"value": {"null": "v"}}}
+{"yaml": "'null'", "class": "quoted", "want": {"value": "null"}}
+{"yaml": "['null']", "class": "quoted-list", "want": {"value": ["null"]}}
+{"yaml": "{'null': v}", "class": "quoted-key", "want": {"value": {"null": "v"}}}
+{"yaml": "|\n      null", "class": "literal", "want": {"value": "null\n"}}
+{"yaml": ">\n      null", "class": "folded", "want": {"value": "null\n"}}
+{"yaml": "\"2001-12-14\"", "class": "quoted", "want": {"value": "2001-12-14"}}
+{"yaml": "[\"2001-12-14\"]", "class": "quoted-list", "want": {"value": ["2001-12-14"]}}
+{"yaml": "{\"2001-12-14\": v}", "class": "quoted-key", "want": {"value": {"2001-12-14": "v"}}}
+{"yaml": "'2001-12-14'", "class": "quoted", "want": {"value": "2001-12-14"}}
+{"yaml": "['2001-12-14']", "class": "quoted-list", "want": {"value": ["2001-12-14"]}}
+{"yaml": "{'2001-12-14': v}", "class": "quoted-key", "want": {"value": {"2001-12-14": "v"}}}
+{"yaml": "|\n      2001-12-14", "class": "literal", "want": {"value": "2001-12-14\n"}}
+{"yaml": ">\n      2001-12-14", "class": "folded", "want": {"value": "2001-12-14\n"}}
+{"yaml": "\"1.5\"", "class": "quoted", "want": {"value": "1.5"}}
+{"yaml": "[\"1.5\"]", "class": "quoted-list", "want": {"value": ["1.5"]}}
+{"yaml": "{\"1.5\": v}", "class": "quoted-key", "want": {"value": {"1.5": "v"}}}
+{"yaml": "'1.5'", "class": "quoted", "want": {"value": "1.5"}}
+{"yaml": "['1.5']", "class": "quoted-list", "want": {"value": ["1.5"]}}
+{"yaml": "{'1.5': v}", "class": "quoted-key", "want": {"value": {"1.5": "v"}}}
+{"yaml": "|\n      1.5", "class": "literal", "want": {"value": "1.5\n"}}
+{"yaml": ">\n      1.5", "class": "folded", "want": {"value": "1.5\n"}}
+{"yaml": "\"abc\"", "class": "quoted", "want": {"value": "abc"}}
+{"yaml": "[\"abc\"]", "class": "quoted-list", "want": {"value": ["abc"]}}
+{"yaml": "{\"abc\": v}", "class": "quoted-key", "want": {"value": {"abc": "v"}}}
+{"yaml": "'abc'", "class": "quoted", "want": {"value": "abc"}}
+{"yaml": "['abc']", "class": "quoted-list", "want": {"value": ["abc"]}}
+{"yaml": "{'abc': v}", "class": "quoted-key", "want": {"value": {"abc": "v"}}}
+{"yaml": "|\n      abc", "class": "literal", "want": {"value": "abc\n"}}
+{"yaml": ">\n      abc", "class": "folded", "want": {"value": "abc\n"}}
+{"yaml": "\"0x10000000000000000\"", "class": "quoted", "want": {"value": "0x10000000000000000"}}
+{"yaml": "[\"0x10000000000000000\"]", "class": "quoted-list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{\"0x10000000000000000\": v}", "class": "quoted-key", "want": {"value": {"0x10000000000000000": "v"}}}
+{"yaml": "'0x10000000000000000'", "class": "quoted", "want": {"value": "0x10000000000000000"}}
+{"yaml": "['0x10000000000000000']", "class": "quoted-list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{'0x10000000000000000': v}", "class": "quoted-key", "want": {"value": {"0x10000000000000000": "v"}}}
+{"yaml": "|\n      0x10000000000000000", "class": "literal", "want": {"value": "0x10000000000000000\n"}}
+{"yaml": ">\n      0x10000000000000000", "class": "folded", "want": {"value": "0x10000000000000000\n"}}
+{"yaml": "\"1e3\"", "class": "quoted", "want": {"value": "1e3"}}
+{"yaml": "[\"1e3\"]", "class": "quoted-list", "want": {"value": ["1e3"]}}
+{"yaml": "{\"1e3\": v}", "class": "quoted-key", "want": {"value": {"1e3": "v"}}}
+{"yaml": "'1e3'", "class": "quoted", "want": {"value": "1e3"}}
+{"yaml": "['1e3']", "class": "quoted-list", "want": {"value": ["1e3"]}}
+{"yaml": "{'1e3': v}", "class": "quoted-key", "want": {"value": {"1e3": "v"}}}
+{"yaml": "|\n      1e3", "class": "literal", "want": {"value": "1e3\n"}}
+{"yaml": ">\n      1e3", "class": "folded", "want": {"value": "1e3\n"}}
+{"yaml": "\"yes\"", "class": "quoted", "want": {"value": "yes"}}
+{"yaml": "[\"yes\"]", "class": "quoted-list", "want": {"value": ["yes"]}}
+{"yaml": "{\"yes\": v}", "class": "quoted-key", "want": {"value": {"yes": "v"}}}
+{"yaml": "'yes'", "class": "quoted", "want": {"value": "yes"}}
+{"yaml": "['yes']", "class": "quoted-list", "want": {"value": ["yes"]}}
+{"yaml": "{'yes': v}", "class": "quoted-key", "want": {"value": {"yes": "v"}}}
+{"yaml": "|\n      yes", "class": "literal", "want": {"value": "yes\n"}}
+{"yaml": ">\n      yes", "class": "folded", "want": {"value": "yes\n"}}
+{"yaml": "\"~\"", "class": "quoted", "want": {"value": "~"}}
+{"yaml": "[\"~\"]", "class": "quoted-list", "want": {"value": ["~"]}}
+{"yaml": "{\"~\": v}", "class": "quoted-key", "want": {"value": {"~": "v"}}}
+{"yaml": "'~'", "class": "quoted", "want": {"value": "~"}}
+{"yaml": "['~']", "class": "quoted-list", "want": {"value": ["~"]}}
+{"yaml": "{'~': v}", "class": "quoted-key", "want": {"value": {"~": "v"}}}
+{"yaml": "|\n      ~", "class": "literal", "want": {"value": "~\n"}}
+{"yaml": ">\n      ~", "class": "folded", "want": {"value": "~\n"}}
+{"yaml": "\".inf\"", "class": "quoted", "want": {"value": ".inf"}}
+{"yaml": "[\".inf\"]", "class": "quoted-list", "want": {"value": [".inf"]}}
+{"yaml": "{\".inf\": v}", "class": "quoted-key", "want": {"value": {".inf": "v"}}}
+{"yaml": "'.inf'", "class": "quoted", "want": {"value": ".inf"}}
+{"yaml": "['.inf']", "class": "quoted-list", "want": {"value": [".inf"]}}
+{"yaml": "{'.inf': v}", "class": "quoted-key", "want": {"value": {".inf": "v"}}}
+{"yaml": "|\n      .inf", "class": "literal", "want": {"value": ".inf\n"}}
+{"yaml": ">\n      .inf", "class": "folded", "want": {"value": ".inf\n"}}
+{"yaml": "!!str 123", "class": "tag", "want": {"value": "123"}}
+{"yaml": "[!!str 123]", "class": "tag-list", "want": {"value": ["123"]}}
+{"yaml": "{k: !!str 123}", "class": "tag-mapval", "want": {"value": {"k": "123"}}}
+{"yaml": "!!str \"123\"", "class": "tag-dq", "want": {"value": "123"}}
+{"yaml": "!!str '123'", "class": "tag-sq", "want": {"value": "123"}}
+{"yaml": "{!!str 123: x}", "class": "tag-key", "want": {"value": {"123": "x"}}}
+{"yaml": "{!!str \"123\": x}", "class": "tag-dqkey", "want": {"value": {"123": "x"}}}
+{"yaml": "!!str 1_0", "class": "tag", "want": {"value": "1_0"}}
+{"yaml": "[!!str 1_0]", "class": "tag-list", "want": {"value": ["1_0"]}}
+{"yaml": "{k: !!str 1_0}", "class": "tag-mapval", "want": {"value": {"k": "1_0"}}}
+{"yaml": "!!str \"1_0\"", "class": "tag-dq", "want": {"value": "1_0"}}
+{"yaml": "!!str '1_0'", "class": "tag-sq", "want": {"value": "1_0"}}
+{"yaml": "!!str 010", "class": "tag", "want": {"value": "010"}}
+{"yaml": "[!!str 010]", "class": "tag-list", "want": {"value": ["010"]}}
+{"yaml": "{k: !!str 010}", "class": "tag-mapval", "want": {"value": {"k": "010"}}}
+{"yaml": "!!str \"010\"", "class": "tag-dq", "want": {"value": "010"}}
+{"yaml": "!!str '010'", "class": "tag-sq", "want": {"value": "010"}}
+{"yaml": "{!!str 010: x}", "class": "tag-key", "want": {"value": {"010": "x"}}}
+{"yaml": "{!!str \"010\": x}", "class": "tag-dqkey", "want": {"value": {"010": "x"}}}
+{"yaml": "!!str 0x10", "class": "tag", "want": {"value": "0x10"}}
+{"yaml": "[!!str 0x10]", "class": "tag-list", "want": {"value": ["0x10"]}}
+{"yaml": "{k: !!str 0x10}", "class": "tag-mapval", "want": {"value": {"k": "0x10"}}}
+{"yaml": "!!str \"0x10\"", "class": "tag-dq", "want": {"value": "0x10"}}
+{"yaml": "!!str '0x10'", "class": "tag-sq", "want": {"value": "0x10"}}
+{"yaml": "!!str 1.5", "class": "tag", "want": {"value": "1.5"}}
+{"yaml": "[!!str 1.5]", "class": "tag-list", "want": {"value": ["1.5"]}}
+{"yaml": "{k: !!str 1.5}", "class": "tag-mapval", "want": {"value": {"k": "1.5"}}}
+{"yaml": "!!str \"1.5\"", "class": "tag-dq", "want": {"value": "1.5"}}
+{"yaml": "!!str '1.5'", "class": "tag-sq", "want": {"value": "1.5"}}
+{"yaml": "!!str 1", "class": "tag", "want": {"value": "1"}}
+{"yaml": "[!!str 1]", "class": "tag-list", "want": {"value": ["1"]}}
+{"yaml": "{k: !!str 1}", "class": "tag-mapval", "want": {"value": {"k": "1"}}}
+{"yaml": "!!str \"1\"", "class": "tag-dq", "want": {"value": "1"}}
+{"yaml": "!!str '1'", "class": "tag-sq", "want": {"value": "1"}}
+{"yaml": "!!str true", "class": "tag", "want": {"value": "true"}}
+{"yaml": "[!!str true]", "class": "tag-list", "want": {"value": ["true"]}}
+{"yaml": "{k: !!str true}", "class": "tag-mapval", "want": {"value": {"k": "true"}}}
+{"yaml": "!!str \"true\"", "class": "tag-dq", "want": {"value": "true"}}
+{"yaml": "!!str 'true'", "class": "tag-sq", "want": {"value": "true"}}
+{"yaml": "{!!str true: x}", "class": "tag-key", "want": {"value": {"true": "x"}}}
+{"yaml": "{!!str \"true\": x}", "class": "tag-dqkey", "want": {"value": {"true": "x"}}}
+{"yaml": "!!str yes", "class": "tag", "want": {"value": "yes"}}
+{"yaml": "[!!str yes]", "class": "tag-list", "want": {"value": ["yes"]}}
+{"yaml": "{k: !!str yes}", "class": "tag-mapval", "want": {"value": {"k": "yes"}}}
+{"yaml": "!!str \"yes\"", "class": "tag-dq", "want": {"value": "yes"}}
+{"yaml": "!!str 'yes'", "class": "tag-sq", "want": {"value": "yes"}}
+{"yaml": "!!str null", "class": "tag", "want": {"value": "null"}}
+{"yaml": "[!!str null]", "class": "tag-list", "want": {"value": ["null"]}}
+{"yaml": "{k: !!str null}", "class": "tag-mapval", "want": {"value": {"k": "null"}}}
+{"yaml": "!!str \"null\"", "class": "tag-dq", "want": {"value": "null"}}
+{"yaml": "!!str 'null'", "class": "tag-sq", "want": {"value": "null"}}
+{"yaml": "!!str ~", "class": "tag", "want": {"value": "~"}}
+{"yaml": "[!!str ~]", "class": "tag-list", "want": {"value": ["~"]}}
+{"yaml": "{k: !!str ~}", "class": "tag-mapval", "want": {"value": {"k": "~"}}}
+{"yaml": "!!str \"~\"", "class": "tag-dq", "want": {"value": "~"}}
+{"yaml": "!!str '~'", "class": "tag-sq", "want": {"value": "~"}}
+{"yaml": "!!str 2001-12-14", "class": "tag", "want": {"value": "2001-12-14"}}
+{"yaml": "[!!str 2001-12-14]", "class": "tag-list", "want": {"value": ["2001-12-14"]}}
+{"yaml": "{k: !!str 2001-12-14}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14"}}}
+{"yaml": "!!str \"2001-12-14\"", "class": "tag-dq", "want": {"value": "2001-12-14"}}
+{"yaml": "!!str '2001-12-14'", "class": "tag-sq", "want": {"value": "2001-12-14"}}
+{"yaml": "{!!str 2001-12-14: x}", "class": "tag-key", "want": {"value": {"2001-12-14": "x"}}}
+{"yaml": "{!!str \"2001-12-14\": x}", "class": "tag-dqkey", "want": {"value": {"2001-12-14": "x"}}}
+{"yaml": "!!str 2001-12-14T01:00:00Z", "class": "tag", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "[!!str 2001-12-14T01:00:00Z]", "class": "tag-list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: !!str 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "!!str \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "!!str '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "!!str aGk=", "class": "tag", "want": {"value": "aGk="}}
+{"yaml": "[!!str aGk=]", "class": "tag-list", "want": {"value": ["aGk="]}}
+{"yaml": "{k: !!str aGk=}", "class": "tag-mapval", "want": {"value": {"k": "aGk="}}}
+{"yaml": "!!str \"aGk=\"", "class": "tag-dq", "want": {"value": "aGk="}}
+{"yaml": "!!str 'aGk='", "class": "tag-sq", "want": {"value": "aGk="}}
+{"yaml": "!!str abc", "class": "tag", "want": {"value": "abc"}}
+{"yaml": "[!!str abc]", "class": "tag-list", "want": {"value": ["abc"]}}
+{"yaml": "{k: !!str abc}", "class": "tag-mapval", "want": {"value": {"k": "abc"}}}
+{"yaml": "!!str \"abc\"", "class": "tag-dq", "want": {"value": "abc"}}
+{"yaml": "!!str 'abc'", "class": "tag-sq", "want": {"value": "abc"}}
+{"yaml": "{!!str abc: x}", "class": "tag-key", "want": {"value": {"abc": "x"}}}
+{"yaml": "{!!str \"abc\": x}", "class": "tag-dqkey", "want": {"value": {"abc": "x"}}}
+{"yaml": "!!str ", "class": "tag", "want": {"value": ""}}
+{"yaml": "[!!str ]", "class": "tag-list", "want": {"value": [""]}}
+{"yaml": "{k: !!str }", "class": "tag-mapval", "want": {"value": {"k": ""}}}
+{"yaml": "!!str \"\"", "class": "tag-dq", "want": {"value": ""}}
+{"yaml": "!!str ''", "class": "tag-sq", "want": {"value": ""}}
+{"yaml": "!!str 0x10000000000000000", "class": "tag", "want": {"value": "0x10000000000000000"}}
+{"yaml": "[!!str 0x10000000000000000]", "class": "tag-list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{k: !!str 0x10000000000000000}", "class": "tag-mapval", "want": {"value": {"k": "0x10000000000000000"}}}
+{"yaml": "!!str \"0x10000000000000000\"", "class": "tag-dq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "!!str '0x10000000000000000'", "class": "tag-sq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "!!str 9223372036854775808", "class": "tag", "want": {"value": "9223372036854775808"}}
+{"yaml": "[!!str 9223372036854775808]", "class": "tag-list", "want": {"value": ["9223372036854775808"]}}
+{"yaml": "{k: !!str 9223372036854775808}", "class": "tag-mapval", "want": {"value": {"k": "9223372036854775808"}}}
+{"yaml": "!!str \"9223372036854775808\"", "class": "tag-dq", "want": {"value": "9223372036854775808"}}
+{"yaml": "!!str '9223372036854775808'", "class": "tag-sq", "want": {"value": "9223372036854775808"}}
+{"yaml": "!!str .inf", "class": "tag", "want": {"value": ".inf"}}
+{"yaml": "[!!str .inf]", "class": "tag-list", "want": {"value": [".inf"]}}
+{"yaml": "{k: !!str .inf}", "class": "tag-mapval", "want": {"value": {"k": ".inf"}}}
+{"yaml": "!!str \".inf\"", "class": "tag-dq", "want": {"value": ".inf"}}
+{"yaml": "!!str '.inf'", "class": "tag-sq", "want": {"value": ".inf"}}
+{"yaml": "!!str .nan", "class": "tag", "want": {"value": ".nan"}}
+{"yaml": "[!!str .nan]", "class": "tag-list", "want": {"value": [".nan"]}}
+{"yaml": "{k: !!str .nan}", "class": "tag-mapval", "want": {"value": {"k": ".nan"}}}
+{"yaml": "!!str \".nan\"", "class": "tag-dq", "want": {"value": ".nan"}}
+{"yaml": "!!str '.nan'", "class": "tag-sq", "want": {"value": ".nan"}}
+{"yaml": "!!str [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!str {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!int 123", "class": "tag", "want": {"value": 123}}
+{"yaml": "[!!int 123]", "class": "tag-list", "want": {"value": [123]}}
+{"yaml": "{k: !!int 123}", "class": "tag-mapval", "want": {"value": {"k": 123}}}
+{"yaml": "!!int \"123\"", "class": "tag-dq", "want": {"value": 123}}
+{"yaml": "!!int '123'", "class": "tag-sq", "want": {"value": 123}}
+{"yaml": "{!!int 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!int \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!int 1_0", "class": "tag", "want": {"value": 10}}
+{"yaml": "[!!int 1_0]", "class": "tag-list", "want": {"value": [10]}}
+{"yaml": "{k: !!int 1_0}", "class": "tag-mapval", "want": {"value": {"k": 10}}}
+{"yaml": "!!int \"1_0\"", "class": "tag-dq", "want": {"value": 10}}
+{"yaml": "!!int '1_0'", "class": "tag-sq", "want": {"value": 10}}
+{"yaml": "!!int 010", "class": "tag", "want": {"value": 8}}
+{"yaml": "[!!int 010]", "class": "tag-list", "want": {"value": [8]}}
+{"yaml": "{k: !!int 010}", "class": "tag-mapval", "want": {"value": {"k": 8}}}
+{"yaml": "!!int \"010\"", "class": "tag-dq", "want": {"value": 8}}
+{"yaml": "!!int '010'", "class": "tag-sq", "want": {"value": 8}}
+{"yaml": "{!!int 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!int \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!int 0x10", "class": "tag", "want": {"value": 16}}
+{"yaml": "[!!int 0x10]", "class": "tag-list", "want": {"value": [16]}}
+{"yaml": "{k: !!int 0x10}", "class": "tag-mapval", "want": {"value": {"k": 16}}}
+{"yaml": "!!int \"0x10\"", "class": "tag-dq", "want": {"value": 16}}
+{"yaml": "!!int '0x10'", "class": "tag-sq", "want": {"value": 16}}
+{"yaml": "!!int 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int 1", "class": "tag", "want": {"value": 1}}
+{"yaml": "[!!int 1]", "class": "tag-list", "want": {"value": [1]}}
+{"yaml": "{k: !!int 1}", "class": "tag-mapval", "want": {"value": {"k": 1}}}
+{"yaml": "!!int \"1\"", "class": "tag-dq", "want": {"value": 1}}
+{"yaml": "!!int '1'", "class": "tag-sq", "want": {"value": 1}}
+{"yaml": "!!int true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!int true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!int \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!int yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!int 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!int \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!int 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!int abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!int \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!int ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int 9223372036854775808]", "class": "tag-list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: !!int 9223372036854775808}", "class": "tag-mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "!!int \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!int .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!int .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!int \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!int '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!int [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!int {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!float 123", "class": "tag", "want": {"value": 123}}
+{"yaml": "[!!float 123]", "class": "tag-list", "want": {"value": [123]}}
+{"yaml": "{k: !!float 123}", "class": "tag-mapval", "want": {"value": {"k": 123}}}
+{"yaml": "!!float \"123\"", "class": "tag-dq", "want": {"value": 123}}
+{"yaml": "!!float '123'", "class": "tag-sq", "want": {"value": 123}}
+{"yaml": "{!!float 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!float \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!float 1_0", "class": "tag", "want": {"value": 10}}
+{"yaml": "[!!float 1_0]", "class": "tag-list", "want": {"value": [10]}}
+{"yaml": "{k: !!float 1_0}", "class": "tag-mapval", "want": {"value": {"k": 10}}}
+{"yaml": "!!float \"1_0\"", "class": "tag-dq", "want": {"value": 10}}
+{"yaml": "!!float '1_0'", "class": "tag-sq", "want": {"value": 10}}
+{"yaml": "!!float 010", "class": "tag", "want": {"value": 8}}
+{"yaml": "[!!float 010]", "class": "tag-list", "want": {"value": [8]}}
+{"yaml": "{k: !!float 010}", "class": "tag-mapval", "want": {"value": {"k": 8}}}
+{"yaml": "!!float \"010\"", "class": "tag-dq", "want": {"value": 8}}
+{"yaml": "!!float '010'", "class": "tag-sq", "want": {"value": 8}}
+{"yaml": "{!!float 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!float \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!float 0x10", "class": "tag", "want": {"value": 16}}
+{"yaml": "[!!float 0x10]", "class": "tag-list", "want": {"value": [16]}}
+{"yaml": "{k: !!float 0x10}", "class": "tag-mapval", "want": {"value": {"k": 16}}}
+{"yaml": "!!float \"0x10\"", "class": "tag-dq", "want": {"value": 16}}
+{"yaml": "!!float '0x10'", "class": "tag-sq", "want": {"value": 16}}
+{"yaml": "!!float 1.5", "class": "tag", "want": {"value": 1.5}}
+{"yaml": "[!!float 1.5]", "class": "tag-list", "want": {"value": [1.5]}}
+{"yaml": "{k: !!float 1.5}", "class": "tag-mapval", "want": {"value": {"k": 1.5}}}
+{"yaml": "!!float \"1.5\"", "class": "tag-dq", "want": {"value": 1.5}}
+{"yaml": "!!float '1.5'", "class": "tag-sq", "want": {"value": 1.5}}
+{"yaml": "!!float 1", "class": "tag", "want": {"value": 1}}
+{"yaml": "[!!float 1]", "class": "tag-list", "want": {"value": [1]}}
+{"yaml": "{k: !!float 1}", "class": "tag-mapval", "want": {"value": {"k": 1}}}
+{"yaml": "!!float \"1\"", "class": "tag-dq", "want": {"value": 1}}
+{"yaml": "!!float '1'", "class": "tag-sq", "want": {"value": 1}}
+{"yaml": "!!float true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!float true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!float \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!float yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!float 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!float \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!float 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!float abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!float \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!float ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!float .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!float .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!float \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!float '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!float [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!float {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!bool 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!bool 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!bool \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!bool 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!bool 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!bool \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!bool 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool true", "class": "tag", "want": {"value": true}}
+{"yaml": "[!!bool true]", "class": "tag-list", "want": {"value": [true]}}
+{"yaml": "{k: !!bool true}", "class": "tag-mapval", "want": {"value": {"k": true}}}
+{"yaml": "!!bool \"true\"", "class": "tag-dq", "want": {"value": true}}
+{"yaml": "!!bool 'true'", "class": "tag-sq", "want": {"value": true}}
+{"yaml": "{!!bool true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!bool \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!bool yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!bool 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!bool \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!bool 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!bool abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!bool \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!bool ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!bool .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!bool .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!bool \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!bool '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!bool [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!bool {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!null 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!null 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!null \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!null 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!null 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!null \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!null 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!null true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!null \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!null yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null null]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: !!null null}", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "!!null \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null ~]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: !!null ~}", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "!!null \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!null 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!null \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!null 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!null abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!null \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!null ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null ]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: !!null }", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "!!null \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!null .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!null .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!null \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!null '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!null [1]", "class": "tag-seq", "want": "refuse"}
+{"yaml": "!!null {k: 1}", "class": "tag-map", "want": "refuse"}
+{"yaml": "!!binary 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!binary 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!binary \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!binary 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!binary 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!binary \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!binary 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!binary true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!binary \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!binary yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!binary 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!binary \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!binary 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!binary abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!binary \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!binary ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!binary .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!binary .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!binary \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!binary '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!binary [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!binary {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!timestamp 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!timestamp 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!timestamp \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!timestamp 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!timestamp 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!timestamp \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!timestamp 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!timestamp true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!timestamp \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!timestamp yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 2001-12-14]", "class": "tag-list", "want": {"value": ["2001-12-14T00:00:00Z"]}}
+{"yaml": "{k: !!timestamp 2001-12-14}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T00:00:00Z"}}}
+{"yaml": "!!timestamp \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!timestamp 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!timestamp \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!timestamp 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 2001-12-14T01:00:00Z]", "class": "tag-list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: !!timestamp 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "!!timestamp \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!timestamp abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!timestamp \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!timestamp ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!timestamp .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!timestamp .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!timestamp \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!timestamp '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!timestamp [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!timestamp {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!seq 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!seq 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!seq \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!seq 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!seq 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!seq \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!seq 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!seq true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!seq \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!seq yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!seq 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!seq \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!seq 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!seq abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!seq \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!seq ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!seq .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!seq .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!seq \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!seq '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!seq [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!seq {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!map 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!map 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!map \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!map 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!map 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!map \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!map 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!map true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!map \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!map yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!map 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!map \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!map 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!map abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!map \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!map ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!map .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!map .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!map \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!map '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!map [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!map {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "! 123", "class": "tag", "want": {"value": 123}}
+{"yaml": "[! 123]", "class": "tag-list", "want": {"value": [123]}}
+{"yaml": "{k: ! 123}", "class": "tag-mapval", "want": {"value": {"k": 123}}}
+{"yaml": "! \"123\"", "class": "tag-dq", "want": {"value": "123"}}
+{"yaml": "! '123'", "class": "tag-sq", "want": {"value": "123"}}
+{"yaml": "{! 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{! \"123\": x}", "class": "tag-dqkey", "want": {"value": {"123": "x"}}}
+{"yaml": "! 1_0", "class": "tag", "want": {"value": 10}}
+{"yaml": "[! 1_0]", "class": "tag-list", "want": {"value": [10]}}
+{"yaml": "{k: ! 1_0}", "class": "tag-mapval", "want": {"value": {"k": 10}}}
+{"yaml": "! \"1_0\"", "class": "tag-dq", "want": {"value": "1_0"}}
+{"yaml": "! '1_0'", "class": "tag-sq", "want": {"value": "1_0"}}
+{"yaml": "! 010", "class": "tag", "want": {"value": 8}}
+{"yaml": "[! 010]", "class": "tag-list", "want": {"value": [8]}}
+{"yaml": "{k: ! 010}", "class": "tag-mapval", "want": {"value": {"k": 8}}}
+{"yaml": "! \"010\"", "class": "tag-dq", "want": {"value": "010"}}
+{"yaml": "! '010'", "class": "tag-sq", "want": {"value": "010"}}
+{"yaml": "{! 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{! \"010\": x}", "class": "tag-dqkey", "want": {"value": {"010": "x"}}}
+{"yaml": "! 0x10", "class": "tag", "want": {"value": 16}}
+{"yaml": "[! 0x10]", "class": "tag-list", "want": {"value": [16]}}
+{"yaml": "{k: ! 0x10}", "class": "tag-mapval", "want": {"value": {"k": 16}}}
+{"yaml": "! \"0x10\"", "class": "tag-dq", "want": {"value": "0x10"}}
+{"yaml": "! '0x10'", "class": "tag-sq", "want": {"value": "0x10"}}
+{"yaml": "! 1.5", "class": "tag", "want": {"value": 1.5}}
+{"yaml": "[! 1.5]", "class": "tag-list", "want": {"value": [1.5]}}
+{"yaml": "{k: ! 1.5}", "class": "tag-mapval", "want": {"value": {"k": 1.5}}}
+{"yaml": "! \"1.5\"", "class": "tag-dq", "want": {"value": "1.5"}}
+{"yaml": "! '1.5'", "class": "tag-sq", "want": {"value": "1.5"}}
+{"yaml": "! 1", "class": "tag", "want": {"value": 1}}
+{"yaml": "[! 1]", "class": "tag-list", "want": {"value": [1]}}
+{"yaml": "{k: ! 1}", "class": "tag-mapval", "want": {"value": {"k": 1}}}
+{"yaml": "! \"1\"", "class": "tag-dq", "want": {"value": "1"}}
+{"yaml": "! '1'", "class": "tag-sq", "want": {"value": "1"}}
+{"yaml": "! true", "class": "tag", "want": {"value": true}}
+{"yaml": "[! true]", "class": "tag-list", "want": {"value": [true]}}
+{"yaml": "{k: ! true}", "class": "tag-mapval", "want": {"value": {"k": true}}}
+{"yaml": "! \"true\"", "class": "tag-dq", "want": {"value": "true"}}
+{"yaml": "! 'true'", "class": "tag-sq", "want": {"value": "true"}}
+{"yaml": "{! true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{! \"true\": x}", "class": "tag-dqkey", "want": {"value": {"true": "x"}}}
+{"yaml": "! yes", "class": "tag", "want": {"value": "yes"}}
+{"yaml": "[! yes]", "class": "tag-list", "want": {"value": ["yes"]}}
+{"yaml": "{k: ! yes}", "class": "tag-mapval", "want": {"value": {"k": "yes"}}}
+{"yaml": "! \"yes\"", "class": "tag-dq", "want": {"value": "yes"}}
+{"yaml": "! 'yes'", "class": "tag-sq", "want": {"value": "yes"}}
+{"yaml": "! null", "class": "tag", "want": "refuse"}
+{"yaml": "[! null]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: ! null}", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "! \"null\"", "class": "tag-dq", "want": {"value": "null"}}
+{"yaml": "! 'null'", "class": "tag-sq", "want": {"value": "null"}}
+{"yaml": "! ~", "class": "tag", "want": "refuse"}
+{"yaml": "[! ~]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: ! ~}", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "! \"~\"", "class": "tag-dq", "want": {"value": "~"}}
+{"yaml": "! '~'", "class": "tag-sq", "want": {"value": "~"}}
+{"yaml": "! 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[! 2001-12-14]", "class": "tag-list", "want": {"value": ["2001-12-14T00:00:00Z"]}}
+{"yaml": "{k: ! 2001-12-14}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T00:00:00Z"}}}
+{"yaml": "! \"2001-12-14\"", "class": "tag-dq", "want": {"value": "2001-12-14"}}
+{"yaml": "! '2001-12-14'", "class": "tag-sq", "want": {"value": "2001-12-14"}}
+{"yaml": "{! 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{! \"2001-12-14\": x}", "class": "tag-dqkey", "want": {"value": {"2001-12-14": "x"}}}
+{"yaml": "! 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[! 2001-12-14T01:00:00Z]", "class": "tag-list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: ! 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "! \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "! '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "! aGk=", "class": "tag", "want": {"value": "aGk="}}
+{"yaml": "[! aGk=]", "class": "tag-list", "want": {"value": ["aGk="]}}
+{"yaml": "{k: ! aGk=}", "class": "tag-mapval", "want": {"value": {"k": "aGk="}}}
+{"yaml": "! \"aGk=\"", "class": "tag-dq", "want": {"value": "aGk="}}
+{"yaml": "! 'aGk='", "class": "tag-sq", "want": {"value": "aGk="}}
+{"yaml": "! abc", "class": "tag", "want": {"value": "abc"}}
+{"yaml": "[! abc]", "class": "tag-list", "want": {"value": ["abc"]}}
+{"yaml": "{k: ! abc}", "class": "tag-mapval", "want": {"value": {"k": "abc"}}}
+{"yaml": "! \"abc\"", "class": "tag-dq", "want": {"value": "abc"}}
+{"yaml": "! 'abc'", "class": "tag-sq", "want": {"value": "abc"}}
+{"yaml": "{! abc: x}", "class": "tag-key", "want": {"value": {"abc": "x"}}}
+{"yaml": "{! \"abc\": x}", "class": "tag-dqkey", "want": {"value": {"abc": "x"}}}
+{"yaml": "! ", "class": "tag", "want": "refuse"}
+{"yaml": "[! ]", "class": "tag-list", "want": {"value": [null]}}
+{"yaml": "{k: ! }", "class": "tag-mapval", "want": {"value": {"k": null}}}
+{"yaml": "! \"\"", "class": "tag-dq", "want": {"value": ""}}
+{"yaml": "! ''", "class": "tag-sq", "want": {"value": ""}}
+{"yaml": "! 0x10000000000000000", "class": "tag", "want": {"value": "0x10000000000000000"}}
+{"yaml": "[! 0x10000000000000000]", "class": "tag-list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{k: ! 0x10000000000000000}", "class": "tag-mapval", "want": {"value": {"k": "0x10000000000000000"}}}
+{"yaml": "! \"0x10000000000000000\"", "class": "tag-dq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "! '0x10000000000000000'", "class": "tag-sq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "! 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[! 9223372036854775808]", "class": "tag-list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: ! 9223372036854775808}", "class": "tag-mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "! \"9223372036854775808\"", "class": "tag-dq", "want": {"value": "9223372036854775808"}}
+{"yaml": "! '9223372036854775808'", "class": "tag-sq", "want": {"value": "9223372036854775808"}}
+{"yaml": "! .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[! .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: ! .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "! \".inf\"", "class": "tag-dq", "want": {"value": ".inf"}}
+{"yaml": "! '.inf'", "class": "tag-sq", "want": {"value": ".inf"}}
+{"yaml": "! .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[! .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: ! .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "! \".nan\"", "class": "tag-dq", "want": {"value": ".nan"}}
+{"yaml": "! '.nan'", "class": "tag-sq", "want": {"value": ".nan"}}
+{"yaml": "! [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "! {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!custom 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!custom 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!custom \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!custom 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!custom 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!custom \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!custom 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom true", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!custom true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!custom \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!custom yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom null", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!custom 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!custom \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!custom 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!custom abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!custom \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!custom ", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!custom .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !custom .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!custom \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!custom '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!custom [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!custom {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!set 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!set 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!set \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!set 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!set 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!set \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!set 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!set true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!set \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!set yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!set 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!set \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!set 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!set abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!set \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!set ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!set .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!set .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!set \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!set '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!set [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!set {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!omap 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!omap 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!omap \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!omap 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!omap 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!omap \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!omap 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!omap true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!omap \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!omap yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!omap 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!omap \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!omap 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!omap abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!omap \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!omap ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!omap .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!omap .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!omap \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!omap '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!omap [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!omap {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!<tag:yaml.org,2002:str> 123", "class": "tag", "want": {"value": "123"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 123]", "class": "tag-list", "want": {"value": ["123"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 123}", "class": "tag-mapval", "want": {"value": {"k": "123"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"123\"", "class": "tag-dq", "want": {"value": "123"}}
+{"yaml": "!<tag:yaml.org,2002:str> '123'", "class": "tag-sq", "want": {"value": "123"}}
+{"yaml": "{!<tag:yaml.org,2002:str> 123: x}", "class": "tag-key", "want": {"value": {"123": "x"}}}
+{"yaml": "{!<tag:yaml.org,2002:str> \"123\": x}", "class": "tag-dqkey", "want": {"value": {"123": "x"}}}
+{"yaml": "!<tag:yaml.org,2002:str> 1_0", "class": "tag", "want": {"value": "1_0"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 1_0]", "class": "tag-list", "want": {"value": ["1_0"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 1_0}", "class": "tag-mapval", "want": {"value": {"k": "1_0"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"1_0\"", "class": "tag-dq", "want": {"value": "1_0"}}
+{"yaml": "!<tag:yaml.org,2002:str> '1_0'", "class": "tag-sq", "want": {"value": "1_0"}}
+{"yaml": "!<tag:yaml.org,2002:str> 010", "class": "tag", "want": {"value": "010"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 010]", "class": "tag-list", "want": {"value": ["010"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 010}", "class": "tag-mapval", "want": {"value": {"k": "010"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"010\"", "class": "tag-dq", "want": {"value": "010"}}
+{"yaml": "!<tag:yaml.org,2002:str> '010'", "class": "tag-sq", "want": {"value": "010"}}
+{"yaml": "{!<tag:yaml.org,2002:str> 010: x}", "class": "tag-key", "want": {"value": {"010": "x"}}}
+{"yaml": "{!<tag:yaml.org,2002:str> \"010\": x}", "class": "tag-dqkey", "want": {"value": {"010": "x"}}}
+{"yaml": "!<tag:yaml.org,2002:str> 0x10", "class": "tag", "want": {"value": "0x10"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 0x10]", "class": "tag-list", "want": {"value": ["0x10"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 0x10}", "class": "tag-mapval", "want": {"value": {"k": "0x10"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"0x10\"", "class": "tag-dq", "want": {"value": "0x10"}}
+{"yaml": "!<tag:yaml.org,2002:str> '0x10'", "class": "tag-sq", "want": {"value": "0x10"}}
+{"yaml": "!<tag:yaml.org,2002:str> 1.5", "class": "tag", "want": {"value": "1.5"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 1.5]", "class": "tag-list", "want": {"value": ["1.5"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 1.5}", "class": "tag-mapval", "want": {"value": {"k": "1.5"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"1.5\"", "class": "tag-dq", "want": {"value": "1.5"}}
+{"yaml": "!<tag:yaml.org,2002:str> '1.5'", "class": "tag-sq", "want": {"value": "1.5"}}
+{"yaml": "!<tag:yaml.org,2002:str> 1", "class": "tag", "want": {"value": "1"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 1]", "class": "tag-list", "want": {"value": ["1"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 1}", "class": "tag-mapval", "want": {"value": {"k": "1"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"1\"", "class": "tag-dq", "want": {"value": "1"}}
+{"yaml": "!<tag:yaml.org,2002:str> '1'", "class": "tag-sq", "want": {"value": "1"}}
+{"yaml": "!<tag:yaml.org,2002:str> true", "class": "tag", "want": {"value": "true"}}
+{"yaml": "[!<tag:yaml.org,2002:str> true]", "class": "tag-list", "want": {"value": ["true"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> true}", "class": "tag-mapval", "want": {"value": {"k": "true"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"true\"", "class": "tag-dq", "want": {"value": "true"}}
+{"yaml": "!<tag:yaml.org,2002:str> 'true'", "class": "tag-sq", "want": {"value": "true"}}
+{"yaml": "{!<tag:yaml.org,2002:str> true: x}", "class": "tag-key", "want": {"value": {"true": "x"}}}
+{"yaml": "{!<tag:yaml.org,2002:str> \"true\": x}", "class": "tag-dqkey", "want": {"value": {"true": "x"}}}
+{"yaml": "!<tag:yaml.org,2002:str> yes", "class": "tag", "want": {"value": "yes"}}
+{"yaml": "[!<tag:yaml.org,2002:str> yes]", "class": "tag-list", "want": {"value": ["yes"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> yes}", "class": "tag-mapval", "want": {"value": {"k": "yes"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"yes\"", "class": "tag-dq", "want": {"value": "yes"}}
+{"yaml": "!<tag:yaml.org,2002:str> 'yes'", "class": "tag-sq", "want": {"value": "yes"}}
+{"yaml": "!<tag:yaml.org,2002:str> null", "class": "tag", "want": {"value": "null"}}
+{"yaml": "[!<tag:yaml.org,2002:str> null]", "class": "tag-list", "want": {"value": ["null"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> null}", "class": "tag-mapval", "want": {"value": {"k": "null"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"null\"", "class": "tag-dq", "want": {"value": "null"}}
+{"yaml": "!<tag:yaml.org,2002:str> 'null'", "class": "tag-sq", "want": {"value": "null"}}
+{"yaml": "!<tag:yaml.org,2002:str> ~", "class": "tag", "want": {"value": "~"}}
+{"yaml": "[!<tag:yaml.org,2002:str> ~]", "class": "tag-list", "want": {"value": ["~"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> ~}", "class": "tag-mapval", "want": {"value": {"k": "~"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"~\"", "class": "tag-dq", "want": {"value": "~"}}
+{"yaml": "!<tag:yaml.org,2002:str> '~'", "class": "tag-sq", "want": {"value": "~"}}
+{"yaml": "!<tag:yaml.org,2002:str> 2001-12-14", "class": "tag", "want": {"value": "2001-12-14"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 2001-12-14]", "class": "tag-list", "want": {"value": ["2001-12-14"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 2001-12-14}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"2001-12-14\"", "class": "tag-dq", "want": {"value": "2001-12-14"}}
+{"yaml": "!<tag:yaml.org,2002:str> '2001-12-14'", "class": "tag-sq", "want": {"value": "2001-12-14"}}
+{"yaml": "{!<tag:yaml.org,2002:str> 2001-12-14: x}", "class": "tag-key", "want": {"value": {"2001-12-14": "x"}}}
+{"yaml": "{!<tag:yaml.org,2002:str> \"2001-12-14\": x}", "class": "tag-dqkey", "want": {"value": {"2001-12-14": "x"}}}
+{"yaml": "!<tag:yaml.org,2002:str> 2001-12-14T01:00:00Z", "class": "tag", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 2001-12-14T01:00:00Z]", "class": "tag-list", "want": {"value": ["2001-12-14T01:00:00Z"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": {"value": {"k": "2001-12-14T01:00:00Z"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "!<tag:yaml.org,2002:str> '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": {"value": "2001-12-14T01:00:00Z"}}
+{"yaml": "!<tag:yaml.org,2002:str> aGk=", "class": "tag", "want": {"value": "aGk="}}
+{"yaml": "[!<tag:yaml.org,2002:str> aGk=]", "class": "tag-list", "want": {"value": ["aGk="]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> aGk=}", "class": "tag-mapval", "want": {"value": {"k": "aGk="}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"aGk=\"", "class": "tag-dq", "want": {"value": "aGk="}}
+{"yaml": "!<tag:yaml.org,2002:str> 'aGk='", "class": "tag-sq", "want": {"value": "aGk="}}
+{"yaml": "!<tag:yaml.org,2002:str> abc", "class": "tag", "want": {"value": "abc"}}
+{"yaml": "[!<tag:yaml.org,2002:str> abc]", "class": "tag-list", "want": {"value": ["abc"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> abc}", "class": "tag-mapval", "want": {"value": {"k": "abc"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"abc\"", "class": "tag-dq", "want": {"value": "abc"}}
+{"yaml": "!<tag:yaml.org,2002:str> 'abc'", "class": "tag-sq", "want": {"value": "abc"}}
+{"yaml": "{!<tag:yaml.org,2002:str> abc: x}", "class": "tag-key", "want": {"value": {"abc": "x"}}}
+{"yaml": "{!<tag:yaml.org,2002:str> \"abc\": x}", "class": "tag-dqkey", "want": {"value": {"abc": "x"}}}
+{"yaml": "!<tag:yaml.org,2002:str> ", "class": "tag", "want": {"value": ""}}
+{"yaml": "[!<tag:yaml.org,2002:str> ]", "class": "tag-list", "want": {"value": [""]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> }", "class": "tag-mapval", "want": {"value": {"k": ""}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"\"", "class": "tag-dq", "want": {"value": ""}}
+{"yaml": "!<tag:yaml.org,2002:str> ''", "class": "tag-sq", "want": {"value": ""}}
+{"yaml": "!<tag:yaml.org,2002:str> 0x10000000000000000", "class": "tag", "want": {"value": "0x10000000000000000"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 0x10000000000000000]", "class": "tag-list", "want": {"value": ["0x10000000000000000"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 0x10000000000000000}", "class": "tag-mapval", "want": {"value": {"k": "0x10000000000000000"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"0x10000000000000000\"", "class": "tag-dq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "!<tag:yaml.org,2002:str> '0x10000000000000000'", "class": "tag-sq", "want": {"value": "0x10000000000000000"}}
+{"yaml": "!<tag:yaml.org,2002:str> 9223372036854775808", "class": "tag", "want": {"value": "9223372036854775808"}}
+{"yaml": "[!<tag:yaml.org,2002:str> 9223372036854775808]", "class": "tag-list", "want": {"value": ["9223372036854775808"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> 9223372036854775808}", "class": "tag-mapval", "want": {"value": {"k": "9223372036854775808"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \"9223372036854775808\"", "class": "tag-dq", "want": {"value": "9223372036854775808"}}
+{"yaml": "!<tag:yaml.org,2002:str> '9223372036854775808'", "class": "tag-sq", "want": {"value": "9223372036854775808"}}
+{"yaml": "!<tag:yaml.org,2002:str> .inf", "class": "tag", "want": {"value": ".inf"}}
+{"yaml": "[!<tag:yaml.org,2002:str> .inf]", "class": "tag-list", "want": {"value": [".inf"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> .inf}", "class": "tag-mapval", "want": {"value": {"k": ".inf"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \".inf\"", "class": "tag-dq", "want": {"value": ".inf"}}
+{"yaml": "!<tag:yaml.org,2002:str> '.inf'", "class": "tag-sq", "want": {"value": ".inf"}}
+{"yaml": "!<tag:yaml.org,2002:str> .nan", "class": "tag", "want": {"value": ".nan"}}
+{"yaml": "[!<tag:yaml.org,2002:str> .nan]", "class": "tag-list", "want": {"value": [".nan"]}}
+{"yaml": "{k: !<tag:yaml.org,2002:str> .nan}", "class": "tag-mapval", "want": {"value": {"k": ".nan"}}}
+{"yaml": "!<tag:yaml.org,2002:str> \".nan\"", "class": "tag-dq", "want": {"value": ".nan"}}
+{"yaml": "!<tag:yaml.org,2002:str> '.nan'", "class": "tag-sq", "want": {"value": ".nan"}}
+{"yaml": "!<tag:yaml.org,2002:str> [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!<tag:yaml.org,2002:str> {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!<tag:yaml.org,2002:int> 123", "class": "tag", "want": {"value": 123}}
+{"yaml": "[!<tag:yaml.org,2002:int> 123]", "class": "tag-list", "want": {"value": [123]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 123}", "class": "tag-mapval", "want": {"value": {"k": 123}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"123\"", "class": "tag-dq", "want": {"value": 123}}
+{"yaml": "!<tag:yaml.org,2002:int> '123'", "class": "tag-sq", "want": {"value": 123}}
+{"yaml": "{!<tag:yaml.org,2002:int> 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 1_0", "class": "tag", "want": {"value": 10}}
+{"yaml": "[!<tag:yaml.org,2002:int> 1_0]", "class": "tag-list", "want": {"value": [10]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 1_0}", "class": "tag-mapval", "want": {"value": {"k": 10}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"1_0\"", "class": "tag-dq", "want": {"value": 10}}
+{"yaml": "!<tag:yaml.org,2002:int> '1_0'", "class": "tag-sq", "want": {"value": 10}}
+{"yaml": "!<tag:yaml.org,2002:int> 010", "class": "tag", "want": {"value": 8}}
+{"yaml": "[!<tag:yaml.org,2002:int> 010]", "class": "tag-list", "want": {"value": [8]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 010}", "class": "tag-mapval", "want": {"value": {"k": 8}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"010\"", "class": "tag-dq", "want": {"value": 8}}
+{"yaml": "!<tag:yaml.org,2002:int> '010'", "class": "tag-sq", "want": {"value": 8}}
+{"yaml": "{!<tag:yaml.org,2002:int> 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 0x10", "class": "tag", "want": {"value": 16}}
+{"yaml": "[!<tag:yaml.org,2002:int> 0x10]", "class": "tag-list", "want": {"value": [16]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 0x10}", "class": "tag-mapval", "want": {"value": {"k": 16}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"0x10\"", "class": "tag-dq", "want": {"value": 16}}
+{"yaml": "!<tag:yaml.org,2002:int> '0x10'", "class": "tag-sq", "want": {"value": 16}}
+{"yaml": "!<tag:yaml.org,2002:int> 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 1", "class": "tag", "want": {"value": 1}}
+{"yaml": "[!<tag:yaml.org,2002:int> 1]", "class": "tag-list", "want": {"value": [1]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 1}", "class": "tag-mapval", "want": {"value": {"k": 1}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"1\"", "class": "tag-dq", "want": {"value": 1}}
+{"yaml": "!<tag:yaml.org,2002:int> '1'", "class": "tag-sq", "want": {"value": 1}}
+{"yaml": "!<tag:yaml.org,2002:int> true", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> null", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!<tag:yaml.org,2002:int> \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> ", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> 9223372036854775808]", "class": "tag-list", "want": {"value": [9223372036854775808]}}
+{"yaml": "{k: !<tag:yaml.org,2002:int> 9223372036854775808}", "class": "tag-mapval", "want": {"value": {"k": 9223372036854775808}}}
+{"yaml": "!<tag:yaml.org,2002:int> \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!<tag:yaml.org,2002:int> .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !<tag:yaml.org,2002:int> .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!<tag:yaml.org,2002:int> [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!<tag:yaml.org,2002:int> {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!!python/str 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!python/str 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!python/str \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!python/str 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!python/str 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!python/str \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!python/str 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str true", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!python/str true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!python/str \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!python/str yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str null", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!python/str 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!python/str \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!python/str 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!!python/str abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!!python/str \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!!python/str ", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!!python/str .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !!python/str .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!!python/str \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!!python/str '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!!python/str [1]", "class": "tag-seq", "want": {"value": [1]}}
+{"yaml": "!!python/str {k: 1}", "class": "tag-map", "want": {"value": {"k": 1}}}
+{"yaml": "!e!x 123", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 123]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 123}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"123\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '123'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!e!x 123: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!e!x \"123\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!e!x 1_0", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 1_0]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 1_0}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"1_0\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '1_0'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 010", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 010]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 010}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"010\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '010'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!e!x 010: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!e!x \"010\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!e!x 0x10", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 0x10]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 0x10}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"0x10\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '0x10'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 1.5", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 1.5]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 1.5}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"1.5\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '1.5'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 1", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 1]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 1}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"1\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '1'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x true", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x true]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x true}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"true\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x 'true'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!e!x true: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!e!x \"true\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!e!x yes", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x yes]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x yes}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"yes\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x 'yes'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x null", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x null]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x null}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"null\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x 'null'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x ~", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x ~]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x ~}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"~\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '~'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 2001-12-14", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 2001-12-14]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 2001-12-14}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"2001-12-14\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '2001-12-14'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!e!x 2001-12-14: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!e!x \"2001-12-14\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!e!x 2001-12-14T01:00:00Z", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 2001-12-14T01:00:00Z]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 2001-12-14T01:00:00Z}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"2001-12-14T01:00:00Z\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '2001-12-14T01:00:00Z'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x aGk=", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x aGk=]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x aGk=}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"aGk=\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x 'aGk='", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x abc", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x abc]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x abc}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"abc\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x 'abc'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "{!e!x abc: x}", "class": "tag-key", "want": "refuse"}
+{"yaml": "{!e!x \"abc\": x}", "class": "tag-dqkey", "want": "refuse"}
+{"yaml": "!e!x ", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x ]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x }", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x ''", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 0x10000000000000000", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 0x10000000000000000]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 0x10000000000000000}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"0x10000000000000000\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '0x10000000000000000'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x 9223372036854775808", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x 9223372036854775808]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x 9223372036854775808}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \"9223372036854775808\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '9223372036854775808'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x .inf", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x .inf]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x .inf}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \".inf\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '.inf'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x .nan", "class": "tag", "want": "refuse"}
+{"yaml": "[!e!x .nan]", "class": "tag-list", "want": "refuse"}
+{"yaml": "{k: !e!x .nan}", "class": "tag-mapval", "want": "refuse"}
+{"yaml": "!e!x \".nan\"", "class": "tag-dq", "want": "refuse"}
+{"yaml": "!e!x '.nan'", "class": "tag-sq", "want": "refuse"}
+{"yaml": "!e!x [1]", "class": "tag-seq", "want": "refuse"}
+{"yaml": "!e!x {k: 1}", "class": "tag-map", "want": "refuse"}
+{"yaml": "{1: a, 01: b}", "class": "misc", "want": "refuse"}
+{"yaml": "{a: 1, a: 2}", "class": "misc", "want": "refuse"}
+{"yaml": "{010: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{1_0: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{0x10: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{yes: a}", "class": "misc", "want": {"value": {"yes": "a"}}}
+{"yaml": "{true: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{null: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{~: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{.inf: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{2001-12-14: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{1.5: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{? [1]: a}", "class": "misc", "want": "refuse"}
+{"yaml": "{<<: {a: 1}, b: 2}", "class": "misc", "want": {"value": {"a": 1, "b": 2}}}
+{"yaml": "{<<: {a: 1}, a: 2}", "class": "misc", "want": {"value": {"a": 2}}}
+{"yaml": "&x 1", "class": "misc", "want": {"value": 1}}
+{"yaml": "[&x 1, *x]", "class": "misc", "want": {"value": [1, 1]}}
+{"yaml": "{k: &x 1, j: *x}", "class": "misc", "want": {"value": {"j": 1, "k": 1}}}
+{"yaml": "[&x 2001-12-14, *x]", "class": "misc", "want": {"value": ["2001-12-14T00:00:00Z", "2001-12-14T00:00:00Z"]}}
+{"yaml": "&x !!str 12", "class": "misc", "want": {"value": "12"}}
+{"yaml": "[&x !!str 12, *x]", "class": "misc", "want": {"value": ["12", "12"]}}
+{"yaml": "{a: 1, b: [2001-12-14, {c: 2001-12-14T01:00:00+02:00}]}", "class": "misc", "want": {"value": {"a": 1, "b": ["2001-12-14T00:00:00Z", {"c": "2001-12-14T01:00:00+02:00"}]}}}
+{"yaml": "[2001-12-14T21:59:43.1Z]", "class": "misc", "want": {"value": ["2001-12-14T21:59:43.1Z"]}}
+{"yaml": "[2001-12-14 21:59:43.10 -5]", "class": "misc", "want": {"value": ["2001-12-14 21:59:43.10 -5"]}}
+{"yaml": "[2001-12-14T21:59:43.123456789Z]", "class": "misc", "want": {"value": ["2001-12-14T21:59:43.123456789Z"]}}
+{"yaml": "[1, 2001-12-14, abc]", "class": "misc", "want": {"value": [1, "2001-12-14T00:00:00Z", "abc"]}}
+{"yaml": "[!!binary aGk=]", "class": "misc", "want": "refuse"}
+{"yaml": "{k: !!binary aGk=}", "class": "misc", "want": "refuse"}
+{"yaml": "{a: b: c}", "class": "misc", "want": "refuse"}
+{"yaml": "[]", "class": "misc", "want": {"value": []}}
+{"yaml": "{}", "class": "misc", "want": {"value": {}}}
+{"yaml": "[[]]", "class": "misc", "want": {"value": [[]]}}
+{"yaml": "[{}]", "class": "misc", "want": {"value": [{}]}}
+{"yaml": "[~, null, ]", "class": "misc", "want": {"value": [null, null]}}
+{"yaml": "[1, [2, [3, 2001-12-14]]]", "class": "misc", "want": {"value": [1, [2, [3, "2001-12-14T00:00:00Z"]]]}}

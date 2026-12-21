@@ -6,6 +6,9 @@ pub enum ConfigError {
     /// The text is not YAML or does not fit the typed model (unknown key, wrong type, bad value).
     #[error("yaml: {0}")]
     Yaml(YamlError),
+    /// A flag file that does not read, told as far as the operator log may tell it (no value of the file).
+    #[error("{0}")]
+    Read(ReadFault),
     /// A known key of semaphore that semaffore does not implement.
     #[error("{key}: not supported by semaffore")]
     NotSupported {
@@ -28,6 +31,44 @@ pub enum ConfigError {
 impl From<serde_norway::Error> for ConfigError {
     fn from(error: serde_norway::Error) -> Self {
         Self::Yaml(YamlError(error))
+    }
+}
+
+/// Why a flag file is refused, with the place `semaphore` reports for the same fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadFault {
+    /// The decoder refuses a node: the line it starts on, when known.
+    Decode {
+        /// Line of the node, 1-based.
+        line: Option<usize>,
+    },
+    /// A date that does not read: the path to it, the fixed reason, and the line.
+    Date {
+        /// Path such as `f.scheduledRollout[0].date`.
+        path: String,
+        /// The fixed reason text of the date reader.
+        reason: String,
+        /// Line of the node, 1-based.
+        line: Option<usize>,
+    },
+    /// A variation value the flag check refuses (a timestamp or an unsigned integer): the flag it belongs to.
+    Value {
+        /// The key of the flag, when known.
+        flag: Option<String>,
+    },
+}
+
+impl std::fmt::Display for ReadFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Decode { line: Some(line) } => write!(f, "decode error at line {line}"),
+            Self::Decode { line: None } => f.write_str("decode error"),
+            Self::Date { path, reason, line } => {
+                write!(f, "{path}: {reason}")?;
+                line.map_or(Ok(()), |line| write!(f, " at line {line}"))
+            }
+            Self::Value { .. } => f.write_str("invalid-value"),
+        }
     }
 }
 
