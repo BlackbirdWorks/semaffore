@@ -256,7 +256,7 @@ fn an_otlp_export_logs_no_header_value() {
     if let Some(pipe) = child.stderr.take() {
         readers.push(drain(pipe, out.clone()));
     }
-    let request = rx.recv_timeout(Duration::from_secs(60));
+    let request = rx.recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(60)));
     let _ = child.kill();
     let _ = child.wait();
     for reader in readers {

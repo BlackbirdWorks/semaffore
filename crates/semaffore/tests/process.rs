@@ -12,10 +12,19 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, scaled};
 
+/// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
 const BOUND: Duration = Duration::from_secs(20);
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
+
+/// The `shutdown` block with the drain delay `drain` and a timeout that grows with the factor of a sanitized build.
+fn shutdown(drain: &str) -> String {
+    format!(
+        "  shutdown: {{drainDelay: {drain}, timeout: {}s}}\n",
+        scaled(Duration::from_secs(5)).as_secs()
+    )
+}
 
 /// A directory with one flag set and a bootstrap file that serves it on `port`.
 struct Site {
@@ -129,7 +138,8 @@ impl Drop for Relay {
 /// Poll `done` until it holds or [`BOUND`] is over.
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    while began.elapsed() < BOUND {
+    let bound = scaled(BOUND);
+    while began.elapsed() < bound {
         if done() {
             return true;
         }
@@ -141,7 +151,9 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 /// The status of `GET path` on `port`, none when nothing answers.
 fn status(port: u16, path: &str) -> Option<u16> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream
+        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
+        .ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
@@ -175,7 +187,7 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
     ];
     for case in cases {
         let port = free_port();
-        let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+        let site = Site::new(port, &shutdown("60s"));
         let config = site.config();
         let mut relay = Relay::start(
             site.dir.path(),
@@ -208,7 +220,7 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
 #[test]
 fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
     let port = free_port();
-    let site = Site::new(port, "  shutdown: {drainDelay: 1s, timeout: 5s}\n");
+    let site = Site::new(port, &shutdown("1s"));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
@@ -368,7 +380,7 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
 #[test]
 fn a_sighup_after_the_stop_signal_is_not_read() {
     let port = free_port();
-    let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+    let site = Site::new(port, &shutdown("60s"));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
