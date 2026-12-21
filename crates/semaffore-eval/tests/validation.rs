@@ -25,6 +25,8 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
         FindingKind::PercentageSumZero => "should not be equal to 0",
         FindingKind::PercentageSumTooLarge(_) => "invalid percentages: the sum",
         FindingKind::ProgressiveStepsRequired => "initial and end steps are required",
+        FindingKind::ProgressiveDateRequired => "a step needs a date",
+        FindingKind::ProgressiveVariationRequired => "a step needs a variation",
         FindingKind::RolloutInitialNotLowerThanEnd => {
             "initial percentage should be lower than end percentage"
         }

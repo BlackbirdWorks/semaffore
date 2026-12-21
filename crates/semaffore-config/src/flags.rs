@@ -88,6 +88,7 @@ pub struct ScheduledStep {
     #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting.
+    #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
     pub bucketing_key: Option<String>,
@@ -127,6 +128,7 @@ pub struct Flag {
     #[serde(default, deserialize_with = "variation_values")]
     pub variations: Option<BTreeMap<String, Value>>,
     /// Targeting rules.
+    #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
     pub bucketing_key: Option<String>,
@@ -156,6 +158,13 @@ impl Flags {
         let tree = yamltree::Tree::parse(text)?;
         Ok(yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new())))
     }
+}
+
+/// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
+/// null has no rules).
+fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Rule>>, D::Error> {
+    Ok(Option::<Vec<Option<Rule>>>::deserialize(deserializer)?
+        .map(|items| items.into_iter().flatten().collect()))
 }
 
 /// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).

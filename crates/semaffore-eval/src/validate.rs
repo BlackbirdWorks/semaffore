@@ -69,6 +69,12 @@ pub enum FindingKind {
     /// A progressive rollout without both steps.
     #[error("invalid progressive rollout, initial and end steps are required")]
     ProgressiveStepsRequired,
+    /// A step of a progressive rollout has no date (a null one is none).
+    #[error("invalid progressive rollout, a step needs a date")]
+    ProgressiveDateRequired,
+    /// A step of a progressive rollout has no variation.
+    #[error("invalid progressive rollout, a step needs a variation")]
+    ProgressiveVariationRequired,
     /// The end percentage is lower than the initial one.
     #[error("invalid progressive rollout, initial percentage should be lower than end percentage")]
     RolloutInitialNotLowerThanEnd,
@@ -286,6 +292,16 @@ fn check_progressive(
         found.push((path.to_owned(), FindingKind::ProgressiveStepsRequired));
         return;
     };
+    for step in [initial, end] {
+        if step.date.is_none() {
+            found.push((path.to_owned(), FindingKind::ProgressiveDateRequired));
+            return;
+        }
+        if step.variation.is_none() {
+            found.push((path.to_owned(), FindingKind::ProgressiveVariationRequired));
+            return;
+        }
+    }
     let initial_pct = initial.percentage.unwrap_or(0.0);
     if initial_pct < 0.0 || !initial_pct.is_finite() {
         found.push((
