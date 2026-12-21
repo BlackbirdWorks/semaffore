@@ -284,7 +284,7 @@ impl Parser<'_> {
         let mut path = Vec::new();
         loop {
             let name = self.word().to_owned();
-            if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) || is_keyword(&name) {
                 return Err(self.syntax("an attribute name is expected"));
             }
             self.advance(name.len());
@@ -502,6 +502,42 @@ impl Parser<'_> {
             _ => Err(self.syntax("a list holds one kind of element")),
         }
     }
+}
+
+/// The words the lexer of semaphore turns into tokens of their own, so that no attribute can have their name: the
+/// grammar lists them before `ATTRNAME`, each in lower case or in upper case, never mixed (`In` is an attribute).
+fn is_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "not"
+            | "NOT"
+            | "and"
+            | "or"
+            | "true"
+            | "false"
+            | "null"
+            | "pr"
+            | "in"
+            | "IN"
+            | "eq"
+            | "EQ"
+            | "ne"
+            | "NE"
+            | "gt"
+            | "GT"
+            | "lt"
+            | "LT"
+            | "ge"
+            | "GE"
+            | "le"
+            | "LE"
+            | "co"
+            | "CO"
+            | "sw"
+            | "SW"
+            | "ew"
+            | "EW"
+    )
 }
 
 /// Length of `0 | [1-9][0-9]*` at the start of `text`.
