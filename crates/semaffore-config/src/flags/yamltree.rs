@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use base64::Engine as _;
 use saphyr_parser::{Event, Parser, ScalarStyle, Tag};
 use serde::Deserialize;
 use serde::de::value::StrDeserializer;
@@ -501,7 +502,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
         let (_, node) = self.node()?;
         match node {
-            Node::Scalar(scalar) => visitor.visit_str(&scalar.text),
+            Node::Scalar(scalar) => visitor.visit_str(&text_of(scalar)?),
             _ => Err(de::Error::invalid_type(
                 de::Unexpected::Other("a collection"),
                 &visitor,
@@ -561,7 +562,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         let (_, node) = self.node()?;
         match node {
             Node::Scalar(scalar) => visitor.visit_enum(
-                IntoDeserializer::<ReadError>::into_deserializer(scalar.text.as_str()),
+                IntoDeserializer::<ReadError>::into_deserializer(text_of(scalar)?.as_str()),
             ),
             _ => Err(de::Error::invalid_type(
                 de::Unexpected::Other("a collection"),
@@ -578,13 +579,58 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         visitor.visit_newtype_struct(self)
     }
 
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(false, visitor)
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(true, visitor)
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        self.number_or_zero(true, visitor)
+    }
+
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char bytes byte_buf unit unit_struct
+        i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 char bytes byte_buf unit unit_struct
         tuple tuple_struct
     }
 }
 
+/// The text a scalar gives a string or enum field, as `yaml.v3` decodes it: a tag the text does not fit is refused, a
+/// `!!binary` is decoded from base64, any other scalar keeps its written text.
+fn text_of(scalar: &Scalar) -> Result<String, ReadError> {
+    if scalar.tag.as_deref() == Some("!!binary") {
+        let compact: String = scalar.text.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(compact)
+            .map_err(|_| ReadError::Decode("a !!binary value is not base64".to_owned()))?;
+        return String::from_utf8(bytes)
+            .map_err(|_| ReadError::Decode("a !!binary value is not text".to_owned()));
+    }
+    scalar_value(scalar)
+        .map_err(|()| ReadError::Decode("a value does not fit its tag".to_owned()))?;
+    Ok(scalar.text.clone())
+}
+
 impl<'de> Reader<'de> {
+    /// A bool or a float field: a null is the zero value, as `yaml.v3` sets it; any other node goes the way of any value.
+    fn number_or_zero<V: Visitor<'de>>(
+        self,
+        float: bool,
+        visitor: V,
+    ) -> Result<V::Value, ReadError> {
+        let (id, _) = self.node()?;
+        if self.tree.is_null(id) {
+            return if float {
+                visitor.visit_f64(0.0)
+            } else {
+                visitor.visit_bool(false)
+            };
+        }
+        de::Deserializer::deserialize_any(self, visitor)
+    }
+
     fn map<V: Visitor<'de>>(
         &self,
         id: Id,
@@ -859,6 +905,10 @@ fn parse_int(plain: &str) -> Option<Int> {
     }
     if let Ok(n) = i64::try_from(magnitude) {
         return Some(Int::Fits(n));
+    }
+    // `ParseUint` takes no sign, so a signed text above `i64::MAX` is a float
+    if plain.starts_with('+') {
+        return None;
     }
     u64::try_from(magnitude).ok().map(Int::Unsigned)
 }

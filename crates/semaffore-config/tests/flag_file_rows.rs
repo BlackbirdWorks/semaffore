@@ -31,7 +31,7 @@ fn read(text: &str) -> Option<BTreeMap<String, Json>> {
 
 fn same(left: &Json, right: &Json) -> bool {
     match (left, right) {
-        (Json::Number(a), Json::Number(b)) => a.as_f64() == b.as_f64(),
+        (Json::Number(a), Json::Number(b)) => a == b,
         (Json::Array(a), Json::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
         }
