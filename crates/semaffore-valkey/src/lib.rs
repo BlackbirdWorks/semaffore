@@ -28,13 +28,15 @@ use glide::{
     PipelineExt, PipelineOptions, ServerCredentials, TlsConfig, ValkeyValue, pipe,
 };
 use semaffore_config::ValkeyConnection;
-use semaffore_core::poll::{Check, Class};
+use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Child, Trace};
 use thiserror::Error;
+
+mod connector;
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
@@ -75,6 +77,8 @@ pub const RECONNECT_STRATEGY: BackoffStrategy = BackoffStrategy {
     exponent_base: 2,
     jitter_percent: None,
 };
+/// How often a connection that is not made is dialled again (semaphore `segmentstore.DefaultRetryInterval`).
+const CONNECT_RETRY: Duration = Duration::from_secs(1);
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
 
@@ -124,6 +128,42 @@ pub struct GlideOptions {
     /// The roots the platform trusts, when not read from the platform (a test puts a run-time root here). `None`
     /// reads them once, off the runtime workers.
     pub system_roots: Option<dial::SystemRoots>,
+    /// The wait between the tries of the connection that is not made yet; `None` is a timer. A test drives it.
+    pub retry_waiter: Option<RetryWaiter>,
+}
+
+impl GlideOptions {
+    /// The waiter of the connection's retries: the one given, else a timer.
+    fn waiter(&self) -> Arc<dyn Waiter> {
+        let timer: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+        self.retry_waiter
+            .as_ref()
+            .map_or(timer, |w| Arc::clone(&w.0))
+    }
+}
+
+/// The [`Waiter`] of the connection's retries, shared.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_valkey::{GlideOptions, RetryWaiter};
+///
+/// let options = GlideOptions {
+///     retry_waiter: Some(RetryWaiter(Arc::new(TimerWaiter))),
+///     ..GlideOptions::default()
+/// };
+/// assert!(options.retry_waiter.is_some());
+/// ```
+#[derive(Clone)]
+pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+impl std::fmt::Debug for RetryWaiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RetryWaiter")
+    }
 }
 
 /// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
@@ -266,8 +306,10 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The look for a primary, which goes on in the background; ended with the store.
+    /// The task that owns the connection's life ([`connector`]); ended with the store.
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Whether the connection was made, as lookups wait for it (Go: `connection.first`).
+    phases: Arc<connector::Phases>,
     read_retry: bool,
     /// The reconnect wait the client was configured with.
     reconnect: Option<glide::BackoffStrategy>,
@@ -281,10 +323,6 @@ pub struct ValkeyStore {
     sends: AtomicU64,
 }
 
-/// A look for a primary that is still going on.
-type Probe =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<GlideClient, GlideError>> + Send>>;
-
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
@@ -296,7 +334,13 @@ struct Endpoint {
 impl Endpoint {
     /// Swap in a static client. `failed` is the client a request found without a primary (`None` for the late look).
     /// False when the client cannot be made.
-    async fn to_static(&self, link: &Link, name: &str, failed: Option<&Arc<Client>>) -> bool {
+    async fn to_static(
+        &self,
+        link: &Link,
+        name: &str,
+        failed: Option<&Arc<Client>>,
+        lazy: bool,
+    ) -> bool {
         let _one = self.rebuild.lock().await;
         let moved = failed.map_or_else(
             || self.read_only.load(Ordering::Relaxed),
@@ -310,13 +354,29 @@ impl Endpoint {
             read_only_endpoint: true,
             ..link.clone()
         };
-        let Ok(client) = Box::pin(again.standalone(true)).await else {
+        let Ok(client) = Box::pin(again.standalone(lazy)).await else {
             return false;
         };
         self.client.store(Arc::new(Client::Standalone(client)));
         self.read_only.store(true, Ordering::Relaxed);
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
         true
+    }
+}
+
+impl ValkeyStore {
+    /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
+    /// the connection has ended; one still dialling is cancelled.
+    async fn close(&self) {
+        let task = self
+            .late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 
@@ -621,6 +681,14 @@ fn retries_of(conn: &ValkeyConnection) -> bool {
     conn.retry.is_some_and(|r| r.attempts != Some(0))
 }
 
+/// The request timeout of the client: the connection's `timeouts.io`, else the default of the deployment.
+fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions) -> Duration {
+    set.map_or_else(
+        || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+        semaffore_config::Duration::get,
+    )
+}
+
 /// The pause before the retry that follows the failure number `failures` of a call (semaphore `valkeydial.backoff`:
 /// `2^n` microseconds, at most one second).
 fn backoff(failures: u32) -> Duration {
@@ -645,17 +713,17 @@ impl Link {
     /// The reconnect wait of the client the link makes.
     fn reconnect(&self, cluster: bool) -> Result<Option<glide::BackoffStrategy>, GlideError> {
         Ok(if cluster {
-            self.cluster_config()?.reconnect_strategy
+            self.cluster_config(true)?.reconnect_strategy
         } else {
             self.standalone_config(true)?.reconnect_strategy
         })
     }
 
-    async fn cluster(self) -> Result<GlideClusterClient, GlideError> {
-        GlideClusterClient::connect(self.cluster_config()?).await
+    async fn cluster(self, lazy: bool) -> Result<GlideClusterClient, GlideError> {
+        GlideClusterClient::connect(self.cluster_config(lazy)?).await
     }
 
-    fn cluster_config(&self) -> Result<GlideClusterClientConfiguration, GlideError> {
+    fn cluster_config(&self, lazy: bool) -> Result<GlideClusterClientConfiguration, GlideError> {
         let Some(((host, port), rest)) = self.addresses.split_first() else {
             return Err(GlideError::Configuration("no address".to_owned()));
         };
@@ -664,7 +732,7 @@ impl Link {
             .request_timeout(self.io_timeout)
             .connection_timeout(self.connect_timeout)
             .reconnect_strategy(RECONNECT_STRATEGY)
-            .lazy_connect(true);
+            .lazy_connect(lazy);
         for (host, port) in rest {
             cfg.addresses
                 .push(glide::NodeAddress::new(host.clone(), *port));
@@ -795,13 +863,13 @@ impl ValkeyStore {
             .map(|a| split_address(name, a))
             .collect::<Result<Vec<_>, _>>()?;
         let timeouts = conn.timeouts;
-        let io_timeout = timeouts.and_then(|t| t.io).map_or_else(
-            || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
-            semaffore_config::Duration::get,
-        );
+        let io_timeout = io_timeout_of(timeouts.and_then(|t| t.io), options);
         let connect_timeout = timeouts
             .and_then(|t| t.connect)
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
+        let lookup_timeout = conn
+            .lookup_timeout
+            .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
         let credentials = Self::credentials(name, conn).await?;
@@ -818,34 +886,38 @@ impl ValkeyStore {
         };
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
-        let mut watch = None;
-        let (client, read_only, link) = if options.cluster {
-            (
-                Client::Cluster(Box::pin(link.cluster()).await.map_err(|_| broken())?),
-                false,
-                None,
-            )
-        } else {
-            let (client, read_only, late) = Self::standalone_client(name, link.clone()).await?;
-            watch = late;
-            // one address that is not known to be read-only: a store that was down at the start may come up later as
-            // a replica-only endpoint, so the link is kept to look again when a request says so
-            let again = (!read_only && link.addresses.len() == 1).then_some(link);
-            (Client::Standalone(client), read_only, again)
-        };
+        let dialing = link.clone();
+        let (client, read_only, link) = Self::placeholder(name, link, options.cluster).await?;
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
         });
-        // the look for a primary that is still going on is finished in the background: a reply of no primary then
-        // makes the endpoint read-only, as it would have at the start
-        let late = Self::spawn_look(watch, link.as_ref(), &endpoint, name);
+        let phases = Arc::new(connector::Phases::new(lookup_timeout));
+        // with several seeds the client tries each of them: a look at the first address alone would call a live
+        // store down
+        let probe = if dialing.addresses.len() == 1 {
+            dial.clone()
+        } else {
+            None
+        };
+        let connector = connector::spawn(connector::Dial {
+            name: name.to_owned(),
+            link: dialing,
+            probe,
+            cluster: options.cluster,
+            bound: connect_timeout,
+            retry: CONNECT_RETRY,
+            waiter: options.waiter(),
+            endpoint: Arc::clone(&endpoint),
+            phases: Arc::clone(&phases),
+        });
         Ok(Self {
             name: name.to_owned(),
             endpoint,
             link,
-            late: Mutex::new(late),
+            late: Mutex::new(Some(connector)),
+            phases,
             tx: Arc::new(Transaction {
                 on: AtomicBool::new(conn.atomic.unwrap_or(true)),
                 explicit: conn.atomic.is_some(),
@@ -862,9 +934,7 @@ impl ValkeyStore {
             retry: Mutex::new(None),
             read_retry: retries_of(conn),
             reconnect,
-            lookup_timeout: conn
-                .lookup_timeout
-                .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get),
+            lookup_timeout,
             io_timeout,
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
@@ -872,6 +942,28 @@ impl ValkeyStore {
             read_only_refusals: AtomicU64::new(0),
             sends: AtomicU64::new(0),
         })
+    }
+
+    /// The client the endpoint holds until the task of the connection has made the real one: lazy, so it sends nothing
+    /// by itself and no request reaches it before the connection is made.
+    async fn placeholder(
+        name: &str,
+        link: Link,
+        cluster: bool,
+    ) -> Result<(Client, bool, Option<Link>), ValkeyBuildError> {
+        let broken = || ValkeyBuildError::Client(name.to_owned());
+        if cluster {
+            let client = Box::pin(link.cluster(true)).await.map_err(|_| broken())?;
+            return Ok((Client::Cluster(client), false, None));
+        }
+        let read_only = link.read_only_endpoint;
+        let client = Box::pin(link.clone().standalone(true))
+            .await
+            .map_err(|_| broken())?;
+        // one address that is not known to be read-only: a store that was down at the start may come up later as a
+        // replica-only endpoint, so the link is kept to look again when a request says so
+        let again = (!read_only && link.addresses.len() == 1).then_some(link);
+        Ok((Client::Standalone(client), read_only, again))
     }
 
     /// The credentials of the connection: none without a password.
@@ -893,57 +985,6 @@ impl ValkeyStore {
                 None => ServerCredentials::password(password),
             },
         ))
-    }
-
-    fn spawn_look(
-        watch: Option<Probe>,
-        link: Option<&Link>,
-        endpoint: &Arc<Endpoint>,
-        name: &str,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        let (probe, link) = watch.zip(link)?;
-        Some(tokio::spawn(Self::finish_look(
-            probe,
-            Arc::clone(endpoint),
-            link.clone(),
-            name.to_owned(),
-        )))
-    }
-
-    /// The end of the look for a primary: a reply of no primary at the one address makes the endpoint read-only. Only a
-    /// connection with one address is looked at (a failover can leave only replicas among several for a moment: the lazy
-    /// client is kept and the lookups answer by their `onError` until a primary is among them).
-    async fn finish_look(probe: Probe, endpoint: Arc<Endpoint>, link: Link, name: String) {
-        if let Err(err) = probe.await
-            && is_no_primary(&err)
-        {
-            endpoint.to_static(&link, &name, None).await;
-        }
-    }
-
-    /// The standalone client of a link. A link that is not read-only is connected at once, so that an endpoint with
-    /// no primary (GLIDE: [`NO_PRIMARY`]) is told apart: with exactly one address the client is made again in the
-    /// static way (a read-only endpoint, for example a Global Datastore secondary) and one info line says so. Any
-    /// other failure to connect leaves the lazy client of before: a store that is down never stops the relay.
-    async fn standalone_client(
-        name: &str,
-        link: Link,
-    ) -> Result<(GlideClient, bool, Option<Probe>), ValkeyBuildError> {
-        let broken = || ValkeyBuildError::Client(name.to_owned());
-        if link.read_only_endpoint {
-            let client = Box::pin(link.standalone(true))
-                .await
-                .map_err(|_| broken())?;
-            return Ok((client, true, None));
-        }
-        // the look for a primary never holds the start: Go's `skip` does not wait for the store at all. The relay is
-        // built with the lazy client at once and the look goes on in the background ([`Self::finish_look`]): a reply
-        // of no primary then makes the endpoint read-only, and a request that finds no primary first does the same
-        let probe: Probe = Box::pin(link.clone().standalone(false));
-        let client = Box::pin(link.standalone(true))
-            .await
-            .map_err(|_| broken())?;
-        Ok((client, false, Some(probe)))
     }
 
     /// The reconnect wait the client of the connection was configured with: the same for a standalone and a cluster
@@ -1011,6 +1052,7 @@ impl ValkeyStore {
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
+        self.phases.ready().await?;
         let client = self.endpoint.client.load_full();
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
@@ -1027,7 +1069,7 @@ impl ValkeyStore {
             return false;
         };
         self.endpoint
-            .to_static(link, &self.name, Some(failed))
+            .to_static(link, &self.name, Some(failed), true)
             .await
     }
 
@@ -1081,6 +1123,15 @@ impl ValkeyStore {
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
     /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
     pub async fn probe(&self) -> Check {
+        // semaphore dials first and checks after: the check waits for the first dial, within the connect timeout
+        if self
+            .phases
+            .settled(self.target.dial_bound.saturating_mul(3))
+            .await
+            != connector::Phase::Up
+        {
+            return Check::Failed(self.failed_class(&self.phases.why()).await, "");
+        }
         match self.probe_commands_check().await {
             Check::Passed => self.probe_meta().await,
             other @ Check::Failed(..) => other,
@@ -1501,7 +1552,12 @@ impl ValkeyStore {
                 }
                 Err(err) => return Err(err),
             }
-            if !self.read_retry || self.tx.on.load(Ordering::Relaxed) {
+            // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
+            // a connection that was made
+            if !self.read_retry
+                || self.tx.on.load(Ordering::Relaxed)
+                || self.phases.now() != connector::Phase::Up
+            {
                 break;
             }
             failures = failures.saturating_add(1);
@@ -1621,6 +1677,10 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 
     fn target(&self) -> semaffore_core::poll::Target {
         self.target.clone()
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(Self::close(self))
     }
 }
 
