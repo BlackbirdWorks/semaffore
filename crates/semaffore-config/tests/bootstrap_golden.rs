@@ -130,13 +130,11 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
             let mut go_paths: Vec<String> = row["paths"]
                 .as_sequence()
-                .map(|all| {
-                    all.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
             go_paths.sort();
             go_paths.dedup();
             keys.sort();
