@@ -102,6 +102,8 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 
+const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
+
 /// Every row either agrees with semaphore (accept or refuse) or is listed in `golden/bootstrap_gaps.txt`, the rules not
 /// ported yet. A listed row that starts to agree fails the test: remove it from the list. A row that uses a feature
 /// semaffore leaves out is refused as not supported and is not part of the fixture.
@@ -109,7 +111,9 @@ const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 fn the_bootstrap_loader_agrees_with_semaphore() {
     let base: Value = serde_norway::from_str(BASE).unwrap();
     let gaps: std::collections::BTreeSet<&str> = GAPS.lines().collect();
+    let path_gaps: std::collections::BTreeSet<&str> = PATH_GAPS.lines().collect();
     let mut wrong = Vec::new();
+    let mut wrong_paths = Vec::new();
     for line in ROWS.lines() {
         let row: Value = serde_norway::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
@@ -122,6 +126,27 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         };
         if out_of_scope {
             continue;
+        }
+        if !go_accepts && !rust_accepts && !keys.iter().any(|k| k.starts_with("yaml:")) {
+            let mut go_paths: Vec<String> = row["paths"]
+                .as_sequence()
+                .map(|all| {
+                    all.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            go_paths.sort();
+            go_paths.dedup();
+            keys.sort();
+            keys.dedup();
+            let same = go_paths.is_empty() || go_paths == keys;
+            if same == path_gaps.contains(name) {
+                wrong_paths.push(format!(
+                    "{name}: semaphore {go_paths:?}, semaffore {keys:?}"
+                ));
+            }
         }
         let agrees = go_accepts == rust_accepts;
         if agrees == gaps.contains(name) {
@@ -137,5 +162,11 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         "{} rows:\n{}",
         wrong.len(),
         wrong.join("\n")
+    );
+    assert!(
+        wrong_paths.is_empty(),
+        "{} rows with other key paths:\n{}",
+        wrong_paths.len(),
+        wrong_paths.join("\n")
     );
 }

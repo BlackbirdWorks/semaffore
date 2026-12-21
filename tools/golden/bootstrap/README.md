@@ -30,3 +30,8 @@ key is missing; run it after a key is added to a struct.
 The rows of `bootstrap_gaps.txt` today: `client.retryMode` values (semaphore refuses a bad mode when it builds the AWS
 client, semaffore at load; the start fails in both) and a fractional `observability.metrics.maxSegmentLabels` (semaphore
 accepts it, a Prometheus key outside this relay).
+
+Both sides refusing is also compared by key path: the paths Go names (`paths`) against the paths of the `ConfigError`
+(a YAML reading error names none and is skipped). A row where they differ is listed in `bootstrap_path_gaps.txt`
+(mostly semaffore naming a parent, such as `connections.c` for `connections.c.addresses`, or `flagSets` where
+semaphore names the first broken key); a listed row that starts to agree fails the test.
