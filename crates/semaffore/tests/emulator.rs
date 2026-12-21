@@ -385,6 +385,22 @@ async fn broken_yaml_keeps_the_last_good_state() {
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
+/// A zero-byte object is "the object is empty" (`polling/load.go`): the last good content is served, no failure counts.
+#[tokio::test]
+async fn a_zero_byte_object_keeps_the_last_good_state() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("empty", 1)).await;
+    rig.loader.pass().await;
+    let good = served_flags(&rig, 0).unwrap();
+    emulator.put(&bucket, "flags/f0.yaml", Vec::new()).await;
+    let report = rig.loader.pass().await;
+    assert_eq!(report.failures, 0);
+    assert_eq!(served_flags(&rig, 0), Some(good.clone()));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
+    rig.loader.pass().await;
+    assert_ne!(served_flags(&rig, 0), Some(good));
+}
+
 #[tokio::test]
 async fn an_oversized_object_is_refused_and_the_last_good_state_kept() {
     let (emulator, bucket, mut rig) = Box::pin(seeded("big", 1)).await;

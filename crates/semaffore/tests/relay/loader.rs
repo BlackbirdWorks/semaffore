@@ -107,6 +107,82 @@ async fn an_unparsable_file_keeps_the_last_good_state() {
     rig.stop().await;
 }
 
+/// `polling/load.go`: an object of zero bytes is the transient problem "the object is empty": the last good content
+/// stays, nothing counts as a store failure, and a set whose only object is empty is not served. The same holds for a
+/// flag set file. A file of blank lines is a file with no flags and is served.
+#[tokio::test]
+async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
+    struct Case {
+        name: &'static str,
+        path: &'static str,
+        first: &'static str,
+        want_first: usize,
+        want_after_empty: usize,
+    }
+    let cases = [
+        Case {
+            name: "empty flag file after a good one",
+            path: "flags-a.yaml",
+            first: "",
+            want_first: 9,
+            want_after_empty: 9,
+        },
+        Case {
+            name: "empty flag set file after a good one",
+            path: "flagsets/tenant.yaml",
+            first: "",
+            want_first: 9,
+            want_after_empty: 9,
+        },
+        Case {
+            name: "blank lines are a file with no flags",
+            path: "flags-a.yaml",
+            first: "\n\n",
+            want_first: 9,
+            want_after_empty: 0,
+        },
+    ];
+    for case in cases {
+        let mut rig = Rig::start(&standard_files(), "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_first,
+            "{}",
+            case.name
+        );
+        std::fs::write(rig.dir.path().join(case.path), case.first).unwrap();
+        let report = rig.loader.pass().await;
+        assert_eq!(report.failures, 0, "{}: not a store failure", case.name);
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_after_empty,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+    for (name, files) in [
+        (
+            "empty flag file at the first pass",
+            vec![
+                ("flagsets/tenant.yaml", tenant_set()),
+                ("flags-a.yaml", String::new()),
+            ],
+        ),
+        (
+            "empty flag set file at the first pass",
+            vec![
+                ("flagsets/tenant.yaml", String::new()),
+                ("flags-a.yaml", FLAGS_A.to_owned()),
+            ],
+        ),
+    ] {
+        let rig = Rig::start(&files, "").await;
+        assert!(flags_of(&rig, TENANT).is_empty(), "{name}");
+        rig.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn flag_sets_load_independently_and_the_first_wins() {
     let files = vec![

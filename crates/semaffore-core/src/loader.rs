@@ -413,6 +413,8 @@ enum ProblemKind {
     Oversized,
     /// The object does not exist.
     Missing,
+    /// The object has no bytes (semaphore: `ProblemEmpty`).
+    Empty,
 }
 
 impl ProblemKind {
@@ -422,6 +424,7 @@ impl ProblemKind {
             Self::Unreadable => "unreadable",
             Self::Oversized => "oversized",
             Self::Missing => "missing",
+            Self::Empty => "empty",
         }
     }
 }
@@ -434,6 +437,9 @@ async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Obj
     let object = source.read(&info.key).await?;
     if u64::try_from(object.body.len()).is_ok_and(|len| len > limit) {
         return Err(SourceError::TooLarge);
+    }
+    if object.body.is_empty() {
+        return Err(SourceError::Empty);
     }
     Ok(object)
 }
@@ -836,15 +842,20 @@ impl Loader {
             // stopped by the request limit: the pass is partial, nobody is judged
             self.incomplete = true;
         }
-        let kind = if matches!(err, SourceError::TooLarge) {
-            ProblemKind::Oversized
-        } else {
-            ProblemKind::Unreadable
+        let kind = match err {
+            SourceError::TooLarge => ProblemKind::Oversized,
+            SourceError::Empty => ProblemKind::Empty,
+            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => {
+                ProblemKind::Unreadable
+            }
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
             SourceError::TooLarge => format!("the object is over {limit} bytes"),
-            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => err.to_string(),
+            SourceError::NotFound
+            | SourceError::BadKey
+            | SourceError::Empty
+            | SourceError::Failed(_) => err.to_string(),
         };
         (kind, reason)
     }
@@ -919,6 +930,12 @@ impl Loader {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
+                self.note_child(owner, "segments", &id, problem, kept);
+                self.no_segments |= !kept;
+                return previous;
+            }
+            Err(SourceError::Empty) => {
+                let problem = (ProblemKind::Empty, "the object is empty".to_owned());
                 self.note_child(owner, "segments", &id, problem, kept);
                 self.no_segments |= !kept;
                 return previous;
@@ -1028,6 +1045,18 @@ impl Loader {
                 );
                 return None;
             }
+            Err(SourceError::Empty) => {
+                self.note_set(
+                    &id,
+                    ProblemKind::Empty,
+                    "the object is empty".to_owned(),
+                    kept,
+                );
+                if kept {
+                    self.set_read = SetRead::Held;
+                }
+                return previous;
+            }
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
@@ -1123,6 +1152,11 @@ impl Loader {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
+                self.note_child(owner, "flags", &id, problem, kept);
+                return previous.map(|(file, content)| (file, false, content));
+            }
+            Err(SourceError::Empty) => {
+                let problem = (ProblemKind::Empty, "the object is empty".to_owned());
                 self.note_child(owner, "flags", &id, problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
