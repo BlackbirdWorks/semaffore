@@ -715,7 +715,8 @@ struct Ended {
 }
 
 impl Ended {
-    async fn stop(self, remaining: Duration) -> bool {
+    /// Not `async`: the tasks have their owner before the first poll, see [`stop_tasks`].
+    fn stop(self, remaining: Duration) -> impl std::future::Future<Output = bool> {
         let tasks = [self.poller, self.holder]
             .into_iter()
             .chain(self.watchers)
@@ -724,7 +725,7 @@ impl Ended {
         let flushing = self
             .flusher
             .map(|flushing| (flushing.task, flushing.flusher));
-        stop_tasks(flushing, tasks, self.held, remaining).await
+        stop_tasks(flushing, tasks, self.held, remaining)
     }
 }
 
@@ -737,6 +738,7 @@ impl Ended {
 /// within the same bound. Returns whether every task ended by itself.
 ///
 /// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
+/// That holds from the call on, also for a future that is never polled.
 ///
 /// ```
 /// use std::time::Duration;
@@ -749,19 +751,31 @@ impl Ended {
 /// assert!(stop_tasks(None, vec![ends], Vec::new(), Duration::from_secs(1)).await);
 /// # });
 /// ```
-pub async fn stop_tasks(
+pub fn stop_tasks(
     flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
     held: Vec<Arc<dyn Awaited>>,
     remaining: Duration,
-) -> bool {
-    let _owner = AbortOnDrop(
+) -> impl std::future::Future<Output = bool> {
+    let owner = AbortOnDrop(
         tasks
             .iter()
             .chain(flushing.as_ref().map(|(task, _)| task))
             .map(JoinHandle::abort_handle)
             .collect(),
     );
+    async move {
+        let _owner = owner;
+        join_stages(flushing, tasks, held, remaining).await
+    }
+}
+
+async fn join_stages(
+    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    tasks: Vec<JoinHandle<()>>,
+    held: Vec<Arc<dyn Awaited>>,
+    remaining: Duration,
+) -> bool {
     if let Some((task, flusher)) = flushing {
         // the listener is down, so every answer is counted
         let ended = join_bounded(task, flusher.drain_timeout()).await;
