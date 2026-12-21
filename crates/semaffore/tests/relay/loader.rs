@@ -146,7 +146,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
         Some(9)
     );
     assert!(snapshot.resolve(&decode("b3RoZXI=")).is_none());
-    assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(prepared.status.readiness(), Readiness::Ready("serving"));
 }
 
 #[tokio::test]

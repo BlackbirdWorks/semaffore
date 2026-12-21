@@ -454,6 +454,8 @@ pub struct Loader {
     served_place: HashMap<String, usize>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
+    /// Failures of this pass that were a refused file: told, but not a source in trouble.
+    refusal_failures: usize,
     // the newest modification time that the store reported among the files of the flag set being built
     build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
@@ -540,6 +542,7 @@ impl Loader {
             served: HashMap::new(),
             served_place: HashMap::new(),
             place_failures: Vec::new(),
+            refusal_failures: 0,
             build_modified: None,
             place_map: None,
             lane: None,
@@ -916,6 +919,7 @@ impl Loader {
                     .is_none_or(|c| c.refused.as_ref() != Some(&object.version));
                 if first {
                     *failures = failures.saturating_add(1);
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_set(&id, ProblemKind::Invalid, reason, kept);
@@ -1020,6 +1024,7 @@ impl Loader {
                     .is_none_or(|c| c.refused.as_ref() != Some(&object.version));
                 if first {
                     *failures = failures.saturating_add(1);
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), kept);
@@ -1574,9 +1579,9 @@ impl Loader {
     /// Tell the readiness how the pass went.
     fn health(&self, failures: usize) -> (bool, bool) {
         let unread = self.spec_read.iter().any(|read| !read);
-        let degraded = failures > 0
-            || !self.pass_problems.is_empty()
-            || self.flag_files.values().any(|c| c.refused.is_some());
+        // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
+        // `serving`; only a source that could not be read or listed is `degraded`
+        let degraded = failures > self.refusal_failures;
         (unread, degraded)
     }
 
@@ -1752,6 +1757,7 @@ impl Loader {
 
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
+        self.refusal_failures = 0;
         self.begin_pass(only);
         self.listing_failures.clear();
         self.incomplete = false;

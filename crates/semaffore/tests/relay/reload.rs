@@ -494,7 +494,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Put("a.yaml", named("fa", 2)), broken("b.yaml")]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -507,7 +507,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: Some(1),
             want_b: None,
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -542,7 +542,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Delete("b.yaml"), Put("a.yaml", named("fa", 2))]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -551,7 +551,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![broken("a.yaml"), Delete("b.yaml")]],
             want_a: Some(1),
             want_b: Some(1),
-            want: Readiness::Ready("degraded"),
+            want: Readiness::Ready("serving"),
             recovered: 0,
         },
         Row {
@@ -1175,7 +1175,7 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     rig.loader.pass().await;
     assert!(defines_beta(&rig), "the segment is still defined");
     assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
 /// A segments file that never loaded refuses the whole flag set, and the log says so: the flag set is not served, not
@@ -1529,7 +1529,7 @@ async fn what_is_served_across_a_partial_pass_and_then_a_full_one() {
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(2), "the full pass applies a");
     assert_eq!(value(&rig, "fb").await, Some(1), "and holds the old b");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
 }
 
 /// Low 4: while a flag set file is unusable and held whole, a flag file of it that was failing and reads again is not
