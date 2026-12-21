@@ -531,20 +531,35 @@ impl UsageSink for Silent {
 
 #[tokio::test]
 async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
-    let ledger = Arc::new(UsageLedger::new());
-    let settings = FlushSettings {
-        drain_timeout: Duration::from_millis(50),
-        ..FlushSettings::default()
-    };
-    let flusher = Flusher::new("usage", Arc::clone(&ledger), Arc::new(Silent), settings);
-    ledger.count("one", "a", 5);
-    ledger.count("two", "b", 6);
-    let (stop, stopped) = watch::channel(false);
-    stop.send(true).unwrap();
-    flusher.run(&ManualWaiter::new(), stopped).await;
-    assert_eq!(
-        flusher.owed_count(),
-        2,
-        "the counts that were never confirmed are still owed"
-    );
+    struct Case {
+        name: &'static str,
+        input: Arc<dyn UsageSink>,
+        want: i64,
+    }
+    let cases = [
+        Case {
+            name: "the store does not answer",
+            input: Arc::new(Silent),
+            want: 2,
+        },
+        Case {
+            name: "the store confirms",
+            input: Arc::new(MemoryUsageSink::new()),
+            want: 0,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let settings = FlushSettings {
+            drain_timeout: Duration::from_millis(50),
+            ..FlushSettings::default()
+        };
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), case.input, settings);
+        ledger.count("one", "a", 5);
+        ledger.count("two", "b", 6);
+        let (stop, stopped) = watch::channel(false);
+        stop.send(true).unwrap();
+        flusher.run(&ManualWaiter::new(), stopped).await;
+        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
+    }
 }
