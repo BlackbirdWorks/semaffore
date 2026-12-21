@@ -8,7 +8,7 @@ use serde_norway::Value;
 
 use crate::date::UtcTime;
 use crate::error::ConfigError;
-mod yamlscalar;
+mod yamltree;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -154,7 +154,7 @@ impl Flags {
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         let mut flags: Self = serde_norway::from_str(text)?;
-        let overlays = yamlscalar::overlays(text)?;
+        let overlays = yamltree::overlays(text)?;
         for (key, flag) in &mut flags.0 {
             let Some(overlay) = overlays.get(key) else {
                 continue;
@@ -204,7 +204,7 @@ impl<'de> Deserialize<'de> for Names {
     }
 }
 
-/// The first pass reads the names only: the values are read by `yamlscalar`, which sees how each scalar was written.
+/// The first pass reads the names only: the values are read by `yamltree`, which sees how each scalar was written.
 fn variation_names<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<String, Value>>, D::Error> {

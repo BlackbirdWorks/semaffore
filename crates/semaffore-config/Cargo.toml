@@ -8,12 +8,14 @@ license.workspace = true
 
 [dependencies]
 jiff.workspace = true
+saphyr-parser.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,58 @@
+{"yaml": "null", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "Null", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "NULL", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "~", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null null", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null \"null\"", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null 'null'", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null ~", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null \"~\"", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null '~'", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null ", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null \"\"", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null ''", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null [1]", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "!!null {k: 1}", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "! null", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "! ~", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": "! ", "reason": "Go refuses a null variation while reading; this reader returns null and validate_flags refuses the file (invalid-value), same outcome for the relay"}
+{"yaml": ".inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "-.inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[-.inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: -.inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "+.inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[+.inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: +.inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": ".Inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.Inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .Inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": ".INF", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.INF]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .INF}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": ".nan", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.nan]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .nan}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": ".NaN", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.NaN]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .NaN}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": ".NAN", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[.NAN]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: .NAN}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float .inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[!!float .inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: !!float .inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float \".inf\"", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float '.inf'", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float .nan", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[!!float .nan]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: !!float .nan}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float \".nan\"", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "!!float '.nan'", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "! .inf", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[! .inf]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: ! .inf}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "! .nan", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "[! .nan]", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}
+{"yaml": "{k: ! .nan}", "reason": "Go refuses NaN and infinity while reading; this reader returns the float and validate_flags refuses the file (a number that JSON cannot carry), same outcome for the relay"}

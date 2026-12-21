@@ -26,6 +26,7 @@ license = "MIT"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
+saphyr-parser = "0.4"
 thiserror = "2"
 base64 = "0.23"
 serde_json = { version = "1", features = ["float_roundtrip"] }
