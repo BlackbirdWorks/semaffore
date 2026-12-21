@@ -595,25 +595,50 @@ impl UsageSink for LostAnswer {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
-    let ledger = Arc::new(UsageLedger::new());
-    let sink = Arc::new(LostAnswer::default());
-    let waiter = Arc::new(ManualWaiter::new());
-    let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
-    ledger.count("s", "a", 100);
-    waiter.tick();
-    waiter.tick();
-    flusher.flush(&*waiter).await;
-    assert_eq!(flusher.owed_count(), 1, "parked");
+    #[derive(Debug, PartialEq)]
+    struct Owed {
+        parked: i64,
+        after_the_cut: i64,
+        after_the_next_flush: i64,
+    }
+    struct Case {
+        name: &'static str,
+        want: Owed,
+    }
+    let cases = [Case {
+        name: "the store hangs, then confirms the write",
+        want: Owed {
+            parked: 1,
+            after_the_cut: 1,
+            after_the_next_flush: 0,
+        },
+    }];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(LostAnswer::default());
+        let waiter = Arc::new(ManualWaiter::new());
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        ledger.count("s", "a", 100);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        let parked = flusher.owed_count();
 
-    sink.hangs.store(true, Ordering::SeqCst);
-    let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
-    assert!(cut.is_err(), "the settlement never ends");
-    assert_eq!(flusher.owed_count(), 1, "still owed after the cut");
+        sink.hangs.store(true, Ordering::SeqCst);
+        let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
+        assert!(cut.is_err(), "{}: the settlement never ends", case.name);
+        let after_the_cut = flusher.owed_count();
 
-    sink.hangs.store(false, Ordering::SeqCst);
-    sink.answers.store(true, Ordering::SeqCst);
-    flusher.flush(&*waiter).await;
-    assert_eq!(flusher.owed_count(), 0, "settled by the next flush");
+        sink.hangs.store(false, Ordering::SeqCst);
+        sink.answers.store(true, Ordering::SeqCst);
+        flusher.flush(&*waiter).await;
+        let got = Owed {
+            parked,
+            after_the_cut,
+            after_the_next_flush: flusher.owed_count(),
+        };
+        assert_eq!(got, case.want, "{}", case.name);
+    }
 }

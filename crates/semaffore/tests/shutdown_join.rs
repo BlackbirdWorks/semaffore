@@ -399,12 +399,27 @@ async fn a_second_signal_ends_the_core_stop_with_an_error_and_the_telemetry_stop
 /// A stage that a second signal drops before its first poll still aborts what it was to stop: none runs on detached.
 #[tokio::test(start_paused = true)]
 async fn a_stop_that_is_never_polled_aborts_its_tasks() {
-    let (ends, ended) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(async move {
-        let _ends = ends;
-        std::future::pending::<()>().await;
-    });
-    drop(stop_tasks(None, vec![task], Vec::new(), BOUND));
-    let gone = tokio::time::timeout(BOUND, ended).await;
-    assert!(matches!(gone, Ok(Err(_))), "the task runs on: {gone:?}");
+    struct Case {
+        name: &'static str,
+        want_aborted: bool,
+    }
+    let cases = [Case {
+        name: "one task that never ends",
+        want_aborted: true,
+    }];
+    for case in cases {
+        let (ends, ended) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ends = ends;
+            std::future::pending::<()>().await;
+        });
+        drop(stop_tasks(None, vec![task], Vec::new(), BOUND));
+        let gone = tokio::time::timeout(BOUND, ended).await;
+        assert_eq!(
+            matches!(gone, Ok(Err(_))),
+            case.want_aborted,
+            "{}: {gone:?}",
+            case.name
+        );
+    }
 }

@@ -476,6 +476,37 @@ fn the_variables_resolve_to_overrides_with_their_source() {
 }
 
 #[test]
+fn the_debug_form_of_the_environment_shows_names_only() {
+    struct Case {
+        name: &'static str,
+        input: &'static [(&'static str, &'static str)],
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "nothing set",
+            input: &[],
+            want: "{}",
+        },
+        Case {
+            name: "a collector URL and a path",
+            input: &[
+                (
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    "http://collector:4318/private",
+                ),
+                ("SEMAPHORE_CONFIG", "v.yaml"),
+            ],
+            want: r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "SEMAPHORE_CONFIG"}"#,
+        },
+    ];
+    for case in cases {
+        let got = format!("{:?}", environment(case.input));
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+#[test]
 fn the_other_variables_are_read_by_name() {
     let env = Environment::read(|name| match name {
         "SEMAPHORE_LOG_LEVEL" => Some("debug".to_owned()),

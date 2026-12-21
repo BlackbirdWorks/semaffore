@@ -38,8 +38,15 @@ const ALL_VARIABLES: [&str; 8] = [
 ];
 
 /// The values of the `SEMAPHORE_*` and `OTEL_*` variables, read once by the caller.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Environment(BTreeMap<String, String>);
+
+/// A collector URL can carry a password or a token, so only the names that are set are shown.
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
 
 impl Environment {
     /// Read the variables of the relay through `lookup` (the binary passes the process environment).
