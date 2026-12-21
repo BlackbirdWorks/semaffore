@@ -5,6 +5,10 @@
 use std::time::Duration;
 
 /// The factor from `SEMAFFORE_TEST_SLOW`: a whole number from 1; unset, empty, zero or not a number gives 1.
+///
+/// ```
+/// assert!(semaffore_testhelpers::slow_factor() >= 1);
+/// ```
 #[must_use]
 pub fn slow_factor() -> u32 {
     std::env::var("SEMAFFORE_TEST_SLOW")
@@ -14,6 +18,16 @@ pub fn slow_factor() -> u32 {
 }
 
 /// `bound` times [`slow_factor`].
+///
+/// ```
+/// use std::time::Duration;
+///
+/// let bound = Duration::from_secs(5);
+/// assert_eq!(
+///     semaffore_testhelpers::scaled(bound),
+///     bound * semaffore_testhelpers::slow_factor()
+/// );
+/// ```
 #[must_use]
 pub fn scaled(bound: Duration) -> Duration {
     bound.saturating_mul(slow_factor())
