@@ -21,6 +21,7 @@ use futures_util::FutureExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
+use crate::cache::{SnapshotCache, run_writer};
 use crate::lanes::{Gather, LaneKey, LaneOut};
 use crate::loader::{Loader, PassReport, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
@@ -467,10 +468,13 @@ pub async fn run_lanes(
     places: Option<Arc<Places>>,
     count: Option<LaneCount>,
 ) {
+    let mut cache = loader.take_cache();
+    let (registry, status) = loader.state_parts();
+    let writer_stop = stop.clone();
     let (waiter, bound) = waits;
-    let mut reload = loader.take_reload();
+    let reload = loader.take_reload();
     // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
-    let mut next = loader.places();
+    let next = loader.places();
     let env = Arc::new(Env {
         settings,
         waiter,
@@ -478,7 +482,10 @@ pub async fn run_lanes(
         places,
     });
     retire_idle(&loader, &env);
-    let (gather, lanes) = loader.into_lanes();
+    let (gather, mut lanes) = loader.into_lanes();
+    if let Some(cache) = cache.as_mut() {
+        restore_places(cache.as_mut(), &loader, &gather, &mut lanes).await;
+    }
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {
@@ -498,11 +505,45 @@ pub async fn run_lanes(
         // `flagdata.Consumer`: the first pull is complete when no expected place is left unread)
         supervisor.gather.settle_empty();
     }
+    // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
+    let writer = async {
+        if let Some(cache) = cache {
+            run_writer(cache, registry, status, writer_stop).await;
+        }
+    };
+    let lanes = supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged);
+    tokio::join!(lanes, writer);
+}
+
+/// Hand the restored flag sets to the lanes and serve them at once.
+async fn restore_places(
+    cache: &mut dyn SnapshotCache,
+    loader: &Loader,
+    gather: &Gather,
+    lanes: &mut [Loader],
+) {
+    let records = cache.restore().await;
+    for lane in lanes {
+        let out = Box::pin(lane.restore(&records, loader.set_sources())).await;
+        if let (Some(key), Some(out)) = (lane.lane_key(), out) {
+            gather.seed(key, out);
+        }
+    }
+}
+
+/// Merge what the lanes deliver and follow the source list until the stop.
+async fn supervise(
+    mut supervisor: Supervisor,
+    loader: &Loader,
+    mut reload: Option<watch::Receiver<Vec<SetSource>>>,
+    (mut next, stop): (usize, &mut watch::Receiver<bool>),
+    merged: &mut mpsc::Receiver<Sent>,
+) {
     loop {
         tokio::select! {
-            () = halted(&mut stop) => break,
+            () = halted(stop) => break,
             next_sources = changed_sources(reload.as_mut()) => match next_sources {
-                Some(sources) => supervisor.follow(&loader, sources, &mut next).await,
+                Some(sources) => supervisor.follow(loader, sources, &mut next).await,
                 None => reload = None,
             },
             sent = merged.recv() => {

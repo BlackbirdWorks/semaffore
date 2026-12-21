@@ -15,6 +15,7 @@ use semaffore_config::{ApiKey, Flag, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
+use crate::cache::SetRecord;
 use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
 use tokio::sync::watch;
@@ -44,6 +45,8 @@ pub struct FlagSetState {
     pub flag_segments: BTreeMap<String, SegmentsHandle>,
     /// The rules of the flags that failed to evaluate and were told about, until this flag set is loaded again.
     pub failures: Arc<RuleFailureLog>,
+    /// What it was built from, kept only when the relay has a cache directory.
+    pub record: Option<Arc<SetRecord>>,
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
@@ -104,6 +107,7 @@ impl FlagSetState {
             segments: None,
             flag_segments: BTreeMap::new(),
             failures,
+            record: None,
         }
     }
 
@@ -200,6 +204,7 @@ impl Snapshot {
                 segments: None,
                 flag_segments: public_segments,
                 failures,
+                record: None,
             })
         });
         Self {

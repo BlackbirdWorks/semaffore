@@ -13,6 +13,7 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP only (single and bulk evaluation, API keys, flag sets, ETag, probes).
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
+- `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
 ## Non-goals
 

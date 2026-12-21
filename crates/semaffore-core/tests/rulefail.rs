@@ -51,6 +51,7 @@ f:
         segments: None,
         flag_segments: BTreeMap::new(),
         failures,
+        record: None,
     }
 }
 

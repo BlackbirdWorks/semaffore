@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 
 use crate::reload;
-use crate::wire::{WireError, from_bootstrap};
+use crate::wire::{WireError, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -287,7 +287,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
-            loader,
+            loader: with_cache(loader, parts.cache_dir),
             poll: parts.poll,
             places,
         },

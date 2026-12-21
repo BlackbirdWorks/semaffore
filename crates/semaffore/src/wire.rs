@@ -13,13 +13,13 @@ use thiserror::Error;
 use semaffore_core::flush::{
     FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
 };
-use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
-use semaffore_file::FileSource;
+use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::Settings;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -80,6 +80,8 @@ pub enum WireError {
 pub struct Parts {
     /// What the loader reads.
     pub loader: LoaderConfig,
+    /// `cacheDir`: where what is served is saved, none when unset or empty.
+    pub cache_dir: Option<String>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The poll schedule.
@@ -217,6 +219,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             speaks_h2c(bootstrap, Role::Ops),
         ),
         loader,
+        cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         config_sync_interval: config_sync_interval(bootstrap),
@@ -254,6 +257,15 @@ pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
             key: s.key.clone(),
         })
         .collect()
+}
+
+/// The loader with the cache directory of the bootstrap file, when it names one.
+#[must_use]
+pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
+    match dir {
+        Some(dir) => loader.with_cache(Box::new(StateDir::new(dir))),
+        None => loader,
+    }
 }
 
 /// The flag sets and the default set the loader reads.

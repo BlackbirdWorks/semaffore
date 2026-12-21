@@ -711,8 +711,9 @@ fn the_log_and_cache_variables_are_applied() {
             ..row("SEMAPHORE_LOG_LEVEL", p2)
         },
         Row {
-            env: vec![("SEMAPHORE_CACHE_DIR", "x".into())],
-            want_log: "cacheDir",
+            // not a directory, so the refusal shows that the variable reached the cache directory
+            env: vec![("SEMAPHORE_CACHE_DIR", "/dev/null".into())],
+            want_log: "cache directory refused",
             ..row("SEMAPHORE_CACHE_DIR", p3)
         },
     ]);

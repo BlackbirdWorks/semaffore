@@ -24,9 +24,9 @@ fn only_a_key_that_nothing_applies_is_named() {
             want: &[],
         },
         Case {
-            name: "cache dir",
+            name: "cache dir is applied",
             extra: "cacheDir: /c\n",
-            want: &["cacheDir"],
+            want: &[],
         },
         Case {
             name: "valkey tuning",

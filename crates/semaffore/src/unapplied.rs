@@ -21,7 +21,6 @@ pub fn keys(bootstrap: &Bootstrap) -> Vec<String> {
             out.push(path);
         }
     };
-    note(bootstrap.cache_dir.is_some(), "cacheDir".to_owned());
     for (name, connection) in &bootstrap.connections {
         let base = format!("connections.{name}");
         match connection {

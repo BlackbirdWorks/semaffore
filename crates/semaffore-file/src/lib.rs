@@ -1,6 +1,10 @@
 //! The file source: a directory as a source of flag set files. A development and test source, the `file` connection of
 //! semaphore's bootstrap (`internal/relay/bootstrap/connection_file.go`).
 
+mod cache;
+
+pub use cache::StateDir;
+
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 

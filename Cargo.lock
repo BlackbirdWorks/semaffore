@@ -3075,8 +3075,16 @@ dependencies = [
 name = "semaffore-file"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "jiff",
+ "semaffore-config",
  "semaffore-core",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

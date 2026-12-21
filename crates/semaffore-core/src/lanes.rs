@@ -181,6 +181,23 @@ impl Gather {
         drop(slots);
     }
 
+    /// The restored answer of a place before its lane looked: served at once, the readiness is not told.
+    pub fn seed(&self, key: &LaneKey, out: LaneOut) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
+            return;
+        };
+        if let Some(slot) = slots.outs.get_mut(index) {
+            *slot = Some(out);
+        }
+        let (snapshot, where_is) = Self::merge(&slots);
+        self.registry.store(snapshot.0);
+        if let Some(map) = &self.place_map {
+            map.replace(where_is);
+        }
+        drop(slots);
+    }
+
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
