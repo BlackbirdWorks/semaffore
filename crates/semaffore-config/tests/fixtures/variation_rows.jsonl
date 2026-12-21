@@ -162,9 +162,9 @@
 {"yaml": "[0.0]", "class": "list", "want": {"value": [0]}}
 {"yaml": "{k: 0.0}", "class": "mapval", "want": {"value": {"k": 0}}}
 {"yaml": "{0.0: v}", "class": "mapkey", "want": "refuse"}
-{"yaml": "-0.0", "class": "top", "want": {"value": 0}}
-{"yaml": "[-0.0]", "class": "list", "want": {"value": [0]}}
-{"yaml": "{k: -0.0}", "class": "mapval", "want": {"value": {"k": 0}}}
+{"yaml": "-0.0", "class": "top", "want": {"value": -0.0}}
+{"yaml": "[-0.0]", "class": "list", "want": {"value": [-0.0]}}
+{"yaml": "{k: -0.0}", "class": "mapval", "want": {"value": {"k": -0.0}}}
 {"yaml": "{-0.0: v}", "class": "mapkey", "want": "refuse"}
 {"yaml": "1e400", "class": "top", "want": {"value": "1e400"}}
 {"yaml": "[1e400]", "class": "list", "want": {"value": ["1e400"]}}

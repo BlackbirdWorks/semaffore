@@ -1141,9 +1141,10 @@ fn scalar_to_value(scalar: &Scalar, top: Values) -> Result<Value, &'static str> 
 }
 
 /// semaphore serves a float that has no fraction without one (`1000`); a whole float is kept as an integer so the
-/// served text is the same.
+/// served text is the same. Negative zero stays a float: Go writes it as `-0`, an integer has no sign for it.
 fn float_value(f: f64) -> Value {
-    let whole = (f.fract() == 0.0 && f.abs() < 9e15)
+    let negative_zero = f == 0.0 && f.is_sign_negative();
+    let whole = (f.fract() == 0.0 && f.abs() < 9e15 && !negative_zero)
         .then(|| format!("{f}").parse::<i64>().ok())
         .flatten();
     whole.map_or_else(
