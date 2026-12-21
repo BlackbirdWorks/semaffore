@@ -44,10 +44,10 @@ f:
     FlagSetState {
         name: "main".to_owned(),
         api_keys: Vec::new(),
-        flags,
-        queries,
+        flags: Arc::new(flags),
+        queries: Arc::new(queries),
         version: "1".to_owned(),
-        terms: BTreeMap::new(),
+        terms: Arc::default(),
         segments: None,
         flag_segments: BTreeMap::new(),
         failures,

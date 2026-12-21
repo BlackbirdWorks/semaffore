@@ -19,6 +19,8 @@ mod segments;
 #[cfg(test)]
 mod segments_jsonlogic;
 #[cfg(test)]
+mod sharing;
+#[cfg(test)]
 mod spans;
 #[cfg(test)]
 mod status;
