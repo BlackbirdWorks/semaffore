@@ -1954,6 +1954,8 @@ impl Loader {
         self.refusals.remove(&id);
         match parsed {
             Ok(file) => {
+                // never of the bytes, which hold the API keys
+                let digest = ContentDigest::of(file.without_keys().as_bytes());
                 let file = Arc::new(file);
                 self.set_files.insert(
                     id,
@@ -1962,7 +1964,7 @@ impl Loader {
                         file: Some(Arc::clone(&file)),
                         claims_only: None,
                         refused: None,
-                        digest: Some(ContentDigest::of(&object.body)),
+                        digest: Some(digest),
                     },
                 );
                 Some(file)

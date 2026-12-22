@@ -4,8 +4,8 @@
 #![cfg(test)]
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -20,10 +20,11 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError}
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
-use semaffore_http::server::{AppState, Settings, ops_router, serve};
+use semaffore_http::server::{AppState, Settings, ops_router, router, serve};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::read_json;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -93,11 +94,24 @@ struct Relay {
     deny: Arc<AtomicBool>,
     schedule: Arc<ManualWaiter>,
     base: String,
+    api: String,
     registry: Arc<Registry>,
     lanes: u64,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
     _served: oneshot::Sender<()>,
+    _answered: oneshot::Sender<()>,
+}
+
+/// Serve the main port of `state`; its base URL, and what ends it when dropped.
+async fn listen(state: AppState) -> (String, oneshot::Sender<()>) {
+    let main = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", main.local_addr().unwrap());
+    let (answered, closed) = oneshot::channel::<()>();
+    tokio::spawn(serve(main, router(state), async move {
+        let _ = closed.await;
+    }));
+    (api, answered)
 }
 
 struct Setup {
@@ -179,6 +193,7 @@ impl Relay {
             clock,
             settings: Arc::new(Settings::default()),
         };
+        let (api, answered) = listen(state.clone()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (served, ended) = oneshot::channel::<()>();
@@ -191,11 +206,13 @@ impl Relay {
             deny,
             schedule,
             base,
+            api,
             registry,
             lanes,
             stop,
             task,
             _served: served,
+            _answered: answered,
         };
         relay.passed(lanes).await;
         relay
@@ -224,6 +241,20 @@ impl Relay {
     async fn config(&self) -> Value {
         let response = reqwest::get(format!("{}/info", self.base)).await.unwrap();
         read_json::<Info>(response).await.unwrap().config
+    }
+
+    /// The status of an evaluation of the flag `on` asked with `key`.
+    async fn status_of(&self, key: &str) -> u16 {
+        reqwest::Client::new()
+            .post(format!("{}/ofrep/v1/evaluate/flags/on", self.api))
+            .bearer_auth(key)
+            .header("content-type", "application/json")
+            .body(r#"{"context":{"targetingKey":"u"}}"#)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
     }
 
     async fn stop(self) {
@@ -478,4 +509,177 @@ async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() 
     assert_eq!(got["disabledAdminKeys"], 0, "rotated");
     assert_eq!(got["flagSets"], clear, "rotated");
     relay.stop().await;
+}
+
+/// The checksums and sizes `/info` shows: the content checksum, then each object by its kind.
+fn sums(config: &Value) -> (Value, BTreeMap<String, [Value; 4]>) {
+    let held = config["objects"].as_array().unwrap();
+    let objects = config["flagSources"]["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|object| {
+            let state = held.iter().find(|o| o["name"] == object["name"]).unwrap();
+            let shown = [
+                object["checksum"].clone(),
+                object["size"].clone(),
+                state["checksumHeld"].clone(),
+                state["checksumListed"].clone(),
+            ];
+            (object["kind"].as_str().unwrap().to_owned(), shown)
+        })
+        .collect();
+    (config["flagSources"]["contentChecksum"].clone(), objects)
+}
+
+fn decoded(key: &str) -> String {
+    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
+}
+
+// "key-one"
+const FIRST: &str = "a2V5LW9uZQ==";
+
+struct Rotation {
+    name: &'static str,
+    /// The API key of the flag set file after the change, in base64.
+    key: &'static str,
+    flags: &'static str,
+    /// The kinds of the objects whose checksums change.
+    changed: &'static [&'static str],
+    /// The answer to the first key after the change.
+    first_key: u16,
+}
+async fn change_and_compare(relay: &Relay, case: &Rotation) {
+    let before = relay.config().await;
+    assert_eq!(relay.status_of(&decoded(FIRST)).await, 200, "{}", case.name);
+    write(relay.dir.path(), "f.yaml", case.flags);
+    write(
+        relay.dir.path(),
+        "flagsets/s.yaml",
+        &set_file("s", case.key, "{key: f.yaml}"),
+    );
+    relay.pass().await;
+    let after = relay.config().await;
+    let ((content, objects), (new_content, new_objects)) = (sums(&before), sums(&after));
+    assert_eq!(
+        content != new_content,
+        !case.changed.is_empty(),
+        "{}: contentChecksum",
+        case.name
+    );
+    let changed: Vec<&str> = objects
+        .iter()
+        .filter(|(kind, shown)| new_objects.get(*kind) != Some(*shown))
+        .map(|(kind, _)| kind.as_str())
+        .collect();
+    assert_eq!(changed, case.changed, "{}: objects", case.name);
+    assert_eq!(
+        after["generation"].as_u64(),
+        before["generation"].as_u64().map(|n| n.saturating_add(1)),
+        "{}: generation",
+        case.name
+    );
+    assert_eq!(
+        relay.status_of(&decoded(case.key)).await,
+        200,
+        "{}: the key of the file",
+        case.name
+    );
+    assert_eq!(
+        relay.status_of(&decoded(FIRST)).await,
+        case.first_key,
+        "{}: the first key",
+        case.name
+    );
+}
+
+/// Nothing `/info` shows comes from an API key; a change of a key still takes effect and is a new generation. The Go
+/// relay serves the SHA-256 of the bytes of a flag set file, keys included.
+#[tokio::test]
+async fn info_checksums_take_nothing_from_the_api_keys() {
+    let cases = [
+        Rotation {
+            name: "only the key changes, to one of another length",
+            key: "a2V5LXJvdGF0ZWQtbG9uZ2Vy",
+            flags: FLAG_A,
+            changed: &[],
+            first_key: 401,
+        },
+        Rotation {
+            name: "only a flag value changes",
+            key: FIRST,
+            flags: FLAG_B,
+            changed: &["flags"],
+            first_key: 200,
+        },
+    ];
+    for case in cases {
+        let relay = Relay::start(Setup {
+            two: false,
+            limit: None,
+            admin: Vec::new(),
+        })
+        .await;
+        change_and_compare(&relay, &case).await;
+        relay.stop().await;
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    // "key-one"
+    let key = decoded("a2V5LW9uZQ==");
+    write(
+        relay.dir.path(),
+        "flagsets/s.yaml",
+        &format!("name: s\napiKeys: [{key}, {key}]\nflags:\n  - {{key: f.yaml}}\n"),
+    );
+    // a problem is told when a second complete pass finds it
+    relay.pass().await;
+    relay.pass().await;
+    let config = relay.config().await;
+    relay.stop().await;
+    let info = config.to_string();
+    let log = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        config["flagSources"]["invalid"][0]["reason"],
+        "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: duplicate of \
+         documents[0].flagSets[0].apiKeys[0]"
+    );
+    assert!(log.contains("duplicate of"), "{log}");
+    let digest = Sha256::digest(key.as_bytes());
+    let start = digest.first_chunk().copied().map(u32::from_be_bytes);
+    let hash = format!("{:08x}", start.unwrap());
+    for (place, text) in [("/info", info), ("the log", log)] {
+        assert!(!text.contains(&hash), "{place}: a hash of the key");
+        assert!(!text.contains(&key), "{place}: the key");
+    }
 }

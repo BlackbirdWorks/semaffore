@@ -1,13 +1,14 @@
 //! What the loader knows about its passes and about what it serves, as plain data for `GET /info`.
 //!
 //! The gather of the lanes counts and publishes a whole [`LoadReport`] after each pass; a reader takes it with one
-//! atomic load. Nothing here holds an API key or the content of a file.
+//! atomic load. No report holds an API key, anything computed from one, or the content of a file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
 use crate::ratelimit::Limit;
@@ -55,9 +56,9 @@ pub struct ServedObject {
     pub connection: String,
     /// Its key.
     pub key: String,
-    /// The SHA-256 of the content served.
+    /// The SHA-256 of the content served; for a flag set file, of its definition without the API keys.
     pub checksum: String,
-    /// The bytes of the content served.
+    /// The bytes of what `checksum` is computed over.
     pub size: u64,
     /// The flags the content holds (the flag sets, for a flag set file).
     pub flags: usize,
@@ -212,6 +213,8 @@ pub struct RequestLimit {
 #[derive(Debug, Default)]
 pub(crate) struct Counter {
     report: LoadReport,
+    /// The API keys of the flag sets of the report, in its order: compared, never shown.
+    keys: Vec<Vec<ApiKey>>,
 }
 
 impl Counter {
@@ -248,13 +251,15 @@ impl Counter {
         for object in &place.objects {
             let _ = writeln!(content, "{} {}", object.name, object.checksum);
         }
-        // nothing that comes from an API key is hashed, their number included: a change of it is seen by comparison
+        // nothing that comes from an API key is hashed, their number included: a change of one is seen by comparison
         for set in &sets {
             let _ = writeln!(content, "{} {}", set.name, set.flags);
         }
         let checksum = sha256_hex(content.as_bytes());
+        let keys: Vec<Vec<ApiKey>> = snapshot.sets().map(|set| set.api_keys.clone()).collect();
         let report = &mut self.report;
-        if checksum != report.content_checksum || sets != report.sets {
+        if checksum != report.content_checksum || sets != report.sets || keys != self.keys {
+            self.keys = keys;
             let tally = &mut report.tally;
             tally.generation = tally.generation.saturating_add(1);
             tally.last_applied = now;
