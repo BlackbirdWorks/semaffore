@@ -12,6 +12,9 @@ use tokio::net::TcpStream;
 
 use crate::{Rig, decode};
 
+#[cfg(test)]
+mod refusals;
+
 const CONDITIONAL: &str = include_str!("../fixtures/if_none_match.jsonl");
 const KEY: &str = "dGVuYW50LWtleQ==";
 const BULK: &str = "/ofrep/v1/evaluate/flags";

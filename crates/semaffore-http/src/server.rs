@@ -19,7 +19,6 @@ use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
 
-use crate::auth::carries_credential;
 use crate::cors;
 use crate::ofrep;
 use crate::tls::{CertRegistry, ListenerInfo};
@@ -103,7 +102,6 @@ const VERSION_HEADERS: [HeaderName; 2] = [
 
 /// What the header layer of the main port reads on every answer, built once.
 struct Shared {
-    registry: Arc<Registry>,
     version: Option<HeaderValue>,
 }
 
@@ -136,7 +134,6 @@ impl Shared {
     fn of(state: &AppState) -> Self {
         let settings = &state.settings;
         Self {
-            registry: Arc::clone(&state.registry),
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -182,7 +179,6 @@ where
 
     fn call(&mut self, request: Request) -> Self::Future {
         let health = HEALTH_PATHS.contains(&request.uri().path());
-        let credential = carries_credential(request.headers());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
@@ -220,9 +216,9 @@ where
                 headers.insert(header::VARY, VARY_ORIGIN);
             } else {
                 headers.insert(header::VARY, VARY);
-                if credential || shared.registry.load().auth_required() {
-                    headers.insert(header::CACHE_CONTROL, PRIVATE);
-                }
+                // semaphore's authentication is always on (`AuthenticationEnabled` of its flag set adapter is true),
+                // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
+                headers.insert(header::CACHE_CONTROL, PRIVATE);
             }
             match cors {
                 cors::Request::Simple => cors::grant(headers),
