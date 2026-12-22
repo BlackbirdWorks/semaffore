@@ -360,7 +360,7 @@ impl Gather {
             out.modified.clone_from(&before.modified);
         }
         if let Some(held) = slots.held.get_mut(index) {
-            held.retain(|(entry, _)| {
+            held.retain_mut(|(entry, _)| {
                 let Some(file) = &entry.file else {
                     return false;
                 };
@@ -372,7 +372,7 @@ impl Gather {
                 }
                 // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
                 // something that could not be listed covers it
-                out.set_files.as_ref().is_none_or(|found| {
+                let kept = out.set_files.as_ref().is_none_or(|found| {
                     let name = format!("{}/{}", file.0, file.1);
                     found.contains(file)
                         || out
@@ -380,7 +380,16 @@ impl Gather {
                             .incomplete
                             .iter()
                             .any(|part| name.starts_with(&part.source))
-                })
+                });
+                // semaphore `assignClaims`, phase two: a listed file that gave the pass no flag set is not readable
+                // now, so what is held for it yields to a readable one. A pass that the request limit cut may not
+                // have read it at all
+                entry.yields |= out.listing == Listing::Read
+                    && out
+                        .set_files
+                        .as_ref()
+                        .is_some_and(|found| found.contains(file));
+                kept
             });
         }
         let complete = !out.incomplete && !out.unread;

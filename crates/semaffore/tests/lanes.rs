@@ -21,7 +21,7 @@ use semaffore_core::segments::{ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -1428,4 +1428,102 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(2), "the earlier file is served");
     rig.stopped().await;
+}
+
+fn decoded(key: &str) -> String {
+    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
+}
+
+/// A flag set `name` with the key `SERVED_KEY` and the one flag file `f.yaml`.
+fn keyed(name: &str) -> String {
+    format!(
+        "name: {name}\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(SERVED_KEY)
+    )
+}
+
+/// What was taken over yields its claims while the new place cannot use its flag set file (semaphore `assignClaims`,
+/// phase two), and is served, and told as served, while nobody else claims them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used() {
+    struct Case {
+        name: &'static str,
+        /// The flag set file at the new place; none: it cannot be read.
+        content: Option<&'static str>,
+        /// A later place claims the same API key.
+        claimed: bool,
+        /// The flags behind the key.
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "an invalid file, the key claimed by a later place",
+            content: Some("{"),
+            claimed: true,
+            want: 2,
+        },
+        Case {
+            name: "an empty file, the key claimed by a later place",
+            content: Some(""),
+            claimed: true,
+            want: 2,
+        },
+        Case {
+            name: "a file that cannot be read, the key claimed by a later place",
+            content: None,
+            claimed: true,
+            want: 2,
+        },
+        Case {
+            name: "an invalid file, nobody else claims the key",
+            content: Some("{"),
+            claimed: false,
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let mut doubles = vec![Double::new(&keyed("x"), ONE)];
+        if case.claimed {
+            doubles.push(Double::new(&keyed("z"), TWO));
+        }
+        let rig = Rig::start(&doubles);
+        rig.passes(u64::try_from(doubles.len()).unwrap()).await;
+        let key = decoded(SERVED_KEY);
+        let behind = || rig.registry.load().resolve(&key).map(|set| set.flags.len());
+        assert_eq!(behind(), Some(1), "{}: served", case.name);
+        match case.content {
+            Some(content) => doubles[0].put("sets/x.yaml", content),
+            None => doubles[0]
+                .unreadable
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("sets/x.yaml"),
+        }
+        let before = rig.status.passes();
+        let sources = (0..doubles.len()).map(|at| SetSource {
+            connection: format!("c{at}"),
+            prefix: Some(if at == 0 { "sets" } else { "sets/" }.to_owned()),
+            key: None,
+        });
+        rig.sources.send_replace(sources.collect());
+        // the other place may tell a pass of its own: wait for the one of the new place, which names the file
+        let told = || !rig.status.report().place.invalid.is_empty();
+        let mut seen = rig.status.subscribe();
+        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n > before && told()))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(reached, "{}: the new place did not answer", case.name);
+        assert_eq!(behind(), Some(case.want), "{}: the key", case.name);
+        let kept: Vec<bool> = rig
+            .status
+            .report()
+            .place
+            .invalid
+            .iter()
+            .filter(|file| file.file == "c0/sets/x.yaml")
+            .map(|file| file.kept_previous)
+            .collect();
+        assert_eq!(kept, [true], "{}: told as kept", case.name);
+        rig.stopped().await;
+    }
 }

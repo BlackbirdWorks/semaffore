@@ -2259,6 +2259,17 @@ impl Loader {
         Some(def)
     }
 
+    /// The problem of a flag set file that gives no flag set says that the one taken over for it is served.
+    fn note_taken_kept(&mut self, connection: &str, key: &str) {
+        let file = (connection.to_owned(), key.to_owned());
+        if !self.taken.values().any(|(of, _)| *of == file) {
+            return;
+        }
+        if let Some(problem) = self.pass_problems.get_mut(&label(&file)) {
+            problem.kept = true;
+        }
+    }
+
     /// The flag set files a listing of the place found.
     fn note_set_files(&mut self, listed: &[ObjectInfo], connection: &str) {
         self.found_set_files = Some(
@@ -2343,6 +2354,9 @@ impl Loader {
                         let file = self.set_file(&spec.connection, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
+                        if file.is_none() {
+                            self.note_taken_kept(&spec.connection, &info.key);
+                        }
                         if let Some(file) = file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
