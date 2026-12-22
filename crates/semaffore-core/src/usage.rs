@@ -90,6 +90,11 @@ pub trait UsageSink: Send + Sync {
     fn abandon(&self, attempt: AttemptId) {
         let _ = attempt;
     }
+
+    /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
 }
 
 #[derive(Debug, Default)]
