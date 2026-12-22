@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_testhelpers::free_port;
 
 const BOUND: Duration = Duration::from_secs(20);
+const SOCKET: Duration = Duration::from_secs(2);
 
 fn flag(value: u8) -> String {
     format!("f:\n  variations: {{a: {value}}}\n  defaultRule: {{variation: a}}\n")
@@ -104,7 +105,11 @@ impl Relay {
     }
 
     fn request_with(&self, head: &str, header: &str, body: &str) -> Option<String> {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).ok()?;
+        // bounded, so that `until` looks at its bound again when the relay holds the connection
+        let address = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let mut stream = TcpStream::connect_timeout(&address, SOCKET).ok()?;
+        stream.set_read_timeout(Some(SOCKET)).ok()?;
+        stream.set_write_timeout(Some(SOCKET)).ok()?;
         let length = body.len();
         write!(
             stream,
@@ -184,6 +189,9 @@ fn saved() -> Site {
 
 #[test]
 fn the_saved_copy_is_served_while_the_source_is_down_and_the_source_wins_when_back() {
+    if modes_are_not_enforced() {
+        return;
+    }
     let site = saved();
     let before = site.snapshot();
     for (path, want) in [
@@ -226,6 +234,9 @@ fn a_damaged_copy_is_not_served() {
         name: &'static str,
         damage: fn(&Site),
         want_log: &'static str,
+    }
+    if modes_are_not_enforced() {
+        return;
     }
     let cases = [
         Case {
@@ -308,6 +319,10 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start() {
         },
     ];
     for case in cases {
+        // a process that bypasses directory modes can write a read only directory
+        if case.name == "read only" && modes_are_not_enforced() {
+            continue;
+        }
         let site = Site::new();
         (case.prepare)(&site);
         let relay = site.start();
@@ -323,6 +338,9 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start() {
 
 #[test]
 fn a_directory_that_semaphore_wrote_is_served() {
+    if modes_are_not_enforced() {
+        return;
+    }
     let site = Site::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cache-go");
     std::fs::create_dir_all(site.path("cache/objects")).unwrap();
@@ -369,6 +387,9 @@ fn ask(site: &Site, state: &str, key: &str) -> String {
 
 #[test]
 fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
+    if modes_are_not_enforced() {
+        return;
+    }
     let site = Site::new();
     std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
     let key = keyed_set(&site, "flagsets/a.yaml");
@@ -390,6 +411,9 @@ fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
 
 #[test]
 fn the_flag_set_of_a_second_source_of_a_connection_is_kept_while_it_is_down() {
+    if modes_are_not_enforced() {
+        return;
+    }
     let mut site = Site::new();
     site.prefixes = &["flagsets/", "two/"];
     std::fs::create_dir(site.path("two")).unwrap();

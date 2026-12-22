@@ -24,7 +24,7 @@ pub struct ConfigInfo {
     flag_sets: Vec<FlagSetInfo>,
     objects: Vec<ObjectState>,
     withdrawn: Vec<Withdrawn>,
-    pending_restart: [&'static str; 0],
+    pending_restart: Vec<&'static str>,
     public: Public,
     state: CacheInfo,
     disabled_admin_keys: usize,
@@ -321,7 +321,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
                 })
             })
             .collect(),
-        pending_restart: [],
+        pending_restart: status.pending_restart().to_vec(),
         public: Public {
             present: !report.public_sets.is_empty(),
             sets: report.public_sets.clone(),

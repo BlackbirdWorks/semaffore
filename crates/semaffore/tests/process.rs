@@ -84,6 +84,12 @@ impl Relay {
         ] {
             command.env_remove(name);
         }
+        // what the runner exports would change what `/info` says of OpenTelemetry
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|name| name.starts_with("OTEL_")) {
+                command.env_remove(name);
+            }
+        }
         let child = command.envs(env.iter().copied()).spawn().unwrap();
         Self { child, log }
     }
@@ -1378,6 +1384,44 @@ fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
                     .collect()
             });
         assert_eq!(listeners, case.want_listeners, "{}", case.name);
+    }
+}
+
+#[test]
+fn info_names_the_settings_that_wait_for_a_restart() {
+    let (port, ops) = (free_port(), free_port());
+    let site = Site::new(port, "");
+    let running = site.bootstrap(port, "").replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!(
+            "address: \"127.0.0.1:{port}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+        ),
+    );
+    site.write(&running);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, ops), "not ready: {}", relay.output());
+    let pending = || info(ops).map(|got| got["config"]["pendingRestart"].clone());
+    assert_eq!(pending(), Some(serde_json::json!([])));
+    for (text, want) in [
+        (
+            running.replace("server:\n", "server:\n  versionHeader: false\n"),
+            serde_json::json!(["server.versionHeader"]),
+        ),
+        (running.clone(), serde_json::json!([])),
+    ] {
+        site.write(&text);
+        relay.signal("HUP");
+        assert!(
+            until(|| pending().as_ref() == Some(&want)),
+            "want {want}, got {:?}: {}",
+            pending(),
+            relay.output()
+        );
     }
 }
 

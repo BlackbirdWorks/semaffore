@@ -10,9 +10,10 @@ use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::REFUSED;
+use semaffore_core::segments::{ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -77,8 +78,9 @@ impl Source for Bucket {
     }
 }
 
+/// The saved flag sets, and the number of saves that fail from now on.
 #[derive(Clone, Default)]
-struct Cache(Arc<Mutex<Vec<Arc<SetRecord>>>>);
+struct Cache(Arc<Mutex<Vec<Arc<SetRecord>>>>, Arc<watch::Sender<usize>>);
 
 impl SnapshotCache for Cache {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
@@ -87,6 +89,10 @@ impl SnapshotCache for Cache {
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            if *self.1.borrow() > 0 {
+                self.1.send_modify(|left| *left = left.saturating_sub(1));
+                return false;
+            }
             *lock(&self.0) = sets.to_vec();
             true
         })
@@ -104,11 +110,17 @@ struct Looked {
     saved: Vec<String>,
     generation: u64,
     registry: Arc<Registry>,
+    objects: Vec<String>,
 }
 
-/// As [`run`], with the generation the loader reports and what it serves.
-async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
-    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+/// The loader of one run and the number of its places.
+fn loader(
+    files: &Arc<Bucket>,
+    cache: &Cache,
+    default_key: &str,
+    registry: &Arc<Registry>,
+    status: &Arc<Status>,
+) -> (Loader, usize) {
     let source: Arc<dyn Source> = Arc::<Bucket>::clone(files);
     let default_set = (!default_key.is_empty()).then(|| {
         let (key, prefix) = if default_key.ends_with('/') {
@@ -143,10 +155,25 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let loader = Loader::new(
         cfg,
         BTreeMap::from([("c".to_owned(), source)]),
-        Arc::clone(&registry),
-        Arc::clone(&status),
+        Arc::clone(registry),
+        Arc::clone(status),
     )
-    .with_cache(Box::new(cache.clone()));
+    .with_cache(Box::new(cache.clone()))
+    .with_segments(SegmentSetup {
+        states: ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    (loader, places)
+}
+
+/// As [`run`], with the generation the loader reports and what it serves.
+async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, places) = loader(files, cache, default_key, &registry, &status);
     let (stop, stopped) = watch::channel(false);
     let waiter = Arc::new(ManualWaiter::new());
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
@@ -161,10 +188,23 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     ));
     let mut seen = status.subscribe();
     let want = u64::try_from(places).unwrap_or_default();
-    let looked = tokio::time::timeout(GUARD, seen.wait_for(|passes| *passes >= want))
+    // a place whose source is down may never be read; else wait until each place has answered
+    let source_down = lock(&files.down)
+        .iter()
+        .any(|down| [ROOT, "one/", "two/"].contains(down));
+    let looked = tokio::time::timeout(
+        GUARD,
+        seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
+    )
+    .await
+    .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "not every place was looked at");
+    // a save that is to fail has failed before the stop, so that only a later one can write
+    let mut failing = cache.1.subscribe();
+    let failed = tokio::time::timeout(GUARD, failing.wait_for(|left| *left == 0))
         .await
         .is_ok_and(|waited| waited.is_ok());
-    assert!(looked, "not every place was looked at");
+    assert!(failed, "nothing was saved");
     let mut served: Vec<String> = registry
         .load()
         .sets()
@@ -180,6 +220,13 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         served,
         saved,
         generation: status.report().tally.generation,
+        objects: status
+            .report()
+            .place
+            .objects
+            .iter()
+            .map(|object| object.key.clone())
+            .collect(),
         registry,
     }
 }
@@ -554,4 +601,146 @@ async fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one() 
         lock(&files.files).insert("one/a.yaml".to_owned(), set);
         check(&files, &cache, case.claim, "a", &[case.name, "given again"]).await;
     }
+}
+
+/// The flag sets with a segment `s`, the API keys of every flag set and the files `/info` lists.
+fn seen(looked: &Looked) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let snapshot = looked.registry.load();
+    let mut segmented: Vec<String> = snapshot
+        .sets()
+        .filter(|set| set.segments.as_ref().is_some_and(|h| h.0.defines("s")))
+        .map(|set| set.name.clone())
+        .collect();
+    segmented.sort();
+    let mut keys: Vec<String> = snapshot
+        .sets()
+        .flat_map(|set| set.api_keys.iter().map(|key| key.expose().to_owned()))
+        .collect();
+    keys.sort();
+    let mut files: Vec<String> = looked.objects.clone();
+    files.sort();
+    (segmented, keys, files)
+}
+
+fn saved_keys(cache: &Cache) -> Vec<String> {
+    let mut keys: Vec<String> = lock(&cache.0)
+        .iter()
+        .flat_map(|set| set.api_keys.iter().map(|key| key.expose().to_owned()))
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[tokio::test]
+async fn a_save_that_failed_is_tried_again() {
+    let (files, cache) = source(true);
+    cache.1.send_replace(1);
+    let (_, saved) = run(&files, &cache, "").await;
+    assert_eq!(saved, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_given() {
+    struct Case {
+        name: &'static str,
+        break_it: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the file cannot be listed",
+            break_it: |files| lock(&files.down).push("seg/"),
+        },
+        Case {
+            name: "the file cannot be read",
+            break_it: |files| {
+                lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+            },
+        },
+        Case {
+            name: "the file does not parse",
+            break_it: |files| {
+                lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
+            },
+        },
+        Case {
+            name: "the file is removed",
+            break_it: |files| {
+                lock(&files.files).remove("seg/s.yaml");
+            },
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n"
+                .to_owned(),
+        );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run(&files, &cache, "").await;
+        (case.break_it)(&files);
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            assert_eq!(seen(&looked).0, ["a"], "{}: {restart}", case.name);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rotated_key_does_not_come_back_from_the_copy() {
+    struct Case {
+        name: &'static str,
+        /// What goes wrong in the run that reads the new key.
+        break_it: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the flag file does not parse",
+            break_it: |files| {
+                lock(&files.files).insert("f.yaml".to_owned(), "f: [".to_owned());
+            },
+        },
+        Case {
+            name: "the request limit cuts the flag file",
+            break_it: |files| {
+                lock(&files.fails).insert("f.yaml", || SourceError::Failed(REFUSED.to_owned()));
+            },
+        },
+        Case {
+            name: "a second source has nothing restored and is down",
+            break_it: |files| lock(&files.down).push("two/"),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        run(&files, &cache, "").await;
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        (case.break_it)(&files);
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(seen(&looked).1, ["set-new"], "{}: live", case.name);
+        assert_eq!(saved_keys(&cache), ["set-new"], "{}: saved", case.name);
+        lock(&files.down).push("one/");
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(seen(&looked).1, ["set-new"], "{}: restored", case.name);
+    }
+}
+
+#[tokio::test]
+async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
+    let (files, cache) = source(true);
+    lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+    lock(&files.files).insert(
+        "two/b.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: g.yaml\n".to_owned(),
+    );
+    let looked = look(&files, &cache, "").await;
+    assert_eq!(looked.served, ["a:1"]);
+    assert_eq!(seen(&looked).2, ["f.yaml", "flagsets/25fcc77dbf8b.yaml"]);
 }

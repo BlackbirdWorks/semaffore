@@ -116,7 +116,9 @@ impl Refresher {
         if self.state().idle {
             return Ok(());
         }
-        let need = self.ask_in_turn().await?;
+        let Some(need) = self.ask_in_turn().await? else {
+            return Ok(());
+        };
         let mut progress = self.0.progress.subscribe();
         loop {
             {
@@ -142,9 +144,10 @@ impl Refresher {
 
     /// `askInTurn`: ask now when no interval runs, else wait for its end and ask, or share the ask of a call that
     /// waited for the same end.
-    async fn ask_in_turn(&self) -> Result<u64, RefreshError> {
+    /// None when the place retired during the wait: there is nothing to ask.
+    async fn ask_in_turn(&self) -> Result<Option<u64>, RefreshError> {
         let slot = match self.ask_if_free()? {
-            Ok(need) => return Ok(need),
+            Ok(need) => return Ok(Some(need)),
             Err(slot) => slot,
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
@@ -154,8 +157,15 @@ impl Refresher {
             tokio::select! {
                 () = &mut interval => break,
                 changed = progress.changed() => {
-                    if changed.is_err() || self.state().stopped {
+                    let (stopped, idle) = {
+                        let state = self.state();
+                        (state.stopped, state.idle)
+                    };
+                    if changed.is_err() || stopped {
                         return Err(RefreshError::Stopped);
+                    }
+                    if idle {
+                        return Ok(None);
                     }
                 }
             }
@@ -164,11 +174,14 @@ impl Refresher {
         if state.stopped {
             return Err(RefreshError::Stopped);
         }
+        if state.idle {
+            return Ok(None);
+        }
         if state.asked_at.is_none_or(|at| at < slot) {
             let now = self.0.clock.elapsed().max(slot);
-            return Ok(self.ask(&mut state, now));
+            return Ok(Some(self.ask(&mut state, now)));
         }
-        Ok(state.asked_need)
+        Ok(Some(state.asked_need))
     }
 
     /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval.

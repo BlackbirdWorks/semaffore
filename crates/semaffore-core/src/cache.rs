@@ -89,15 +89,23 @@ pub(crate) async fn run_writer(
         let stopping = *stop.borrow();
         published.mark_unchanged();
         passes.mark_unchanged();
-        // a first state that a source has not reported would be a partial one
-        if status.flag_sources_read() {
-            let now: Vec<Arc<SetRecord>> = registry
-                .load()
-                .sets()
-                .filter_map(|set| set.record.clone())
-                .collect();
-            if now != saved {
-                status.saved(cache.save(&now).await);
+        let served: Vec<Arc<SetRecord>> = registry
+            .load()
+            .sets()
+            .filter_map(|set| set.record.clone())
+            .collect();
+        // a first state that a source has not reported would be a partial one; only the changed keys of what is saved
+        // are written before, so that a key the relay refuses does not come back with a restart
+        let now = if status.flag_sources_read() {
+            served
+        } else {
+            rekeyed(&saved, &served)
+        };
+        if now != saved {
+            let worked = cache.save(&now).await;
+            status.saved(worked);
+            // a failed save is tried again after the next pass, and at the stop
+            if worked {
                 saved = now;
             }
         }
@@ -110,4 +118,17 @@ pub(crate) async fn run_writer(
             _ = stop.wait_for(|stopped| *stopped) => {}
         }
     }
+}
+
+/// The saved flag sets, with the served one in place of each whose API keys changed.
+fn rekeyed(saved: &[Arc<SetRecord>], served: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+    saved
+        .iter()
+        .map(|old| {
+            let new = served
+                .iter()
+                .find(|new| new.name == old.name && new.api_keys != old.api_keys);
+            Arc::clone(new.unwrap_or(old))
+        })
+        .collect()
 }

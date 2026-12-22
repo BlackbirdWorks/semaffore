@@ -1276,3 +1276,21 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later() {
         await_join(task, case.name, "run_refreshable").await;
     }
 }
+
+#[tokio::test]
+async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
+    let (places, _clock, waiter) = places(SECOND);
+    let first = ask(&places, &["a"]);
+    asked(&places, &[0]).await;
+    places.begin(0);
+    places.end(0, &[0, 0]);
+    first.await.unwrap().unwrap();
+    let again = ask(&places, &["a"]);
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
+    }
+    places.remove(0);
+    // the interval never ends here: the bound is the guard against the hang
+    let ended = tokio::time::timeout(Duration::from_secs(10), again).await;
+    assert!(matches!(ended, Ok(Ok(Ok(())))), "{ended:?}");
+}

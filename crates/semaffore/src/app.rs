@@ -636,6 +636,7 @@ fn spawn_reload(
     let overrides = Arc::new(overrides.clone());
     let running = Arc::new(running);
     let registry = Arc::clone(&state.registry);
+    let status = Arc::clone(&state.status);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
@@ -695,12 +696,14 @@ fn spawn_reload(
             });
             match read {
                 Ok(reload::Outcome::Unchanged) => {
+                    status.set_pending_restart(Vec::new());
                     told.clear();
                     tracing::info!(
                         "reload: the bootstrap file was read again, nothing that needs a restart changed"
                     );
                 }
                 Ok(reload::Outcome::NeedsRestart(settings)) => {
+                    status.set_pending_restart(settings.clone());
                     // once for each change of the list, as semaphore does
                     if settings != told {
                         tracing::warn!(

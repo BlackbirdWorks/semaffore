@@ -968,6 +968,7 @@ impl Loader {
                 yields: false,
                 file: None,
                 unknown: Vec::new(),
+                files: Vec::new(),
             };
             // the place number inside this lane, as `discover` gives it to the definitions
             self.served_place.insert(record.name.clone(), 0);
@@ -1068,12 +1069,20 @@ impl Loader {
     async fn restored_state(&mut self, record: &Arc<SetRecord>) -> Option<FlagSetState> {
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
+        let mut segment_keys: Vec<String> = Vec::new();
+        let mut segment_ids: BTreeSet<ObjectId> = BTreeSet::new();
         for object in &record.objects {
             let text = std::str::from_utf8(&object.body).ok()?;
             let id = (object.connection.clone(), object.key.clone());
             if object.segments {
                 let (doc, _) = SegmentsDocument::from_yaml_noting(text).ok()?;
-                definitions.extend(doc.segments);
+                definitions.extend(doc.segments.iter().cloned());
+                segment_keys.push(format!("{}:restored", object.key));
+                segment_ids.insert(id.clone());
+                self.segment_bodies
+                    .insert(id.clone(), (Arc::clone(&object.body), object.modified));
+                self.segment_files
+                    .insert(id, (Version::new("restored"), Arc::new(doc)));
                 continue;
             }
             let (flags, _) = Flags::from_yaml_noting(text).ok()?;
@@ -1115,7 +1124,15 @@ impl Loader {
                 built.declare_uses();
                 Box::pin(built.follow_meta()).await;
                 Box::pin(built.refresh()).await;
-                Some(SegmentsHandle(Arc::new(built)))
+                let handle = SegmentsHandle(Arc::new(built));
+                // the last good content of the segments files, as for the flag files: a pass that cannot list or read
+                // them keeps the segments
+                self.segment_ids.insert(record.name.clone(), segment_ids);
+                self.built_segments.insert(
+                    record.name.clone(),
+                    (segment_keys.join("\n"), handle.clone()),
+                );
+                Some(handle)
             }
             None => None,
         };
@@ -2723,9 +2740,7 @@ impl Loader {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
             return;
         };
-        let mut state = held.clone();
-        state.api_keys.clone_from(&def.api_keys);
-        serve_state(def, state, entries);
+        serve_state(def, rekeyed(held, &def.api_keys), entries);
     }
 
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
@@ -2761,8 +2776,8 @@ impl Loader {
         // one the request limit cut keeps what it served
         if cut {
             if let Some(held) = self.held_of(def) {
-                let mut held = held.clone();
-                held.api_keys.clone_from(&def.api_keys);
+                let held = rekeyed(held, &def.api_keys);
+                self.served.insert(def.name.clone(), held.clone());
                 serve_state(def, held, entries);
             } else {
                 entries
@@ -2789,8 +2804,8 @@ impl Loader {
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self.held_of(def) {
-            let mut held = held.clone();
-            held.api_keys.clone_from(&def.api_keys);
+            let held = rekeyed(held, &def.api_keys);
+            self.served.insert(def.name.clone(), held.clone());
             serve_state(def, held, entries);
         } else if def.standing == Standing::Unreadable {
             entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));
@@ -2965,6 +2980,7 @@ impl Loader {
             let cut_before = self.round.refused();
             let seen_before = std::mem::take(&mut self.touched);
             let state = Box::pin(self.build(def, &mut failures)).await;
+            let files: Vec<ObjectId> = self.touched.iter().cloned().collect();
             let unknown = self.note_touched(seen_before);
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
@@ -2975,6 +2991,7 @@ impl Loader {
             // every way of settling a flag set pushes exactly one entry
             if let Some(entry) = entries.last_mut() {
                 entry.unknown = unknown;
+                entry.files = files;
             }
         }
         self.end_round();
@@ -3035,6 +3052,19 @@ impl Loader {
     }
 }
 
+/// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
+/// must not come back with a restart.
+fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> FlagSetState {
+    let mut state = held.clone();
+    state.api_keys = keys.to_vec();
+    if let Some(record) = &mut state.record
+        && record.api_keys != keys
+    {
+        Arc::make_mut(record).api_keys = keys.to_vec();
+    }
+    state
+}
+
 /// The entry of a flag set that serves `state`.
 fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) {
     entries.push(LaneEntry {
@@ -3044,6 +3074,7 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
         yields: def.standing == Standing::Unreadable,
         file: def.file.clone(),
         unknown: Vec::new(),
+        files: Vec::new(),
     });
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

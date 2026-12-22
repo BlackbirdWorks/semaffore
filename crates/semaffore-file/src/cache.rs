@@ -479,9 +479,8 @@ fn add_set(
         let origin = format!("{kind}\0{}\0{}", object.connection, object.key);
         let sum = sum_of(&object.body);
         let name = format!("f-{}-{}", short(&origin), sum.get(..8).unwrap_or_default());
-        if into.contains(&name) {
-            continue;
-        }
+        // a file that is named again counts where it is named last: a later file wins on a flag key
+        into.retain(|known| *known != name);
         into.push(name.clone());
         add(
             name,

@@ -457,6 +457,7 @@ pub struct Status {
     saves: AtomicU64,
     save_errors: AtomicU64,
     save_failed: AtomicBool,
+    pending_restart: ArcSwap<Vec<&'static str>>,
 }
 
 /// How the cache directory is doing.
@@ -490,6 +491,7 @@ impl Default for Status {
             saves: AtomicU64::new(0),
             save_errors: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
+            pending_restart: ArcSwap::default(),
         }
     }
 }
@@ -527,6 +529,17 @@ impl Status {
     #[must_use]
     pub fn request_limits(&self) -> &[RequestLimit] {
         self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The bootstrap settings that changed and wait for a restart (names, never values).
+    #[must_use]
+    pub fn pending_restart(&self) -> Arc<Vec<&'static str>> {
+        self.pending_restart.load_full()
+    }
+
+    /// Publish what the last accepted bootstrap file leaves for a restart.
+    pub fn set_pending_restart(&self, settings: Vec<&'static str>) {
+        self.pending_restart.store(Arc::new(settings));
     }
 
     /// The relay has a cache directory.
