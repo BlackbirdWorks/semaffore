@@ -630,7 +630,13 @@ impl Tree {
         let mut list: Vec<Entry<'_>> = Vec::with_capacity(pairs.len());
         let mut merged: Vec<Entry<'_>> = Vec::new();
         for (key_id, value) in pairs {
-            self.step(aliased)?;
+            // a key that is an alias is two decodes, the second one alias-driven, as any alias
+            if matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
+                self.step(aliased)?;
+                self.step(true)?;
+            } else {
+                self.step(aliased)?;
+            }
             let key_at = self.place(*key_id);
             let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
@@ -1034,8 +1040,9 @@ impl<'de> Reader<'de> {
         float: bool,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        let (id, _) = self.node()?;
-        if self.tree.is_null(id) && !self.tree.bootstrap {
+        // as in `deserialize_option`: the node is counted once, by whichever of the two reads it
+        if self.tree.is_null(self.tree.target(self.id)) && !self.tree.bootstrap {
+            self.node()?;
             return if float {
                 visitor.visit_f64(0.0)
             } else {
@@ -1052,7 +1059,9 @@ impl<'de> Reader<'de> {
         top_values: Values,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
-        let entries = self.tree.entries(id, text_keys, 0, self.aliased)?;
+        // the keys of a map named by an alias are alias-driven, as its values are
+        let through = self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
+        let entries = self.tree.entries(id, text_keys, 0, through)?;
         visitor.visit_map(Entries {
             parent: *self,
             pairs: entries.into_iter(),

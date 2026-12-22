@@ -48,6 +48,45 @@ fn aliases_count_against_the_ratio_as_in_semaphore() {
     }
 }
 
+/// Each pair of rows stands on the two sides of the count where semaphore starts to refuse: one decode too many or too
+/// few for each use of the anchored rule moves it.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
+fn a_rule_used_through_aliases_counts_as_in_semaphore() {
+    struct Case {
+        name: &'static str,
+        input: (&'static str, usize),
+        want: bool,
+    }
+    let case = |name, input, want| Case { name, input, want };
+    let disabled = "{disable: &d true, variation: a}, &r {disable: *d, variation: a}";
+    let shares = "&r {percentage: {a: &n 0, b: *n, c: 100}}";
+    let keys = "{&k variation : a}, &r {*k : a}";
+    let cases = [
+        case(
+            "an aliased bool, under the ratio",
+            (disabled, 132_000),
+            true,
+        ),
+        case("an aliased bool, over it", (disabled, 134_000), false),
+        case("an aliased float, under the ratio", (shares, 66_000), true),
+        case("an aliased float, over it", (shares, 67_000), false),
+        case("an aliased key, under the ratio", (keys, 232_000), true),
+        case("an aliased key, over it", (keys, 234_000), false),
+    ];
+    for Case { name, input, want } in cases {
+        let (rules, count) = input;
+        let text = format!(
+            "f:\n  variations: {{a: 1, b: 2, c: 3}}\n  targeting: [{rules}, {}]\n  defaultRule: {{variation: a}}\n",
+            vec!["*r"; count].join(", ")
+        );
+        assert_eq!(Flags::from_yaml(&text).is_ok(), want, "{name}");
+    }
+}
+
 #[test]
 fn a_date_of_the_bootstrap_file_is_no_string() {
     struct Case {
