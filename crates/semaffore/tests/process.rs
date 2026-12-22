@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::{free_port, scaled};
+use semaffore_testhelpers::{free_port, scaled, slow_factor};
 
 /// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
 const BOUND: Duration = Duration::from_secs(20);
@@ -91,7 +91,7 @@ impl Relay {
     fn signal(&self, name: &str) {
         let status = Command::new("kill")
             .arg(format!("-{name}"))
-            .arg(self.child.id().to_string())
+            .arg(signal_target(self.child.id()).to_string())
             .status()
             .unwrap();
         assert!(status.success(), "kill -{name}");
@@ -133,6 +133,30 @@ impl Drop for Relay {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The id `kill` is given for the process `pid`: the process, except in a sanitized build (`SEMAFFORE_TEST_SLOW`).
+///
+/// `ThreadSanitizer` holds a signal back until the thread that got it next calls into libc. A thread parked on a futex, as
+/// the main thread of the relay is, does not until something else wakes it, so the handler runs late or never. Linux
+/// offers a signal sent to a thread id to that thread first, and a thread in `epoll_wait` handles it at once.
+fn signal_target(pid: u32) -> u32 {
+    if slow_factor() == 1 {
+        return pid;
+    }
+    let mut polling = None;
+    until(|| {
+        polling = std::fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|task| {
+                std::fs::read_to_string(task.path().join("wchan"))
+                    .is_ok_and(|wchan| wchan.contains("ep_poll") || wchan.contains("epoll"))
+            })
+            .and_then(|task| task.file_name().to_str()?.parse().ok());
+        polling.is_some()
+    });
+    polling.expect("no thread of the relay waits in epoll_wait")
 }
 
 /// Poll `done` until it holds or [`BOUND`] is over.
