@@ -15,6 +15,7 @@ members = [
     "bench/compare/loadgen",
     "bench/criterion",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
