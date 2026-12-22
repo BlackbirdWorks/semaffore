@@ -384,6 +384,20 @@ pub struct StartGate {
     pub tally: Arc<Tally>,
 }
 
+/// What the passes of the flag sources run with.
+pub struct Polling {
+    /// The loader whose passes run.
+    pub loader: Loader,
+    /// The interval and the backoff.
+    pub settings: PollSettings,
+    /// The wait between passes.
+    pub waiter: Arc<dyn Waiter>,
+    /// The jitter of the waits.
+    pub spread: Spread,
+    /// Ends the passes when it turns true.
+    pub stop: watch::Receiver<bool>,
+}
+
 /// Run the passes while the start waits for the connections of `startup: wait`.
 ///
 /// As semaphore does, the passes and the wait run together: the first pass reads the flag sources while a connection
@@ -395,14 +409,14 @@ pub struct StartGate {
 ///
 /// # Errors
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
-pub async fn run_after_connections(
-    gate: StartGate,
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
-) -> Result<(), StartFailed> {
+pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
+    let Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+    } = polling;
     run_after_connections_refreshable(gate, loader, settings, waiter, spread, stop, None).await
 }
 
@@ -425,14 +439,14 @@ pub async fn run_after_connections_refreshable(
         status,
         tally,
     } = gate;
-    let mut passes = std::pin::pin!(run_refreshable(
+    let polling = Polling {
         loader,
         settings,
-        Arc::clone(&waiter),
+        waiter: Arc::clone(&waiter),
         spread,
-        stop.clone(),
-        places.clone()
-    ));
+        stop: stop.clone(),
+    };
+    let mut passes = std::pin::pin!(run_refreshable(polling, places.clone()));
     let mut connections = std::pin::pin!(wait_for_connections(
         &waits,
         limit,
@@ -517,7 +531,14 @@ pub async fn run(
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) {
-    run_refreshable(loader, settings, waiter, spread, stop, None).await;
+    let polling = Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+    };
+    run_refreshable(polling, None).await;
 }
 
 /// The shortest bound of one pass (semaphore `minPassTimeout`).
@@ -538,14 +559,14 @@ impl PollSettings {
 /// [`run`] with the checks that clients ask for (`server.configSync`).
 ///
 /// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).
-pub async fn run_refreshable(
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
-    places: Option<Arc<Places>>,
-) {
+pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
+    let Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+    } = polling;
     run_lanes(
         loader,
         settings,
