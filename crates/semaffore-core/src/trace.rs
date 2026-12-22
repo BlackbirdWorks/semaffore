@@ -152,6 +152,8 @@ pub enum Attr {
     Bool(bool),
     /// A list of texts.
     Strs(Vec<String>),
+    /// A number with a fraction, as its bits (so that the value stays `Eq`).
+    Float(u64),
 }
 
 /// One open span. Dropping it ends the span; [`Span::finish`] ends it with an outcome.
@@ -170,6 +172,11 @@ pub trait Span: Send {
 
     /// Set an attribute.
     fn set(&mut self, key: &'static str, value: Attr);
+
+    /// Set an attribute whose name the operator chose (a header or metadata key of `spanAttributes`).
+    fn set_named(&mut self, key: &str, value: Attr) {
+        let _ = (key, value);
+    }
 
     /// Set the status to error with this description (a fixed text: no key, id or credential).
     fn fail(&mut self, description: &str);
@@ -276,6 +283,13 @@ impl Child {
     pub fn set(&mut self, key: &'static str, value: Attr) {
         if let Some(span) = self.0.as_mut() {
             span.set(key, value);
+        }
+    }
+
+    /// Set an attribute whose name the operator chose.
+    pub fn set_named(&mut self, key: &str, value: Attr) {
+        if let Some(span) = self.0.as_mut() {
+            span.set_named(key, value);
         }
     }
 

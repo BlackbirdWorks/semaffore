@@ -10,7 +10,8 @@ use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::trace::SharedTracer;
-use semaffore_http::server::router;
+use semaffore_http::server::{Settings as ServerSettings, router};
+use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -270,4 +271,125 @@ async fn bulk_evaluation_tree_and_tracing_off() {
     ))
     .await;
     assert_eq!(off.spans.len(), 0);
+}
+
+const TAGGED: &str = "
+tagged:
+  variations: {a: A}
+  defaultRule: {name: default, variation: a}
+  metadata: {team: core, weight: 2, ratio: 0.5, live: true, list: [a]}
+  spanAttributes:
+    requestHeaders: [x-own, X-Internal]
+    flagMetadata: [weight, ratio, live, list, absent, team]
+";
+
+/// The `http.request.header.*` and `flagEvaluation.metadata.*` attributes of one span, sorted.
+fn chosen(span: &SpanData) -> Vec<(String, String)> {
+    let mut found: Vec<_> = span
+        .attributes
+        .iter()
+        .filter(|kv| {
+            let key = kv.key.as_str();
+            key.starts_with("http.request.header.") || key.starts_with("flagEvaluation.metadata.")
+        })
+        .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+        .collect();
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn span_attributes_of_the_bootstrap_and_the_flag() {
+    struct Case {
+        name: &'static str,
+        path: &'static str,
+        span: &'static str,
+        want: &'static [(&'static str, &'static str)],
+    }
+    let cases = [
+        Case {
+            name: "one flag: bootstrap and flag, each once, refused names left out",
+            path: "/ofrep/v1/evaluate/flags/tagged",
+            span: "flagEvaluation",
+            want: &[
+                ("flagEvaluation.metadata.live", "true"),
+                ("flagEvaluation.metadata.ratio", "0.5"),
+                ("flagEvaluation.metadata.team", "core"),
+                ("flagEvaluation.metadata.weight", "2"),
+                ("http.request.header.x-own", "[\"mine\"]"),
+                ("http.request.header.x-tenant", "[\"acme\",\"other\"]"),
+            ],
+        },
+        Case {
+            name: "a flag that is not there: the headers of the bootstrap",
+            path: "/ofrep/v1/evaluate/flags/none",
+            span: "flagEvaluation",
+            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
+        },
+        Case {
+            name: "all flags: the headers of the bootstrap",
+            path: "/ofrep/v1/evaluate/flags",
+            span: "AllFlagsState",
+            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
+        },
+    ];
+    for case in cases {
+        let files = [
+            (
+                "flagsets/s.yaml",
+                "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n"
+                    .replace("KEY", &decode(TENANT)),
+            ),
+            ("flags.yaml", TAGGED.to_owned()),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        prepared.loader.pass().await;
+        prepared.state.settings = Arc::new(ServerSettings {
+            span_entries: Arc::new(SpanEntries {
+                request_headers: vec!["X-Tenant".to_owned(), "cookie".to_owned()],
+                flag_metadata: vec!["team".to_owned()],
+                refused_headers: vec!["x-internal".to_owned()],
+            }),
+            ..ServerSettings::default()
+        });
+        let exporter = InMemorySpanExporter::default();
+        let otel = Arc::new(OtelTracer::with_simple_exporter(
+            &Settings {
+                endpoint: None,
+                service_name: None,
+                sampler: None,
+                skip_paths: Vec::new(),
+                trusted_caller: false,
+                version: "test".to_owned(),
+                ca_pem: None,
+                variables: semaffore_otel::Variables::default(),
+            },
+            exporter.clone(),
+        ));
+        let shared: SharedTracer = otel.clone();
+        let app = Traced::new(router(prepared.state.clone()), shared);
+        let request = Request::builder()
+            .method("POST")
+            .uri(case.path)
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .header("x-tenant", "acme")
+            .header("x-tenant", "other")
+            .header("x-own", "mine")
+            .header("x-internal", "hidden")
+            .header("cookie", "hidden")
+            .body(Body::from(context().to_string()))
+            .unwrap();
+        app.oneshot(request).await.unwrap();
+        let spans = exporter.get_finished_spans().unwrap();
+        drop(otel);
+        let span = spans.iter().find(|span| span.name == case.span).unwrap();
+        let want: Vec<(String, String)> = case
+            .want
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        assert_eq!(chosen(span), want, "{}", case.name);
+    }
 }

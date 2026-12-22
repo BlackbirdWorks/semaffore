@@ -23,6 +23,7 @@ use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::Settings;
+use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -392,8 +393,24 @@ fn settings_of(
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
         context_enrichment: enrichment_of(&bootstrap.evaluation)?,
         usage,
+        span_entries: Arc::new(span_entries(bootstrap)),
         ..defaults
     })
+}
+
+/// `observability.tracing.spanAttributes`, empty when unset.
+fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+    bootstrap
+        .observability
+        .tracing
+        .as_ref()
+        .and_then(|tracing| tracing.span_attributes.as_ref())
+        .map(|lists| SpanEntries {
+            request_headers: lists.request_headers.clone(),
+            flag_metadata: lists.flag_metadata.clone(),
+            refused_headers: lists.refused_headers.clone(),
+        })
+        .unwrap_or_default()
 }
 
 /// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go

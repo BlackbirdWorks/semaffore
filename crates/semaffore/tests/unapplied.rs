@@ -118,7 +118,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case(
             "observability",
             "observability: {metrics: {perFlagLabels: true}, tracing: {spanAttributes: {requestHeaders: [a]}}}\n",
-            &["observability.tracing.spanAttributes", "observability.metrics"],
+            &["observability.metrics"],
         ),
         case(
             "segments",

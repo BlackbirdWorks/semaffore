@@ -506,6 +506,18 @@ impl Parent for OtelParent {
     }
 }
 
+fn value_of(value: Attr) -> Value {
+    match value {
+        Attr::Str(text) => Value::from(text),
+        Attr::Int(number) => Value::from(number),
+        Attr::Bool(flag) => Value::from(flag),
+        Attr::Strs(list) => Value::Array(Array::String(
+            list.into_iter().map(StringValue::from).collect(),
+        )),
+        Attr::Float(bits) => Value::from(f64::from_bits(bits)),
+    }
+}
+
 impl Span for OtelSpan {
     fn finish(&mut self, end: SpanEnd) {
         if self.ended {
@@ -556,18 +568,19 @@ impl Span for OtelSpan {
 
     fn set(&mut self, key: &'static str, value: Attr) {
         // a sampler that dropped the trace records nothing (Go guards with `IsRecording`)
-        if !self.cx.span().is_recording() {
-            return;
+        if self.cx.span().is_recording() {
+            self.cx
+                .span()
+                .set_attribute(KeyValue::new(key, value_of(value)));
         }
-        let value = match value {
-            Attr::Str(text) => Value::from(text),
-            Attr::Int(number) => Value::from(number),
-            Attr::Bool(flag) => Value::from(flag),
-            Attr::Strs(list) => Value::Array(Array::String(
-                list.into_iter().map(StringValue::from).collect(),
-            )),
-        };
-        self.cx.span().set_attribute(KeyValue::new(key, value));
+    }
+
+    fn set_named(&mut self, key: &str, value: Attr) {
+        if self.cx.span().is_recording() {
+            self.cx
+                .span()
+                .set_attribute(KeyValue::new(key.to_owned(), value_of(value)));
+        }
     }
 
     fn fail(&mut self, description: &str) {

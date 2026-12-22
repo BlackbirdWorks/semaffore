@@ -100,7 +100,6 @@ const UNREAD_PATHS: &[&str] = &[
     "server.collector",
     "server.inProcessEvaluation",
     "server.ops.pprof.enabled",
-    "observability.tracing.spanAttributes",
 ];
 
 /// The exporter kinds of semaphore that this relay has no adapter for.

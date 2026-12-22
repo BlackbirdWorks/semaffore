@@ -23,6 +23,7 @@ use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
+use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -56,6 +57,8 @@ pub struct Settings {
     pub certificates: Arc<CertRegistry>,
     /// What `/info` says of OpenTelemetry; none: the field is left out.
     pub open_telemetry: Option<Arc<OpenTelemetryInfo>>,
+    /// What `observability.tracing.spanAttributes` adds to the evaluation spans.
+    pub span_entries: Arc<SpanEntries>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -78,6 +81,7 @@ impl Default for Settings {
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),
             open_telemetry: None,
+            span_entries: Arc::new(SpanEntries::default()),
         }
     }
 }

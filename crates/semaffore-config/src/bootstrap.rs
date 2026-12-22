@@ -13,6 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
+use crate::spanattr::{check_header_name, check_span_header};
 use crate::{ANY_KEYS, ENRICHMENT};
 
 /// The only schema version of the bootstrap file.
@@ -835,6 +836,35 @@ impl Tracing {
                 "observability.tracing.otlpEndpoint",
                 reason,
             ));
+        }
+        if let Some(attributes) = &self.span_attributes {
+            attributes.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl SpanAttributes {
+    // Go `spanAttributesRule`: a refused name is a header name, an entry can go on a span.
+    fn validate(&self) -> Result<(), ConfigError> {
+        let refuse = |list: &str, index: usize, reason: String| {
+            Err(ConfigError::invalid(
+                format!("observability.tracing.spanAttributes.{list}[{index}]"),
+                reason,
+            ))
+        };
+        for (index, name) in self.refused_headers.iter().enumerate() {
+            if let Err(err) = check_header_name(name) {
+                return refuse("refusedHeaders", index, err.to_string());
+            }
+        }
+        for (index, name) in self.request_headers.iter().enumerate() {
+            if let Err(err) = check_span_header(name, &self.refused_headers) {
+                return refuse("requestHeaders", index, err.to_string());
+            }
+        }
+        if let Some(index) = self.flag_metadata.iter().position(String::is_empty) {
+            return refuse("flagMetadata", index, "empty metadata key".to_owned());
         }
         Ok(())
     }
