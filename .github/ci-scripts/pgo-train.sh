@@ -79,13 +79,14 @@ ship() {
     PGO_CARGO=zigbuild "$self" optimize "$x86.2.36" "$out_dir/x86_64.profdata" "$out_dir/$x86/semaffore"; }; then
     warn "$x86: the profile-optimised build failed"
   fi
+  # before arm64 starts: its failure or the step's time limit must not lose a finished amd64 binary
+  adopt "$out_dir" "$prebuilt" "$x86"
   if ! compgen -G "$arm_raw/*.profraw" > /dev/null; then
     warn "$arm: no profile from the arm64 runner"
   elif ! { "$self" merge "$arm_raw" "$out_dir/aarch64.profdata" &&
     PGO_CARGO=zigbuild "$self" optimize "$arm.2.36" "$out_dir/aarch64.profdata" "$out_dir/$arm/semaffore"; }; then
     warn "$arm: the profile-optimised build failed"
   fi
-  adopt "$out_dir" "$prebuilt" "$x86"
   if [[ -s "$out_dir/$arm/semaffore" ]]; then
     install -D -m 0755 "$out_dir/$arm/semaffore" "$unchecked/$arm/semaffore"
   fi
