@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, Metadata};
+use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt as _};
 
 use semaffore_core::source::{
     BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
@@ -58,7 +58,14 @@ fn failure(err: &std::io::Error) -> SourceError {
         ErrorKind::NotFound | ErrorKind::NotADirectory => SourceError::NotFound,
         // permissions, a link that leaves the root (cap-std) and a link loop: no retry changes them
         ErrorKind::PermissionDenied => SourceError::Denied,
-        _ if err.raw_os_error() == Some(libc::ELOOP) => SourceError::Denied,
+        // a link loop; a socket or a device without a driver, which cannot be opened at all
+        _ if matches!(
+            err.raw_os_error(),
+            Some(libc::ELOOP | libc::ENXIO | libc::ENODEV | libc::EOPNOTSUPP)
+        ) =>
+        {
+            SourceError::Denied
+        }
         kind => SourceError::Failed(kind.to_string()),
     }
 }
@@ -193,8 +200,12 @@ fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
     let dir = open_root(root)?;
     let path = Path::new(key);
     readable_parents(&dir, path).map_err(|e| failure(&e))?;
-    // looked at before the open, which would wait for the writer of a FIFO
-    let meta = dir.metadata(path).map_err(|e| failure(&e))?;
+    // one open that never waits (a FIFO would wait for its writer), and what it opened is what is judged: a look before
+    // the open could be of another file (semaphore `filestore.open`)
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    let file = dir.open_with(path, &options).map_err(|e| failure(&e))?;
+    let meta = file.metadata().map_err(|e| failure(&e))?;
     if !meta.is_file() {
         return Err(SourceError::Denied);
     }
@@ -202,9 +213,7 @@ fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
         return Err(SourceError::TooLarge);
     }
     let mut body = Vec::new();
-    dir.open(path)
-        .map_err(|e| failure(&e))?
-        .take(MAX_OBJECT_BYTES.saturating_add(1))
+    file.take(MAX_OBJECT_BYTES.saturating_add(1))
         .read_to_end(&mut body)
         .map_err(|e| failure(&e))?;
     // the stamp is taken after the read, from the file as it is now: a write between the two makes the next look read

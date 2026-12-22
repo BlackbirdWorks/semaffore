@@ -737,3 +737,71 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
         );
     }
 }
+
+/// Whether `mkfifo` made one in place of what was at `path`; false when the machine has no such command.
+fn replace_with_fifo(path: &Path) -> bool {
+    std::fs::remove_file(path).unwrap();
+    Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// semaphore starts and serves with each of these; a FIFO at `LOCK` once left the relay `starting` and deaf to SIGTERM.
+#[test]
+fn a_fifo_in_the_cache_directory_never_holds_the_start_or_the_stop() {
+    for name in ["LOCK", "VERSION", "snapshot.json"] {
+        let site = saved();
+        if !replace_with_fifo(&site.path("cache").join(name)) {
+            return;
+        }
+        let relay = site.start();
+        assert!(relay.readyz_says("serving"), "{name}: {}", site.log());
+        assert!(relay.value().contains("\"value\":1"), "{name}");
+        relay.stop();
+    }
+}
+
+#[test]
+fn a_fifo_in_place_of_a_file_of_the_source_ends_the_pass() {
+    struct Case {
+        name: &'static str,
+        at: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a flag file",
+            at: "f.yaml",
+        },
+        Case {
+            name: "a set file",
+            at: "flagsets/s.yaml",
+        },
+    ];
+    for case in cases {
+        let mut site = Site::new();
+        site.more = "  pollInterval: 1s\n";
+        let relay = site.start();
+        assert!(
+            relay.readyz_says("serving"),
+            "{}: {}",
+            case.name,
+            site.log()
+        );
+        if !replace_with_fifo(&site.path(case.at)) {
+            return;
+        }
+        // semaphore keeps what it served: the file is refused, not gone
+        assert!(
+            until(|| site.log().contains("the store refuses the object")),
+            "{}: {}",
+            case.name,
+            site.log()
+        );
+        assert!(relay.value().contains("\"value\":1"), "{}", case.name);
+        // the lane is not stuck: a removed set is still withdrawn
+        std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+        assert!(relay.readyz_says("empty"), "{}: {}", case.name, site.log());
+        relay.stop();
+    }
+}

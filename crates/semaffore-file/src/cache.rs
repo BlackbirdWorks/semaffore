@@ -282,10 +282,12 @@ impl StateDir {
             {
                 continue;
             }
+            unblock(&objects.join(sum)).await?;
             write_atomic(&objects, sum, body).await?;
         }
         sync_dir(&objects).await?;
         let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
+        unblock(&self.dir.join(SNAPSHOT_FILE)).await?;
         write_atomic(&self.dir, SNAPSHOT_FILE, &raw).await?;
         sync_dir(&self.dir).await?;
         // a failure here costs disk space until the next save, never consistency
@@ -310,6 +312,7 @@ impl SnapshotCache for StateDir {
             if let Err(err) = self.store(sets).await {
                 let reason = match err.kind() {
                     ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "denied",
+                    ErrorKind::DirectoryNotEmpty => "unsafe",
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "no-space",
                     _ => "io",
                 };
@@ -545,12 +548,14 @@ async fn open_owned(dir: &Path) -> Result<std::fs::File, &'static str> {
         }
     }
     inspect(dir).await?;
+    // read and write, as semaphore: such an open never waits for a FIFO, which holds a lock like a file
     let lock = tokio::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(LOCK_FILE))
         .await
         .map_err(|_| UNSAFE)?
@@ -583,22 +588,35 @@ async fn inspect(dir: &Path) -> Result<(), &'static str> {
     }
 }
 
-/// The content of a regular file of at most `limit` bytes.
+/// The content of a regular file of at most `limit` bytes. The open never waits, and what it opened is what is judged.
 async fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let meta = tokio::fs::symlink_metadata(path).await?;
-    if !meta.is_file() || meta.len() > limit {
-        return Err(ErrorKind::InvalidData.into());
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .await?;
+    let meta = file.metadata().await?;
+    if !meta.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
+    }
+    if meta.len() > limit {
+        return Err(ErrorKind::FileTooLarge.into());
     }
     let mut out = Vec::new();
-    tokio::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .await?
-        .take(limit)
-        .read_to_end(&mut out)
-        .await?;
+    file.take(limit).read_to_end(&mut out).await?;
     Ok(out)
+}
+
+/// Make way for a rename to `path`: an empty directory there is removed, one that holds something stays and fails the
+/// save (semaphore `destinationBlocked`). Nothing is ever removed recursively.
+async fn unblock(path: &Path) -> io::Result<()> {
+    let is_dir = tokio::fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_dir());
+    if is_dir {
+        tokio::fs::remove_dir(path).await?;
+    }
+    Ok(())
 }
 
 /// Write a temporary file beside `name`, flush it and rename it over `name`.
@@ -629,7 +647,14 @@ async fn write_atomic(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> 
 }
 
 async fn sync_dir(dir: &Path) -> io::Result<()> {
-    tokio::fs::File::open(dir).await?.sync_all().await
+    // a FIFO that took the place of the directory is refused, not waited on
+    tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(dir)
+        .await?
+        .sync_all()
+        .await
 }
 
 async fn remove_unnamed(dir: &Path, unwanted: impl Fn(&str) -> bool) {
