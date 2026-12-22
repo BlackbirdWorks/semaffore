@@ -221,7 +221,14 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
         failures: tally.failures,
         passes_seen: tally.passes,
         flag_sets: report.sets.len(),
-        flags: report.sets.iter().map(|set| set.flags).sum(),
+        // semaphore counts the flags of the flag files: one that two flag sets name counts once
+        flags: report
+            .place
+            .objects
+            .iter()
+            .filter(|object| object.kind.word() == "flags")
+            .map(|object| object.flags)
+            .sum(),
     }
 }
 
