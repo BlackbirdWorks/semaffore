@@ -13,10 +13,10 @@ use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::REFUSED;
-use semaffore_core::segments::{ConnStates, SegmentSetup};
+use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -46,6 +46,8 @@ struct Bucket {
     apart: AtomicBool,
     /// The API keys that the bootstrap file gives the flag set `default`.
     default_keys: Mutex<Vec<String>>,
+    /// The segments store of connection `v`; it counts its round trips.
+    store: Arc<MemoryStore>,
 }
 
 impl Source for Bucket {
@@ -181,7 +183,7 @@ fn loader(
     .with_cache(Box::new(cache.clone()))
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
-        stores: BTreeMap::new(),
+        stores: BTreeMap::from([("v".to_owned(), Arc::clone(&files.store) as Arc<dyn Store>)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
@@ -831,6 +833,28 @@ async fn info_lists_no_restored_file_that_the_flag_set_no_longer_names() {
             .collect();
         assert_eq!(flags, case.want, "{}", case.name);
     }
+}
+
+/// Every place of a connection knows the saved flag sets of it, and the segments of each are built, and read from
+/// their store, once.
+#[tokio::test]
+async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connection() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert(
+        "seg/s.yaml".to_owned(),
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n".to_owned(),
+    );
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n".to_owned(),
+    );
+    run(&files, &cache, "").await;
+    let before = files.store.set_reads();
+    // no pass of any place ends, so only the restore reads the store
+    lock(&files.down).push(PANICS);
+    let looked = look(&files, &cache, "").await;
+    assert_eq!(looked.served, ["a:1"]);
+    assert_eq!(files.store.set_reads().saturating_sub(before), 1);
 }
 
 #[tokio::test]

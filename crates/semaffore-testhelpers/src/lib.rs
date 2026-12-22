@@ -58,6 +58,7 @@ pub struct MemoryStore {
     wrong_type: AtomicBool,
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
+    set_reads: AtomicU64,
     commands: Mutex<Vec<Command>>,
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
@@ -155,6 +156,12 @@ impl MemoryStore {
         self.calls.load(Ordering::SeqCst)
     }
 
+    /// The number of reads of a whole set, failed ones included.
+    #[must_use]
+    pub fn set_reads(&self) -> u64 {
+        self.set_reads.load(Ordering::SeqCst)
+    }
+
     /// Every command received by lookup round trips, in order.
     #[must_use]
     pub fn commands(&self) -> Vec<Command> {
@@ -225,6 +232,7 @@ impl Store for MemoryStore {
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(async move {
+            self.set_reads.fetch_add(1, Ordering::SeqCst);
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }

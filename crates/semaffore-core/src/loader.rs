@@ -534,6 +534,23 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
 }
 
+/// A saved flag set as built, with the files it was built from.
+struct Rebuilt {
+    state: FlagSetState,
+    flag_files: Vec<(ObjectId, CachedFlags)>,
+    segment_files: Vec<(
+        ObjectId,
+        (Arc<[u8]>, Option<jiff::Timestamp>),
+        Arc<SegmentsDocument>,
+    )>,
+    segment_keys: String,
+    segment_ids: BTreeSet<ObjectId>,
+}
+
+/// The saved flag sets built so far, by record id; none for one that does not load.
+#[derive(Default)]
+pub(crate) struct RebuiltSets(HashMap<String, Option<Rebuilt>>);
+
 #[derive(Debug, Clone)]
 struct CachedFlags {
     /// The stamp of the object the entry stands for.
@@ -938,7 +955,11 @@ impl Loader {
     /// answer until the first pass; a flag set of a flag set file is unconfirmed, and known to every source of its
     /// connection. The restored files are the last good content of their objects. A set with a file that does not load
     /// is left out.
-    pub(crate) async fn restore(&mut self, records: &[Arc<SetRecord>]) -> RestoredLane {
+    pub(crate) async fn restore(
+        &mut self,
+        records: &[Arc<SetRecord>],
+        built: &mut RebuiltSets,
+    ) -> RestoredLane {
         let mut restored = RestoredLane::default();
         let Some(key) = self.lane_key().cloned() else {
             return restored;
@@ -962,9 +983,16 @@ impl Loader {
                     .clone_from(&default.api_keys);
             }
             let record = &record;
-            let Some(state) = self.restored_state(record).await else {
+            // the lanes of a connection share one build: its segments are built, and read from the store, once
+            if !built.0.contains_key(&record.id) {
+                built
+                    .0
+                    .insert(record.id.clone(), self.rebuild(record).await);
+            }
+            let Some(rebuilt) = built.0.get(&record.id).and_then(Option::as_ref) else {
                 continue;
             };
+            let state = self.adopt(&record.name, rebuilt);
             let date = record
                 .objects
                 .iter()
@@ -1079,12 +1107,14 @@ impl Loader {
             .collect()
     }
 
-    /// The state of a restored flag set; its flag files stay known as the last good content of their objects.
-    async fn restored_state(&mut self, record: &Arc<SetRecord>) -> Option<FlagSetState> {
+    /// Build a saved flag set; none when one of its files does not load.
+    async fn rebuild(&self, record: &Arc<SetRecord>) -> Option<Rebuilt> {
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut segment_keys: Vec<String> = Vec::new();
         let mut segment_ids: BTreeSet<ObjectId> = BTreeSet::new();
+        let mut flag_files = Vec::new();
+        let mut segment_files = Vec::new();
         for object in &record.objects {
             let text = std::str::from_utf8(&object.body).ok()?;
             let id = (object.connection.clone(), object.key.clone());
@@ -1093,10 +1123,11 @@ impl Loader {
                 definitions.extend(doc.segments.iter().cloned());
                 segment_keys.push(format!("{}:restored", object.key));
                 segment_ids.insert(id.clone());
-                self.segment_bodies
-                    .insert(id.clone(), (Arc::clone(&object.body), object.modified));
-                self.segment_files
-                    .insert(id, (Version::new("restored"), Arc::new(doc)));
+                segment_files.push((
+                    id,
+                    (Arc::clone(&object.body), object.modified),
+                    Arc::new(doc),
+                ));
                 continue;
             }
             let (flags, _) = Flags::from_yaml_noting(text).ok()?;
@@ -1104,7 +1135,7 @@ impl Loader {
             let queries = Arc::new(Queries::for_flags(flags.0.values()));
             let flags = Arc::new(flags.0);
             let version = Version::new("restored");
-            self.flag_files.insert(
+            flag_files.push((
                 id,
                 CachedFlags {
                     version: version.clone(),
@@ -1117,7 +1148,7 @@ impl Loader {
                     modified: object.modified,
                     digest: Some(ContentDigest::of(&object.body)),
                 },
-            );
+            ));
             parts.push((flags, queries));
         }
         let (flags, queries) = Self::merge_parts(parts);
@@ -1139,13 +1170,6 @@ impl Loader {
                 Box::pin(built.follow_meta()).await;
                 Box::pin(built.refresh()).await;
                 let handle = SegmentsHandle(Arc::new(built));
-                // the last good content of the segments files, as for the flag files: a pass that cannot list or read
-                // them keeps the segments
-                self.segment_ids.insert(record.name.clone(), segment_ids);
-                self.built_segments.insert(
-                    record.name.clone(),
-                    (segment_keys.join("\n"), handle.clone()),
-                );
                 Some(handle)
             }
             None => None,
@@ -1159,7 +1183,36 @@ impl Loader {
         )
         .with_segments(Arc::new(terms), segments);
         state.record = Some(Arc::clone(record));
-        Some(state)
+        Some(Rebuilt {
+            state,
+            flag_files,
+            segment_files,
+            segment_keys: segment_keys.join("\n"),
+            segment_ids,
+        })
+    }
+
+    /// Take a built flag set into this lane: its files stay known as the last good content of their objects.
+    fn adopt(&mut self, name: &str, rebuilt: &Rebuilt) -> FlagSetState {
+        for (id, cached) in &rebuilt.flag_files {
+            self.flag_files.insert(id.clone(), cached.clone());
+        }
+        for (id, body, doc) in &rebuilt.segment_files {
+            self.segment_bodies.insert(id.clone(), body.clone());
+            self.segment_files
+                .insert(id.clone(), (Version::new("restored"), Arc::clone(doc)));
+        }
+        // the last good content of the segments files, as for the flag files: a pass that cannot list or read them
+        // keeps the segments
+        if let Some(handle) = &rebuilt.state.segments {
+            self.segment_ids
+                .insert(name.to_owned(), rebuilt.segment_ids.clone());
+            self.built_segments.insert(
+                name.to_owned(),
+                (rebuilt.segment_keys.clone(), handle.clone()),
+            );
+        }
+        rebuilt.state.clone()
     }
 
     /// Follow a changed list of set sources while the lanes run (semaphore `Source.SetSources`).

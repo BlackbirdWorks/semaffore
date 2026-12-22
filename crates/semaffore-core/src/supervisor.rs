@@ -23,7 +23,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::cache::{SetRecord, SnapshotCache, run_writer};
 use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
-use crate::loader::{Loader, PassReport, SetSource};
+use crate::loader::{Loader, PassReport, RebuiltSets, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 use crate::report::PlaceReport;
@@ -527,8 +527,9 @@ async fn restore_places(
     lanes: &mut [Loader],
 ) -> Vec<Arc<SetRecord>> {
     let records = cache.restore().await;
+    let mut built = RebuiltSets::default();
     for lane in lanes {
-        let restored = Box::pin(lane.restore(&records)).await;
+        let restored = Box::pin(lane.restore(&records, &mut built)).await;
         if let Some(key) = lane.lane_key() {
             gather.seed(key, restored);
         }
