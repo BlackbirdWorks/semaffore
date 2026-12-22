@@ -538,6 +538,8 @@ fn decoded(key: &str) -> String {
 
 // "key-one"
 const FIRST: &str = "a2V5LW9uZQ==";
+// "key-rotated-longer"
+const ROTATED: &str = "a2V5LXJvdGF0ZWQtbG9uZ2Vy";
 
 struct Rotation {
     name: &'static str,
@@ -599,7 +601,7 @@ async fn info_checksums_take_nothing_from_the_api_keys() {
     let cases = [
         Rotation {
             name: "only the key changes, to one of another length",
-            key: "a2V5LXJvdGF0ZWQtbG9uZ2Vy",
+            key: ROTATED,
             flags: FLAG_A,
             changed: &[],
             first_key: 401,
