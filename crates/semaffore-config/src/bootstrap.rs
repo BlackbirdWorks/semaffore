@@ -845,28 +845,35 @@ impl Tracing {
 }
 
 impl SpanAttributes {
-    // Go `spanAttributesRule`: a refused name is a header name, an entry can go on a span.
+    // Go `spanAttributesRule`: a refused name is a header name, an entry can go on a span; every bad entry is told.
     fn validate(&self) -> Result<(), ConfigError> {
-        let refuse = |list: &str, index: usize, reason: String| {
-            Err(ConfigError::invalid(
+        let invalid = |list: &str, index: usize, reason: String| {
+            ConfigError::invalid(
                 format!("observability.tracing.spanAttributes.{list}[{index}]"),
                 reason,
-            ))
+            )
         };
+        let mut errs = Vec::new();
         for (index, name) in self.refused_headers.iter().enumerate() {
             if let Err(err) = check_header_name(name) {
-                return refuse("refusedHeaders", index, err.to_string());
+                errs.push(invalid("refusedHeaders", index, err.to_string()));
             }
         }
         for (index, name) in self.request_headers.iter().enumerate() {
             if let Err(err) = check_span_header(name, &self.refused_headers) {
-                return refuse("requestHeaders", index, err.to_string());
+                errs.push(invalid("requestHeaders", index, err.to_string()));
             }
         }
-        if let Some(index) = self.flag_metadata.iter().position(String::is_empty) {
-            return refuse("flagMetadata", index, "empty metadata key".to_owned());
+        for (index, key) in self.flag_metadata.iter().enumerate() {
+            if key.is_empty() {
+                errs.push(invalid(
+                    "flagMetadata",
+                    index,
+                    "empty metadata key".to_owned(),
+                ));
+            }
         }
-        Ok(())
+        ConfigError::collect(errs)
     }
 }
 
@@ -1420,7 +1427,10 @@ impl Bootstrap {
         if let Some(tracing) = &self.observability.tracing
             && let Err(err) = tracing.validate()
         {
-            errs.push(err);
+            match err {
+                ConfigError::Many(many) => errs.extend(many),
+                one => errs.push(one),
+            }
         }
         if let Err(err) = self.refuse_unserved_server_keys() {
             errs.push(err);

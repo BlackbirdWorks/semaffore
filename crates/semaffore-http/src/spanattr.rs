@@ -1,5 +1,6 @@
-//! The request headers and flag metadata keys that the operator chose for the evaluation spans (Go `pkgs/spanattr`,
-//! `helper/span.go`): the lists of the bootstrap, and for one flag the ones that the flag adds.
+//! What the operator chose to put on the evaluation spans (Go `pkgs/spanattr`, `helper/span.go`).
+//!
+//! Request headers and flag metadata keys: the lists of the bootstrap, and for one flag the ones that the flag adds.
 
 use std::collections::HashSet;
 
