@@ -216,7 +216,12 @@ fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
     }
 }
 
-fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
+fn read_file(
+    root: &Path,
+    key: &str,
+    // nothing in the product: the test writes the file there, at the one moment that no timing can hit
+    after_read: impl FnOnce(),
+) -> Result<Object, SourceError> {
     let dir = open_root(root)?;
     let path = Path::new(key);
     readable_parents(&dir, path).map_err(|e| failure(&e))?;
@@ -236,12 +241,12 @@ fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
     file.take(MAX_OBJECT_BYTES.saturating_add(1))
         .read_to_end(&mut body)
         .map_err(|e| failure(&e))?;
-    // the stamp is taken after the read, from the file as it is now: a write between the two makes the next look read
-    // again, never a stale stamp on new bytes
-    let after = dir.metadata(path).map_err(|e| failure(&e))?;
+    after_read();
+    // the stamp of the open file from before the read: a write during the read changes it, so the next look reads
+    // again, never the new stamp on old bytes
     Ok(Object {
         key: key.to_owned(),
-        version: stamp(&after),
+        version: stamp(&meta),
         body,
     })
 }
@@ -286,7 +291,7 @@ impl Source for FileSource {
         Box::pin(async move {
             Self::check_key(key)?;
             let (root, key) = (self.root.clone(), key.to_owned());
-            blocking(move || read_file(&root, &key)).await
+            blocking(move || read_file(&root, &key, || {})).await
         })
     }
 }
@@ -295,4 +300,47 @@ impl Source for FileSource {
 fn whole_seconds(time: std::time::SystemTime) -> Option<std::time::SystemTime> {
     let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
     std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since.as_secs()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{list_files, read_file};
+
+    #[test]
+    fn a_file_written_while_it_is_read_is_read_again() {
+        struct Case {
+            name: &'static str,
+            written: &'static str,
+        }
+        let cases = [
+            Case {
+                name: "a longer content",
+                written: "the second content",
+            },
+            Case {
+                name: "a shorter content",
+                written: "2",
+            },
+        ];
+        for case in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.yaml");
+            std::fs::write(&path, "first").unwrap();
+            let read = read_file(dir.path(), "f.yaml", || {
+                std::fs::write(&path, case.written).unwrap();
+            })
+            .unwrap();
+            assert_eq!(read.body, b"first", "{}", case.name);
+            let listed = list_files(dir.path(), &PathBuf::new(), "").unwrap();
+            let now = listed.first().map(|info| info.version.clone());
+            assert_ne!(
+                Some(read.version),
+                now,
+                "{}: the next look reads",
+                case.name
+            );
+        }
+    }
 }
