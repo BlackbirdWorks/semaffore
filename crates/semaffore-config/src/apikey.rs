@@ -7,6 +7,17 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
 
 /// A plain string API key. `Debug` and `Display` print a fixed placeholder, so a key cannot reach a log by accident.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::ApiKey;
+///
+/// let key: ApiKey = serde_norway::from_str("example")?;
+/// assert_eq!(key.expose(), "example");
+/// assert!(!format!("{key:?}").contains("example"));
+/// # Ok::<(), serde_norway::Error>(())
+/// ```
 #[derive(Clone)]
 pub struct ApiKey(String);
 

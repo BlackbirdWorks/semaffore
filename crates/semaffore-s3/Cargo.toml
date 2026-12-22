@@ -3,6 +3,7 @@ name = "semaffore-s3"
 description = "The S3 adapter of semaffore: a flag source on the official AWS SDK"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

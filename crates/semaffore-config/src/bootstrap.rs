@@ -1117,6 +1117,24 @@ impl Bootstrap {
     /// # Errors
     /// [`ConfigError::NotSupported`] for a setting the relay cannot run without, a YAML error for a syntax, unknown key
     /// or type problem, [`ConfigError::Invalid`] for a broken rule.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Bootstrap;
+    ///
+    /// let yaml = "
+    /// version: 2
+    /// connections:
+    ///   control: {type: file, path: flags}
+    /// flagSets:
+    ///   sources:
+    ///     - {connection: control, prefix: flagsets/}
+    /// ";
+    /// let bootstrap = Bootstrap::from_yaml(yaml)?;
+    /// assert!(bootstrap.connections.contains_key("control"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         Self::from_yaml_with(text, &Overrides::default())
     }

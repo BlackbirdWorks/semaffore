@@ -3,6 +3,7 @@ name = "semaffore-core"
 description = "Ports and application logic of semaffore: sources, segment store, loader, poller, readiness (no adapter inside)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
