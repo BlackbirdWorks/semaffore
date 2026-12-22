@@ -7,8 +7,11 @@ use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
 
-fn flag(value: u32) -> String {
-    format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
+// a flag key for each place: public sets may not share one
+fn flag(key: &str, value: u32) -> String {
+    format!(
+        "{key}:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n"
+    )
 }
 
 #[tokio::test]
@@ -22,7 +25,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
             format!("name: {place}\nflags:\n  - key: f.yaml\n"),
         )
         .unwrap();
-        std::fs::write(root.join("f.yaml"), flag(1)).unwrap();
+        std::fs::write(root.join("f.yaml"), flag(place, 1)).unwrap();
     }
     let api_port = semaffore_testhelpers::free_port();
     let yaml = format!(
@@ -60,7 +63,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
             format!("name: {place}\nflags:\n  - key: f.yaml\n# changed\n"),
         )
         .unwrap();
-        std::fs::write(dir.path().join(place).join("f.yaml"), flag(22)).unwrap();
+        std::fs::write(dir.path().join(place).join("f.yaml"), flag(place, 22)).unwrap();
     }
     loader.pass_place(Some(0)).await;
     assert!(version("a").is_some(), "place 0 still serves its set");

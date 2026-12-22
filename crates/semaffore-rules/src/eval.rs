@@ -83,6 +83,11 @@ pub trait SegmentLookup {
         false
     }
 
+    /// Is the segment one whose definition was rejected (semaphore `StatusNotConfigured`)?
+    fn unconfigured(&self, _segment: &str, _subject: Option<&Value>) -> bool {
+        false
+    }
+
     /// Was the answer to this question given from a set that is older than it should be (semaphore `StatusStale`)?
     fn stale(&self, _segment: &str, _subject: Option<&Value>) -> bool {
         false

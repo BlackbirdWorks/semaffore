@@ -31,9 +31,9 @@ fn run_with_env(yaml: &str, env: &[(&str, &str)]) -> (bool, String) {
 
 #[test]
 fn a_refused_key_names_its_path_on_stderr() {
-    let (ok, stderr) = run("version: 2\nserver:\n  ops:\n    pprof: {enabled: true}\n");
+    let (ok, stderr) = run("version: 2\nserver:\n  unixSocketPath: /run/s\n");
     assert!(!ok);
-    assert!(stderr.contains("server.ops.pprof.enabled"), "{stderr}");
+    assert!(stderr.contains("server.unixSocketPath"), "{stderr}");
 }
 
 #[test]
