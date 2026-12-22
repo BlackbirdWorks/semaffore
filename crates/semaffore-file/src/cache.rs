@@ -202,6 +202,7 @@ impl StateDir {
         }
         // a restored state that lacks an object is not served at all (semaphore `Consumer.Seed`)
         let Some(records) = records(&document, &bodies) else {
+            tracing::warn!("cache directory: the saved flag sets cannot be built, starting empty");
             return Vec::new();
         };
         self.generation = document.generation;

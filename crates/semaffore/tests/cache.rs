@@ -259,6 +259,11 @@ fn a_damaged_copy_is_not_served() {
             want_log: "objects discarded",
         },
         Case {
+            name: "a flag set that cannot be built from what is left",
+            damage: |site| std::fs::remove_file(&site.objects()[0]).unwrap(),
+            want_log: "cannot be built, starting empty",
+        },
+        Case {
             name: "truncated object",
             damage: |site| std::fs::write(&site.objects()[0], "x").unwrap(),
             want_log: "objects discarded",
