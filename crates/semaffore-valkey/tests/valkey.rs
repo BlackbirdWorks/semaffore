@@ -2475,9 +2475,11 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
 }
 
-/// KNOWN DIFFERENCE, issue 79. A node of a cluster that hangs (accepts the connection and never answers): semaphore
-/// keeps answering the keys of the healthy nodes; this relay loses them too once a command went to the hung node, as
-/// the cluster client queues commands while it reads its slot map again. The row holds what really happens.
+/// KNOWN DIFFERENCE, issue 79. A node of a cluster that hangs (accepts the connection and never answers). On the
+/// single-flag route semaphore keeps answering flags whose keys are on healthy nodes (at most a few of 40 unknown);
+/// this relay loses them too once a command went to the hung node, as the cluster client queues commands while it reads
+/// its slot map again. A request that mixes healthy and hung keys (the bulk route) answers no healthy key in either
+/// relay. The row holds what happens here.
 #[tokio::test]
 async fn known_difference_79_a_hung_node_makes_lookups_of_healthy_nodes_unknown() {
     // a subject of its own for every call, so that no answer comes from the cache; no set is held
@@ -2551,21 +2553,22 @@ async fn known_difference_79_a_hung_node_makes_lookups_of_healthy_nodes_unknown(
             "{atomic}: the cluster did not connect"
         );
         servers.get(1).unwrap().signal("pause");
-        // answered until a command goes to the paused node, as semaphore answers them
+        // healthy keys are answered until a command goes to the paused node
         let got = states(&segments, &healthy, &subject()).await;
         assert_eq!(
             got,
             vec![SegmentState::NotMember; healthy.len()],
             "{atomic}: healthy only, before"
         );
-        // issue 79: semaphore answers the keys of the healthy nodes here; the client library of this relay does not
+        // healthy and hung keys in one request, as on the bulk route: none is answered, and none by semaphore
         let got = states(&segments, &all, &subject()).await;
         assert_eq!(
             got,
             vec![SegmentState::Unknown; all.len()],
             "{atomic}: mixed"
         );
-        // issue 79: and from then on calls that hold only healthy keys are lost too, some or all of them
+        // issue 79: from then on calls that hold only healthy keys are lost too, some or all of them; semaphore answers
+        // them
         let lost = semaffore_testhelpers::wait_until(
             Duration::from_millis(1),
             Duration::from_secs(60),

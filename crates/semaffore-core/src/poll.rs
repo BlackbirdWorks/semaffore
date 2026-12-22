@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use crate::loader::Loader;
 use crate::refresh::Places;
 use crate::source::BoxFuture;
-use crate::state::{Registry, Status};
+use crate::state::{Registry, Snapshot, Status};
 pub use crate::supervisor::run_lanes;
 use std::sync::Arc;
 
@@ -613,6 +613,17 @@ struct Running {
     warned: bool,
 }
 
+impl Running {
+    /// A binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`).
+    fn count_progress(&mut self, now: Duration) {
+        let done = self.progress.load(std::sync::atomic::Ordering::Relaxed);
+        if done != self.seen {
+            self.seen = done;
+            self.since = now;
+        }
+    }
+}
+
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
 /// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
@@ -636,6 +647,7 @@ pub async fn run_meta_watch(
 ) {
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
+    let mut down = false;
     let mut tick = waiter.wait(META_TICK);
     loop {
         let ended = tokio::select! {
@@ -673,8 +685,9 @@ pub async fn run_meta_watch(
                     continue;
                 };
                 let due = handle.0.watch_due(connection, now, &mut jitter);
-                if due.snapshots || due.lookups || handle.0.needs_probe(connection) {
-                    work.push((Arc::clone(&handle.0), due));
+                let probe = handle.0.watch_probe(connection, now, due);
+                if due.snapshots || due.lookups || probe {
+                    work.push((Arc::clone(&handle.0), due, probe));
                 }
             }
             if !work.is_empty() {
@@ -684,10 +697,14 @@ pub async fn run_meta_watch(
                 let alive = Arc::clone(&progress);
                 running = Some(Running {
                     work: Box::pin(async move {
-                        for (segments, due) in work {
+                        for (segments, due, probe) in work {
                             // the check of the store first, then the reads, then its line (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
-                                let failed = segments.probe_store(&name).await;
+                                let failed = if probe {
+                                    segments.probe_store(&name).await
+                                } else {
+                                    None
+                                };
                                 segments.watch_pass(&name, due).await;
                                 if let Some(error) = failed {
                                     segments.report_probe(&name, error);
@@ -708,12 +725,7 @@ pub async fn run_meta_watch(
             }
         }
         if let Some(pass) = &mut running {
-            // a binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`)
-            let done = pass.progress.load(std::sync::atomic::Ordering::Relaxed);
-            if done != pass.seen {
-                pass.seen = done;
-                pass.since = now;
-            }
+            pass.count_progress(now);
         }
         if let Some(pass) = &mut running
             && !pass.warned
@@ -724,13 +736,44 @@ pub async fn run_meta_watch(
                 connection = %connection,
                 "a segment pass is hung: a store call does not return, its sets go stale"
             );
-            // a hung pass makes the connection down (semaphore `report`): its state line, once for the pass
-            tracing::warn!(
-                connection = %connection,
-                "a segment store fails: its segments are STORE_ERROR or STALE"
-            );
         }
+        let hung = running.as_ref().is_some_and(|pass| pass.warned);
+        report(
+            connection,
+            &mut down,
+            hung || connection_down(connection, &snapshot),
+        );
     }
+}
+
+/// The state line of a connection, once for each change (semaphore `report`).
+fn report(connection: &str, down: &mut bool, now: bool) {
+    if *down == now {
+        return;
+    }
+    *down = now;
+    if now {
+        tracing::warn!(connection = %connection, "a segment store fails: its segments are STORE_ERROR or STALE");
+    } else {
+        tracing::info!(connection = %connection, "a segment store works again");
+    }
+}
+
+/// Does the store of `connection` fail for the segments served (semaphore `connectionFailing`)?
+fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
+    let (mut failing, mut total) = (0_usize, 0_usize);
+    for state in snapshot.sets() {
+        let Some(handle) = &state.segments else {
+            continue;
+        };
+        let (lookups, sets_failing, sets) = handle.0.health(connection);
+        if lookups {
+            return true;
+        }
+        failing = failing.saturating_add(sets_failing);
+        total = total.saturating_add(sets);
+    }
+    total > 0 && failing == total
 }
 
 /// How a checked connection ended, for the count of `connections checked`.

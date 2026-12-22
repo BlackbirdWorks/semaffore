@@ -73,6 +73,17 @@ impl Server {
     }
 }
 
+impl Server {
+    /// How many commands the server refused so far (`rejected_calls` of `INFO commandstats`).
+    fn refused(&self) -> u64 {
+        self.cli(&["INFO", "commandstats"])
+            .lines()
+            .filter_map(|line| line.split("rejected_calls=").nth(1))
+            .filter_map(|rest| rest.split(',').next()?.parse::<u64>().ok())
+            .sum()
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         docker(&["rm", "-f", &self.id]);
@@ -144,16 +155,17 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         Duration::from_secs(20),
         async || new().contains("a segment could not be refreshed"),
     );
-    // the watcher asks again at every tick: several more ticks tell nothing more
+    // the check is asked again each second: three more refused sends tell nothing more
     let after = async {
         let told = told.await;
-        let _ = wait_until(
+        let asked = server.refused().saturating_add(3);
+        let again = wait_until(
             Duration::from_millis(100),
-            Duration::from_secs(1),
-            async || false,
+            Duration::from_secs(20),
+            async || server.refused() >= asked,
         )
         .await;
-        told
+        told && again
     };
     tokio::select! {
         ended = Box::pin(run(&file)) => panic!("{}: the relay ended: {ended:?}", case.name),
@@ -181,8 +193,8 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     assert!(!text.contains(password), "{}", case.name);
 }
 
-/// Semaphore ends the check of a connection that writes `startup` with the dial, before any flag set is bound, so a
-/// refused command does not stop the start; the check of each flag set after the start tells it, once.
+/// Semaphore ends the check of a connection that writes `startup` with the dial, usually before any flag set is bound,
+/// so a refused command does not stop the start; the check of each flag set after the start tells it, once.
 #[test]
 fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once() {
     let case = |name, rules, startup, atomic, want| Refused {

@@ -7,7 +7,7 @@
 //! flag sets ([`Segments::watch_pass`]).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,6 +40,20 @@ pub struct ConnState {
     /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
     /// read found are one step for the state, as semaphore reads through one provider.
     gate: tokio::sync::Mutex<()>,
+    /// The last call of any kind failed (semaphore `Provider.Health`).
+    failing: AtomicBool,
+    /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
+    calls: Mutex<Calls>,
+}
+
+/// The state of the calls of the lookups and of the snapshot pulls of a connection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    #[default]
+    Unknown,
+    Working,
+    /// With the count of the calls that failed.
+    Failing(u64),
 }
 
 /// What a read of the connection found, for the state.
@@ -54,6 +68,44 @@ enum Verdict {
 }
 
 impl ConnState {
+    /// Keeps how the last call ended.
+    pub(super) fn record(&self, ok: bool) {
+        self.failing.store(!ok, Ordering::Release);
+    }
+
+    /// Did the last call fail?
+    pub(super) fn is_failing(&self) -> bool {
+        self.failing.load(Ordering::Acquire)
+    }
+
+    /// The call of a lookup or of a pull ended: tells the first failure and the recovery, once each.
+    pub(super) fn observe_call(&self, connection: &str, result: Result<(), StoreError>) {
+        self.record(result.is_ok());
+        let mut calls = lock(&self.calls);
+        match (result, *calls) {
+            (Ok(()), Calls::Working) => {}
+            (Ok(()), Calls::Unknown) => {
+                tracing::info!(connection = %connection, "a segment store answered its first lookup");
+                *calls = Calls::Working;
+            }
+            (Ok(()), Calls::Failing(failed)) => {
+                tracing::info!(connection = %connection, failed, "a segment store recovered");
+                *calls = Calls::Working;
+            }
+            (Err(_), Calls::Failing(failed)) => {
+                *calls = Calls::Failing(failed.saturating_add(1));
+            }
+            (Err(error), Calls::Unknown | Calls::Working) => {
+                tracing::warn!(
+                    connection = %connection,
+                    error = %error,
+                    "a segment store is failing: its segments answer STORE_ERROR and each flag follows the onError of its segment"
+                );
+                *calls = Calls::Failing(1);
+            }
+        }
+    }
+
     /// May the metadata be read now? A denied connection is not read until its try is due.
     fn due(&self, now: Duration) -> bool {
         lock(&self.off).is_none_or(|(due, _)| now >= due)
@@ -204,6 +256,8 @@ pub(super) struct Watch {
     lookup_next: Duration,
     /// When a snapshot that never loaded is tried again.
     retry_next: Duration,
+    /// When a check of the store that has not passed is asked again.
+    probe_next: Duration,
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
@@ -354,6 +408,26 @@ impl Segments {
         due
     }
 
+    /// Is the check of the store asked at this tick? Call it after [`Segments::watch_due`]. It is asked with every read
+    /// of the binding and otherwise a second after the last one, not before the first poll is due (semaphore
+    /// `segBinding.nextWake`, `firstPollSpread`).
+    #[must_use]
+    pub fn watch_probe(&self, connection: &str, now: Duration, due: Due) -> bool {
+        if !self.needs_probe(connection) {
+            return false;
+        }
+        let mut watches = lock(&self.watch);
+        let Some(watch) = watches.get_mut(connection) else {
+            return false;
+        };
+        let asked = now >= watch.first && (due.snapshots || due.lookups || now >= watch.probe_next);
+        if asked {
+            watch.probe_next = now.saturating_add(UNLOADED_RETRY);
+        }
+        drop(watches);
+        asked
+    }
+
     /// Mark the snapshot sets that no refresh reached for more than three snapshot intervals: they answer STALE,
     /// whatever keeps them from being refreshed (semaphore `checkOverdue`, `overdueAfter`). Allocates only the first
     /// time a set is seen.
@@ -486,7 +560,14 @@ impl Segments {
         let Some(store) = self.stores.get(connection) else {
             return Err(StoreError::Unavailable);
         };
-        match store.watch(version_keys, meta_keys).await {
+        let got = store.watch(version_keys, meta_keys).await;
+        self.states
+            .of(connection)
+            .record(got.as_ref().is_ok_and(|got| {
+                got.versions.iter().all(Result::is_ok)
+                    && !got.meta.iter().any(|read| matches!(read, MetaRead::Failed))
+            }));
+        match got {
             Ok(got)
                 if got.versions.len() == version_keys.len()
                     && got.meta.len() == meta_keys.len() =>

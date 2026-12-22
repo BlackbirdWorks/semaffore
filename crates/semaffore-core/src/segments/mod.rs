@@ -638,6 +638,30 @@ impl Segments {
                 .is_some_and(|probe| probe.passed)
     }
 
+    /// What the state line of `connection` reads from these segments (semaphore `connectionFailing`): does a lookup
+    /// find the store failing, how many snapshot sets fail, and how many were tried.
+    #[must_use]
+    pub fn health(&self, connection: &str) -> (bool, usize, usize) {
+        let lookups = self
+            .lookups
+            .values()
+            .any(|seg| seg.spec.connection == connection)
+            && self.states.of(connection).is_failing();
+        let (mut failing, mut total) = (0_usize, 0_usize);
+        for snap in self.snapshots.values() {
+            if snap.spec.connection != connection {
+                continue;
+            }
+            let fails = snap.failing.load(Ordering::Acquire);
+            if !fails && !*lock(&snap.loaded) {
+                continue;
+            }
+            failing = failing.saturating_add(usize::from(fails));
+            total = total.saturating_add(1);
+        }
+        (lookups, failing, total)
+    }
+
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns a failure
     /// that was not returned last time, for [`Segments::report_probe`].
     pub async fn probe_store(&self, connection: &str) -> Option<InitError> {
@@ -647,6 +671,7 @@ impl Segments {
         let store = self.stores.get(connection)?;
         let plan = self.plans().remove(connection)?;
         let answer = store.init(&plan).await?;
+        self.states.of(connection).record(answer.is_ok());
         Self::note_probe(
             lock(&self.probes).entry(connection.to_owned()).or_default(),
             answer,
@@ -865,7 +890,14 @@ impl Segments {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
-        let set = store.members(&snap.spec.key).await?;
+        let read = store.members(&snap.spec.key).await;
+        // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
+        let state = self.states.of(&snap.spec.connection);
+        match &read {
+            Ok(_) => state.record(true),
+            Err(error) => state.observe_call(&snap.spec.connection, Err(error.clone())),
+        }
+        let set = read?;
         bump(&self.stats.snapshot_loads, 1);
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
         let held = match (set, snap.spec.missing) {
@@ -1131,6 +1163,9 @@ impl Segments {
                 bump(&self.stats.round_trips, 1);
                 out.tally.store_calls = out.tally.store_calls.saturating_add(1);
                 let reply = store.round_trip_traced(&commands, trace).await;
+                self.states
+                    .of(connection)
+                    .observe_call(connection, ended(&reply));
                 // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
                 if reply
                     .as_ref()
@@ -1302,4 +1337,13 @@ fn path_value(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
         terms: vec![term],
     };
     query.subjects(ctx).into_iter().next().flatten()
+}
+
+/// How a round trip of lookups ended: its own failure, or the first failed command.
+fn ended(reply: &Result<Vec<Result<Reply, StoreError>>, StoreError>) -> Result<(), StoreError> {
+    let replies = reply.as_ref().map_err(Clone::clone)?;
+    replies
+        .iter()
+        .find_map(|reply| reply.as_ref().err().cloned())
+        .map_or(Ok(()), Err)
 }
