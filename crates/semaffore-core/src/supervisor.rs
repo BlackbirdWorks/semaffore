@@ -377,6 +377,12 @@ impl Supervisor {
                     || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
             });
         self.running = kept;
+        // retired first: a check that waits for a removed place is done, not stopped with its lane
+        if let Some(places) = &self.env.places {
+            for place in gone.iter().filter_map(|entry| entry.place) {
+                places.remove(place);
+            }
+        }
         let mut pending = Vec::new();
         for entry in &gone {
             entry.stop.send_replace(true);
@@ -384,11 +390,6 @@ impl Supervisor {
         }
         self.join(pending).await;
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        if let Some(places) = &self.env.places {
-            for place in gone.iter().filter_map(|entry| entry.place) {
-                places.remove(place);
-            }
-        }
         let mut order: Vec<(LaneKey, usize)> = self
             .running
             .iter()
@@ -474,7 +475,6 @@ pub async fn run_lanes(
 ) {
     let mut cache = loader.take_cache();
     let (registry, status) = loader.state_parts();
-    let writer_stop = stop.clone();
     let (waiter, bound) = waits;
     let reload = loader.take_reload();
     // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
@@ -511,12 +511,17 @@ pub async fn run_lanes(
         supervisor.gather.settle_empty();
     }
     // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
+    let (ended, writer_stop) = watch::channel(false);
     let writer = async {
         if let Some(cache) = cache {
             run_writer(cache, registry, status, restored, writer_stop).await;
         }
     };
-    let lanes = supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged);
+    let lanes = async {
+        supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged).await;
+        // the last save comes after the last change of the lanes: a source list followed at the stop is saved too
+        ended.send_replace(true);
+    };
     tokio::join!(lanes, writer);
 }
 
