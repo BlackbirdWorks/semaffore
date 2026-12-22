@@ -3,6 +3,7 @@ name = "semaffore-bench"
 description = "Criterion benchmarks of the evaluation path (no sockets); a report, not a gate"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

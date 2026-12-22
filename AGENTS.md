@@ -146,24 +146,26 @@ meet the rule yet and new and changed code must.
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (today
-  `crates/semaffore-otel/src/lib.rs` and `app.rs` read `OTEL_*` variables directly), and no fixed sleep in a test (the
-  emulator tests in `crates/semaffore/tests` and `crates/semaffore-valkey/tests` still poll with `tokio::time::sleep`).
+  `crates/semaffore-core/src/secret.rs`, `crates/semaffore/src/wire.rs`, `crates/semaffore/src/app.rs`,
+  `crates/semaffore/src/main.rs` and `crates/semaffore-testhelpers/src/slow.rs` read the environment directly), and no
+  fixed sleep in a test (`crates/semaffore-valkey/tests` and `crates/semaffore/tests/process.rs` still have some; a
+  sleep that stays says why in a comment).
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
   `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
   (struct or string) and compared whole. Errors are asserted by variant (`matches!` or `assert_eq!` on the error
-  type), not by `is_err()`. From now on for the older tests that still use `is_err()`.
+  type), not by `is_err()`. The `is_err()` left in the tests is where there is one way to fail (a time bound that
+  passed, a closed socket, a refused stream).
 - **Black-box first.** Integration tests sit in `tests/` and use the public API. Adapters are tested against the real
   S3 emulator and a real Valkey (`--features emulator`), not mocks of the client. A `#[cfg(test)]` module in `src/` is
   only for a private pure function that cannot be reached otherwise.
-- **Fuzz and property tests.** Today there are none in the Rust workspace: no `fuzz/` directory with `cargo-fuzz`
-  targets and no `proptest`, `quickcheck` or `arbitrary` dependency. From now on: every parser and decoder of outside
+- **Fuzz and property tests.** `fuzz/` holds the `cargo-fuzz` targets, and the config, eval, http, otel and rules
+  tests hold `proptest` properties. Every parser and decoder of outside
   input (bootstrap YAML, flag set files, segments documents, evaluation context JSON, rule expressions, query parameters,
   `If-None-Match` and date headers) has a fuzz or property target, with a corpus seeded from the Go relay's fuzz corpora
   where they exist (`testdata/fuzz/` next to `FuzzParseConfig`, `FuzzSegmentsDocument`, `FuzzNewEvaluator`,
   `FuzzPercentageRollout`, `FuzzCollectEvalData_Handle`). A crash found by fuzzing becomes a named regression row in
-  the table of its test. CI runs a short fuzz smoke; long runs are scheduled. The missing targets are listed in the
-  state file.
+  the table of its test. CI runs a short fuzz smoke; long runs are scheduled.
 - **Port the Go test with the Go function**, same rows, the same names where they map.
 - **Accept general types, return concrete ones.** Parameters are `&str`, `&[T]` and `impl AsRef<Path>`; results are
   concrete types.
@@ -171,7 +173,7 @@ meet the rule yet and new and changed code must.
 - **Conversions are `From` and `TryFrom`**, not ad-hoc functions named `to_x`.
 - **`#[must_use]`** on a result that must not be dropped and on builders (the repository has it on constructors and
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** on a public enum or struct that will grow
-  (from now on; only a few types have it today).
+  (from now on; no type has it today).
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
   (none today).
@@ -180,18 +182,17 @@ meet the rule yet and new and changed code must.
   `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
 - **Zero values:** `Default` only when the default is safe (a default that turns a protection off is not a default).
 - **Features are additive.** The one test feature is `emulator`.
-- **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.100.1 (`rust-toolchain.toml`). No
-  separate MSRV is stated: the pinned toolchain is the minimum. From now on a `rust-version` goes in `Cargo.toml` with
-  the first release.
-- **Public API is documented with runnable examples** that CI tests (`cargo test --doc`). Today the public items have
-  prose docs and no example, and CI builds no docs: from now on new public API carries an example, and CI runs
-  `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS="-D warnings"`.
+- **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.100.1 (`rust-toolchain.toml`). The
+  `rust-version` in `Cargo.toml` is the same: the pinned toolchain is the minimum, and both change together.
+- **Public API is documented with runnable examples** that CI tests (`cargo test --doc`). CI runs
+  `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS="-D warnings"` (job `doc`, `task doc`). Today many public items
+  have prose docs and no example: from now on new public API carries an example.
 
 
 ## Tools and before committing
 
 `rustfmt` and `clippy` follow `rustfmt.toml`, `clippy.toml` and `[workspace.lints]`; warnings are errors in CI
-(`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs. `task ci` runs the first five
+(`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs. `task ci` runs the first six
 commands below (the last two of them as `task test-emulator`), `cargo deny`, and the secrets, release-build and
 workflow checks. It does not run the `valkey_*` target line, the differential test or the release-script test: run
 those yourself when your change touches what they cover:
@@ -199,6 +200,7 @@ those yourself when your change touches what they cover:
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace
 cargo test --locked --workspace
 cargo test --locked -p semaffore --features emulator --test emulator          # Docker: S3 emulator, Valkey
 cargo test --locked -p semaffore-valkey --features emulator --test valkey

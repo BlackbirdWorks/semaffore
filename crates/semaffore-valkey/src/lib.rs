@@ -2362,7 +2362,7 @@ fn without_address(message: &str) -> &str {
 /// | a message that STARTS with `failed to lookup address` | `*net.DNSError` | `dns` |
 /// | anything else | | `other` |
 ///
-/// The address the relay supplied is cut out before any test ([`without_address`]), so a host name holding `tls`,
+/// The address the relay supplied is cut out before any test (`without_address`), so a host name holding `tls`,
 /// `dns` or `noauth` decides nothing. The client reports a failure to make the connection (refused, no such name, TLS)
 /// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`dial`]).
 #[must_use]

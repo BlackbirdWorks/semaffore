@@ -54,6 +54,29 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+  doc:
+    name: doc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the docs
+        run: cargo doc --locked --no-deps --workspace
+
   test:
     name: test
     runs-on: ubuntu-24.04
@@ -434,7 +457,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, emulator, differential, deny, secrets, build, release-config, actionlint, zizmor, fuzz]
+    needs: [fmt, clippy, doc, test, emulator, differential, deny, secrets, build, release-config, actionlint, zizmor, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

@@ -22,10 +22,7 @@ impl Clock for Fixed {
     }
 }
 
-/// One load of a flag set: a new state, so a new log with nothing told, the counter shared.
-fn load(counter: &Arc<AtomicU64>) -> FlagSetState {
-    let flags = Flags::from_yaml(
-        r#"
+const DIRECT_RULES: &str = r#"
 f:
   variations: {on: true, off: false}
   targeting:
@@ -34,10 +31,23 @@ f:
     - query: '{"==":[1,1]}'
       variation: on
   defaultRule: {variation: off}
-"#,
-    )
-    .unwrap()
-    .0;
+"#;
+
+/// The failing rule is only in a scheduled step, due before the [`Fixed`] clock.
+const STEP_RULES: &str = r#"
+f:
+  variations: {on: true, off: false}
+  defaultRule: {variation: off}
+  scheduledRollout:
+    - date: 1969-01-01T00:00:00Z
+      targeting:
+        - query: '{"%":[1]}'
+          variation: off
+"#;
+
+/// One load of a flag set: a new state, so a new log with nothing told, the counter shared.
+fn load(yaml: &str, counter: &Arc<AtomicU64>) -> FlagSetState {
+    let flags = Flags::from_yaml(yaml).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let flags: BTreeMap<_, _> = flags.into_iter().collect();
     let failures = Arc::new(RuleFailureLog::new(&flags, Arc::clone(counter)));
@@ -62,7 +72,7 @@ async fn failing_evaluations_are_counted_and_told_once_until_a_reload() {
         key: "a-user-key".into(),
         ..Context::default()
     };
-    let set = load(&counter);
+    let set = load(DIRECT_RULES, &counter);
     for _ in 0..3 {
         let got = evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
         assert_eq!(got.variation, "on");
@@ -89,7 +99,7 @@ async fn failing_evaluations_are_counted_and_told_once_until_a_reload() {
     );
 
     // a load builds a new state: told again, the counter keeps counting
-    let set = load(&counter);
+    let set = load(DIRECT_RULES, &counter);
     evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
     evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
     assert_eq!(counter.load(Ordering::Relaxed), 6);
@@ -98,5 +108,27 @@ async fn failing_evaluations_are_counted_and_told_once_until_a_reload() {
             .matches("error while evaluating the jsonlogic query")
             .count(),
         2
+    );
+}
+
+#[tokio::test]
+async fn a_failing_rule_of_a_scheduled_step_is_told_once() {
+    let log = capture_logs();
+    let counter = Arc::new(AtomicU64::new(0));
+    let ctx = Context {
+        key: "a-user-key".into(),
+        ..Context::default()
+    };
+    let set = load(STEP_RULES, &counter);
+    for _ in 0..2 {
+        evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
+    }
+    assert_eq!(counter.load(Ordering::Relaxed), 2, "every failure counts");
+    let told = log.text();
+    assert_eq!(
+        told.matches("error while evaluating the jsonlogic query")
+            .count(),
+        1,
+        "{told}"
     );
 }

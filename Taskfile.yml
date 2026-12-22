@@ -21,6 +21,12 @@ tasks:
     desc: Clippy with warnings denied (CI job clippy)
     cmds:
       - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+  doc:
+    desc: API docs with warnings denied (CI job doc)
+    env:
+      RUSTDOCFLAGS: -D warnings
+    cmds:
+      - cargo doc --locked --no-deps --workspace
   test:
     desc: Run the tests, golden and replay included (CI job test)
     cmds:
@@ -74,6 +80,7 @@ tasks:
     cmds:
       - task: fmt-check
       - task: lint
+      - task: doc
       - task: test
       - task: test-emulator
       - task: deny
