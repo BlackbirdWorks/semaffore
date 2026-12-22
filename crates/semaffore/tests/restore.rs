@@ -9,13 +9,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::cache::{SetRecord, SnapshotCache};
+use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_file::StateDir;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
 use tokio::sync::watch;
 
@@ -1260,4 +1261,122 @@ async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
         "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
     );
     assert_eq!(look(&files, &cache, "").await.served, ["x:2"]);
+}
+
+/// The restore runs before the lanes: a segment store that never answers holds it only until the stop or the bound.
+#[tokio::test]
+async fn a_restore_does_not_wait_for_a_silent_segment_store() {
+    struct Case {
+        name: &'static str,
+        stop_first: bool,
+    }
+    let cases = [
+        Case {
+            name: "the stop comes",
+            stop_first: true,
+        },
+        Case {
+            name: "the bound runs out",
+            stop_first: false,
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n"
+                .to_owned(),
+        );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run(&files, &cache, "").await;
+        files.store.hang();
+        lock(&files.down).push("one/");
+        let reads = files.store.set_reads();
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let bound = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::new(ManualWaiter::new()),
+            Arc::<ManualWaiter>::clone(&bound),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let stuck = tokio::time::timeout(GUARD, async {
+            while files.store.set_reads() == reads {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(stuck.is_ok(), "{}: the restore reads the store", case.name);
+        if !case.stop_first {
+            bound.tick();
+            let served = tokio::time::timeout(GUARD, async {
+                while registry.load().sets().count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(served.is_ok(), "{}: the restored set is served", case.name);
+        }
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
+        let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+        assert_eq!(saved, ["a"], "{}: the copy is kept", case.name);
+    }
+}
+
+/// A clock that stands still.
+struct Epoch;
+
+impl Clock for Epoch {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::UNIX_EPOCH
+    }
+}
+
+/// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
+#[tokio::test]
+async fn a_refused_cache_directory_is_not_shown_as_in_use() {
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("cache");
+    std::fs::write(&file, "not a directory").unwrap();
+    let (files, cache) = source(false);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, places) = loader(&files, &cache, "", &registry, &status);
+    let loader = loader.with_cache(Box::new(StateDir::new(&file, Arc::new(Epoch))));
+    let (stop, stopped) = watch::channel(false);
+    let waiter = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
+    let task = tokio::spawn(run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        Spread::new(7),
+        stopped,
+        None,
+        None,
+    ));
+    let want = u64::try_from(places).unwrap_or_default();
+    let looked = tokio::time::timeout(GUARD, status.subscribe().wait_for(|n| *n >= want))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "no pass");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the run ends");
+    let state = status.cache_state();
+    assert_eq!((state.enabled, state.save_errors), (false, 0));
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
+use semaffore_core::ratelimit::{Elapsed, Monotonic, REFUSED};
 use semaffore_core::refresh::Places;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -47,6 +47,8 @@ struct Double {
     /// The drop of a hung listing parks its thread until the test lets it go: its lane cannot be joined meanwhile.
     hold_drop: AtomicBool,
     dropping: watch::Sender<u64>,
+    /// What every read of a flag file answers instead of the file.
+    read_fails: Mutex<Option<fn() -> SourceError>>,
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -78,6 +80,7 @@ impl Double {
             go,
             hold_drop: AtomicBool::new(false),
             dropping: watch::channel(0).0,
+            read_fails: Mutex::new(None),
             files: Mutex::new(files),
             lists: watch::channel(0).0,
             hang: AtomicBool::new(false),
@@ -196,6 +199,13 @@ impl Source for Double {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            let fails = *self
+                .read_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
+                return Err(error());
+            }
             let text = self
                 .files()
                 .get(key)
@@ -1011,5 +1021,45 @@ async fn a_source_list_followed_around_the_stop() {
         }
         rig.stopped().await;
         assert_eq!(*names.borrow(), ["a"], "{}", case.name);
+    }
+}
+
+/// A place that takes over a flag set of a removed one keeps serving it until it has read it, as a place keeps its
+/// own last good flags.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
+    struct Case {
+        name: &'static str,
+        error: fn() -> SourceError,
+    }
+    let cases = [
+        Case {
+            name: "the flag file cannot be read",
+            error: || SourceError::Failed("down".to_owned()),
+        },
+        Case {
+            name: "the request limit cuts the pass",
+            error: || SourceError::Failed(REFUSED.to_owned()),
+        },
+    ];
+    for case in cases {
+        let a = Double::new(SET, ONE);
+        let rig = Rig::start(&[Arc::clone(&a)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: served", case.name);
+        *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
+        let before = rig.status.passes();
+        // another spelling of the prefix: a new place that covers the flag set file
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: after the reload", case.name);
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: after a pass", case.name);
+        rig.stopped().await;
     }
 }

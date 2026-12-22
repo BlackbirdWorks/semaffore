@@ -419,7 +419,10 @@ impl Supervisor {
         }
         self.gather.reshape(order);
         for (key, place) in added {
-            self.spawn_lane(template.lane_of(key, place));
+            let held = self.gather.held_for(&key);
+            let mut lane = template.lane_of(key, place);
+            lane.take_held(held);
+            self.spawn_lane(lane);
         }
     }
 
@@ -488,9 +491,28 @@ pub async fn run_lanes(
     retire_idle(&loader, &env);
     let (gather, mut lanes) = loader.into_lanes();
     let restored = match cache.as_mut() {
-        Some(cache) => restore_places(cache.as_mut(), &gather, &mut lanes).await,
+        Some(cache) => {
+            let (give_up, waiting) = watch::channel(false);
+            let mut restore =
+                std::pin::pin!(restore_places(cache.as_mut(), &gather, &mut lanes, waiting));
+            tokio::select! {
+                restored = &mut restore => restored,
+                // nothing restored is dropped: what is left is built without waiting for its segment store
+                () = async {
+                    tokio::select! {
+                        () = env.bound.wait(settings.pass_timeout()) => {}
+                        () = halted(&mut stop) => {}
+                    }
+                } => {
+                    give_up.send_replace(true);
+                    restore.await
+                }
+            }
+        }
         None => Vec::new(),
     };
+    // a refused directory is not in use: there is nothing to write and `/info` does not say there is
+    let cache = cache.filter(|cache| !cache.refused());
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {
@@ -530,9 +552,10 @@ async fn restore_places(
     cache: &mut dyn SnapshotCache,
     gather: &Gather,
     lanes: &mut [Loader],
+    give_up: watch::Receiver<bool>,
 ) -> Vec<Arc<SetRecord>> {
     let records = cache.restore().await;
-    let mut built = RebuiltSets::default();
+    let mut built = RebuiltSets::until(give_up);
     for lane in lanes {
         let restored = Box::pin(lane.restore(&records, &mut built)).await;
         if let Some(key) = lane.lane_key() {

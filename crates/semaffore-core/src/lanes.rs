@@ -445,6 +445,17 @@ impl Gather {
         drop(slots);
     }
 
+    /// What a removed place served that the place `key` is to cover.
+    pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(LaneEntry, Option<jiff::Timestamp>)> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let held = index
+            .and_then(|index| slots.held.get(index).cloned())
+            .unwrap_or_default();
+        drop(slots);
+        held
+    }
+
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {

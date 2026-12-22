@@ -329,6 +329,10 @@ impl SnapshotCache for StateDir {
         Box::pin(self.load())
     }
 
+    fn refused(&self) -> bool {
+        self.refused
+    }
+
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let Some(dir) = self.open().await else {

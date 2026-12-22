@@ -591,8 +591,20 @@ struct Rebuilt {
 type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
-#[derive(Default)]
-pub(crate) struct RebuiltSets(HashMap<String, Option<Rebuilt>>);
+pub(crate) struct RebuiltSets {
+    built: HashMap<String, Option<Rebuilt>>,
+    /// True once the restore is not to wait for a segment store any more.
+    give_up: watch::Receiver<bool>,
+}
+
+impl RebuiltSets {
+    pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
+        Self {
+            built: HashMap::new(),
+            give_up,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct CachedFlags {
@@ -1043,12 +1055,11 @@ impl Loader {
             }
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
-            if !built.0.contains_key(&record.id) {
-                built
-                    .0
-                    .insert(record.id.clone(), self.rebuild(record).await);
+            if !built.built.contains_key(&record.id) {
+                let rebuilt = self.rebuild(record, &mut built.give_up).await;
+                built.built.insert(record.id.clone(), rebuilt);
             }
-            let Some(rebuilt) = built.0.get(&record.id).and_then(Option::as_ref) else {
+            let Some(rebuilt) = built.built.get(&record.id).and_then(Option::as_ref) else {
                 continue;
             };
             let date = record
@@ -1115,6 +1126,27 @@ impl Loader {
             });
         }
         restored
+    }
+
+    /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
+    /// request limit left out, keeps the flag set as it keeps one of this lane.
+    pub(crate) fn take_held(&mut self, held: Vec<(LaneEntry, Option<jiff::Timestamp>)>) {
+        for (entry, date) in held {
+            let Some(state) = entry.state else {
+                continue;
+            };
+            if self.served.contains_key(&entry.name) {
+                continue;
+            }
+            if let Some(date) = date {
+                self.modified.insert(entry.name.clone(), date);
+            }
+            // the place number inside this lane, as `discover` gives it to the definitions
+            self.served_place.insert(entry.name.clone(), 0);
+            self.served_objects
+                .insert(entry.name.clone(), entry.objects);
+            self.served.insert(entry.name, state);
+        }
     }
 
     /// Make a saved flag set what this lane served last: it stands in while its files cannot be given.
@@ -1193,7 +1225,11 @@ impl Loader {
     }
 
     /// Build a saved flag set; none when one of its files does not load.
-    async fn rebuild(&self, record: &Arc<SetRecord>) -> Option<Rebuilt> {
+    async fn rebuild(
+        &self,
+        record: &Arc<SetRecord>,
+        give_up: &mut watch::Receiver<bool>,
+    ) -> Option<Rebuilt> {
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut segment_keys: Vec<String> = Vec::new();
@@ -1252,8 +1288,15 @@ impl Loader {
             Some(setup) => {
                 let built = setup.build(&definitions);
                 built.declare_uses();
-                Box::pin(built.follow_meta()).await;
-                Box::pin(built.refresh()).await;
+                // a store that does not answer is left to the first pass, as one that fails
+                tokio::select! {
+                    biased;
+                    _ = give_up.wait_for(|give_up| *give_up) => {}
+                    () = async {
+                        Box::pin(built.follow_meta()).await;
+                        Box::pin(built.refresh()).await;
+                    } => {}
+                }
                 let handle = SegmentsHandle(Arc::new(built));
                 Some(handle)
             }

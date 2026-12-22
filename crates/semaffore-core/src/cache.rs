@@ -69,6 +69,12 @@ pub trait SnapshotCache: Send + Sync {
     /// The flag sets saved by an earlier run; empty when there is nothing usable.
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
 
+    /// True when the place is not used at all, as [`SnapshotCache::restore`] found it: nothing is saved then and
+    /// `/info` does not show it as in use.
+    fn refused(&self) -> bool {
+        false
+    }
+
     /// Save the flag sets that are served now; false when that failed.
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool>;
 }

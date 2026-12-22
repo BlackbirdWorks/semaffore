@@ -64,6 +64,7 @@ pub struct MemoryStore {
     init_plans: Mutex<Vec<ProbePlan>>,
     has_check: AtomicBool,
     meta_denied: AtomicBool,
+    hangs: AtomicBool,
 }
 
 impl MemoryStore {
@@ -133,6 +134,11 @@ impl MemoryStore {
     #[must_use]
     pub fn watched(&self) -> Vec<(Vec<String>, Vec<String>)> {
         lock(&self.watched).clone()
+    }
+
+    /// Makes every following read of a whole set never answer.
+    pub fn hang(&self) {
+        self.hangs.store(true, Ordering::SeqCst);
     }
 
     /// Makes every following call fail (or work again).
@@ -233,6 +239,9 @@ impl Store for MemoryStore {
     ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(async move {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
+            if self.hangs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }
