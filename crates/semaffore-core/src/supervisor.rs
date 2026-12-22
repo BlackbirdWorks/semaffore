@@ -127,6 +127,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             degraded: true,
             incomplete: true,
             listing: Listing::Failed,
+            set_files: None,
             report: PlaceReport::default(),
         },
         |last| LaneOut {

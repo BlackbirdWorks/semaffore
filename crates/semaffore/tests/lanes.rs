@@ -33,6 +33,8 @@ struct Double {
     lists: watch::Sender<u64>,
     hang: AtomicBool,
     fail: AtomicBool,
+    /// A prefix that can never be listed.
+    denied: Mutex<Option<&'static str>>,
     panics: AtomicBool,
     gated: AtomicBool,
     gate: Semaphore,
@@ -59,6 +61,7 @@ impl Double {
             lists: watch::channel(0).0,
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
+            denied: Mutex::new(None),
             panics: AtomicBool::new(false),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
@@ -141,6 +144,9 @@ impl Double {
 impl Source for Double {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            if *self.denied.lock().unwrap_or_else(PoisonError::into_inner) == Some(prefix) {
+                return Err(SourceError::Denied);
+            }
             // only the listing of the flag set files is a pass of the place; the listing of a flag file is part of it
             if prefix.starts_with("set") {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
@@ -799,4 +805,64 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
     }
     let _ = rig.stop.send(true);
     assert!(rig.task.await.is_ok());
+}
+
+/// Semaphore `Source.takenOver`: the new place says which flag set files it found. A held flag set whose file is not
+/// among them goes, also when another entry of that place cannot be listed, unless what cannot be listed covers it.
+#[tokio::test]
+async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
+    struct Case {
+        name: &'static str,
+        /// The prefix that the flag set `z` names and that cannot be listed.
+        denied: &'static str,
+        delete: bool,
+        /// The flags of the flag set `x` once the new place has listed.
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "the file is deleted",
+            denied: "bad/",
+            delete: true,
+            want: None,
+        },
+        Case {
+            name: "the file is there",
+            denied: "bad/",
+            delete: false,
+            want: Some(1),
+        },
+        Case {
+            name: "what cannot be listed covers the deleted file",
+            denied: "sets/x",
+            delete: true,
+            want: Some(1),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(&format!("{SET}apiKeys: [set-x]\n"), ONE);
+        double.put(
+            "sets/z.yaml",
+            &format!(
+                "name: z\napiKeys: [set-z]\nflags:\n  - prefix: {}\n",
+                case.denied
+            ),
+        );
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: before", case.name);
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        if case.delete {
+            double.files().remove("sets/x.yaml");
+        }
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        // one report of the change itself, one of the new place
+        rig.passes(3).await;
+        assert_eq!(rig.serves("x"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
 }

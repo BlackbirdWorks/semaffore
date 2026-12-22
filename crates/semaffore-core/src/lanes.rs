@@ -83,6 +83,8 @@ pub struct LaneOut {
     pub incomplete: bool,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
+    /// The flag set files the pass found, as connection and key; none when it did not list them.
+    pub set_files: Option<BTreeSet<(String, String)>>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
 }
@@ -379,12 +381,25 @@ impl Gather {
             out.entries.clone_from(&before.entries);
             out.modified.clone_from(&before.modified);
         }
-        // a pass that read everything says what the place holds now
-        if !out.incomplete
-            && !out.unread
-            && let Some(held) = slots.held.get_mut(index)
-        {
-            held.clear();
+        if let Some(held) = slots.held.get_mut(index) {
+            if !out.incomplete && !out.unread {
+                // a pass that read everything says what the place holds now
+                held.clear();
+            } else if let Some(found) = &out.set_files {
+                // semaphore `Source.takenOver`: the new place listed its files, so a held set whose file is not there
+                // is gone, unless something that could not be listed covers it
+                held.retain(|(entry, _)| {
+                    entry.file.as_ref().is_none_or(|file| {
+                        let name = format!("{}/{}", file.0, file.1);
+                        found.contains(file)
+                            || out
+                                .report
+                                .incomplete
+                                .iter()
+                                .any(|part| name.starts_with(&part.source))
+                    })
+                });
+            }
         }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();

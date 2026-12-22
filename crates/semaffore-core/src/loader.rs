@@ -713,6 +713,8 @@ pub struct Loader {
     listing_failures: Vec<String>,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
+    // the flag set files the last pass of a lane listed
+    found_set_files: Option<BTreeSet<(String, String)>>,
     // whether the last pass listed the flag set files of the place
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
@@ -809,6 +811,7 @@ impl Loader {
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             listing: Listing::Read,
+            found_set_files: None,
             unknown_fields: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
@@ -1024,6 +1027,7 @@ impl Loader {
                 degraded: false,
                 incomplete: true,
                 listing: Listing::Failed,
+                set_files: None,
                 report: PlaceReport::default(),
             });
         }
@@ -2043,10 +2047,17 @@ impl Loader {
                     {
                         *read = true;
                     }
+                    self.found_set_files = Some(
+                        objects
+                            .iter()
+                            .map(|info| (spec.connection.clone(), info.key.clone()))
+                            .collect(),
+                    );
                     self.forget_restored(&objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
+                    self.found_set_files = Some(BTreeSet::new());
                     self.forget_restored(&[], &spec.connection);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
@@ -2859,6 +2870,7 @@ impl Loader {
         let (unread, degraded) = self.health(failures);
         let out = LaneOut {
             report,
+            set_files: self.found_set_files.take(),
             entries,
             modified: self.modified.clone(),
             unread,
@@ -2889,6 +2901,7 @@ impl Loader {
         out.degraded = degraded;
         out.incomplete = true;
         out.listing = Listing::Failed;
+        out.set_files = None;
         out.report.incomplete.clone_from(&self.unlisted);
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
@@ -2969,6 +2982,7 @@ impl Loader {
         self.listing_failures.clear();
         self.unlisted.clear();
         self.listing = Listing::Read;
+        self.found_set_files = None;
         self.incomplete = false;
         self.round.begin(only);
         let defs = Box::pin(self.discover(&mut failures, only)).await;
