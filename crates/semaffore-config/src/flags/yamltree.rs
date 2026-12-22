@@ -243,6 +243,8 @@ fn tag_text(tag: &str) -> String {
         .map_or_else(|| tag.to_owned(), |core| format!("!!{core}"))
 }
 
+const SECOND_DOCUMENT: &str = "only one YAML document is allowed";
+
 /// Why the events give no tree.
 enum Stop {
     Refused(&'static str),
@@ -281,7 +283,13 @@ impl Tree {
     /// # Errors
     /// The reason the file is refused.
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
-        let tree = Self::build(text).map_err(|stop| match stop {
+        Self::parse_as(text, false)
+    }
+
+    /// As [`Tree::parse`]; with `loose_tail` a fault after the first document is not looked at, as semaphore reads a
+    /// flag set file: it refuses a second document only if that one can be read.
+    fn parse_as(text: &str, loose_tail: bool) -> Result<Self, ConfigError> {
+        let tree = Self::build(text, loose_tail).map_err(|stop| match stop {
             Stop::Refused(reason) => ConfigError::invalid("variations", reason),
             Stop::Syntax(problem, at) => ConfigError::Yaml(YamlError::new(problem, at)),
         })?;
@@ -296,16 +304,24 @@ impl Tree {
         Ok(tree)
     }
 
-    fn build(text: &str) -> Result<Self, Stop> {
+    fn build(text: &str, loose_tail: bool) -> Result<Self, Stop> {
         check_directives(text).map_err(Stop::Refused)?;
         let mut tree = Self::empty();
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
         let mut closed = false;
-        Events::new(text).for_each(|event, at| {
+        let mut second = false;
+        let read = Events::new(text).for_each(|event, at| {
             if closed {
                 return match event {
-                    Event::DocumentStart => Err(Stop::Refused("only one YAML document is allowed")),
+                    Event::DocumentStart if !loose_tail => Err(Stop::Refused(SECOND_DOCUMENT)),
+                    Event::DocumentStart => {
+                        second = true;
+                        Ok(true)
+                    }
+                    Event::DocumentEnd if second => Err(Stop::Refused(SECOND_DOCUMENT)),
+                    // an alias of no anchor cannot be read either
+                    Event::Alias(0) if second => Err(Stop::Refused(NOT_YAML)),
                     _ => Ok(true),
                 };
             }
@@ -374,8 +390,13 @@ impl Tree {
                 },
             }
             Ok(true)
-        })?;
-        Ok(tree)
+        });
+        match read {
+            // the second document was read whole
+            Err(Stop::Refused(SECOND_DOCUMENT)) => Err(Stop::Refused(SECOND_DOCUMENT)),
+            Err(_) if loose_tail && closed => Ok(tree),
+            read => read.map(|()| tree),
+        }
     }
 
     fn empty() -> Self {
@@ -1080,12 +1101,19 @@ impl ConfigError {
     pub(crate) fn read_bootstrap<T: serde::de::DeserializeOwned>(
         text: &str,
     ) -> Result<Option<T>, Self> {
-        Self::read_config(text, true)
+        Self::read_config(text, true, false)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false)
+        Self::read_config(text, false, false)
+    }
+
+    /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
+    pub(crate) fn read_set_file<T: serde::de::DeserializeOwned>(
+        text: &str,
+    ) -> Result<Option<T>, Self> {
+        Self::read_config(text, false, true)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
@@ -1093,8 +1121,9 @@ impl ConfigError {
     fn read_config<T: serde::de::DeserializeOwned>(
         text: &str,
         bootstrap: bool,
+        loose_tail: bool,
     ) -> Result<Option<T>, Self> {
-        let mut tree = Tree::parse(text).map_err(|error| match error {
+        let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
             // the reasons of the tree are no fault of a flag variation here
             Self::Invalid { reason, .. } => Self::Yaml(YamlError::new(&reason, None)),
             other => other,

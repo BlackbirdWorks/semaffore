@@ -1,1 +1,0 @@
-{"y": "{\"f\":{\"variations\":{\"a\":\"a\\/b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "reason": "yaml.v3 has no \\/ escape and refuses the file; libyaml, and its port, have it"}

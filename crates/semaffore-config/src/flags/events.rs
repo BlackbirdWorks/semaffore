@@ -10,6 +10,15 @@ use libyaml_safer::{EventData, MappingStyle, Mark, Parser, SequenceStyle};
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
 
+/// libyaml reads the escape `\/` in a double quoted string, `yaml.v3` refuses it.
+const UNKNOWN_ESCAPE: &str = "found unknown escape character";
+
+/// Whether the source of a double quoted scalar, which the parser accepted, holds the escape `\/`. Splitting at each
+/// pair of backslashes leaves a backslash only where it starts an escape.
+fn has_slash_escape(source: &str) -> bool {
+    source.split(r"\\").any(|part| part.contains(r"\/"))
+}
+
 /// One event. An anchor is a number, `0` for none; an alias carries the number of the latest anchor of its name.
 pub(super) enum Event {
     Scalar(String, ScalarStyle, usize, Option<String>),
@@ -86,14 +95,12 @@ fn place(mark: Mark) -> (usize, usize) {
 
 /// The events of `text`, each with the line and column it starts on.
 pub(super) struct Events<'a> {
-    text: &'a [u8],
+    text: &'a str,
 }
 
 impl<'a> Events<'a> {
     pub(super) const fn new(text: &'a str) -> Self {
-        Self {
-            text: text.as_bytes(),
-        }
+        Self { text }
     }
 
     /// Hand each event to `take`, until the stream ends, `take` returns `false`, or an error.
@@ -101,7 +108,9 @@ impl<'a> Events<'a> {
         &self,
         mut take: impl FnMut(Event, (usize, usize)) -> Result<bool, E>,
     ) -> Result<(), E> {
-        let mut input = self.text;
+        let mut input = self.text.as_bytes();
+        // the marks of the parser count bytes from behind a byte order mark
+        let marked = self.text.strip_prefix('\u{feff}').unwrap_or(self.text);
         let mut parser = Parser::new();
         parser.set_input_string(&mut input);
         let mut anchors = Anchors::default();
@@ -127,7 +136,16 @@ impl<'a> Events<'a> {
                     value,
                     style,
                     ..
-                } => Event::Scalar(value, style, anchors.define(anchor), tag),
+                } => {
+                    let byte = |mark: Mark| usize::try_from(mark.index).unwrap_or(usize::MAX);
+                    let span = byte(parsed.start_mark)..byte(parsed.end_mark);
+                    if style == ScalarStyle::DoubleQuoted
+                        && marked.get(span).is_some_and(has_slash_escape)
+                    {
+                        return Err(Fault::Syntax(UNKNOWN_ESCAPE, Some(at)).into());
+                    }
+                    Event::Scalar(value, style, anchors.define(anchor), tag)
+                }
                 EventData::SequenceStart {
                     anchor, tag, style, ..
                 } => {

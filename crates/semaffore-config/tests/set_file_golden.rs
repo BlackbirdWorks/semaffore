@@ -1,0 +1,74 @@
+//! Flag set files as the Go relay serves them. Each row of `set_file_rows.jsonl` is a file (base64), whether the relay
+//! served it without a key and which of the candidate keys (base64) opened it (`tools/golden/set_file`).
+
+#![cfg(test)]
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use semaffore_config::{SetFile, valid_name};
+use serde::Deserialize;
+
+const ROWS: &str = include_str!("golden/set_file_rows.jsonl");
+
+/// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
+const KNOWN_DIFFERENCES: [(&str, &str); 0] = [];
+
+#[derive(Deserialize)]
+struct Row {
+    name: String,
+    text: String,
+    public: bool,
+    keys: Vec<(String, bool)>,
+}
+
+fn decoded(text: &str) -> Option<String> {
+    String::from_utf8(STANDARD.decode(text).ok()?).ok()
+}
+
+/// The keys of a file the loader serves: it takes a valid name, a source, no empty key and no key twice
+/// (`check_set_file`).
+fn served(text: &str) -> Option<Vec<String>> {
+    let file = SetFile::from_yaml(text).ok()?;
+    let named = file.name.as_deref().is_none_or(valid_name);
+    if !named || (file.flags.is_empty() && file.segments.is_empty()) {
+        return None;
+    }
+    let keys: Vec<String> = file
+        .api_keys
+        .iter()
+        .map(|k| k.expose().to_owned())
+        .collect();
+    let mut unique = std::collections::BTreeSet::new();
+    keys.iter()
+        .all(|k| !k.is_empty() && unique.insert(k.as_str()))
+        .then(|| keys.clone())
+}
+
+#[test]
+fn the_same_keys_open_a_set_file_as_in_semaphore() {
+    let mut differing = Vec::new();
+    for line in ROWS.lines() {
+        let row: Result<Row, _> = serde_json::from_str(line);
+        assert!(row.is_ok(), "a row does not read");
+        let Ok(row) = row else { continue };
+        // a file that is not text is refused before it is read
+        let keys = decoded(&row.text).and_then(|text| served(&text));
+        // a public set answers a request without a key, and no request with a key it does not know
+        let public = keys.as_ref().is_some_and(Vec::is_empty);
+        let same = public == row.public
+            && row.keys.iter().all(|(key, opens)| {
+                let here = decoded(key)
+                    .zip(keys.as_ref())
+                    // neither relay matches a key that holds a tab to a header
+                    .is_some_and(|(key, keys)| {
+                        keys.contains(&key) && !key.contains('\t') || public && key.is_empty()
+                    });
+                here == *opens
+            });
+        if !same {
+            differing.push(row.name);
+        }
+    }
+    let known: Vec<&str> = KNOWN_DIFFERENCES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(differing, known);
+}
