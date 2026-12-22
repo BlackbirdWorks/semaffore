@@ -1,5 +1,5 @@
 //! The flag file as `gopkg.in/yaml.v3` and semaphore's reader see it: one reader for the structure and for the values.
-//! The text is read once, as events (`libyaml-safer`, which keeps the tag, the style and the text of a scalar), into a
+//! The text is read once, as events (`libyaml-rs`, which keeps the tag, the style and the text of a scalar), into a
 //! tree whose aliases stay aliases (an anchor is known from the start of its node, so an alias may name a node that is
 //! still open, as in yaml.v3). The typed flag structs are then deserialized from that tree by [`Tree::deserializer`]:
 //! it follows an alias when it reaches one, expands a merge key as the walker of semaphore does (an explicit key wins,
