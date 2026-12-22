@@ -1,0 +1,351 @@
+//! The check of the store of each flag set after the start (semaphore `segBinding.probe` and `reportErrors`): asked until
+//! it passes, off the request path, a failure told once while it stays the same, with no flag set, key or id.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
+
+use semaffore_config::SegmentsDocument;
+use semaffore_core::poll::run_meta_watch;
+use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
+use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_eval::Queries;
+use semaffore_testhelpers::{
+    ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, wait_until,
+};
+use tokio::sync::watch;
+
+const LOOKUP: &str = "segments:\n  - {name: beta, connection: a, mode: lookup}\n";
+const SNAPSHOT: &str = "segments:\n  - {name: beta, connection: a, mode: snapshot}\n";
+
+const LINE: &str = "a segment could not be refreshed";
+
+fn segments(yaml: &str, store: &Arc<MemoryStore>) -> Segments {
+    let shared: Arc<dyn Store> = store.clone();
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        stores: BTreeMap::from([("a".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+}
+
+#[tokio::test]
+async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_after_a_pass() {
+    struct Case {
+        name: &'static str,
+        answer: Option<Result<(), InitError>>,
+        want: Option<InitError>,
+        asked: usize,
+    }
+    const SMISMEMBER: InitError = InitError::Command("SMISMEMBER");
+    let case = |name, answer, want, asked| Case {
+        name,
+        answer,
+        want,
+        asked,
+    };
+    let cases = [
+        case("not connected: nothing told", None, None, 1),
+        case("refused: told", Some(Err(SMISMEMBER)), Some(SMISMEMBER), 2),
+        case("the same again: quiet", Some(Err(SMISMEMBER)), None, 3),
+        case(
+            "another failure: told",
+            Some(Err(InitError::Transaction)),
+            Some(InitError::Transaction),
+            4,
+        ),
+        case("passed", Some(Ok(())), None, 5),
+        case(
+            "after a pass nothing is asked",
+            Some(Err(SMISMEMBER)),
+            None,
+            5,
+        ),
+    ];
+    let store = Arc::new(MemoryStore::new());
+    store.script_init(cases.iter().map(|case| case.answer));
+    let segments = segments(LOOKUP, &store);
+    assert!(
+        !segments.needs_probe("other"),
+        "a connection nothing here uses"
+    );
+    for case in cases {
+        assert_eq!(segments.probe_store("a").await, case.want, "{}", case.name);
+        assert_eq!(store.init_plans().len(), case.asked, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn the_line_of_a_failed_check_is_a_warning_and_detail_while_every_snapshot_set_fails() {
+    struct Case {
+        name: &'static str,
+        yaml: &'static str,
+        down: bool,
+        level: &'static str,
+    }
+    let case = |name, yaml, down, level| Case {
+        name,
+        yaml,
+        down,
+        level,
+    };
+    let cases = [
+        case("lookup segments", LOOKUP, false, "WARN"),
+        case("lookup segments, store down", LOOKUP, true, "WARN"),
+        case("a snapshot set that was read", SNAPSHOT, false, "WARN"),
+        case("every snapshot set fails", SNAPSHOT, true, "DEBUG"),
+    ];
+    let log = capture_logs();
+    for (at, case) in cases.iter().enumerate() {
+        let store = Arc::new(MemoryStore::new());
+        store.set_down(case.down);
+        let segments = segments(case.yaml, &store);
+        segments.refresh().await;
+        segments.report_probe("a", InitError::Command("SSCAN"));
+        let lines: Vec<String> = log
+            .text()
+            .lines()
+            .filter(|line| line.contains(LINE))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), at + 1, "{}: {lines:?}", case.name);
+        let line = lines.last().unwrap();
+        assert!(line.contains(case.level), "{}: {line}", case.name);
+        assert!(
+            line.contains("the segment store check: valkey segment: init failed: the command SSCAN is not available: valkey segment: store returned an error"),
+            "{}: {line}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
+    let log = capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    let refused = Some(Err(InitError::Command("SMISMEMBER")));
+    // the first flag set is refused twice and then passes; the second passes at once
+    store.script_init([refused, Some(Ok(())), refused, Some(Ok(()))]);
+    let handles: Vec<SegmentsHandle> = (0..2)
+        .map(|_| SegmentsHandle(Arc::new(segments(LOOKUP, &store))))
+        .collect();
+    let sets = handles
+        .iter()
+        .enumerate()
+        .map(|(at, handle)| {
+            FlagSetState::new(
+                format!("set{at}"),
+                Vec::new(),
+                BTreeMap::new(),
+                Queries::default(),
+                "v".to_owned(),
+                Arc::new(AtomicU64::new(0)),
+            )
+            .with_segments(BTreeMap::new(), Some(handle.clone()))
+        })
+        .collect();
+    let registry = Arc::new(Registry::new());
+    registry.store(Snapshot::new(sets));
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
+        async move {
+            run_meta_watch(
+                "a",
+                registry,
+                waiter.as_ref(),
+                |_| Duration::ZERO,
+                passes.hook(),
+                stopped,
+            )
+            .await;
+        }
+    });
+    let done = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(10),
+        async || {
+            waiter.tick();
+            passes.idle().await;
+            handles.iter().all(|handle| !handle.0.needs_probe("a"))
+        },
+    )
+    .await;
+    assert!(done, "{}", log.text());
+    assert_eq!(store.init_plans().len(), 4);
+    assert_eq!(log.lines_with(LINE), 1, "{}", log.text());
+    stop.send_replace(true);
+    task.await.unwrap();
+}
+
+struct Watched {
+    waiter: Arc<ManualWaiter>,
+    passes: Arc<Passes>,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Watched {
+    /// The watcher over one flag set for each of `sets`, its first wait registered.
+    async fn over(sets: Vec<Arc<Segments>>) -> Self {
+        let states = sets
+            .into_iter()
+            .enumerate()
+            .map(|(at, segments)| {
+                FlagSetState::new(
+                    format!("set{at}"),
+                    Vec::new(),
+                    BTreeMap::new(),
+                    Queries::default(),
+                    "v".to_owned(),
+                    Arc::new(AtomicU64::new(0)),
+                )
+                .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments)))
+            })
+            .collect();
+        let registry = Arc::new(Registry::new());
+        registry.store(Snapshot::new(states));
+        let waiter = Arc::new(ManualWaiter::new());
+        let passes = Arc::new(Passes::default());
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn({
+            let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
+            async move {
+                run_meta_watch(
+                    "a",
+                    registry,
+                    waiter.as_ref(),
+                    |_| Duration::ZERO,
+                    passes.hook(),
+                    stopped,
+                )
+                .await;
+            }
+        });
+        let watched = Self {
+            waiter,
+            passes,
+            stop,
+            task,
+        };
+        watched.settled(1).await;
+        watched
+    }
+
+    async fn settled(&self, waits: u64) {
+        while self.waiter.waits() < waits {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Ten simulated seconds: a hundred ticks of 100 ms.
+    async fn ten_seconds(&self) {
+        for _ in 0..100 {
+            let next = self.waiter.waits().saturating_add(1);
+            self.waiter.tick();
+            self.settled(next).await;
+            self.passes.idle().await;
+        }
+    }
+
+    async fn end(self) {
+        self.stop.send_replace(true);
+        self.task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_failing_check_is_sent_once_a_second_for_each_flag_set() {
+    struct Case {
+        name: &'static str,
+        sets: usize,
+        sends: [usize; 2],
+    }
+    let case = |name, sets, sends| Case { name, sets, sends };
+    // semaphore: 10 refused sends in 10 s for one provider
+    let cases = [
+        case("one flag set", 1, [10, 20]),
+        case("two flag sets", 2, [20, 40]),
+    ];
+    for case in cases {
+        let store = Arc::new(MemoryStore::new());
+        store.script_init(std::iter::repeat_n(
+            Some(Err(InitError::Command("SMISMEMBER"))),
+            100,
+        ));
+        let sets = (0..case.sets)
+            .map(|_| Arc::new(segments(LOOKUP, &store)))
+            .collect();
+        let watched = Watched::over(sets).await;
+        for sends in case.sends {
+            watched.ten_seconds().await;
+            assert_eq!(store.init_plans().len(), sends, "{}", case.name);
+        }
+        watched.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_fails_and_recovers_is_told_once_for_each_change() {
+    struct Case {
+        name: &'static str,
+        yaml: &'static str,
+        lookups: bool,
+        down: [usize; 4],
+        up: [usize; 4],
+    }
+    // `is failing`, `fails`, `recovered`, `works again`: a lookup tells the first and the third, the watcher the others
+    let cases = [
+        Case {
+            name: "lookup",
+            yaml: LOOKUP,
+            lookups: true,
+            down: [1, 1, 0, 0],
+            up: [1, 1, 1, 1],
+        },
+        Case {
+            name: "snapshot, no lookup",
+            yaml: SNAPSHOT,
+            lookups: false,
+            down: [0, 1, 0, 0],
+            up: [0, 1, 0, 1],
+        },
+    ];
+    let lines = [
+        "a segment store is failing",
+        "a segment store fails: its segments are STORE_ERROR or STALE",
+        "a segment store recovered",
+        "a segment store works again",
+    ];
+    let log = capture_logs();
+    let mut seen = [0; 4];
+    for case in cases {
+        let store = Arc::new(MemoryStore::new());
+        store.set_down(true);
+        let segments = Arc::new(segments(case.yaml, &store));
+        let watched = Watched::over(vec![Arc::clone(&segments)]).await;
+        let count = || std::array::from_fn(|at| log.lines_with(lines[at]) - seen[at]);
+        for (down, want) in [(true, case.down), (false, case.up)] {
+            store.set_down(down);
+            for _ in 0..2 {
+                if case.lookups {
+                    segments.prefetch(&[("beta", "u")]).await;
+                }
+                watched.ten_seconds().await;
+            }
+            let got: [usize; 4] = count();
+            assert_eq!(got, want, "{}, down {down}: {}", case.name, log.text());
+        }
+        seen = std::array::from_fn(|at| log.lines_with(lines[at]));
+        watched.end().await;
+    }
+}

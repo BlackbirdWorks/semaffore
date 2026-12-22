@@ -32,7 +32,7 @@ use glide::{
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
+    Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Child, Trace};
@@ -307,6 +307,8 @@ pub struct ValkeyStore {
     dial: Option<dial::Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    /// The connection writes `startup`: its start check ends with the dial.
+    eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
@@ -956,6 +958,7 @@ impl ValkeyStore {
             }),
             dial,
             plan: arc_swap::ArcSwapOption::empty(),
+            eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
             read_retry: retries_of(conn),
@@ -1149,6 +1152,43 @@ impl ValkeyStore {
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
     /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
     pub async fn probe(&self) -> Check {
+        match self.dialed().await {
+            Check::Passed => {}
+            failed @ Check::Failed(..) => return failed,
+        }
+        let plan = self.plan.load_full();
+        match self.probe_commands_check(plan.as_deref()).await {
+            Check::Passed => self.probe_meta(plan.as_deref()).await,
+            other @ Check::Failed(..) => other,
+        }
+    }
+
+    /// `Init` for the plan of one flag set, `None` while the connection is not made.
+    async fn init_plan(
+        &self,
+        plan: &semaffore_core::segments::ProbePlan,
+    ) -> Option<Result<(), InitError>> {
+        if self.phases.settled(Duration::ZERO).await != connector::Phase::Up {
+            return None;
+        }
+        let checked = match self.probe_commands_check(Some(plan)).await {
+            Check::Passed => self.probe_meta(Some(plan)).await,
+            other @ Check::Failed(..) => other,
+        };
+        Some(match checked {
+            Check::Passed => Ok(()),
+            Check::Failed(Class::Permission, command) => Err(InitError::Command(command)),
+            // the one failure of the class `other` that carries a text is the refused transaction
+            Check::Failed(Class::Other, detail) if !detail.is_empty() => {
+                Err(InitError::Transaction)
+            }
+            Check::Failed(..) => Err(InitError::Unanswered),
+        })
+    }
+
+    /// The dial and a `PING` (semaphore `valkey.NewClient`): the store is reached and takes the login. A user that may
+    /// not run `PING` is not refused for it.
+    async fn dialed(&self) -> Check {
         // semaphore dials first and checks after: the check waits for the first dial, within the connect timeout
         if self
             .phases
@@ -1158,17 +1198,34 @@ impl ValkeyStore {
         {
             return Check::Failed(self.failed_class(&self.phases.why()).await, "");
         }
-        match self.probe_commands_check().await {
-            Check::Passed => self.probe_meta().await,
-            other @ Check::Failed(..) => other,
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let limit = self.io_timeout.max(Duration::from_secs(1));
+        match tokio::time::timeout(limit, self.run(&ping)).await {
+            Ok(Ok(_)) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) if is_denied(&err) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) => {
+                self.note(false);
+                Check::Failed(self.failed_class(&err).await, "")
+            }
+            Err(_) => {
+                self.note(false);
+                Check::Failed(self.unreached().await, "")
+            }
         }
     }
 
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
     /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
     /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
-    async fn probe_meta(&self) -> Check {
-        let Some(key) = self.plan.load_full().and_then(|plan| plan.meta_key.clone()) else {
+    async fn probe_meta(&self, plan: Option<&semaffore_core::segments::ProbePlan>) -> Check {
+        let Some(key) = plan.and_then(|plan| plan.meta_key.clone()) else {
             return Check::Passed;
         };
         let mut pipeline = pipe();
@@ -1224,26 +1281,14 @@ impl ValkeyStore {
         Check::Passed
     }
 
-    async fn probe_commands_check(&self) -> Check {
-        let mut ping = pipe();
-        ping.cmd("PING");
-        let limit = self.io_timeout.max(Duration::from_secs(1));
-        match tokio::time::timeout(limit, self.run(&ping)).await {
-            Ok(Ok(_)) => self.note(true),
-            Ok(Err(err)) if is_denied(&err) => self.note(true),
-            Ok(Err(err)) => {
-                self.note(false);
-                return Check::Failed(self.failed_class(&err).await, "");
-            }
-            Err(_) => {
-                self.note(false);
-                return Check::Failed(self.unreached().await, "");
-            }
-        }
-        let Some(plan) = self.plan.load_full() else {
+    async fn probe_commands_check(
+        &self,
+        plan: Option<&semaffore_core::segments::ProbePlan>,
+    ) -> Check {
+        let Some(plan) = plan else {
             return Check::Failed(Class::NotUsed, "");
         };
-        for (name, words) in probe_commands(&plan, false) {
+        for (name, words) in probe_commands(plan, false) {
             let pipeline = pipeline_of(&[words]);
             match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
                 Ok(Ok(_)) => {}
@@ -1255,7 +1300,7 @@ impl ValkeyStore {
         if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
             return Check::Passed;
         }
-        let commands: Vec<Vec<String>> = probe_commands(&plan, true)
+        let commands: Vec<Vec<String>> = probe_commands(plan, true)
             .into_iter()
             .map(|(_, words)| words)
             .collect();
@@ -1788,7 +1833,15 @@ impl ValkeyStore {
 
 impl semaffore_core::poll::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
-        Box::pin(self.probe())
+        Box::pin(async move {
+            // semaphore dials a connection that writes `startup` at once, before any flag set binds to it: the dial
+            // ends the check and `Init` runs later, off the start
+            if self.eager {
+                self.dialed().await
+            } else {
+                self.probe().await
+            }
+        })
     }
 
     fn target(&self) -> semaffore_core::poll::Target {
@@ -1807,6 +1860,17 @@ impl Store for ValkeyStore {
 
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
+    fn checks_after_start(&self) -> bool {
+        true
+    }
+
+    fn init<'a>(
+        &'a self,
+        plan: &'a semaffore_core::segments::ProbePlan,
+    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        Box::pin(self.init_plan(plan))
     }
 
     fn take_meta_denial(&self) -> bool {
