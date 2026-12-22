@@ -19,7 +19,8 @@ jobs:
   miri:
     name: miri (${{ matrix.crate }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # the interpreter is slow: the config crate reads YAML at about a kilobyte a minute
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
