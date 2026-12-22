@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: a, members: []}\n")
