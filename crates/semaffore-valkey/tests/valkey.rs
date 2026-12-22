@@ -2475,71 +2475,62 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
 }
 
-/// KNOWN DIFFERENCE, issue 79. A node of a cluster that hangs (accepts the connection and never answers). On the
-/// single-flag route semaphore keeps answering flags whose keys are on healthy nodes (at most a few of 40 unknown);
-/// this relay loses them too once a command went to the hung node, as the cluster client queues commands while it reads
-/// its slot map again. A request that mixes healthy and hung keys (the bulk route) answers no healthy key in either
-/// relay. The row holds what happens here.
+/// A node of a cluster that hangs (accepts the connection and never answers) fails only the lookups of its own hash
+/// slots; the lookups of the healthy nodes are answered at once (semaphore `askExists`, one answer for each node
+/// group). A call that holds only keys of the healthy nodes is not held by the hung node. Each connection asks for the
+/// keys of the hung node in one call only: the client library may hold the calls that follow (the known difference of
+/// issue 79).
 #[tokio::test]
-async fn known_difference_79_a_hung_node_makes_lookups_of_healthy_nodes_unknown() {
-    // a subject of its own for every call, so that no answer comes from the cache; no set is held
-    let mut calls = 0_u32;
-    let mut subject = move || {
-        calls = calls.saturating_add(1);
-        format!("u{calls}")
+async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
+    let (servers, nodes) = cluster("hung").await;
+    let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
+    let (low, high) = nodes_line
+        .lines()
+        .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
+        .and_then(|l| l.split_whitespace().last())
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
+        .unwrap();
+    let on_victim = |name: &str| {
+        let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
+        (low..=high).contains(&slot)
     };
-    let states = async |segments: &Segments, names: &[String], id: &str| {
-        let wanted: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), id)).collect();
-        let got = segments.prefetch(&wanted).await;
-        let value = Value::String(id.to_owned());
-        names
-            .iter()
-            .map(|n| got.state(n, Some(&value)))
-            .collect::<Vec<_>>()
-    };
-    for atomic in [", atomic: true", ", atomic: false"] {
-        let (servers, nodes) = cluster("hung").await;
-        let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
-        let (low, high) = nodes_line
-            .lines()
-            .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
-            .and_then(|l| l.split_whitespace().last())
-            .and_then(|r| r.split_once('-'))
-            .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
-            .unwrap();
-        let on_victim = |name: &str| {
-            let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
-            (low..=high).contains(&slot)
-        };
-        let hung: Vec<String> = (0..)
-            .map(|n| format!("n{n}"))
-            .filter(|n| on_victim(n))
-            .take(2)
-            .collect();
-        let healthy: Vec<String> = (0..)
-            .map(|n| format!("n{n}"))
-            .filter(|n| !on_victim(n))
-            .take(4)
-            .collect();
-        let first = servers.first().unwrap();
-        let mut defs = String::from("segments:\n");
-        for name in hung.iter().chain(&healthy) {
-            let key = default_key("", name, semaffore_config::Layout::Set);
-            assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
-            writeln!(
+    let hung: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| on_victim(n))
+        .take(2)
+        .collect();
+    let healthy: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| !on_victim(n))
+        .take(4)
+        .collect();
+    let first = servers.first().unwrap();
+    let mut defs = String::from("segments:\n");
+    for name in hung.iter().chain(&healthy) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
             defs,
-            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{hold: false}}}}"
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
         )
         .unwrap();
-        }
-        let all: Vec<String> = hung.iter().chain(&healthy).cloned().collect();
-        let store = connect(
+    }
+    let all: Vec<(&str, &str)> = hung
+        .iter()
+        .chain(&healthy)
+        .map(|n| (n.as_str(), "alice"))
+        .collect();
+    let only_healthy: Vec<(&str, &str)> = healthy.iter().map(|n| (n.as_str(), "alice")).collect();
+    let mut stores = Vec::new();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        // the client library waits longer than the lookup, so the silent node lasts the whole lookupTimeout
+        let store = connect_timed(
             &nodes,
-            atomic,
+            "2s",
+            &format!("{atomic}, timeouts: {{io: 30s}}"),
             &GlideOptions {
                 cluster: true,
-                read_from: None,
-                read_only_endpoint: false,
                 ..GlideOptions::default()
             },
         )
@@ -2552,38 +2543,38 @@ async fn known_difference_79_a_hung_node_makes_lookups_of_healthy_nodes_unknown(
             segments_store.wait_up(Duration::from_secs(30)).await,
             "{atomic}: the cluster did not connect"
         );
-        servers.get(1).unwrap().signal("pause");
-        // healthy keys are answered until a command goes to the paused node
-        let got = states(&segments, &healthy, &subject()).await;
-        assert_eq!(
-            got,
-            vec![SegmentState::NotMember; healthy.len()],
-            "{atomic}: healthy only, before"
-        );
-        // healthy and hung keys in one request, as on the bulk route: none is answered, and none by semaphore
-        let got = states(&segments, &all, &subject()).await;
-        assert_eq!(
-            got,
-            vec![SegmentState::Unknown; all.len()],
-            "{atomic}: mixed"
-        );
-        // issue 79: from then on calls that hold only healthy keys are lost too, some or all of them; semaphore answers
-        // them
-        let lost = semaffore_testhelpers::wait_until(
-            Duration::from_millis(1),
-            Duration::from_secs(60),
-            async || {
-                states(&segments, &healthy, &subject())
-                    .await
-                    .contains(&SegmentState::Unknown)
-            },
-        )
-        .await;
-        assert!(
-            lost,
-            "{atomic}: every healthy call is answered: issue 79 is fixed, turn this row around"
-        );
+        stores.push((atomic, segments));
     }
+    servers.get(1).unwrap().signal("pause");
+    for (atomic, segments) in &stores {
+        let got = segments.prefetch(&only_healthy).await;
+        for (segment, id) in &only_healthy {
+            let subject = Value::String((*id).to_owned());
+            assert_eq!(
+                got.state(segment, Some(&subject)),
+                SegmentState::Member,
+                "{atomic}: healthy only: {segment}"
+            );
+        }
+        let got = segments.prefetch(&all).await;
+        for (segment, id) in &all {
+            let subject = Value::String((*id).to_owned());
+            let want = if hung.iter().any(|n| n == segment) {
+                (SegmentState::Unknown, true)
+            } else {
+                (SegmentState::Member, false)
+            };
+            assert_eq!(
+                (
+                    got.state(segment, Some(&subject)),
+                    got.failed(segment, Some(&subject))
+                ),
+                want,
+                "{atomic}: mixed: {segment}"
+            );
+        }
+    }
+    servers.get(1).unwrap().signal("unpause");
 }
 
 /// A connection with its own lookup timeout, to the addresses given.

@@ -3,8 +3,9 @@
 //!
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
 //! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
-//! check their key is one `MULTI`/`EXEC`, and every other command goes in one plain batch that the client splits by
-//! node, as semaphore sends them. Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
+//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot (semaphore
+//! sends them in one `DoMulti`, which answers each command; the client library here answers a request only as a whole).
+//! Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
 //! and the batch has no transaction (`atomic: false`): valkey-go never sends `MULTI`/`EXEC` again. The count and the
 //! backoff of the block are not used; the pause is fixed and the one `lookupTimeout` deadline of the call ends the tries. A write refused by a read-only replica is the typed
@@ -1382,6 +1383,7 @@ impl ValkeyStore {
                 pipeline.arg(arg);
             }
         }
+        self.reached().await?;
         match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
             Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
                 .into_iter()
@@ -1422,11 +1424,18 @@ impl ValkeyStore {
     pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
         let mut pipeline = pipe();
         pipeline.cmd("SET").arg(key).arg(value);
+        self.reached().await?;
         match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => Err(classify_write(&err)),
             Err(_) => Err(WriteError::Lost),
         }
+    }
+
+    /// A write waits for the connection: what refuses the dial is no reply to the write, so the write stays owed (Go
+    /// fails the flush before it sends anything and tries again at the next one).
+    async fn reached(&self) -> Result<(), WriteError> {
+        self.phases.ready().await.map_err(|_| WriteError::Owed)
     }
 
     fn write_refusal(&self, err: WriteError) -> WriteError {
@@ -1675,27 +1684,83 @@ impl ValkeyStore {
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
         }
-        let groups = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
-        let mut calls = Vec::with_capacity(groups.len());
-        for (plain, indexes) in &groups {
-            let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            let (plain, indexes) = (*plain, indexes.clone());
+        let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
+        let mut calls = Vec::with_capacity(checked.len());
+        for indexes in checked {
             calls.push(
-                async move {
-                    let answer = self.batch_retry(&chosen, plain, trace, deadline).await;
-                    (indexes, answer)
-                }
-                .boxed(),
+                self.group(commands, indexes, false, trace, deadline)
+                    .boxed(),
             );
         }
-        // At most this many at once, so a call with many slots never opens one batch for each together. A batch that
-        // ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended, and
-        // the later groups would miss the deadline unsent): each answer carries its own indexes.
-        let answers: Vec<_> = futures::stream::iter(calls)
-            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
-            .collect()
-            .await;
+        // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
+        // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
+        // and the later groups would miss the deadline unsent): each answer carries its own indexes.
+        let (mut answers, rest): (Vec<_>, Vec<_>) = futures::join!(
+            futures::stream::iter(calls)
+                .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+                .collect(),
+            self.plain_groups(commands, plain, trace, deadline)
+        );
+        answers.extend(rest);
         merge_groups(commands.len(), answers)
+    }
+
+    /// One batch of a cluster call, with the places of its commands.
+    async fn group(
+        &self,
+        commands: &[Command],
+        indexes: Vec<usize>,
+        plain: bool,
+        trace: &Trace,
+        deadline: tokio::time::Instant,
+    ) -> Group {
+        let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+        let answer = self.batch_retry(&chosen, plain, trace, deadline).await;
+        (indexes, answer)
+    }
+
+    /// The plain lookups of a cluster call, one request for each hash slot, all sent together: the client library
+    /// answers a request only when every node of it has answered, so a silent node would hold the replies of the
+    /// others. semaphore sends them in one `DoMulti`, which has a reply or an error for each command, so they have one
+    /// client span, and no bound of their own.
+    async fn plain_groups(
+        &self,
+        commands: &[Command],
+        groups: Vec<Vec<usize>>,
+        trace: &Trace,
+        deadline: tokio::time::Instant,
+    ) -> Vec<Group> {
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let all: Vec<&Command> = groups
+            .iter()
+            .flatten()
+            .filter_map(|i| commands.get(*i))
+            .collect();
+        let mut span = client_span(trace, Some("valkey"), false, &all);
+        let off = Trace::off();
+        let answers = futures::future::join_all(
+            groups
+                .into_iter()
+                .map(|indexes| self.group(commands, indexes, true, &off, deadline)),
+        )
+        .await;
+        if answers.iter().any(|(_, answer)| answer.is_err()) {
+            span.fail("the call failed");
+        } else {
+            let failed = answers
+                .iter()
+                .filter_map(|(_, answer)| answer.as_ref().ok())
+                .flatten()
+                .any(|value| matches!(value, ValkeyValue::ServerError(_)));
+            if failed {
+                span.fail("a command answered with an error");
+            } else {
+                span.ok();
+            }
+        }
+        answers
     }
 
     /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
@@ -1982,11 +2047,10 @@ impl Store for ValkeyStore {
     }
 }
 
-/// The batches of a lookup call on a cluster (semaphore `groupsOf`), each with whether it is sent without a
-/// transaction and the places of its commands: with `transaction`, one `MULTI`/`EXEC` for each hash slot of the sets
-/// that check their key (`EXISTS` and `SMISMEMBER` of one key), and one plain batch for every other command; without
-/// it, one plain batch of everything, which the client splits by node.
-fn cluster_groups(commands: &[Command], transaction: bool) -> Vec<(bool, Vec<usize>)> {
+/// The batches of a lookup call on a cluster (semaphore `groupsOf`), each the places of its commands of one hash slot:
+/// first those sent as a `MULTI`/`EXEC`, the sets that check their key (`EXISTS` and `SMISMEMBER` of one key) when
+/// `transaction` is set, then the plain ones, every other command.
+fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let kinds = |exists: bool| -> HashSet<&str> {
         commands
             .iter()
@@ -1996,20 +2060,17 @@ fn cluster_groups(commands: &[Command], transaction: bool) -> Vec<(bool, Vec<usi
     };
     let (checked, members) = (kinds(true), kinds(false));
     let mut slots: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
-    let mut plain = Vec::new();
+    let mut plain: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
     for (index, command) in commands.iter().enumerate() {
         let key = key_of(command);
-        if transaction && checked.contains(key) && members.contains(key) {
-            slots.entry(slot_of(key)).or_default().push(index);
+        let groups = if transaction && checked.contains(key) && members.contains(key) {
+            &mut slots
         } else {
-            plain.push(index);
-        }
+            &mut plain
+        };
+        groups.entry(slot_of(key)).or_default().push(index);
     }
-    let mut groups: Vec<(bool, Vec<usize>)> = slots.into_values().map(|g| (false, g)).collect();
-    if !plain.is_empty() {
-        groups.push((true, plain));
-    }
-    groups
+    (slots.into_values().collect(), plain.into_values().collect())
 }
 
 /// The probe commands that the lookups send in a transaction on a cluster: the `EXISTS` and `SMISMEMBER` of one key
@@ -2027,6 +2088,9 @@ fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The places of the commands of one batch of a cluster call, and its replies.
+type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);
+
 /// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
 /// own indexes with its error (semaphore `fillAll`), a group that answered the wrong number of replies or sent a
 /// malformed stream fails the whole call (`ErrProtocol` and `isMalformed` mean the connection cannot be trusted, not
@@ -2036,7 +2100,7 @@ fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
 /// [`StoreError::Protocol`] when a group is malformed or holds a count of replies that is not the count of its commands.
 fn merge_groups(
     total: usize,
-    groups: impl IntoIterator<Item = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>)>,
+    groups: impl IntoIterator<Item = Group>,
 ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
     let mut out: Vec<Result<ValkeyValue, StoreError>> = vec![Err(StoreError::Protocol); total];
     for (indexes, answer) in groups {

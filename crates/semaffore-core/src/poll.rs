@@ -563,17 +563,23 @@ pub const HOLD_STEP: Duration = Duration::from_millis(100);
 /// Read again the held sets of lookup segments until `stop` turns true.
 ///
 /// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
-pub async fn run_holder(
+pub async fn run_holder(registry: Arc<Registry>, waiter: &dyn Waiter, stop: watch::Receiver<bool>) {
+    run_holder_traced(registry, waiter, stop, None).await;
+}
+
+/// Like [`run_holder`], starting a `segments hold refresh` root span per connection with due held sets when `tracer` is set.
+pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
+    tracer: Option<crate::trace::SharedTracer>,
 ) {
     loop {
         let snapshot = registry.load();
         let mut failed = 0_usize;
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                failed = failed.saturating_add(handle.0.refresh_held().await);
+                failed = failed.saturating_add(handle.0.refresh_held_traced(tracer.as_ref()).await);
             }
         }
         if failed > 0 {
@@ -614,13 +620,44 @@ struct Running {
 }
 
 impl Running {
-    /// A binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`).
-    fn count_progress(&mut self, now: Duration) {
+    /// A binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`). A pass
+    /// that is hung is logged once; returns whether it is.
+    fn hung(&mut self, connection: &str, now: Duration) -> bool {
         let done = self.progress.load(std::sync::atomic::Ordering::Relaxed);
         if done != self.seen {
             self.seen = done;
             self.since = now;
         }
+        if !self.warned && now.saturating_sub(self.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR)
+        {
+            self.warned = true;
+            tracing::warn!(
+                connection = %connection,
+                "a segment pass is hung: a store call does not return, its sets go stale"
+            );
+        }
+        self.warned
+    }
+}
+
+/// Configuration for [`run_meta_watch_traced`].
+pub struct MetaWatch {
+    /// Bootstrap connection name watched by this loop.
+    pub connection: String,
+    /// Active flag-set registry containing segment bindings.
+    pub registry: Arc<Registry>,
+    /// Hook invoked with `true` when a pass starts and `false` when it finishes.
+    pub on_pass: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Optional tracer used to start segment background root spans.
+    pub tracer: Option<crate::trace::SharedTracer>,
+}
+
+impl std::fmt::Debug for MetaWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetaWatch")
+            .field("connection", &self.connection)
+            .field("has_tracer", &self.tracer.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -641,10 +678,37 @@ pub async fn run_meta_watch(
     connection: &str,
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
-    mut jitter: impl FnMut(Duration) -> Duration,
+    jitter: impl FnMut(Duration) -> Duration,
     on_pass: Arc<dyn Fn(bool) + Send + Sync>,
+    stop: watch::Receiver<bool>,
+) {
+    run_meta_watch_traced(
+        MetaWatch {
+            connection: connection.to_owned(),
+            registry,
+            on_pass,
+            tracer: None,
+        },
+        waiter,
+        jitter,
+        stop,
+    )
+    .await;
+}
+
+/// Like [`run_meta_watch`], starting segment background root spans when `watch.tracer` is set.
+pub async fn run_meta_watch_traced(
+    watch: MetaWatch,
+    waiter: &dyn Waiter,
+    mut jitter: impl FnMut(Duration) -> Duration,
     mut stop: watch::Receiver<bool>,
 ) {
+    let MetaWatch {
+        connection,
+        registry,
+        on_pass,
+        tracer,
+    } = watch;
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
     let mut down = false;
@@ -675,7 +739,7 @@ pub async fn run_meta_watch(
         let snapshot = registry.load();
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                handle.0.watch_overdue(connection, now);
+                handle.0.watch_overdue(&connection, now);
             }
         }
         if running.is_none() {
@@ -684,15 +748,16 @@ pub async fn run_meta_watch(
                 let Some(handle) = &state.segments else {
                     continue;
                 };
-                let due = handle.0.watch_due(connection, now, &mut jitter);
-                let probe = handle.0.watch_probe(connection, now, due);
+                let due = handle.0.watch_due(&connection, now, &mut jitter);
+                let probe = handle.0.watch_probe(&connection, now, due);
                 if due.snapshots || due.lookups || probe {
                     work.push((Arc::clone(&handle.0), due, probe));
                 }
             }
             if !work.is_empty() {
                 on_pass(true);
-                let (name, done) = (connection.to_owned(), Arc::clone(&on_pass));
+                let (name, done, pass_tracer) =
+                    (connection.clone(), Arc::clone(&on_pass), tracer.clone());
                 let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let alive = Arc::clone(&progress);
                 running = Some(Running {
@@ -705,7 +770,9 @@ pub async fn run_meta_watch(
                                 } else {
                                     None
                                 };
-                                segments.watch_pass(&name, due).await;
+                                segments
+                                    .watch_pass_traced(&name, due, pass_tracer.as_ref())
+                                    .await;
                                 if let Some(error) = failed {
                                     segments.report_probe(&name, error);
                                 }
@@ -724,24 +791,13 @@ pub async fn run_meta_watch(
                 });
             }
         }
-        if let Some(pass) = &mut running {
-            pass.count_progress(now);
-        }
-        if let Some(pass) = &mut running
-            && !pass.warned
-            && now.saturating_sub(pass.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR)
-        {
-            pass.warned = true;
-            tracing::warn!(
-                connection = %connection,
-                "a segment pass is hung: a store call does not return, its sets go stale"
-            );
-        }
-        let hung = running.as_ref().is_some_and(|pass| pass.warned);
+        let hung = running
+            .as_mut()
+            .is_some_and(|pass| pass.hung(&connection, now));
         report(
-            connection,
+            &connection,
             &mut down,
-            hung || connection_down(connection, &snapshot),
+            hung || connection_down(&connection, &snapshot),
         );
     }
 }

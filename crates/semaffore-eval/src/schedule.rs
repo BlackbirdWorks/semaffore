@@ -147,6 +147,27 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
 
 /// The flag with the steps that are due at `now` applied, oldest first (stable for equal dates); `None` when no step is
 /// due and the flag serves as it is.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::schedule::with_due_steps;
+///
+/// let yaml = r#"
+/// flag-a:
+///   variations: {off: false, on: true}
+///   defaultRule: {variation: off}
+///   scheduledRollout:
+///     - date: 2026-01-01T00:00:00Z
+///       defaultRule: {variation: on}
+/// "#;
+/// let flags = Flags::from_yaml(yaml)?;
+/// let flag = flags.0.get("flag-a").ok_or("missing flag")?;
+/// assert!(with_due_steps(flag, 0).is_none());
+/// assert!(with_due_steps(flag, i128::MAX).is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[must_use]
 pub fn with_due_steps(flag: &Flag, now: i128) -> Option<Flag> {
     let steps = flag.scheduled_rollout.as_deref()?;

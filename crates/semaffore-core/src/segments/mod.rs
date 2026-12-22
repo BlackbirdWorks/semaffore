@@ -11,7 +11,7 @@ mod meta;
 mod probe;
 mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -334,6 +334,8 @@ struct SnapshotSegment {
 /// Every segment of the relay.
 pub struct Segments {
     statics: HashMap<String, HashSet<String>>,
+    // dynamic definitions whose connection serves no segments, with the connection
+    rejected: BTreeMap<String, String>,
     lookups: HashMap<String, LookupSegment>,
     snapshots: HashMap<String, SnapshotSegment>,
     stores: HashMap<String, Arc<dyn Store>>,
@@ -423,6 +425,8 @@ struct Answer {
     failed: bool,
     /// The answer comes from a set that is older than it should be (semaphore `StatusStale`).
     stale: bool,
+    /// The definition was rejected (semaphore `StatusNotConfigured`).
+    unconfigured: bool,
 }
 
 impl Answer {
@@ -431,6 +435,7 @@ impl Answer {
             state,
             failed: false,
             stale: false,
+            unconfigured: false,
         }
     }
 }
@@ -457,6 +462,13 @@ impl SegmentLookup for Prefetched {
             .and_then(segment_id)
             .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
             .is_some_and(|answer| answer.failed)
+    }
+
+    fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
+        subject
+            .and_then(segment_id)
+            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+            .is_some_and(|answer| answer.unconfigured)
     }
 
     fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
@@ -535,6 +547,7 @@ impl Segments {
     pub fn new(clock: Arc<dyn Ticker>, max_id: usize) -> Self {
         Self {
             statics: HashMap::new(),
+            rejected: BTreeMap::new(),
             lookups: HashMap::new(),
             snapshots: HashMap::new(),
             stores: HashMap::new(),
@@ -714,6 +727,19 @@ impl Segments {
         }
     }
 
+    /// Define a segment whose connection is not one that serves segments (semaphore `CheckDynamic`): nobody is its
+    /// member, whatever `onError` says, and the answer reads `NOT_CONFIGURED`.
+    pub fn add_rejected(&mut self, name: &str, connection: &str) {
+        self.rejected.insert(name.to_owned(), connection.to_owned());
+    }
+
+    /// The rejected definitions: segment name and connection.
+    pub fn rejected(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.rejected
+            .iter()
+            .map(|(name, connection)| (name.as_str(), connection.as_str()))
+    }
+
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let cache = Mutex::new(Lru::new(spec.max_entries));
@@ -754,13 +780,17 @@ impl Segments {
     /// Does it define no segment at all?
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.statics.is_empty() && self.lookups.is_empty() && self.snapshots.is_empty()
+        self.statics.is_empty()
+            && self.rejected.is_empty()
+            && self.lookups.is_empty()
+            && self.snapshots.is_empty()
     }
 
     /// Is the segment defined (static, snapshot or lookup)?
     #[must_use]
     pub fn defines(&self, name: &str) -> bool {
         self.statics.contains_key(name)
+            || self.rejected.contains_key(name)
             || self.lookups.contains_key(name)
             || self.snapshots.contains_key(name)
     }
@@ -969,6 +999,12 @@ impl Segments {
                     SegmentState::NotMember
                 };
                 out.answers.insert(key, Answer::healthy(state));
+            } else if self.rejected.contains_key(name) {
+                let answer = Answer {
+                    unconfigured: true,
+                    ..Answer::healthy(SegmentState::NotMember)
+                };
+                out.answers.insert(key, answer);
             } else if let Some(snap) = self.snapshots.get(name) {
                 out.answers.insert(key, self.snapshot_state(snap, raw));
             } else if let Some(seg) = self.lookups.get(name) {
@@ -1025,6 +1061,7 @@ impl Segments {
             state: resolve(snap.spec.on_error, state),
             failed,
             stale: old,
+            unconfigured: false,
         }
     }
 
@@ -1252,6 +1289,7 @@ impl Segments {
                     state: resolve(seg.spec.on_error, state),
                     failed,
                     stale: false,
+                    unconfigured: false,
                 },
             );
         }

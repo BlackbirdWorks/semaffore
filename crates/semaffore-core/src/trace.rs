@@ -14,6 +14,8 @@ pub enum Component {
     FlagSource,
     /// Usage exporter flushes (Go `ComponentExporter`).
     Exporter,
+    /// Segment snapshot refresh, version check, and held-set refresh (Go `ComponentSegments`).
+    Segments,
 }
 
 impl Component {
@@ -26,13 +28,69 @@ impl Component {
     ///
     /// assert_eq!(Component::FlagSource.name(), "flagsource");
     /// assert_eq!(Component::Exporter.name(), "exporter");
+    /// assert_eq!(Component::Segments.name(), "segments");
     /// ```
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::FlagSource => "flagsource",
             Self::Exporter => "exporter",
+            Self::Segments => "segments",
         }
+    }
+}
+
+/// Validated trace context identifier for linking background work to a triggering span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SpanLink {
+    trace_id: [u8; 16],
+    span_id: [u8; 8],
+    trace_flags: u8,
+}
+
+impl SpanLink {
+    /// Construct a link from W3C trace/span IDs and flags; returns `None` when either ID is all zeros.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::SpanLink;
+    ///
+    /// assert!(SpanLink::new([0; 16], [1; 8], 1).is_none());
+    /// assert!(SpanLink::new([1; 16], [0; 8], 1).is_none());
+    /// let link = SpanLink::new([1; 16], [2; 8], 1).unwrap();
+    /// assert_eq!(link.trace_id(), [1; 16]);
+    /// assert_eq!(link.span_id(), [2; 8]);
+    /// assert_eq!(link.trace_flags(), 1);
+    /// ```
+    #[must_use]
+    pub const fn new(trace_id: [u8; 16], span_id: [u8; 8], trace_flags: u8) -> Option<Self> {
+        if u128::from_be_bytes(trace_id) == 0 || u64::from_be_bytes(span_id) == 0 {
+            return None;
+        }
+        Some(Self {
+            trace_id,
+            span_id,
+            trace_flags,
+        })
+    }
+
+    /// 16-byte trace ID.
+    #[must_use]
+    pub const fn trace_id(self) -> [u8; 16] {
+        self.trace_id
+    }
+
+    /// 8-byte span ID.
+    #[must_use]
+    pub const fn span_id(self) -> [u8; 8] {
+        self.span_id
+    }
+
+    /// W3C trace flags byte.
+    #[must_use]
+    pub const fn trace_flags(self) -> u8 {
+        self.trace_flags
     }
 }
 
@@ -118,12 +176,27 @@ pub trait Span: Send {
 
     /// Set the status to ok (Go `codes.Ok`).
     fn ok(&mut self);
+
+    /// Validated link context of this span, if supported and valid.
+    fn link(&self) -> Option<SpanLink> {
+        None
+    }
+
+    /// Record an exception event on this span when it is recording (no secret or user data).
+    fn record_exception(&mut self, exception_type: &str, message: &str) {
+        let _ = (exception_type, message);
+    }
 }
 
 /// What starts a child span: the open span of a request or of another child.
 pub trait Parent: Send + Sync {
     /// Start a child of the span, ended when the child is dropped.
     fn child(&self, name: &str, kind: SpanKind) -> Box<dyn Span>;
+
+    /// Validated link context of the parent span, if supported and valid.
+    fn link(&self) -> Option<SpanLink> {
+        None
+    }
 }
 
 /// The handle that a call path carries to start child spans.
@@ -166,6 +239,12 @@ impl Trace {
     #[must_use]
     pub const fn is_on(&self) -> bool {
         self.0.is_some()
+    }
+
+    /// Validated link context for linking background work to this span.
+    #[must_use]
+    pub fn link(&self) -> Option<SpanLink> {
+        self.0.as_ref().and_then(|parent| parent.link())
     }
 
     /// Start a child span; a no-op value when tracing is off.
@@ -219,6 +298,13 @@ impl Child {
             span.ok();
         }
     }
+
+    /// Record an exception event on this child span when it is recording.
+    pub fn record_exception(&mut self, exception_type: &str, message: &str) {
+        if let Some(span) = self.0.as_mut() {
+            span.record_exception(exception_type, message);
+        }
+    }
 }
 
 /// The tracer the relay starts spans on.
@@ -236,6 +322,17 @@ pub trait Tracer: Send + Sync {
     /// Start the root span of one pass of background work, named `<component> <operation>`, in a new trace and never
     /// under a request (`semaphore.work = background`).
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span>;
+
+    /// Start a background root span with span links to triggering requests (Go `tracing.Background` with `WithLinks`).
+    fn background_linked(
+        &self,
+        component: Component,
+        operation: &str,
+        links: &[SpanLink],
+    ) -> Box<dyn Span> {
+        let _ = links;
+        self.background(component, operation)
+    }
 }
 
 /// A tracer shared by the parts that start spans.
@@ -252,33 +349,115 @@ pub async fn traced<T, F>(
 where
     F: Future<Output = T>,
 {
-    let mut guard = PanicEnd(tracer.map(|tracer| tracer.background(component, operation)));
+    let span = BackgroundSpan::start(tracer, component, operation, "");
     let outcome = work.await;
-    if let Some(mut span) = guard.0.take() {
-        span.finish(SpanEnd {
-            status: None,
-            failed: failed(&outcome),
-            ..SpanEnd::default()
-        });
-    }
+    span.finish(failed(&outcome));
     outcome
 }
 
-/// Holds the span of a background pass while the work runs: when the work panics, the unwind drops it and the span ends
-/// with an error status (Go: a recovered panic is a failed pass, `panicguard.Call` then the failed end of the span). A
-/// drop without a panic (the future cancelled at shutdown) ends the span as it is, as Go ends a cut flush.
-struct PanicEnd(Option<Box<dyn Span>>);
+/// RAII handle for a background root span.
+///
+/// Dropping it during a panic unwind records a redacted `exception` event and ends the span with
+/// `error_description` (matching Go `panicguard.Call` followed by a failed span end). Dropping it
+/// normally without calling [`BackgroundSpan::finish`] (for example when a shutdown cancels the
+/// future) ends the span without an error status (matching Go `CutByShutdown`).
+pub struct BackgroundSpan {
+    span: Option<Box<dyn Span>>,
+    error_description: &'static str,
+}
 
-impl Drop for PanicEnd {
+impl std::fmt::Debug for BackgroundSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundSpan")
+            .field("active", &self.span.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BackgroundSpan {
+    /// Start a background root span with `component`, `operation`, and fixed error status text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::{BackgroundSpan, Component};
+    ///
+    /// let span = BackgroundSpan::start(None, Component::Exporter, "flush", "flush failed");
+    /// assert!(!span.is_recording());
+    /// span.finish(false);
+    /// ```
+    #[must_use]
+    pub fn start(
+        tracer: Option<&SharedTracer>,
+        component: Component,
+        operation: &str,
+        error_description: &'static str,
+    ) -> Self {
+        Self::start_linked(tracer, component, operation, &[], error_description)
+    }
+
+    /// Start a background root span linked to the spans in `links`.
+    #[must_use]
+    pub fn start_linked(
+        tracer: Option<&SharedTracer>,
+        component: Component,
+        operation: &str,
+        links: &[SpanLink],
+        error_description: &'static str,
+    ) -> Self {
+        Self {
+            span: tracer.map(|t| t.background_linked(component, operation, links)),
+            error_description,
+        }
+    }
+
+    /// Whether the underlying span records attributes and events.
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        self.span.as_ref().is_some_and(|span| span.is_recording())
+    }
+
+    /// Return a handle that starts child spans under this background span.
+    #[must_use]
+    pub fn trace(&self) -> Trace {
+        self.span
+            .as_ref()
+            .map_or_else(Trace::off, |span| span.trace())
+    }
+
+    /// Set an attribute on the span if present.
+    pub fn set(&mut self, key: &'static str, value: Attr) {
+        if let Some(span) = self.span.as_mut() {
+            span.set(key, value);
+        }
+    }
+
+    /// Set an attribute whose value is built only when the span is recording.
+    pub fn set_with(&mut self, key: &'static str, value: impl FnOnce() -> Attr) {
+        if let Some(span) = self.span.as_mut().filter(|span| span.is_recording()) {
+            span.set(key, value());
+        }
+    }
+
+    /// End the span explicitly; when `failed` is true, sets error status with `error_description`.
+    pub fn finish(mut self, failed: bool) {
+        if let Some(mut span) = self.span.take() {
+            if failed {
+                span.fail(self.error_description);
+            }
+            span.finish(SpanEnd::default());
+        }
+    }
+}
+
+impl Drop for BackgroundSpan {
     fn drop(&mut self) {
-        if std::thread::panicking()
-            && let Some(mut span) = self.0.take()
-        {
-            span.finish(SpanEnd {
-                status: None,
-                failed: true,
-                ..SpanEnd::default()
-            });
+        if let Some(mut span) = self.span.take() {
+            if std::thread::panicking() {
+                span.record_exception("panic", "panic recovered in background work");
+                span.fail(self.error_description);
+            }
+            span.finish(SpanEnd::default());
         }
     }
 }
