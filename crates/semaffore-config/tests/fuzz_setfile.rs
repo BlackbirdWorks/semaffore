@@ -172,7 +172,10 @@ proptest! {
             .map(|doc| doc.flag_sets.into_iter().map(|set| set.name).collect::<Vec<_>>())
             .map_err(|error| match error {
                 ConfigError::Invalid { path, .. } => path,
-                other => format!("{other:?}"),
+                other @ (ConfigError::Yaml(_)
+                | ConfigError::Read(_)
+                | ConfigError::NotSupported { .. }
+                | ConfigError::Many(_)) => format!("{other:?}"),
             });
         let want = match (version, kind, unique) {
             ("semaphore/v1", "FlagSet", true) => Ok(names),

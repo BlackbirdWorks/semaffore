@@ -28,7 +28,7 @@ fn accepted(values: [f64; 3]) -> bool {
 }
 
 /// The served variation has a share.
-fn serves_a_share(flag: &str, key: &str, values: [f64; 3]) {
+fn serves_a_share(name: &str, flag: &str, key: &str, values: [f64; 3]) {
     if !accepted(values) {
         return;
     }
@@ -37,7 +37,7 @@ fn serves_a_share(flag: &str, key: &str, values: [f64; 3]) {
     let share = served.and_then(|name| shares.get(name));
     assert!(
         share.is_some_and(|s| *s > 0.0),
-        "{flag:?} {key:?} {values:?}: served {served:?}"
+        "{name}: {flag:?} {key:?} {values:?}: served {served:?}"
     );
 }
 
@@ -53,6 +53,12 @@ fn share() -> impl Strategy<Value = f64> {
 
 #[test]
 fn the_go_corpus_and_seeds_serve_a_share() {
+    struct Case {
+        name: &'static str,
+        flag: &'static str,
+        key: &'static str,
+        values: [f64; 3],
+    }
     let corpus = gofuzz::parse(include_str!(
         "fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932"
     ))
@@ -68,18 +74,47 @@ fn the_go_corpus_and_seeds_serve_a_share() {
         panic!("unexpected corpus shape: {corpus:?}");
     };
     let (key, flag) = (String::from_utf8_lossy(key), String::from_utf8_lossy(flag));
-    serves_a_share(&flag, &key, [*a, *b, *c]);
-    for (flag, key, values) in [
-        ("my-flag", "user-1", [10.0, 80.0, 10.0]),
-        ("my-flag", "user-2", [100.0, 0.0, 0.0]),
-        ("", "", [33.3, 33.3, 33.4]),
-        ("other-flag", "user-3", [0.5, 0.25, 0.25]),
-        ("my-flag", "user-1", [0.000_1, 0.0, 0.0]),
-    ] {
-        serves_a_share(flag, key, values);
-    }
-    for (_name, flag, key, values) in REGRESSIONS {
-        serves_a_share(flag, key, *values);
+    serves_a_share("the go corpus", &flag, &key, [*a, *b, *c]);
+    let cases = [
+        Case {
+            name: "an uneven split",
+            flag: "my-flag",
+            key: "user-1",
+            values: [10.0, 80.0, 10.0],
+        },
+        Case {
+            name: "one share holds all",
+            flag: "my-flag",
+            key: "user-2",
+            values: [100.0, 0.0, 0.0],
+        },
+        Case {
+            name: "no flag key and no bucketing key",
+            flag: "",
+            key: "",
+            values: [33.3, 33.3, 33.4],
+        },
+        Case {
+            name: "a sum of one",
+            flag: "other-flag",
+            key: "user-3",
+            values: [0.5, 0.25, 0.25],
+        },
+        Case {
+            name: "a sum of one bucket",
+            flag: "my-flag",
+            key: "user-1",
+            values: [0.000_1, 0.0, 0.0],
+        },
+    ];
+    let regressions = REGRESSIONS.iter().map(|&(name, flag, key, values)| Case {
+        name,
+        flag,
+        key,
+        values,
+    });
+    for case in cases.into_iter().chain(regressions) {
+        serves_a_share(case.name, case.flag, case.key, case.values);
     }
 }
 
@@ -100,7 +135,7 @@ proptest! {
         b in share(),
         c in share(),
     ) {
-        serves_a_share(&flag, &key, [a, b, c]);
+        serves_a_share("generated", &flag, &key, [a, b, c]);
     }
 
     #[test]
