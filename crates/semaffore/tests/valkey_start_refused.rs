@@ -124,7 +124,23 @@ struct Refused {
     rules: &'static [&'static str],
     startup: &'static str,
     atomic: bool,
-    want: &'static str,
+    /// The refusal that the warning of the check names; `None` where only the start is asserted.
+    want: Option<&'static str>,
+}
+
+/// Waits until the relay said it checked its connections and the check of the flag set asked the store.
+async fn started(server: &Server, new: &(impl Fn() -> String + Sync)) -> bool {
+    wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(20),
+        async || {
+            new().contains("connections checked")
+                && server
+                    .cli(&["INFO", "commandstats"])
+                    .contains("cmdstat_smismember:")
+        },
+    )
+    .await
 }
 
 /// One relay against one Valkey whose user `reader` lacks what `case` says, until the line of the failed check.
@@ -150,14 +166,17 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     std::fs::write(&file, bootstrap(dir.path(), server.port, &settings)).unwrap();
     let seen = log.text().len();
     let new = || log.text().split_off(seen);
-    let told = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(20),
-        async || new().contains("a segment could not be refreshed"),
-    );
-    // the check is asked again each second: three more refused sends tell nothing more
-    let after = async {
-        let told = told.await;
+    let told = async {
+        if case.want.is_none() {
+            return started(&server, &new).await;
+        }
+        let told = wait_until(
+            Duration::from_millis(20),
+            Duration::from_secs(20),
+            async || new().contains("a segment could not be refreshed"),
+        )
+        .await;
+        // the check is asked again each second: three more refused sends tell nothing more
         let asked = server.refused().saturating_add(3);
         let again = wait_until(
             Duration::from_millis(100),
@@ -169,7 +188,7 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     };
     tokio::select! {
         ended = Box::pin(run(&file)) => panic!("{}: the relay ended: {ended:?}", case.name),
-        told = after => assert!(told, "{}: {}", case.name, new()),
+        told = told => assert!(told, "{}: {}", case.name, new()),
     }
     let text = new();
     assert!(
@@ -182,6 +201,10 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         "{}: {text}",
         case.name
     );
+    assert!(!text.contains(password), "{}", case.name);
+    let Some(want) = case.want else {
+        return;
+    };
     let lines: Vec<&str> = text
         .lines()
         .filter(|line| line.contains("a segment could not be refreshed"))
@@ -189,8 +212,7 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     assert_eq!(lines.len(), 1, "{}: {text}", case.name);
     let line = lines.first().unwrap();
     assert!(line.contains("WARN"), "{}: {line}", case.name);
-    assert!(line.contains(case.want), "{}: {line}", case.name);
-    assert!(!text.contains(password), "{}", case.name);
+    assert!(line.contains(want), "{}: {line}", case.name);
 }
 
 /// Semaphore ends the check of a connection that writes `startup` with the dial, usually before any flag set is bound,
@@ -212,21 +234,32 @@ fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_chec
             no_multi,
             ", startup: wait",
             true,
-            "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            Some(
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            ),
         ),
         case(
             "wait, no SMISMEMBER",
             no_members,
             ", startup: wait",
             false,
-            "the command SMISMEMBER is not available",
+            Some("the command SMISMEMBER is not available"),
         ),
         case(
             "skip written, no SMISMEMBER",
             no_members,
             ", startup: skip",
             false,
-            "the command SMISMEMBER is not available",
+            Some("the command SMISMEMBER is not available"),
+        ),
+        // a user that may not run `PING`, or any command at all, starts too: the dial of the connection passes
+        case("wait, no PING", &["-ping"], ", startup: wait", false, None),
+        case(
+            "wait, no command at all",
+            &["-@all"],
+            ", startup: wait",
+            false,
+            None,
         ),
     ];
     // the capture installs the one global subscriber before `run` can install its own

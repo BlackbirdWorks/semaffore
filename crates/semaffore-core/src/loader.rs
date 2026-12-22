@@ -1994,7 +1994,11 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let built = setup.build(&definitions);
+        let built = setup.build(&definitions).checked_by_file(
+            &setup,
+            (self.segment_ids.get(&def.name).into_iter().flatten())
+                .filter_map(|id| self.segment_files.get(id).map(|(_, doc)| doc)),
+        );
         let rejected = built.rejected().count();
         if rejected > 0 {
             // no segment name: it is user data
