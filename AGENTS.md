@@ -145,9 +145,11 @@ meet the rule yet and new and changed code must.
   `ManualWaiter`). The doubles live in `crates/semaffore-testhelpers`. Randomness (`Spread` seed) and the stores are
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
-  environment and the roots of the file system are passed in as values and not read as globals (today `app.rs` reads
-  `OTEL_EXPORTER_OTLP_CERTIFICATE` directly), and no fixed sleep in a test (`crates/semaffore-valkey/tests` and
-  `crates/semaffore/tests/process.rs` still have some; a sleep that stays says why in a comment).
+  environment and the roots of the file system are passed in as values and not read as globals (today
+  `crates/semaffore-core/src/secret.rs`, `crates/semaffore/src/wire.rs`, `crates/semaffore/src/app.rs`,
+  `crates/semaffore/src/main.rs` and `crates/semaffore-testhelpers/src/slow.rs` read the environment directly), and no
+  fixed sleep in a test (`crates/semaffore-valkey/tests` and `crates/semaffore/tests/process.rs` still have some; a
+  sleep that stays says why in a comment).
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
   `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
