@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Installs the pinned release tools, each a release binary checked against a SHA-256.
 #   build    GoReleaser, the Rust toolchain targets, zig, cargo-zigbuild and cargo-about: everything that compiles.
+#   bolt     llvm-bolt and its instrumentation runtime from the Ubuntu archive of the runner, at one version.
 #   publish  GoReleaser only: the job that signs and publishes compiles nothing and has no Rust toolchain.
 # Used by the release workflow and the release-config CI job (syft, for the SBOMs, comes from its own pinned action in
 # the workflow; the GoReleaser version is in .github/goreleaser-version). Needs sudo (the GitHub runner has it).
 set -euo pipefail
 
-mode="${1:?usage: install-release-tools.sh build|publish}"
-case "$mode" in build | publish) ;; *) echo "unknown mode $mode" >&2; exit 2 ;; esac
+mode="${1:?usage: install-release-tools.sh build|bolt|publish}"
+case "$mode" in build | bolt | publish) ;; *) echo "unknown mode $mode" >&2; exit 2 ;; esac
 
+if [[ "$mode" == bolt ]]; then
+  BOLT_PACKAGE_VERSION="1:18.1.3-1ubuntu1"
+  sudo apt-get update -q
+  sudo apt-get install -q -y --no-install-recommends "bolt-18=${BOLT_PACKAGE_VERSION}" "libbolt-18-dev=${BOLT_PACKAGE_VERSION}"
+  exit 0
+fi
 
 ZIG_VERSION="0.15.2"
 ZIG_SHA256="02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239"

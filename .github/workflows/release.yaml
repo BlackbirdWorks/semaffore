@@ -13,6 +13,9 @@ name: Release
 # a repository setting) stops a run from any other ref before the job starts. Everything is also verified against the
 # signer identity `release.yaml@refs/heads/main`, so an artifact signed by a run on another ref fails the verification.
 # What a run publishes:
+#   - binaries built with a PGO profile (amd64 and arm64) and BOLT (amd64), gathered from the fixed training workload of
+#     bench/compare/train.py (.github/ci-scripts/pgo-train.sh). A target for which that fails ships the plain build and
+#     the run says so in a warning and in its summary,
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
 #     keyless cosign signature of the checksums (checksums.txt.sigstore.json); it is created as a DRAFT and made public by
 #     the last job (`publish`) only after `verify` succeeded,
@@ -200,14 +203,55 @@ jobs:
           fi
           .github/ci-scripts/create-tag.sh
 
+  # The arm64 profile: a profile is gathered by running the binary, so it needs an arm64 runner. It is only the profile;
+  # the arm64 binary that ships is cross-built with it in `build`. A failure here never stops the release (the arm64
+  # binary is then the plain one, said in `build`).
+  pgo-arm64:
+    name: arm64 profile
+    needs: [plan]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Gather the profile
+        id: profile
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-train.sh profile "$RUNNER_TEMP/arm64.profdata"
+      - name: Upload the profile
+        if: steps.profile.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/arm64.profdata
+          retention-days: 3
+          if-no-files-found: error
+
   # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
   dry-run:
     name: dry run (snapshot build, no publish)
-    needs: [plan]
-    if: needs.plan.outputs.dry-run == 'true'
+    needs: [plan, pgo-arm64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -237,6 +281,33 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      - name: Install BOLT (without it the amd64 binary is PGO only, said in the next step)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: .github/ci-scripts/install-release-tools.sh bolt
+      - name: Download the arm64 profile
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/pgo-arm64
+      - name: Build with the profile, as a release does (the binaries are only listed)
+        id: pgo
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+          LLVM_BOLT: /usr/lib/llvm-18/bin/llvm-bolt
+          MERGE_FDATA: /usr/lib/llvm-18/bin/merge-fdata
+        run: |
+          .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
+          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64/arm64.profdata" "$RUNNER_TEMP/dry-prebuilt"
+      - name: Say that plain binaries ship, when the step above did not finish
+        if: steps.pgo.outcome != 'success'
+        run: |
+          echo "::warning title=PGO/BOLT::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
       - name: List the artifacts
         run: |
           ls -lh dist/
@@ -257,10 +328,11 @@ jobs:
   # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
   build:
     name: build
-    needs: [plan]
-    if: ${{ needs.plan.outputs.dry-run == 'false' }}
+    needs: [plan, pgo-arm64]
+    # whatever became of the arm64 profile
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -290,6 +362,32 @@ jobs:
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
           .github/ci-scripts/export-binaries.sh prebuilt
+      - name: Install BOLT (without it the amd64 binary is PGO only, said in the next step)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: .github/ci-scripts/install-release-tools.sh bolt
+      - name: Download the arm64 profile
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/pgo-arm64
+      - name: Replace the plain binaries with profile-optimised ones
+        id: pgo
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+          LLVM_BOLT: /usr/lib/llvm-18/bin/llvm-bolt
+          MERGE_FDATA: /usr/lib/llvm-18/bin/merge-fdata
+        run: |
+          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64/arm64.profdata" prebuilt
+      - name: Say that plain binaries ship, when the step above did not finish
+        if: steps.pgo.outcome != 'success'
+        run: |
+          echo "::warning title=PGO/BOLT::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the binaries and the licence notice
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

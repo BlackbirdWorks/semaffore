@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of release-plan.sh and image-tags.sh against scratch data: scratch git repositories and fake lists of existing
+# Tests of release-plan.sh, image-tags.sh and the other release scripts against scratch data: scratch git repositories and fake lists of existing
 # tags. No registry, no network, nothing is published. Run from anywhere: .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -454,6 +454,18 @@ outcome "unknown dry-run value" fail ""
 outcome "dry run that built" ok true R_DRY_RUN_JOB=success R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 outcome "dry run that built nothing" fail true R_DRY_RUN_JOB=skipped R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 outcome "dry run that failed" ok true R_DRY_RUN_JOB=failure R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+
+# pgo-train.sh adopt: an optimised binary replaces the plain one; a missing one leaves it and is said loudly.
+mkdir -p "$work/pgo/pre/a" "$work/pgo/pre/b" "$work/pgo/opt/a"
+echo plain > "$work/pgo/pre/a/semaffore"; echo plain > "$work/pgo/pre/b/semaffore"; echo fast > "$work/pgo/opt/a/semaffore"
+if GITHUB_STEP_SUMMARY="$work/pgo/summary" "$here/pgo-train.sh" adopt "$work/pgo/opt" "$work/pgo/pre" > "$work/pgo/out" 2>&1 &&
+  [[ "$(cat "$work/pgo/pre/a/semaffore")" == fast && "$(cat "$work/pgo/pre/b/semaffore")" == plain && -x "$work/pgo/pre/a/semaffore" ]] &&
+  grep -q '::warning .*b: no optimised binary, the PLAIN build ships' "$work/pgo/out" &&
+  grep -q 'WARNING: b: ' "$work/pgo/summary"; then
+  ok "pgo adopt: optimised where there is one, plain and loud otherwise"
+else
+  bad "pgo adopt ($(tail -n 1 "$work/pgo/out"))"
+fi
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]
