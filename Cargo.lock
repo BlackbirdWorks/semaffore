@@ -3031,7 +3031,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
+ "proptest",
  "saphyr-parser",
+ "semaffore-testhelpers",
  "serde",
  "serde_json",
  "serde_norway",
@@ -3065,8 +3067,10 @@ name = "semaffore-eval"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "proptest",
  "semaffore-config",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "serde_json",
  "serde_norway",
  "thiserror 2.0.21",
@@ -3093,6 +3097,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "proptest",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3141,6 +3146,8 @@ dependencies = [
 name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
+ "proptest",
+ "semaffore-testhelpers",
  "serde_json",
  "thiserror 2.0.21",
 ]
