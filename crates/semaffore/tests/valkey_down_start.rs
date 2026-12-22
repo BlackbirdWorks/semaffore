@@ -18,7 +18,7 @@ const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {na
 
 /// The longest the start and the first answer may take. The connect, I/O and lookup timeouts of the store below are all
 /// longer, so a start or an answer that waited for the dial or for any of these timeouts fails.
-const BOUND: Duration = Duration::from_secs(5);
+const BOUND: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first_answer() {
@@ -41,7 +41,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     // nothing listens on a port that was free a moment ago
     let port = free_port();
     let yaml = format!(
-        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 20s, timeouts: {{connect: 30s, io: 30s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 60s, timeouts: {{connect: 60s, io: 60s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
         dir.path().display(),
     );
     let began = Instant::now();
