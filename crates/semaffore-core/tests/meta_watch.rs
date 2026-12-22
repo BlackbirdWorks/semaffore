@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::run_meta_watch;
+use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{
     Command, ConnStates, MetaRead, Reply, SdkMeta, SegmentSetup, Store, StoreError,
 };
@@ -147,11 +147,14 @@ async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
         let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |_| Duration::ZERO,
-                hook,
                 stopped,
             )
             .await;
@@ -195,11 +198,14 @@ async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
         let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |_| Duration::ZERO,
-                hook,
                 stopped,
             )
             .await;
@@ -246,11 +252,14 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
             (Arc::clone(&registry), Arc::clone(waiter), stopped.clone());
         tasks.push(tokio::spawn(async move {
             run_meta_watch(
-                name,
-                registry,
+                MetaWatch {
+                    connection: name.to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |limit| limit / 2,
-                hook,
                 stopped,
             )
             .await;
@@ -324,11 +333,14 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
         let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |_| Duration::ZERO,
-                hook,
                 stopped,
             )
             .await;
@@ -445,11 +457,14 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
         let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |limit| limit / 2,
-                hook,
                 stopped,
             )
             .await;
@@ -496,11 +511,14 @@ async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
         let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
         tokio::spawn(async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |limit| limit / 2,
-                hook,
                 stopped,
             )
             .await;

@@ -581,7 +581,12 @@ impl UsageSink for ValkeyUsageSink {
                     self.close(attempt);
                     return Settlement::NotApplied;
                 }
-                Err(_) => return Settlement::Unknown,
+                Err(
+                    WriteError::ReadOnly
+                    | WriteError::Refused { .. }
+                    | WriteError::Owed
+                    | WriteError::Lost,
+                ) => return Settlement::Unknown,
             };
             self.note_marker(true, false, now);
             self.close(attempt);
