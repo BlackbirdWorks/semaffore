@@ -15,7 +15,8 @@ const MAX_LEVEL: usize = 10_000;
 
 /// The most events times open flow levels of one text, a bound `yaml.v3` does not have. The scanner of libyaml walks
 /// the open flow levels for each token (`yaml.v3` keeps an index), so this product is its running time: without a
-/// bound a 16 MiB text takes minutes. No text of 1 MiB reaches it.
+/// bound a 16 MiB text takes minutes. Only a text both large and nested thousands of levels deep reaches it; one of
+/// 1 MiB can, at close to 10,000 levels.
 const MAX_FLOW_WORK: u64 = 10_000_000_000;
 
 /// What `yaml.v3` says about a `%YAML` directive other than `1.1`; libyaml also takes `1.2`.
