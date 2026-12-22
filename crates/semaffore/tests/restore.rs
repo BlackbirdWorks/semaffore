@@ -985,6 +985,46 @@ async fn a_failed_segments_listing_does_not_grow_the_copy() {
     }
 }
 
+#[tokio::test]
+async fn a_flag_set_refused_for_an_empty_api_key_entry_leaves_the_relay_and_the_copy() {
+    struct Case {
+        name: &'static str,
+        /// The `apiKeys` line of the file when it is saved, and after.
+        saved: &'static str,
+        now: &'static str,
+    }
+    let case = |name, saved, now| Case { name, saved, now };
+    let cases = [
+        case("a null entry", "apiKeys: [set-a]\n", "apiKeys: [null]\n"),
+        case("an empty entry", "apiKeys: [set-a]\n", "apiKeys: [\"\"]\n"),
+        case(
+            "a null entry beside a key",
+            "apiKeys: [set-a]\n",
+            "apiKeys: [set-a, null]\n",
+        ),
+        case("a public set gets a null entry", "", "apiKeys: [null]\n"),
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        let set = |keys: &str| format!("{keys}flags:\n  - key: f.yaml\n");
+        lock(&files.files).insert("one/a.yaml".to_owned(), set(case.saved));
+        let (served, saved) = run(&files, &cache, "").await;
+        assert_eq!(
+            (served, saved),
+            (vec!["a:1".to_owned()], vec!["a".to_owned()])
+        );
+
+        lock(&files.files).insert("one/a.yaml".to_owned(), set(case.now));
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            let none = Vec::<String>::new();
+            assert_eq!(looked.served, none, "{}: {restart}: served", case.name);
+            assert_eq!(looked.saved, none, "{}: {restart}: saved", case.name);
+            assert_eq!(answers(&looked, "set-a"), none, "{}: {restart}", case.name);
+        }
+    }
+}
+
 /// The flag keys that answer under an API key.
 fn answers(looked: &Looked, key: &str) -> Vec<String> {
     looked
