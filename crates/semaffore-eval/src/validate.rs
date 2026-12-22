@@ -112,6 +112,22 @@ const U32_MAX: f64 = 4_294_967_295.0;
 const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 
 /// Validate every flag of a file; the findings are sorted by flag key, then in the order of semaphore's checks.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::{FindingKind, validate_flags};
+///
+/// let valid = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
+/// assert!(validate_flags(&valid).is_empty());
+///
+/// let missing_default = Flags::from_yaml("f: {variations: {a: 1}}")?;
+/// let findings = validate_flags(&missing_default);
+/// assert_eq!(findings.len(), 1);
+/// assert_eq!(findings[0].kind, FindingKind::MissingDefaultRule);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[must_use]
 pub fn validate_flags(flags: &Flags) -> Vec<FlagFinding> {
     let mut out = Vec::new();
@@ -186,7 +202,9 @@ fn servable(value: &Value) -> Option<FindingKind> {
             }
             servable(item)
         }),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Tagged(_) => {
+            None
+        }
     }
 }
 

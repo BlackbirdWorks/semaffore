@@ -32,6 +32,8 @@ enum Sink {
     Panics,
     /// The answer of every write is lost and the store cannot say whether it was applied.
     Unsettled,
+    /// Never answers, used to test shutdown cancellation.
+    Hangs,
 }
 
 impl UsageSink for Sink {
@@ -48,6 +50,7 @@ impl UsageSink for Sink {
                 Self::Refuses => Err(UsageError::Refused),
                 Self::Panics => panic!("the sink double panics"),
                 Self::Unsettled => Err(UsageError::Lost(AttemptId(1))),
+                Self::Hangs => std::future::pending().await,
             }
         })
     }
@@ -70,7 +73,29 @@ fn settings() -> Settings {
     }
 }
 
-async fn status_of(sink: Sink) -> Status {
+fn attr_map(
+    span: &opentelemetry_sdk::trace::SpanData,
+) -> std::collections::BTreeMap<String, String> {
+    span.attributes
+        .iter()
+        .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string()))
+        .collect()
+}
+
+fn want_attrs(events: &str) -> std::collections::BTreeMap<String, String> {
+    [
+        ("semaphore.work", "background"),
+        ("semaphore.component", "exporter"),
+        ("semaphore.exporter.name", "usage"),
+        ("semaphore.exporter.kind", "valkey"),
+        ("semaphore.exporter.events", events),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
+}
+
+async fn flush_span_of(sink: Sink) -> opentelemetry_sdk::trace::SpanData {
     let exporter = InMemorySpanExporter::default();
     let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
         &settings(),
@@ -90,26 +115,83 @@ async fn status_of(sink: Sink) -> Status {
     let _ = tokio::spawn(async move { task.flush(&NoWait).await }).await;
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 1);
-    spans[0].status.clone()
+    spans[0].clone()
 }
 
 #[tokio::test]
 async fn the_flush_span_status_follows_the_flush() {
-    let rows = [
-        ("writes", Sink::Writes, false),
-        ("read-only", Sink::ReadOnly, true),
-        ("refused", Sink::Refuses, true),
-        ("panics", Sink::Panics, true),
+    struct Case {
+        name: &'static str,
+        sink: Sink,
+        want_error: bool,
+        want_panic_event: bool,
+    }
+    let cases = [
+        Case {
+            name: "writes",
+            sink: Sink::Writes,
+            want_error: false,
+            want_panic_event: false,
+        },
+        Case {
+            name: "read-only",
+            sink: Sink::ReadOnly,
+            want_error: true,
+            want_panic_event: false,
+        },
+        Case {
+            name: "refused",
+            sink: Sink::Refuses,
+            want_error: true,
+            want_panic_event: false,
+        },
+        Case {
+            name: "panics",
+            sink: Sink::Panics,
+            want_error: true,
+            want_panic_event: true,
+        },
     ];
     let mut tasks = Vec::new();
-    for (name, sink, want_error) in rows {
+    for case in cases {
         tasks.push(tokio::spawn(async move {
-            (name, want_error, status_of(sink).await)
+            let span = flush_span_of(case.sink).await;
+            (case, span)
         }));
     }
     for task in tasks {
-        let (name, want_error, status) = task.await.unwrap();
-        assert_eq!(matches!(status, Status::Error { .. }), want_error, "{name}");
+        let (case, span) = task.await.unwrap();
+        assert_eq!(span.name, "exporter flush", "{}", case.name);
+        assert_eq!(attr_map(&span), want_attrs("1"), "{}", case.name);
+        if case.want_error {
+            assert_eq!(span.status, Status::error("flush failed"), "{}", case.name);
+        } else {
+            assert_eq!(span.status, Status::Unset, "{}", case.name);
+        }
+        if case.want_panic_event {
+            assert_eq!(span.events.events.len(), 1, "{}", case.name);
+            let event = &span.events.events[0];
+            assert_eq!(event.name, "exception", "{}", case.name);
+            let event_attrs: std::collections::BTreeMap<String, String> = event
+                .attributes
+                .iter()
+                .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string()))
+                .collect();
+            assert_eq!(
+                event_attrs.get("exception.type").map(String::as_str),
+                Some("panic"),
+                "{}",
+                case.name
+            );
+            let rendered = format!("{span:?}");
+            assert!(
+                !rendered.contains("the sink double panics"),
+                "{}: panic payload must not leak into span",
+                case.name
+            );
+        } else {
+            assert!(span.events.events.is_empty(), "{}", case.name);
+        }
     }
 }
 
@@ -136,9 +218,41 @@ async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
     flusher.flush(&NoWait).await;
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 2);
-    assert!(
-        matches!(spans[1].status, Status::Error { .. }),
-        "the second flush: {:?}",
-        spans[1].status
+    assert_eq!(attr_map(&spans[0]), want_attrs("1"));
+    assert_eq!(attr_map(&spans[1]), want_attrs("0"));
+    assert_eq!(spans[0].status, Status::error("flush failed"));
+    assert_eq!(spans[1].status, Status::error("flush failed"));
+}
+
+/// A flush cut because the relay stops (future dropped) ends without an error status (Go `TestExporterFlush_CutStatus`).
+#[tokio::test]
+async fn a_flush_cut_by_shutdown_is_no_error() {
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(),
+        exporter.clone(),
+    ));
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(Sink::Hangs),
+        FlushSettings::default(),
     );
+    flusher.set_tracer(tracer);
+    ledger.count("s", "a", 100);
+    {
+        let mut fut = std::pin::pin!(flusher.flush(&NoWait));
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        assert!(matches!(
+            fut.as_mut().poll(&mut cx),
+            std::task::Poll::Pending
+        ));
+    }
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr_map(&spans[0]), want_attrs("1"));
+    assert_eq!(spans[0].status, Status::Unset);
+    assert_eq!(spans[0].events.events.len(), 0);
 }

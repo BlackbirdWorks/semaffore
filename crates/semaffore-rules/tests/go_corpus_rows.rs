@@ -54,14 +54,32 @@ fn segment_row(
 }
 
 fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool) {
-    let got: Result<bool, String> = Query::parse(query)
-        .map_err(|e| e.to_string())
-        .and_then(|q| q.matches(ctx).map_err(|e| e.to_string()));
+    #[derive(Debug)]
+    enum RowError {
+        Parse(semaffore_rules::ParseError),
+        Eval(semaffore_rules::EvalError),
+    }
+
+    let got: Result<bool, RowError> = Query::parse(query)
+        .map_err(RowError::Parse)
+        .and_then(|q| q.matches(ctx).map_err(RowError::Eval));
     let ok = match want {
-        Value::Bool(w) => got == Ok(*w),
-        _ => got.is_err(),
+        Value::Bool(w) => matches!(got, Ok(have) if have == *w),
+        Value::String(s) if s == "error" => {
+            matches!(got, Err(RowError::Parse(_) | RowError::Eval(_)))
+        }
+        _ => false,
     };
-    (format!("{got:?}"), ok)
+    let rendered = if ok {
+        String::new()
+    } else {
+        match &got {
+            Ok(val) => format!("Ok({val})"),
+            Err(RowError::Parse(err)) => format!("Err(Parse({err}))"),
+            Err(RowError::Eval(err)) => format!("Err(Eval({err}))"),
+        }
+    };
+    (rendered, ok)
 }
 
 /// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of

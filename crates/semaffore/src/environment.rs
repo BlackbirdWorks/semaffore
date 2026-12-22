@@ -88,6 +88,25 @@ pub struct Resolved {
 }
 
 /// Resolve the variables; a variable that is empty counts as not set. Gives each value and where it came from.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use semaffore::environment::{ENV_CONFIG, ENV_LISTEN, Environment, resolve};
+///
+/// let env = Environment::read(|name| match name {
+///     ENV_CONFIG => Some("/etc/relay.yaml".to_owned()),
+///     ENV_LISTEN => Some(":8080".to_owned()),
+///     _ => None,
+/// });
+/// let resolved = resolve(&env);
+/// assert_eq!(resolved.config, Some(PathBuf::from("/etc/relay.yaml")));
+/// assert_eq!(
+///     resolved.overrides.listen.as_ref().map(|g| g.value.as_str()),
+///     Some(":8080")
+/// );
+/// ```
 #[must_use]
 pub fn resolve(env: &Environment) -> Resolved {
     let from_env = |variable: &str| {
