@@ -2457,6 +2457,12 @@ impl Loader {
         {
             copies.retain(|copy| files.contains(&copy.id));
         }
+        // nor is it handed on to a place that takes the flag set over, when the set goes on with what it served
+        if self.held_of(def).is_some()
+            && let Some(served) = self.served_files.get_mut(&def.name)
+        {
+            served.retain(|id| files.contains(id));
+        }
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with

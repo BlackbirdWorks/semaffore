@@ -1444,6 +1444,43 @@ async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten() {
     }
 }
 
+/// A file that a build dropped is not handed to a place that takes the flag set over, also when that build failed the
+/// flag set as a whole and it goes on serving what it served before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
+    let set = |flags: &str, segments: &str| {
+        format!("name: x\nflags:\n{flags}segments:\n  - key: {segments}\n")
+    };
+    let both = "  - key: p/f.yaml\n  - key: p/g.yaml\n";
+    let double = Double::new(&set(both, "seg/s.yaml"), ONE);
+    double.put("seg/s.yaml", SEGMENTS);
+    double.put("p/f.yaml", ONE);
+    double.put("p/g.yaml", &ONE.replace("one:", "g:"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), Some(2), "served");
+    double.put(
+        "sets/x.yaml",
+        &set("  - key: p/f.yaml\n", "seg/missing.yaml"),
+    );
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("x"), Some(2), "failed whole: what was served");
+    // the file comes back changed and cannot be read, and only a new place reads that
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("p/g.yaml");
+    double.put("p/g.yaml", &ONE.replace("one:", "g-again:"));
+    double.put("sets/x.yaml", &set(both, "seg/s.yaml"));
+    let before = rig.status.passes();
+    rig.respell();
+    rig.passes(before.saturating_add(2)).await;
+    assert_eq!(rig.serves("x"), Some(1), "the dropped content is gone");
+    rig.stopped().await;
+}
+
 /// What was taken over stands in the way of no other flag set file: one that defines the same name is built as any new
 /// one, also without the segments that cannot be listed.
 #[tokio::test(flavor = "multi_thread")]
