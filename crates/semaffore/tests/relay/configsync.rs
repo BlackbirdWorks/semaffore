@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run_refreshable};
+use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_http::server::{router, serve};
@@ -113,15 +113,14 @@ impl Sync {
             let waiter: Arc<dyn Waiter> = schedule.clone();
             let places = Arc::clone(&places);
             tasks.push(tokio::spawn(async move {
-                run_refreshable(
+                let polling = Polling {
                     loader,
-                    PollSettings::default(),
+                    settings: PollSettings::default(),
                     waiter,
-                    Spread::new(1),
-                    stopped,
-                    Some(places),
-                )
-                .await;
+                    spread: Spread::new(1),
+                    stop: stopped,
+                };
+                run_refreshable(polling, Some(places)).await;
             }));
         } else {
             loader.pass().await;

@@ -319,6 +319,8 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check the configuration
+        run: goreleaser check
       - name: Run GoReleaser (snapshot, nothing is published)
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
@@ -326,6 +328,17 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      # the planned version has to reach the binary
+      - name: Run the amd64 snapshot image (smoke test)
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | .github/ci-scripts/snapshot-image.sh amd64)
+          docker image inspect "$image" > /dev/null || { echo "::error::$image is not in the local daemon"; exit 1; }
+          out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
+          echo "$out"
+          [[ "$out" == "semaffore $VERSION" ]] || { echo "::error::--version prints '$out', want 'semaffore $VERSION'"; exit 1; }
       - name: Download the arm64 profile
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

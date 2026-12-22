@@ -34,6 +34,7 @@ pub struct AttemptId(pub u64);
 
 /// Why a sink did not take a batch.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UsageError {
     /// The endpoint refuses writes (a replica, for example a secondary of a global datastore): a fault of the
     /// configuration that a retry does not cure.

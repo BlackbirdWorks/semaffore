@@ -24,7 +24,17 @@ const ENRICHMENT: &str = "$enrichment";
 type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
-pub use bootstrap::*;
+pub use bootstrap::{
+    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, ChecksumMode, ConfigSync, Connection, Credentials,
+    CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet, Evaluation,
+    EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FileConnection, FlagEntry,
+    FlagSetSource, FlagSets, Listener, LogFormat, LogLevel, Logging, LruSettings,
+    MIN_POLL_INTERVAL, Metrics, Normalize, Observability, OnExhausted, Ops, OverflowPolicy,
+    Pipelining, Pprof, Protocol, RedisFlagFile, Retry, Role, S3Connection, Sampler, Secret,
+    SegmentResolver, SegmentTuning, Segments, SelfSigned, Server, Shutdown, SpanAttributes,
+    Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing, VERSION,
+    ValkeyConnection, ValkeyTimeouts, valid_name,
+};
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{

@@ -384,6 +384,55 @@ pub struct StartGate {
     pub tally: Arc<Tally>,
 }
 
+/// What the passes of the flag sources run with.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use std::sync::Arc;
+///
+/// use semaffore_core::loader::{Loader, LoaderConfig};
+/// use semaffore_core::poll::{PollSettings, Polling, Spread, TimerWaiter, run_refreshable};
+/// use semaffore_core::state::{Registry, Status};
+/// use tokio::sync::watch;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let config = LoaderConfig {
+///     unusable: BTreeMap::new(),
+///     set_sources: Vec::new(),
+///     default_set: None,
+/// };
+/// let (stopper, stop) = watch::channel(false);
+/// let polling = Polling {
+///     loader: Loader::new(
+///         config,
+///         BTreeMap::new(),
+///         Arc::new(Registry::new()),
+///         Arc::new(Status::new()),
+///     ),
+///     settings: PollSettings::default(),
+///     waiter: Arc::new(TimerWaiter),
+///     spread: Spread::new(1),
+///     stop,
+/// };
+/// stopper.send_replace(true);
+/// run_refreshable(polling, None).await;
+/// # });
+/// ```
+pub struct Polling {
+    /// The loader whose passes run.
+    pub loader: Loader,
+    /// The interval and the backoff.
+    pub settings: PollSettings,
+    /// The wait between passes.
+    pub waiter: Arc<dyn Waiter>,
+    /// The jitter of the waits.
+    pub spread: Spread,
+    /// Ends the passes when it turns true.
+    pub stop: watch::Receiver<bool>,
+}
+
 /// Run the passes while the start waits for the connections of `startup: wait`.
 ///
 /// As semaphore does, the passes and the wait run together: the first pass reads the flag sources while a connection
@@ -395,15 +444,8 @@ pub struct StartGate {
 ///
 /// # Errors
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
-pub async fn run_after_connections(
-    gate: StartGate,
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
-) -> Result<(), StartFailed> {
-    run_after_connections_refreshable(gate, loader, settings, waiter, spread, stop, None).await
+pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
+    run_after_connections_refreshable(gate, polling, None).await
 }
 
 /// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
@@ -412,11 +454,7 @@ pub async fn run_after_connections(
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
 pub async fn run_after_connections_refreshable(
     gate: StartGate,
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
+    polling: Polling,
     places: Option<Arc<Places>>,
 ) -> Result<(), StartFailed> {
     let StartGate {
@@ -425,14 +463,9 @@ pub async fn run_after_connections_refreshable(
         status,
         tally,
     } = gate;
-    let mut passes = std::pin::pin!(run_refreshable(
-        loader,
-        settings,
-        Arc::clone(&waiter),
-        spread,
-        stop.clone(),
-        places.clone()
-    ));
+    let waiter = Arc::clone(&polling.waiter);
+    let stop = polling.stop.clone();
+    let mut passes = Box::pin(run_refreshable(polling, places.clone()));
     let mut connections = std::pin::pin!(wait_for_connections(
         &waits,
         limit,
@@ -517,7 +550,14 @@ pub async fn run(
     spread: Spread,
     stop: watch::Receiver<bool>,
 ) {
-    run_refreshable(loader, settings, waiter, spread, stop, None).await;
+    let polling = Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+    };
+    run_refreshable(polling, None).await;
 }
 
 /// The shortest bound of one pass (semaphore `minPassTimeout`).
@@ -538,14 +578,14 @@ impl PollSettings {
 /// [`run`] with the checks that clients ask for (`server.configSync`).
 ///
 /// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).
-pub async fn run_refreshable(
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
-    places: Option<Arc<Places>>,
-) {
+pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
+    let Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+    } = polling;
     run_lanes(
         loader,
         settings,
@@ -654,7 +694,7 @@ impl Running {
     }
 }
 
-/// Configuration for [`run_meta_watch_traced`].
+/// Configuration for [`run_meta_watch`].
 pub struct MetaWatch {
     /// Bootstrap connection name watched by this loop.
     pub connection: String,
@@ -688,30 +728,9 @@ impl std::fmt::Debug for MetaWatch {
 /// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
 /// ends (for a test or a metric).
+///
+/// Each pass starts a segment background root span when `watch.tracer` is set.
 pub async fn run_meta_watch(
-    connection: &str,
-    registry: Arc<Registry>,
-    waiter: &dyn Waiter,
-    jitter: impl FnMut(Duration) -> Duration,
-    on_pass: Arc<dyn Fn(bool) + Send + Sync>,
-    stop: watch::Receiver<bool>,
-) {
-    run_meta_watch_traced(
-        MetaWatch {
-            connection: connection.to_owned(),
-            registry,
-            on_pass,
-            tracer: None,
-        },
-        waiter,
-        jitter,
-        stop,
-    )
-    .await;
-}
-
-/// Like [`run_meta_watch`], starting segment background root spans when `watch.tracer` is set.
-pub async fn run_meta_watch_traced(
     watch: MetaWatch,
     waiter: &dyn Waiter,
     mut jitter: impl FnMut(Duration) -> Duration,
@@ -940,18 +959,64 @@ pub async fn run_check(
     waiter: &dyn Waiter,
     stop: watch::Receiver<bool>,
 ) {
-    run_check_counted(name, store, bound, waiter, stop, &Tally::new(1)).await;
+    let checked = Checked { name, store, bound };
+    run_check_counted(checked, waiter, stop, &Tally::new(1)).await;
+}
+
+/// The connection one start check looks at.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore_core::poll::{Awaited, Check, Checked, Tally, Target, TimerWaiter, run_check_counted};
+/// use semaffore_core::source::BoxFuture;
+/// use tokio::sync::watch;
+///
+/// struct Up;
+///
+/// impl Awaited for Up {
+///     fn check(&self) -> BoxFuture<'_, Check> {
+///         Box::pin(async { Check::Passed })
+///     }
+///
+///     fn target(&self) -> Target {
+///         Target {
+///             kind: "valkey",
+///             endpoint: "127.0.0.1:6379".to_owned(),
+///             dial_bound: Duration::from_secs(5),
+///         }
+///     }
+/// }
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let checked = Checked {
+///     name: "segments",
+///     store: &Up,
+///     bound: Duration::from_secs(5),
+/// };
+/// let (_stopper, stop) = watch::channel(false);
+/// run_check_counted(checked, &TimerWaiter, stop, &Tally::new(1)).await;
+/// # });
+/// ```
+pub struct Checked<'a> {
+    /// The name of the connection.
+    pub name: &'a str,
+    /// Its store.
+    pub store: &'a dyn Awaited,
+    /// The bound of the check.
+    pub bound: Duration,
 }
 
 /// Like [`run_check`], recording the outcome in `tally` (the count of every connection of the start).
 pub async fn run_check_counted(
-    name: &str,
-    store: &dyn Awaited,
-    bound: Duration,
+    checked: Checked<'_>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
     tally: &Tally,
 ) {
+    let Checked { name, store, bound } = checked;
     let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
