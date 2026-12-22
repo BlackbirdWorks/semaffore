@@ -538,11 +538,11 @@ fn member_key(name: &str) -> String {
 }
 
 /// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
-/// `onError` at once. Here the client library sends a transaction again (three waits of 1.28 s), so the bound is not
-/// semaphore's, but it is far below `lookupTimeout`. Nothing is held or cached, so each request reads the store.
+/// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
+/// cached, so each request reads the store.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
-    const BOUND: Duration = Duration::from_secs(10);
+    const BOUND: Duration = Duration::from_secs(1);
     let nodes = cluster().await;
     let mut names = Vec::new();
     let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");

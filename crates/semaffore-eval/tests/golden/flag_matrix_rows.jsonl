@@ -2558,3 +2558,76 @@
 {"s": "top.flagvalue", "y": "f: *i\n", "ok": false, "a": null}
 {"s": "top.flagvalue", "y": "f: *m\n", "ok": false, "a": null}
 {"s": "top.flagvalue", "y": "f: *n\n", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"abc\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "abc", "reason": "STATIC", "variant": "a"}], [{"value": "abc", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u007fb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u0080b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u009fb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u0085b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a b", "reason": "STATIC", "variant": "a"}], [{"value": "a b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u00a0b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u00a0b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u00a0b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u2028b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u2028b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u2028b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\u2029b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u2029b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u2029b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\ufeffb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\ufeffb", "reason": "STATIC", "variant": "a"}], [{"value": "a\ufeffb", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\ufffeb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\uffffb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\ud83d\ude00b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\ud83d\ude00b", "reason": "STATIC", "variant": "a"}], [{"value": "a\ud83d\ude00b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\u0000b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u0000b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u0000b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\u007fb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u007fb", "reason": "STATIC", "variant": "a"}], [{"value": "a\u007fb", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\u0080b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u0080b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u0080b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\ud83d\\ude00b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\ud800b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\udc00b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\udc00\\ud800b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\ufffeb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\ufffeb", "reason": "STATIC", "variant": "a"}], [{"value": "a\ufffeb", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\/b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\x41b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "aAb", "reason": "STATIC", "variant": "a"}], [{"value": "aAb", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\u0085b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u0085b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u0085b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\\u2028b\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\u2028b", "reason": "STATIC", "variant": "a"}], [{"value": "a\u2028b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\tb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a\tb", "reason": "STATIC", "variant": "a"}], [{"value": "a\tb", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"a\nb\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a b", "reason": "STATIC", "variant": "a"}], [{"value": "a b", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1.0},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":-0},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 0, "reason": "STATIC", "variant": "a"}], [{"value": 0, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":-0.0},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": -0, "reason": "STATIC", "variant": "a"}], [{"value": -0, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1e3},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1000, "reason": "STATIC", "variant": "a"}], [{"value": 1000, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1E+3},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1000, "reason": "STATIC", "variant": "a"}], [{"value": 1000, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1.5e-3},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 0.0015, "reason": "STATIC", "variant": "a"}], [{"value": 0.0015, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":0.1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 0.1, "reason": "STATIC", "variant": "a"}], [{"value": 0.1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":100000000000000000000},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 100000000000000000000, "reason": "STATIC", "variant": "a"}], [{"value": 100000000000000000000, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":9223372036854775807},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 9223372036854775807, "reason": "STATIC", "variant": "a"}], [{"value": 9223372036854775807, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":9223372036854775808},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":18446744073709551615},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":18446744073709551616},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 18446744073709552000, "reason": "STATIC", "variant": "a"}], [{"value": 18446744073709552000, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":-9223372036854775809},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": -9223372036854776000, "reason": "STATIC", "variant": "a"}], [{"value": -9223372036854776000, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1e21},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1e+21, "reason": "STATIC", "variant": "a"}], [{"value": 1e+21, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1e308},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1e+308, "reason": "STATIC", "variant": "a"}], [{"value": 1e+308, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1e999},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":-1e999},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1e-999},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 0, "reason": "STATIC", "variant": "a"}], [{"value": 0, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":01},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":+1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":.5},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 0.5, "reason": "STATIC", "variant": "a"}], [{"value": 0.5, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1.},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":0x10},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 16, "reason": "STATIC", "variant": "a"}], [{"value": 16, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":NaN},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "NaN", "reason": "STATIC", "variant": "a"}], [{"value": "NaN", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":Infinity},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "Infinity", "reason": "STATIC", "variant": "a"}], [{"value": "Infinity", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":{\"k\":1,\"k\":2}},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":{\"k\":{\"a\":1,\"a\":2}}},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":[1,]},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": [1], "reason": "STATIC", "variant": "a"}], [{"value": [1], "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":[1 /* c */]},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": ["1 /* c */"], "reason": "STATIC", "variant": "a"}], [{"value": ["1 /* c */"], "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":'a'},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "a", "reason": "STATIC", "variant": "a"}], [{"value": "a", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":true},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": true, "reason": "STATIC", "variant": "a"}], [{"value": true, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":null},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":{\"<<\":{\"a\":1},\"b\":2}},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": {"<<": {"a": 1}, "b": 2}, "reason": "STATIC", "variant": "a"}], [{"value": {"<<": {"a": 1}, "b": 2}, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":\"2024-01-01\"},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": "2024-01-01", "reason": "STATIC", "variant": "a"}], [{"value": "2024-01-01", "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "\ufeff{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": true, "a": [[{"value": 1, "reason": "STATIC", "variant": "a"}], [{"value": 1, "reason": "STATIC", "variant": "a"}]]}
+{"s": "json", "y": "\u007f{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}} x", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}} {}", "ok": false, "a": null}
+{"s": "json", "y": "\t\n\t{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}\u0000", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}},\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"variations\":{\"a\":2},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\u007f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"defaultRule\":{\"percentage\":{\"a\":1e999}}}}", "ok": false, "a": null}
+{"s": "json", "y": "{\"f\":{\"variations\":{\"a\":1},\"zz\":1e999,\"defaultRule\":{\"variation\":\"a\"}}}", "ok": false, "a": null}

@@ -180,6 +180,13 @@ impl Dial {
         let made = self.attempt().await;
         let err = match made {
             Ok(Ok(client)) => {
+                // before the connection is told to be made, so that the first lookup finds the node clients
+                if matches!(client, Client::Cluster(_)) {
+                    self.endpoint
+                        .shards
+                        .load(&self.link, &client, self.bound)
+                        .await;
+                }
                 self.endpoint.client.store(Arc::new(client));
                 self.phases.set(Phase::Up);
                 return true;

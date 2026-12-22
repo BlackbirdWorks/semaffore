@@ -537,7 +537,7 @@ fn segment_term_errors() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
 fn work_is_bounded_with_a_typed_error() {
     // the Go library has no limit: 100 000 steps of array operators per evaluation here
@@ -630,7 +630,7 @@ fn a_text_over_the_document_limit_is_refused_before_it_is_read() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
 fn hostile_shapes_end_in_the_limit_after_bounded_work() {
     let ones = |n: usize| many("1", n);
@@ -722,7 +722,7 @@ fn hostile_shapes_end_in_the_limit_after_bounded_work() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
 fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
     // a stored value is charged: a few copies of a long list are refused before they are kept
@@ -746,7 +746,7 @@ fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
 )]
 fn the_document_has_its_own_bounds() {
     let nodes = format!(r#"{{"and":[{}]}}"#, many("true", MAX_JSONLOGIC_NODES + 1));
