@@ -939,8 +939,7 @@ fn answers(looked: &Looked, key: &str) -> Vec<String> {
         .registry
         .load()
         .resolve(key)
-        .map(|set| set.flags.keys().cloned().collect())
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect())
 }
 
 #[tokio::test]
