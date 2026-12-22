@@ -29,7 +29,8 @@ Hexagonal: the core owns the ports, adapters implement them, only the binary wir
 the crate graph (a core crate does not depend on an adapter, so a wrong import does not compile).
 
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
-  `semaffore-eval` (flag evaluation), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`; loader, poller,
+  `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
+  `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`; loader, poller,
   segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`).
 - Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
   `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
@@ -59,7 +60,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    Check: clippy `unwrap_used`, `expect_used`, `panic`; the 401 bodies are fixed texts (replayed fixtures).
 3. Borrow by default, own at boundaries: parameters `&str`/`&[T]`/`impl AsRef`, returns owned, no clone to quiet the
    borrow checker. Check: review of `.clone()`/`.to_owned()` on the request path.
-4. No `unsafe`. Check: `unsafe_code = "forbid"`.
+4. No `unsafe`. Check: `unsafe_code = "forbid"`. The one exception is `semaffore-yaml`, which wraps the C-derived YAML
+   library (`libyaml-rs`) and has `unsafe_code = "deny"` with an `expect` and a `SAFETY` comment at each use; nothing
+   else may use `unsafe`.
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request

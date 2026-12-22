@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [semaffore-config, semaffore-rules, semaffore-eval]
+        crate: [semaffore-yaml, semaffore-config, semaffore-rules, semaffore-eval]
     permissions:
       contents: read
     env:

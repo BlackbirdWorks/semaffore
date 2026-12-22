@@ -125,3 +125,43 @@ fn nested_and_scheduled_variations_resolve_too() {
         Some(&Value::from(10))
     );
 }
+
+/// `yaml.v3` ends a plain scalar of a flow collection at a `?`, libyaml does not: each row is what Go's library says.
+#[test]
+fn a_question_mark_in_a_plain_flow_scalar_is_refused_as_yaml_v3_refuses_it() {
+    struct Case {
+        value: &'static str,
+        refused: bool,
+    }
+    let case = |value, refused| Case { value, refused };
+    let cases = [
+        case("[a?]", true),
+        case("[a ?b]", true),
+        case("[0x80000000000?0000]", true),
+        case("{k: a?}", true),
+        case("{a?: b}", true),
+        case("[a?: b]", true),
+        case("[{a: 1}, b?c]", true),
+        case("[?a]", false),
+        case("{? a : b}", false),
+        case("[\"a?\"]", false),
+        case("a?b", false),
+        case("\n      - a?b", false),
+    ];
+    for case in cases {
+        let text = format!(
+            "f:\n  variations:\n    a: {}\n  defaultRule:\n    variation: a\n",
+            case.value
+        );
+        let got = Flags::from_yaml(&text);
+        if case.refused {
+            assert!(
+                matches!(got, Err(ConfigError::Yaml(_))),
+                "{}: {got:?}",
+                case.value
+            );
+        } else {
+            assert!(got.is_ok(), "{}: {got:?}", case.value);
+        }
+    }
+}

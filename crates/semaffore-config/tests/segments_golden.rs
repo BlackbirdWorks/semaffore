@@ -7,20 +7,8 @@ use semaffore_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocumen
 use serde_json::{Value, json};
 
 /// Rows where the YAML event parser reads another text than `yaml.v3` does; open, only a parser can close them.
-const PARSER_LEVEL: &[(&str, &str)] = &[
-    ("bom before segments", "a byte order mark inside the text"),
-    ("two boms", "a second byte order mark"),
-    ("leading end", "a document end marker before the document"),
-    ("nel", "U+0085 as a line break"),
-    ("ls", "U+2028 as a line break"),
-    ("ps", "U+2029 as a line break"),
-    ("json escaped pair", "a JSON surrogate pair, read as YAML"),
-    ("json lone surrogate", "a JSON lone surrogate, read as YAML"),
-    (
-        "json huge number",
-        "a JSON number out of range, read as YAML",
-    ),
-];
+const PARSER_LEVEL: &[(&str, &str)] =
+    &[("bom before segments", "a byte order mark inside the text")];
 
 fn definition(seg: &SegmentDefinition) -> Value {
     let version = seg
@@ -94,7 +82,7 @@ fn the_segments_reader_answers_as_the_go_reader() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
 fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
     struct Case {
@@ -129,7 +117,7 @@ fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
 fn members_of_more_than_four_mebibytes_are_refused() {
     struct Case {
