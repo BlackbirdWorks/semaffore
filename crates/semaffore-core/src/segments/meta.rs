@@ -8,12 +8,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use semaffore_config::SegmentsDocument;
+
 use super::{
-    DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, SdkMeta, Segments, SnapshotVersion, StoreError,
-    WatchRead, bump, lock,
+    DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, SdkMeta, Segments, SnapshotVersion, StoreCheck,
+    StoreError, WatchRead, bump, lock,
 };
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 
@@ -43,6 +45,7 @@ pub struct ConnState {
     gate: tokio::sync::Mutex<()>,
     /// The last call of any kind failed (semaphore `Provider.Health`).
     failing: AtomicBool,
+    calls_failing: AtomicBool,
     /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
     calls: Mutex<Calls>,
 }
@@ -71,7 +74,19 @@ enum Verdict {
 impl ConnState {
     /// Keeps how the last call ended.
     pub(super) fn record(&self, ok: bool) {
+        self.calls_failing.store(!ok, Ordering::Release);
         self.failing.store(!ok, Ordering::Release);
+    }
+
+    /// Keeps how the last check of the store ended: the state of the connection follows it, but it is no lookup or
+    /// read, which is what the line of a check goes by (semaphore `lookupFailing`).
+    pub(super) fn record_check(&self, ok: bool) {
+        self.failing.store(!ok, Ordering::Release);
+    }
+
+    /// Did the last lookup or read fail?
+    pub(super) fn is_failing_calls(&self) -> bool {
+        self.calls_failing.load(Ordering::Acquire)
     }
 
     /// Did the last call fail?
@@ -156,14 +171,49 @@ impl ConnState {
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
 /// the same state and a reload keeps it. The bootstrap file is read once, so a connection lives as long as the relay.
 #[derive(Debug, Clone, Default)]
-pub struct ConnStates(Arc<Mutex<HashMap<String, Arc<ConnState>>>>);
+pub struct ConnStates {
+    conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
+    /// The store checks of each segments file that is still held.
+    files: Arc<Mutex<Vec<FileChecks>>>,
+}
+
+/// The store checks of one segments file.
+#[derive(Debug)]
+struct FileChecks {
+    file: Weak<SegmentsDocument>,
+    checks: Vec<StoreCheck>,
+}
 
 impl ConnStates {
+    /// The checks of `file`, made by `make` the first time: one set for all the flag sets that hold the same document
+    /// (semaphore binds a segments object once), and a new one for a document that was read again.
+    pub(super) fn file_checks(
+        &self,
+        file: &Arc<SegmentsDocument>,
+        make: impl FnOnce() -> Vec<StoreCheck>,
+    ) -> Vec<StoreCheck> {
+        let mut files = lock(&self.files);
+        // a document nobody holds cannot be asked for again
+        files.retain(|held| held.file.strong_count() > 0);
+        if let Some(held) = files
+            .iter()
+            .find(|held| std::ptr::eq(held.file.as_ptr(), Arc::as_ptr(file)))
+        {
+            return held.checks.clone();
+        }
+        let checks = make();
+        files.push(FileChecks {
+            file: Arc::downgrade(file),
+            checks: checks.clone(),
+        });
+        checks
+    }
+
     /// The state of a connection, made on first use.
     #[must_use]
     pub fn of(&self, connection: &str) -> Arc<ConnState> {
         Arc::clone(
-            lock(&self.0)
+            lock(&self.conns)
                 .entry(connection.to_owned())
                 .or_insert_with(|| Arc::new(ConnState::default())),
         )
@@ -258,7 +308,6 @@ pub(super) struct Watch {
     /// When a snapshot that never loaded is tried again.
     retry_next: Duration,
     /// When a check of the store that has not passed is asked again.
-    probe_next: Duration,
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
@@ -433,24 +482,28 @@ impl Segments {
         due
     }
 
-    /// Is the check of the store asked at this tick? Call it after [`Segments::watch_due`]. It is asked with every read
-    /// of the binding and otherwise a second after the last one, not before the first poll is due (semaphore
-    /// `segBinding.nextWake`, `firstPollSpread`).
+    /// The checks of the store that are asked at this tick: not before the first poll is due (semaphore
+    /// `firstPollSpread`), and then once a second for each check, however many flag sets share it.
     #[must_use]
-    pub fn watch_probe(&self, connection: &str, now: Duration, due: Due) -> bool {
-        if !self.needs_probe(connection) {
-            return false;
-        }
-        let mut watches = lock(&self.watch);
-        let Some(watch) = watches.get_mut(connection) else {
-            return false;
+    pub fn watch_probe(&self, connection: &str, now: Duration) -> Vec<StoreCheck> {
+        let first_poll_due = || {
+            lock(&self.watch)
+                .get(connection)
+                .is_some_and(|watch| now >= watch.first)
         };
-        let asked = now >= watch.first && (due.snapshots || due.lookups || now >= watch.probe_next);
-        if asked {
-            watch.probe_next = now.saturating_add(UNLOADED_RETRY);
+        if !(self.needs_probe(connection) && first_poll_due()) {
+            return Vec::new();
         }
-        drop(watches);
-        asked
+        let mut checks = self.checks_of(connection);
+        checks.retain(|check| {
+            let mut probe = lock(&check.probe);
+            let asked = !probe.passed && now >= probe.next;
+            if asked {
+                probe.next = now.saturating_add(UNLOADED_RETRY);
+            }
+            asked
+        });
+        checks
     }
 
     /// Mark the snapshot sets that no refresh reached for more than three snapshot intervals: they answer STALE,
