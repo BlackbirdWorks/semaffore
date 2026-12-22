@@ -1803,15 +1803,20 @@ impl Loader {
         let effective: BTreeMap<&str, &SegmentDefinition> =
             definitions.iter().map(|d| (d.name.as_str(), d)).collect();
         let dynamic = |d: &&SegmentDefinition| d.members.is_none();
-        let needed: Vec<String> = effective
-            .values()
-            .copied()
-            .filter(dynamic)
-            .filter_map(|d| d.connection.clone())
-            .collect();
         let mut refused = false;
-        for connection in &needed {
-            refused |= self.refuse_unusable(owner, &def.name, connection);
+        for definition in effective.values().copied().filter(dynamic) {
+            let Some(connection) = &definition.connection else {
+                continue;
+            };
+            // semaphore `CheckDynamic`: on a kind that cannot serve the definition, the definition alone is rejected
+            let served = self
+                .cfg
+                .unusable
+                .get(connection)
+                .is_some_and(|kind| semaphore_serves(kind, definition));
+            if served {
+                refused |= self.refuse_unusable(owner, &def.name, connection);
+            }
         }
         if refused {
             return None;
@@ -2358,6 +2363,17 @@ impl Loader {
             flags,
             failures: failed,
         }
+    }
+}
+
+/// Would semaphore answer `definition` from a connection of `kind` (its `StoreCapabilities`)? `mongodb` serves only
+/// snapshots, `dynamodb` refuses a `key`, and the other kinds serve no segments.
+fn semaphore_serves(kind: &str, definition: &SegmentDefinition) -> bool {
+    match kind {
+        "redis" => true,
+        "dynamodb" => definition.key.is_none(),
+        "mongodb" => definition.mode.unwrap_or(Mode::Snapshot) == Mode::Snapshot,
+        _ => false,
     }
 }
 

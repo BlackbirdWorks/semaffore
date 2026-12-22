@@ -316,3 +316,17 @@ async fn a_key_that_is_also_an_admin_key_grants_nothing() {
         check(case).await;
     }
 }
+
+#[tokio::test]
+async fn a_definition_on_a_kind_that_serves_no_segments_is_rejected_alone() {
+    let lookup = "{name: vip, connection: r, mode: lookup, onError: member}";
+    for case in [
+        segments("postgresql", "  r: {type: postgresql}\n", lookup),
+        segments("http", "  r: {type: http}\n", lookup),
+        segments("kinesis", "  r: {type: kinesis}\n", lookup),
+        segments("sqs", "  r: {type: sqs}\n", lookup),
+        segments("mongodb, lookup", "  r: {type: mongodb}\n", lookup),
+    ] {
+        check(case).await;
+    }
+}
