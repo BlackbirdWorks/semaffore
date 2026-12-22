@@ -14,8 +14,8 @@ the repository itself is not touched). `refresh.sh` does all of it:
 It adds a hook to the copy's `Parse` that records every document the bootstrap tests pass to it, writes them sorted
 and numbered to `literals.json`, and runs `main.go` over the literals and the mutations to write `bootstrap_rows.jsonl`.
 The loader runs with the options of the relay (`AllowInlineSecrets` is off: the relay never sets it).
-The rows include the documents that use a feature semaffore leaves out by design; the test skips the rows that
-`semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`
+The rows include the documents that use a feature semaffore leaves out by design: the keys of such a feature are
+ignored, and the test skips the rows that `semaffore-config` refuses as "not supported". After a refresh, list the rows that disagree in `bootstrap_gaps.txt`
 (one row name per line).
 The test
 `cargo test -p semaffore-config --test bootstrap_golden` needs no Go: it reads the rows and requires every row to agree
@@ -27,10 +27,12 @@ removed from that list.
 a mutation only reaches a key that is in the base document, so a missing key is a rule nobody tests. It exits 1 when a
 key is missing; run it after a key is added to a struct.
 
-`bootstrap_gaps.txt` is empty today: every row agrees on accept or refuse. A bad `client.retryMode` is refused where
+`bootstrap_gaps.txt` holds the documents that semaphore refuses for a value inside a block this relay ignores
+(`server.streams`, `server.inProcessEvaluation`, `spanAttributes` and the like, which are not checked here); every
+other row agrees on accept or refuse. A bad `client.retryMode` is refused where
 semaphore refuses it, when the S3 client is built (the file loads, the start fails; a row in `refused_config.rs`).
 
 Both sides refusing is also compared by key path: the paths Go names (`paths`) against the paths of the `ConfigError`
-(a YAML reading error names none and is skipped). A row where they differ is listed in `bootstrap_path_gaps.txt`
+(a YAML reading error names none and is skipped). The keys of a connection of a type with no adapter are not checked, so many documents about them differ here. A row where they differ is listed in `bootstrap_path_gaps.txt`
 (mostly semaffore naming a parent, such as `connections.c` for `connections.c.addresses`, or `flagSets` where
 semaphore names the first broken key); a listed row that starts to agree fails the test.

@@ -113,6 +113,8 @@ pub enum SegmentStatus {
     Stale,
     /// A lookup could not be answered: the failure policy of its segment applied.
     StoreError,
+    /// A rule used a segment whose definition the connections cannot serve.
+    NotConfigured,
 }
 
 impl SegmentStatus {
@@ -122,6 +124,7 @@ impl SegmentStatus {
         match self {
             Self::Stale => Some("STALE"),
             Self::StoreError => Some("STORE_ERROR"),
+            Self::NotConfigured => Some("NOT_CONFIGURED"),
             Self::None | Self::Healthy => None,
         }
     }
@@ -331,6 +334,10 @@ impl SegmentLookup for Reached<'_> {
         self.inner.state(segment, subject)
     }
 
+    fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
+        self.inner.unconfigured(segment, subject)
+    }
+
     fn failed(&self, segment: &str, subject: Option<&Value>) -> bool {
         self.inner.failed(segment, subject)
     }
@@ -391,7 +398,14 @@ fn rule_matches(
                 .iter()
                 .zip(query.subjects(&eval_ctx))
                 .any(|(term, subject)| segments.stale(&term.name, subject.as_ref()));
-        let now = if failed {
+        let unconfigured = query
+            .terms
+            .iter()
+            .zip(query.subjects(&eval_ctx))
+            .any(|(term, subject)| segments.unconfigured(&term.name, subject.as_ref()));
+        let now = if unconfigured {
+            SegmentStatus::NotConfigured
+        } else if failed {
             SegmentStatus::StoreError
         } else if stale {
             SegmentStatus::Stale

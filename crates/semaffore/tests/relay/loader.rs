@@ -471,6 +471,7 @@ async fn a_source_that_was_never_read_keeps_the_relay_unready() {
     let down: Arc<dyn Source> = Arc::new(FailingSource::default());
     let sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::from([("down".to_owned(), down)]);
     let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "down".to_owned(),
             prefix: Some("flagsets/".to_owned()),

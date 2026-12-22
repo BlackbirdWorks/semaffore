@@ -7,11 +7,30 @@
 use std::sync::Arc;
 
 use semaffore_eval::{Clock, Context, Outcome, evaluate};
-use semaffore_rules::{EvalContext, NoSegments, SegmentLookup, SegmentTerm};
+use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 
-use crate::segments::{Prefetched, Segments, Tally};
+use crate::segments::{Prefetched, Segments, Tally, segment_id};
 use crate::state::FlagSetState;
 use crate::trace::{Attr, Child};
+use serde_json::Value;
+
+/// A flag set with no segments document has no provider (semaphore `queryContext.lookup`, `q.segments == nil`): nobody
+/// is a member, and the answer of a rule that asks reads `NOT_CONFIGURED`.
+struct Unprovided;
+
+impl SegmentLookup for Unprovided {
+    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
+        SegmentState::NotMember
+    }
+
+    fn unconfigured(&self, _segment: &str, subject: Option<&Value>) -> bool {
+        subject.and_then(segment_id).is_some()
+    }
+
+    fn asked(&self, _segment: &str, subject: Option<&Value>) -> bool {
+        subject.and_then(segment_id).is_some()
+    }
+}
 
 /// The memberships of one evaluation (one flag) or of one request (many flags), fetched before the rules run.
 struct Batches {
@@ -71,7 +90,7 @@ impl Batches {
     }
 
     fn lookup(&self, set: &FlagSetState, key: &str) -> &dyn SegmentLookup {
-        let none: &dyn SegmentLookup = &NoSegments;
+        let none: &dyn SegmentLookup = &Unprovided;
         set.segments_of(key)
             .and_then(|segments| {
                 self.groups
