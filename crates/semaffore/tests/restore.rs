@@ -790,6 +790,50 @@ async fn the_content_checksum_takes_nothing_from_the_api_keys() {
 }
 
 #[tokio::test]
+async fn info_lists_no_restored_file_that_the_flag_set_no_longer_names() {
+    struct Case {
+        name: &'static str,
+        /// The entry of the `flags` block before and after the restart.
+        entry: (&'static str, &'static str),
+        /// The flag file of the flag set file after the restart.
+        named: &'static str,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "the source of the flags block changes",
+            entry: ("d/a.yaml", "d/b.yaml"),
+            named: "f.yaml",
+            want: &["d/b.yaml", "f.yaml"],
+        },
+        Case {
+            name: "the flag set file names another flag file",
+            entry: ("d/a.yaml", "d/a.yaml"),
+            named: "h.yaml",
+            want: &["d/a.yaml", "h.yaml"],
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/a.yaml".to_owned(), FLAG.replace("f:", "a:"));
+        lock(&files.files).insert("d/b.yaml".to_owned(), FLAG.replace("f:", "b:"));
+        lock(&files.files).insert("h.yaml".to_owned(), FLAG.to_owned());
+        run(&files, &cache, case.entry.0).await;
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            format!("apiKeys: [set-a]\nflags:\n  - key: {}\n", case.named),
+        );
+        let looked = look(&files, &cache, case.entry.1).await;
+        let flags: Vec<String> = seen(&looked)
+            .2
+            .into_iter()
+            .filter(|key| !key.starts_with("flagsets/"))
+            .collect();
+        assert_eq!(flags, case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test]
 async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let (files, cache) = source(true);
     lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));

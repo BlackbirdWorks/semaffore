@@ -3026,6 +3026,14 @@ impl Loader {
             }
             let cut = self.round.refused() != cut_before;
             let had_problem = self.problem_events != events;
+            // built from what the store holds now: the saved copy of the set stands in for nothing any more
+            if !cut
+                && !had_problem
+                && failures == failed_before
+                && def.standing == Standing::Current
+            {
+                self.restored_records.remove(&def.name);
+            }
             self.settle(def, state, (cut, had_problem), &mut entries);
             // every way of settling a flag set pushes exactly one entry
             if let Some(entry) = entries.last_mut() {
