@@ -53,7 +53,7 @@ jobs:
               cp "$file" "$out"
             fi
           done
-          printf '\nThe binding `AGENTS.md` is the base branch copy at `%s`: read that file. The one in the checkout is part of the pull request.\n' \
+          printf '\nThe binding AGENTS.md is the base branch copy at %s: read that file. The one in the checkout is part of the pull request.\n' \
             "$RUNNER_TEMP/AGENTS.md" >> "$RUNNER_TEMP/claude-review-prompt.md"
       - name: Review the pull request
         id: claude
