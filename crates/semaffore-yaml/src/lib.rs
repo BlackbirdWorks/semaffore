@@ -4,7 +4,36 @@
 
 mod parser;
 
-pub use parser::Parser;
+pub use parser::{Parser, Tokens};
+
+/// What a scanner token is, as far as a reader that counts tokens needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    /// The end of a block collection: the scanner makes it up from the indentation.
+    BlockEnd,
+    /// The end of the stream.
+    StreamEnd,
+    /// Every other token.
+    Other,
+}
+
+/// One scanner token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token {
+    /// What it is.
+    pub kind: TokenKind,
+    /// Where it starts.
+    pub start: Mark,
+}
+
+/// The scanner could not read a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenFault {
+    /// The problem as the library words it (a fixed text, no value of the document).
+    pub problem: &'static str,
+    /// Where the token that could not be read starts; `None` when the fault is not one of the scanner.
+    pub start: Option<Mark>,
+}
 
 /// A position in the input. All three count from 0; `index` counts the bytes behind a byte order mark, `column` the
 /// characters of the line.

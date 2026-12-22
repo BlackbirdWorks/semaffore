@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use semaffore_config::{Bootstrap, Flags, SetFile};
+use semaffore_config::{Bootstrap, ConfigError, Flags, SetFile};
 
 fn aliases(count: usize) -> String {
     vec!["*x"; count].join(", ")
@@ -78,7 +78,11 @@ fn a_date_of_the_bootstrap_file_is_no_string() {
         assert_eq!(Bootstrap::from_yaml(&text).is_ok(), want, "{name}");
     }
     let cache = "version: 2\ncacheDir: 2024-01-01\nconnections:\n  c: {type: file, path: /tmp}\nflags:\n  sources:\n    - {connection: c, key: a.yaml}\n";
-    assert!(Bootstrap::from_yaml(cache).is_err(), "a date as cacheDir");
+    let got = Bootstrap::from_yaml(cache);
+    assert!(
+        matches!(got, Err(ConfigError::Yaml(_))),
+        "a date as cacheDir: {got:?}"
+    );
 }
 
 /// Each of these is a list of strings without an entry, so a flag set that is public, in both readers.

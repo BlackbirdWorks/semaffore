@@ -5,11 +5,14 @@ use std::ptr::NonNull;
 
 use libyaml_rs::{
     yaml_error_type_t, yaml_event_delete, yaml_event_t, yaml_event_type_t, yaml_mapping_style_t,
-    yaml_mark_t, yaml_parser_delete, yaml_parser_initialize, yaml_parser_parse,
+    yaml_mark_t, yaml_parser_delete, yaml_parser_initialize, yaml_parser_parse, yaml_parser_scan,
     yaml_parser_set_input_string, yaml_parser_t, yaml_scalar_style_t, yaml_sequence_style_t,
+    yaml_token_delete, yaml_token_t, yaml_token_type_t,
 };
 
-use crate::{CollectionStyle, Error, Event, Mark, Marked, ScalarStyle};
+use crate::{
+    CollectionStyle, Error, Event, Mark, Marked, ScalarStyle, Token, TokenFault, TokenKind,
+};
 
 /// The events of one input, one at a time.
 ///
@@ -57,6 +60,100 @@ impl std::fmt::Debug for Parser<'_> {
         f.debug_struct("Parser")
             .field("done", &self.done)
             .finish_non_exhaustive()
+    }
+}
+
+/// The scanner tokens of one input, one at a time: what the library reads ahead of its events. A parser of its own,
+/// because the library can not give both from one.
+///
+/// ```
+/// use semaffore_yaml::{TokenKind, Tokens};
+///
+/// let mut tokens = Tokens::new(b"a")?;
+/// let first = tokens.next_token().map_err(|fault| fault.problem)?;
+/// assert_eq!(first.map(|token| token.kind), Some(TokenKind::Other));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct Tokens<'input>(Parser<'input>);
+
+/// A scanned token, freed when dropped.
+struct RawToken(yaml_token_t);
+
+impl Drop for RawToken {
+    #[expect(unsafe_code, reason = "frees the strings the library allocated")]
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was filled by a successful `yaml_parser_scan` and is deleted only here, once
+        unsafe { yaml_token_delete(&raw mut self.0) };
+    }
+}
+
+impl<'input> Tokens<'input> {
+    /// A scanner of `input`, as [`Parser::new`].
+    ///
+    /// # Errors
+    /// [`Error::Memory`] when the library can not set itself up.
+    pub fn new(input: &'input [u8]) -> Result<Self, Error> {
+        Parser::new(input).map(Self)
+    }
+
+    /// The next token; `None` after the end of the stream or a fault.
+    ///
+    /// # Errors
+    /// The scanner can not read on.
+    #[expect(unsafe_code, reason = "libyaml-rs has the C API of libyaml")]
+    pub fn next_token(&mut self) -> Result<Option<Token>, TokenFault> {
+        if self.0.done {
+            return Ok(None);
+        }
+        let mut slot = MaybeUninit::<yaml_token_t>::uninit();
+        // SAFETY: the parser is initialised with a live input and only ever scans, and `slot` is writable memory for one
+        // token
+        let scanned = unsafe { yaml_parser_scan(self.0.raw.as_ptr(), slot.as_mut_ptr()) };
+        if !scanned.ok {
+            self.0.done = true;
+            // a failed scan leaves no token to free
+            return Err(self.fault());
+        }
+        // SAFETY: `yaml_parser_scan` zeroes the whole token before anything else and then fills it
+        let raw = RawToken(unsafe { slot.assume_init() });
+        let kind = match raw.0.type_ {
+            yaml_token_type_t::YAML_NO_TOKEN => {
+                self.0.done = true;
+                return Ok(None);
+            }
+            yaml_token_type_t::YAML_STREAM_END_TOKEN => {
+                self.0.done = true;
+                TokenKind::StreamEnd
+            }
+            yaml_token_type_t::YAML_BLOCK_END_TOKEN => TokenKind::BlockEnd,
+            _ => TokenKind::Other,
+        };
+        Ok(Some(Token {
+            kind,
+            start: mark(raw.0.start_mark),
+        }))
+    }
+
+    /// Where the token that could not be read starts.
+    #[expect(unsafe_code, reason = "reads the error fields of the parser")]
+    fn fault(&self) -> TokenFault {
+        let problem = match self.0.fault() {
+            Error::Syntax { problem, .. } => problem,
+            Error::Memory => "out of memory",
+            Error::NotUtf8 { .. } => "invalid UTF-8",
+        };
+        // SAFETY: the parser is initialised, and nothing writes to it while this shared borrow of `self` lives
+        let parser = unsafe { self.0.raw.as_ref() };
+        let start = (parser.error == yaml_error_type_t::YAML_SCANNER_ERROR).then(|| {
+            // a fault without a context of its own is at the character it was found on
+            mark(if parser.context.is_null() {
+                parser.problem_mark
+            } else {
+                parser.context_mark
+            })
+        });
+        TokenFault { problem, start }
     }
 }
 

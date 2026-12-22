@@ -21,7 +21,7 @@ use serde_norway::{Number, Value};
 
 mod json;
 
-use super::events::{Event, Events, Fault, ScalarStyle};
+use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::MEMBER;
 use crate::error::{ConfigError, ReadFault, YamlError};
 pub(super) use json::is_json;
@@ -334,8 +334,9 @@ impl Tree {
         Self::parse_as(text, false)
     }
 
-    /// As [`Tree::parse`]; with `loose_tail` a fault after the first document is not looked at, as semaphore reads a
-    /// flag set file: it refuses a second document only if that one can be read.
+    /// As [`Tree::parse`]; with `loose_tail` the text is read as semaphore reads a flag set file: a second document is
+    /// refused only if it can be read to its end, and a fault behind the first one is looked at only as far as
+    /// `yaml.v3` reads ahead ([`read_ahead`]).
     fn parse_as(text: &str, loose_tail: bool) -> Result<Self, ConfigError> {
         Self::build(text, loose_tail).map_err(|stop| match stop {
             Stop::Refused(reason) => ConfigError::invalid("variations", reason),
@@ -347,17 +348,22 @@ impl Tree {
         let mut tree = Self::empty();
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
-        let mut closed = false;
+        // where the first document ended
+        let mut closed = None;
         let mut second = false;
         let read = Events::new(text).for_each(|event, at| {
-            if closed {
+            if closed.is_some() {
                 return match event {
                     Event::DocumentStart if !loose_tail => Err(Stop::Refused(SECOND_DOCUMENT)),
                     Event::DocumentStart => {
                         second = true;
                         Ok(true)
                     }
-                    Event::DocumentEnd if second => Err(Stop::Refused(SECOND_DOCUMENT)),
+                    Event::DocumentEnd(end) if second => match read_ahead(text, end) {
+                        Ok(()) => Err(Stop::Refused(SECOND_DOCUMENT)),
+                        // `yaml.v3` can not read this one, so it does not count
+                        Err(_) => Ok(false),
+                    },
                     // an alias of no anchor cannot be read either
                     Event::Alias(0) if second => Err(Stop::Refused(NOT_YAML)),
                     _ => Ok(true),
@@ -410,8 +416,8 @@ impl Tree {
                     }
                     None => return Err(Stop::Refused(NOT_YAML)),
                 },
-                Event::DocumentEnd => {
-                    closed = true;
+                Event::DocumentEnd(end) => {
+                    closed = Some(end);
                     None
                 }
                 Event::StreamStart | Event::StreamEnd | Event::DocumentStart => None,
@@ -429,11 +435,17 @@ impl Tree {
             }
             Ok(true)
         });
-        match read {
-            // the second document was read whole
-            Err(Stop::Refused(SECOND_DOCUMENT)) => Err(Stop::Refused(SECOND_DOCUMENT)),
-            Err(_) if loose_tail && closed => Ok(tree),
-            read => read.map(|()| tree),
+        match closed {
+            // something stands behind the first document; a second one that was read whole stays refused
+            Some(end)
+                if loose_tail
+                    && (second || read.is_err())
+                    && !matches!(read, Err(Stop::Refused(SECOND_DOCUMENT))) =>
+            {
+                read_ahead(text, end)?;
+                Ok(tree)
+            }
+            Some(_) | None => read.map(|()| tree),
         }
     }
 

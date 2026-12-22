@@ -609,6 +609,8 @@ enum SetRead {
 pub struct LoaderStats {
     /// Query texts parsed so far: queries are parsed when a flag file is loaded, never by a request.
     pub queries_parsed: usize,
+    /// Parses of fetched documents started so far: the result of a pass that was dropped is taken without a new one.
+    pub documents_parsed: usize,
 }
 
 type FlagFile = (Arc<BTreeMap<String, Flag>>, Arc<Queries>);
@@ -1118,7 +1120,14 @@ impl Loader {
     /// The counters of the loader.
     #[must_use]
     pub const fn stats(&self) -> LoaderStats {
-        self.stats
+        LoaderStats {
+            documents_parsed: self
+                .set_parsing
+                .started()
+                .saturating_add(self.flags_parsing.started())
+                .saturating_add(self.segments_parsing.started()),
+            ..self.stats
+        }
     }
 
     async fn list_entry(
@@ -1205,7 +1214,6 @@ impl Loader {
                 return previous;
             }
         };
-        self.refusals.remove(&id);
         let parse_of = (id.clone(), object.version.clone());
         let key = info.key.clone();
         let (object, parsed) = self
@@ -1215,6 +1223,7 @@ impl Loader {
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);
+                self.refusals.remove(&id);
                 self.set_files.insert(
                     id,
                     CachedSetFile {
@@ -1311,7 +1320,6 @@ impl Loader {
                 return previous.map(|(file, content)| (file, false, content));
             }
         };
-        self.refusals.remove(&id);
         let parse_of = (id.clone(), object.version.clone());
         let key = info.key.clone();
         let (object, parsed) = self
@@ -1330,6 +1338,7 @@ impl Loader {
                     self.stats.queries_parsed.saturating_add(queries.parses());
                 let kept = Arc::new(kept);
                 let content = object.version.clone();
+                self.refusals.remove(&id);
                 self.flag_files.insert(
                     id,
                     CachedFlags {

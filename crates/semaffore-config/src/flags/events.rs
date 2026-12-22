@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 pub(super) use semaffore_yaml::ScalarStyle;
-use semaffore_yaml::{CollectionStyle, Error, Event as Parsed, Mark, Marked, Parser};
+use semaffore_yaml::{
+    CollectionStyle, Error, Event as Parsed, Mark, Marked, Parser, Token, TokenKind, Tokens,
+};
 
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
@@ -23,7 +25,8 @@ pub(super) enum Event {
     MappingStart(usize, Option<String>),
     MappingEnd,
     DocumentStart,
-    DocumentEnd,
+    /// With the byte position of the token that ended the document.
+    DocumentEnd(usize),
     StreamStart,
     StreamEnd,
 }
@@ -146,7 +149,7 @@ impl<'a> Events<'a> {
                     }
                     Event::DocumentStart
                 }
-                Parsed::DocumentEnd => Event::DocumentEnd,
+                Parsed::DocumentEnd => Event::DocumentEnd(start.index),
                 Parsed::Alias { anchor } => {
                     Event::Alias(anchors.ids.get(&anchor).copied().unwrap_or(0))
                 }
@@ -189,5 +192,92 @@ impl<'a> Events<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// How many tokens `yaml.v3` has in hand past the one it looks at: its scanner reads on to place comments, libyaml does
+/// not.
+const AHEAD: usize = 2;
+
+/// What the scanner says about a key that needs a `:` and has none.
+const NO_COLON: &str = "could not find expected ':'";
+
+/// Whether `yaml.v3` gets to the end of a document that ends at the token at byte `end`: by then its scanner has read
+/// [`AHEAD`] tokens past that one, and a fault in them fails the document.
+pub(super) fn read_ahead(text: &str, end: usize) -> Result<(), Fault> {
+    // a mark counts the bytes behind a byte order mark
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut tokens = Tokens::new(text.as_bytes())?;
+    let mut past = Past::default();
+    loop {
+        match tokens.next_token() {
+            Ok(Some(token)) if token.kind != TokenKind::StreamEnd => {
+                if past.count(token, end) >= Some(AHEAD) {
+                    return Ok(());
+                }
+            }
+            Ok(_) => return Ok(()),
+            Err(fault) => {
+                // libyaml resolves whether a token starts a key before it gives it, so its fault can lie past the
+                // tokens `yaml.v3` reads: what stands before the faulty one says whether they were all there
+                let Some(mark) = fault.start else {
+                    return Err(Fault::Syntax(fault.problem, None));
+                };
+                // a key that found no `:` is itself one of the tokens read
+                let wanted = if fault.problem == NO_COLON {
+                    AHEAD - 1
+                } else {
+                    AHEAD
+                };
+                return if written_past(text, mark.index, end, wanted)? {
+                    Ok(())
+                } else {
+                    Err(Fault::Syntax(fault.problem, Some(place(mark))))
+                };
+            }
+        }
+    }
+}
+
+/// The count of the tokens past the one at `end`.
+#[derive(Default)]
+struct Past(Option<usize>);
+
+impl Past {
+    /// `None` before the token at `end`, `0` for it.
+    fn count(&mut self, token: Token, end: usize) -> Option<usize> {
+        self.0 = self.0.map_or_else(
+            || (token.start.index >= end && token.kind != TokenKind::BlockEnd).then_some(0),
+            |count| Some(count.saturating_add(1)),
+        );
+        self.0
+    }
+}
+
+/// Whether `text` holds `wanted` written tokens past the one at `end` before the byte `cut`. The block ends there are
+/// not written: the scanner makes them up.
+fn written_past(text: &str, cut: usize, end: usize, wanted: usize) -> Result<bool, Fault> {
+    let Some(before) = text.get(..cut) else {
+        return Ok(false);
+    };
+    // the end of a text reads as a blank, which would turn a `:` or a `-` in front of the cut into another token
+    let before = format!("{before}x");
+    let mut tokens = Tokens::new(before.as_bytes())?;
+    let mut past = Past::default();
+    loop {
+        match tokens.next_token() {
+            Ok(Some(token)) if token.kind != TokenKind::StreamEnd && token.start.index < cut => {
+                if past.count(token, end) >= Some(wanted) && token.kind == TokenKind::Other {
+                    return Ok(true);
+                }
+            }
+            // a key that needs its `:` is held back for ever, and was read all the same
+            Err(fault) => {
+                let held =
+                    fault.problem == NO_COLON && fault.start.is_some_and(|mark| mark.index < cut);
+                return Ok(held && past.0 >= wanted.checked_sub(1));
+            }
+            Ok(_) => return Ok(false),
+        }
     }
 }

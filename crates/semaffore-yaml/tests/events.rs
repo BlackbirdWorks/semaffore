@@ -1,7 +1,7 @@
 //! The events of the safe parser, by its public API.
 
 use libyaml_rs as _;
-use semaffore_yaml::{CollectionStyle, Error, Event, Mark, Parser, ScalarStyle};
+use semaffore_yaml::{CollectionStyle, Error, Event, Mark, Parser, ScalarStyle, TokenKind, Tokens};
 use thiserror as _;
 
 /// The events of `text` in a short form, and the error that ended them.
@@ -173,5 +173,54 @@ fn dropped_in_the_middle() {
                 assert!(parser.next_event().is_ok());
             }
         }
+    }
+}
+
+#[test]
+fn tokens() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+        /// The kinds, and how it ended: `None` at the end of the stream, else where the faulty token starts.
+        want: (&'static [TokenKind], &'static str),
+    }
+    use TokenKind::{BlockEnd, Other, StreamEnd};
+    let cases = [
+        Case {
+            name: "a block mapping",
+            input: "a: 1",
+            want: (
+                &[
+                    Other, Other, Other, Other, Other, Other, BlockEnd, StreamEnd,
+                ],
+                "None",
+            ),
+        },
+        Case {
+            name: "a fault of the scanner, where its token starts",
+            input: "[] \"x",
+            want: (&[Other, Other, Other], "Some(Some(3))"),
+        },
+        Case {
+            name: "a fault of the reader has no place",
+            input: "a\u{1}",
+            want: (&[], "Some(None)"),
+        },
+    ];
+    for Case { name, input, want } in cases {
+        let Ok(mut tokens) = Tokens::new(input.as_bytes()) else {
+            panic!("{name}: no scanner");
+        };
+        let mut kinds = Vec::new();
+        let fault = loop {
+            match tokens.next_token() {
+                Ok(Some(token)) => kinds.push(token.kind),
+                Ok(None) => break None,
+                Err(fault) => break Some(fault.start.map(|mark| mark.index)),
+            }
+        };
+        let fault = format!("{fault:?}");
+        assert_eq!((kinds.as_slice(), fault.as_str()), want, "{name}");
+        assert!(matches!(tokens.next_token(), Ok(None)), "{name}");
     }
 }

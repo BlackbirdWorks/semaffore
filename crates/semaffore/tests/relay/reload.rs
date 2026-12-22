@@ -2103,18 +2103,19 @@ async fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
     struct Case {
         name: &'static str,
         input: Option<String>,
-        want: i64,
+        /// The value served, and the parses started by both passes: set file, flag file and segments file.
+        want: (i64, usize),
     }
     let cases = [
         Case {
             name: "the same content",
             input: None,
-            want: 1,
+            want: (1, 3),
         },
         Case {
             name: "newer content",
             input: Some(flag_file(2)),
-            want: 2,
+            want: (2, 4),
         },
     ];
     for Case { name, input, want } in cases {
@@ -2136,6 +2137,70 @@ async fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
             mem.put("f.yaml", &newer);
         }
         rig.loader.pass().await;
-        assert_eq!(value(&rig, "f").await, Some(want), "{name}");
+        let got = (value(&rig, "f").await, rig.loader.stats().documents_parsed);
+        assert_eq!(got, (Some(want.0), want.1), "{name}");
+    }
+}
+
+/// Drop a pass once it has asked for one object, so that the parse of that one runs.
+async fn drop_during_the_parse(rig: &mut Rig, mem: &Mem, name: &str) {
+    let asked = mem.gets.load(Ordering::SeqCst);
+    tokio::select! {
+        biased;
+        _ = rig.loader.pass() => panic!("{name}: the pass ended before it could be dropped"),
+        () = async {
+            while mem.gets.load(Ordering::SeqCst) == asked {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+}
+
+/// An object changes, the pass that reads the new content is dropped, and the object goes back to the version that was
+/// refused: the refusal is still reported, and nothing is said to have recovered.
+#[tokio::test]
+async fn a_refusal_is_still_reported_after_a_dropped_pass() {
+    struct Case {
+        name: &'static str,
+        input: (&'static str, String),
+    }
+    let cases = [
+        Case {
+            name: "a flag file",
+            input: ("f.yaml", slow_flag_file(1)),
+        },
+        Case {
+            name: "a flag set file",
+            input: (
+                "sets/s.yaml",
+                format!("{SEGMENTS_SET}extra: {}\n", slow_value()),
+            ),
+        },
+    ];
+    for Case { name, input } in cases {
+        let sink = capture();
+        let mem = segments_bucket();
+        mem.put("f.yaml", &flag_file(1));
+        mem.put(input.0, BROKEN);
+        let refused = mem.files.lock().unwrap().get(input.0).cloned().unwrap();
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let before = sink.told();
+        assert_eq!(before, 1, "{name}: {}", sink.text());
+        mem.put(input.0, &input.1);
+        drop_during_the_parse(&mut rig, &mem, name).await;
+        mem.files
+            .lock()
+            .unwrap()
+            .insert(input.0.to_owned(), refused);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let told = (
+            sink.told(),
+            sink.count("is not failing any more"),
+            sink.count("is valid again"),
+        );
+        assert_eq!(told, (before, 0, 0), "{name}: {}", sink.text());
     }
 }
