@@ -2789,49 +2789,40 @@ async fn connect_timed(
 
 const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown}\n";
 
-/// A store whose connect takes `delay` (nothing is answered before it): the first lookup waits for the dial and
-/// answers the true membership (semaphore `connection.await`); the lookups after it use the connection made.
-async fn slow_connect_answers(delay: Duration) {
+/// A store whose connect is not done yet (nothing is answered): the first lookup waits for the dial and answers the
+/// true membership (semaphore `connection.await`); the lookups after it use the connection made.
+#[tokio::test]
+async fn a_store_with_a_slow_connect_is_answered_after_the_dial() {
     let server = Server::start("slow").await;
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
-    let proxy = semaffore_testhelpers::DelayProxy::start(Some(server.port), delay)
+    let proxy = semaffore_testhelpers::DelayProxy::gated(server.port)
         .await
         .unwrap();
     let store = connect_timed(&[proxy.address()], "5s", "", &GlideOptions::default()).await;
     let segments = segments(store, ONE_SET);
-    let started = Instant::now();
+    let mut first = std::pin::pin!(state(&segments, "s", "alice"));
+    let early =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx).is_ready())).await;
+    assert!(!early, "the first lookup did not wait for the dial");
+    assert!(
+        wait_until(
+            Duration::from_millis(10),
+            Duration::from_secs(10),
+            async || proxy.accepted() > 0
+        )
+        .await,
+        "the dial never reached the store"
+    );
+    proxy.release();
+    assert_eq!(first.await, (SegmentState::Member, false), "first");
+    let dialled = proxy.accepted();
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false),
-        "{delay:?}: first"
+        "later"
     );
-    let first = started.elapsed();
-    assert!(
-        first >= delay && first < delay.saturating_add(Duration::from_secs(2)),
-        "{delay:?}: the first lookup took {first:?}"
-    );
-    let started = Instant::now();
-    assert_eq!(
-        state(&segments, "s", "alice").await,
-        (SegmentState::Member, false),
-        "{delay:?}: later"
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(200),
-        "{delay:?}: a later lookup took {:?}",
-        started.elapsed()
-    );
-}
-
-#[tokio::test]
-async fn a_store_with_a_slow_connect_is_answered_after_the_dial_300ms() {
-    slow_connect_answers(Duration::from_millis(300)).await;
-}
-
-#[tokio::test]
-async fn a_store_with_a_slow_connect_is_answered_after_the_dial_600ms() {
-    slow_connect_answers(Duration::from_millis(600)).await;
+    assert_eq!(proxy.accepted(), dialled, "a later lookup dialled again");
 }
 
 /// A store that takes the connection and never answers: the first lookup waits one lookup timeout and answers by its
