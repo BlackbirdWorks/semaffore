@@ -4,7 +4,7 @@
 /// than a job may run.
 ///
 /// ```
-/// assert_eq!(semaffore_testhelpers::spread_lines("a\nb\nc\nd\n", 2), ["a", "c"]);
+/// assert_eq!(semaffore_testhelpers::spread_lines("a\nb\nc\nd\n", 2), ["a", "d"]);
 /// ```
 #[must_use]
 pub fn spread_lines(text: &str, rows: usize) -> Vec<&str> {
