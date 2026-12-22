@@ -19,6 +19,7 @@ use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
+use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::Settings;
@@ -96,6 +97,8 @@ pub struct Parts {
     pub request_limits: Vec<RequestLimit>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
+    /// The trace of the running flag source pass: the sources start their spans under it.
+    pub pass_trace: PassTrace,
     /// The poll schedule.
     pub poll: PollSettings,
     /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
@@ -213,6 +216,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     let mut limits: Vec<RequestLimit> = Vec::new();
+    let pass_trace = PassTrace::default();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -233,7 +237,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 }
             }
             Connection::S3(s3) => {
-                let mut source = S3Source::connect(name, s3).await?;
+                let mut source = S3Source::connect(name, s3)
+                    .await?
+                    .with_pass_trace(pass_trace.clone());
                 // the limit counts every page of a listing and every read of the connection
                 if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
                     source = source.with_limit(Arc::clone(&limit.limit));
@@ -279,6 +285,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
         request_limits: limits,
         sources,
+        pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,

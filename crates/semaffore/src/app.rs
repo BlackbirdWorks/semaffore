@@ -23,7 +23,7 @@ use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::segments::SegmentSetup;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::SharedTracer;
+use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Limits, TlsListener, serve_any};
 use semaffore_http::server::{AppState, ops_router, router};
@@ -222,7 +222,7 @@ fn make_loader(
     ),
     interval: Duration,
     (registry, status): (&Arc<Registry>, &Arc<Status>),
-    tracer: Option<&SharedTracer>,
+    (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
 ) -> (
     Loader,
     Arc<Places>,
@@ -238,7 +238,7 @@ fn make_loader(
     let places = Arc::new(places);
     let loader = loader.with_place_map(places.map());
     let loader = match tracer {
-        Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
+        Some(tracer) => loader.with_tracer(pass_trace.follow(Arc::clone(tracer))),
         None => loader,
     };
     (loader, places, clock, sender)
@@ -287,7 +287,7 @@ pub async fn run_with(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
         (&registry, &status),
-        telemetry.tracer.as_ref(),
+        (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
     let (listeners, telemetry) = bind_or_stop(
         Wanted {
