@@ -5,6 +5,7 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+mod breaker;
 mod build;
 mod lru;
 mod meta;
@@ -21,6 +22,7 @@ use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
+pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
@@ -267,6 +269,32 @@ struct LookupSegment {
     /// bumped and written under the lock of `cache`, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
+    /// `None` with `noBreaker`.
+    breaker: Option<Mutex<Breaker>>,
+}
+
+/// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
+/// probe is free again.
+struct Permit<'a> {
+    name: &'a str,
+    breaker: Option<&'a Mutex<Breaker>>,
+    /// `None`: refused.
+    generation: Option<u64>,
+    clock: &'a dyn Ticker,
+}
+
+impl Permit<'_> {
+    fn record(&mut self, outcome: Outcome) {
+        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
+            lock(breaker).record(generation, outcome, self.clock.elapsed());
+        }
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.record(Outcome::Neutral);
+    }
 }
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
@@ -895,6 +923,7 @@ impl Segments {
         self.lookups.insert(
             name.to_owned(),
             LookupSegment {
+                breaker: self.call.breaker().map(|t| Mutex::new(Breaker::new(t))),
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
@@ -1183,7 +1212,7 @@ impl Segments {
             }
         }
         for (connection, misses) in by_connection {
-            self.fetch(connection, &misses, now, &mut out, trace).await;
+            self.fetch(connection, misses, now, &mut out, trace).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -1379,11 +1408,13 @@ impl Segments {
     async fn fetch(
         &self,
         connection: &str,
-        misses: &[Miss],
+        misses: Vec<Miss>,
         now: Duration,
         out: &mut Prefetched,
         trace: &Trace,
     ) {
+        let (misses, mut permits) = self.admit(misses, now, out);
+        let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
         let replies = self.ask(connection, &commands, &mut out.tally, trace).await;
         let mut states = vec![SegmentState::Unknown; misses.len()];
@@ -1436,6 +1467,11 @@ impl Segments {
                 }
             }
         }
+        let call_failed = !commands.is_empty()
+            && replies
+                .as_ref()
+                .is_none_or(|replies| replies.iter().any(Result::is_err));
+        Self::record_call(&mut permits, misses, &states, call_failed);
         for (at, miss) in misses.iter().enumerate() {
             let Some(seg) = self.lookups.get(&miss.segment) else {
                 continue;
@@ -1464,6 +1500,79 @@ impl Segments {
                     unconfigured: false,
                 },
             );
+        }
+    }
+
+    /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
+    /// `onError` and are not sent.
+    fn admit<'a>(
+        &'a self,
+        misses: Vec<Miss>,
+        now: Duration,
+        out: &mut Prefetched,
+    ) -> (Vec<Miss>, Vec<Permit<'a>>) {
+        let mut permits: Vec<Permit<'a>> = Vec::new();
+        let mut admitted = Vec::with_capacity(misses.len());
+        for miss in misses {
+            let Some((name, seg)) = self.lookups.get_key_value(&miss.segment) else {
+                continue;
+            };
+            if !permits.iter().any(|permit| permit.name == name) {
+                let breaker = seg.breaker.as_ref();
+                permits.push(Permit {
+                    name,
+                    breaker,
+                    generation: breaker.and_then(|b| lock(b).allow(now)),
+                    clock: self.clock.as_ref(),
+                });
+            }
+            let allowed = permits.iter().any(|permit| {
+                permit.name == name && (permit.breaker.is_none() || permit.generation.is_some())
+            });
+            if allowed {
+                admitted.push(miss);
+                continue;
+            }
+            // not a miss that goes to the store (semaphore counts it as short circuited)
+            out.tally.misses = out.tally.misses.saturating_sub(1);
+            out.tally.failed = true;
+            out.answers.insert(
+                (miss.segment, miss.raw),
+                Answer {
+                    failed: true,
+                    ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
+                },
+            );
+        }
+        (admitted, permits)
+    }
+
+    /// Tell each breaker how the call went for its segment (semaphore `Resolver.settle`).
+    fn record_call(
+        permits: &mut [Permit<'_>],
+        misses: &[Miss],
+        states: &[SegmentState],
+        call_failed: bool,
+    ) {
+        for permit in permits {
+            let (mut total, mut unknown) = (0_usize, 0_usize);
+            for (miss, state) in misses.iter().zip(states) {
+                if miss.segment == permit.name {
+                    total = total.saturating_add(1);
+                    if *state == SegmentState::Unknown {
+                        unknown = unknown.saturating_add(1);
+                    }
+                }
+            }
+            permit.record(if unknown == 0 {
+                Outcome::Success
+            } else if call_failed {
+                Outcome::Failure
+            } else if unknown == total {
+                Outcome::Neutral
+            } else {
+                Outcome::Success
+            });
         }
     }
 

@@ -637,7 +637,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     let site = Site::new(port, "");
     let config = site.config();
     let first = format!(
-        "{}segments: {{resolver: {{maxOverdue: 3}}}}\n",
+        "{}segments: {{lru: {{shards: 4}}}}\n",
         site.bootstrap(port, "")
     );
     site.write(&first);
@@ -654,7 +654,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     site.write(&format!("{first}notifiers: {{}}\n"));
     relay.signal("HUP");
     assert!(
-        relay.has_logged("notifiers,segments.resolver.maxOverdue"),
+        relay.has_logged("notifiers,segments.lru.shards"),
         "{}",
         relay.output()
     );

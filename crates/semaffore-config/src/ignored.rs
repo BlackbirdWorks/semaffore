@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use serde_norway::Value;
 
-use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining, SegmentResolver};
+use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining};
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -219,9 +219,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             segments.lru.is_some_and(|lru| given(lru.shards)),
             "segments.lru.shards",
         );
-        if let Some(resolver) = &segments.resolver {
-            self::resolver(resolver, &mut note);
-        }
     }
     // semaphore serves its metrics unless the block turns them off
     note(
@@ -230,22 +227,4 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             .is_some_and(|m| m.enabled != Some(false)),
         "observability.metrics",
     );
-}
-
-fn resolver(resolver: &SegmentResolver, note: &mut impl FnMut(bool, &'static str)) {
-    note(given(resolver.max_overdue), "segments.resolver.maxOverdue");
-    note(
-        resolver.shutdown_grace.is_some(),
-        "segments.resolver.shutdownGrace",
-    );
-    if let Some(tuning) = &resolver.default {
-        note(
-            given(tuning.breaker_failures),
-            "segments.resolver.default.breakerFailures",
-        );
-        note(
-            tuning.breaker_cooldown.is_some(),
-            "segments.resolver.default.breakerCooldown",
-        );
-    }
 }

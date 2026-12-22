@@ -12,8 +12,8 @@ use semaffore_config::{
 use crate::poll::{TimerWaiter, Waiter};
 
 use super::{
-    DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
-    Store, StoreCheck, Ticker, default_key, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec,
+    SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -26,12 +26,15 @@ const DEFAULT_ENTRIES: usize = 10_000;
 /// Default bound of one lookup call (semaphore `resolver.DefaultCallTimeout`).
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The bound of one lookup call to a store (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
+/// The bounds of the lookup calls to a store.
+///
+/// The breaker, and the time of one call (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
 /// still applies, so a call ends at the smaller of the two, as in semaphore.
 #[derive(Clone)]
 pub struct CallBound {
     limit: Duration,
     waiter: Arc<dyn Waiter>,
+    breaker: Option<BreakerTuning>,
 }
 
 impl CallBound {
@@ -41,7 +44,19 @@ impl CallBound {
         Self {
             limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
             waiter,
+            breaker: Some(BreakerTuning::default()),
         }
+    }
+
+    /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`noBreaker`).
+    #[must_use]
+    pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
+        self.breaker = breaker;
+        self
+    }
+
+    pub(super) const fn breaker(&self) -> Option<BreakerTuning> {
+        self.breaker
     }
 
     /// What `call` answers, or `None` when the bound passed first; the call is then dropped.

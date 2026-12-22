@@ -1,0 +1,338 @@
+//! The circuit breaker of a lookup segment: the rows of semaphore's `TestBreaker` (`resolver/internal/breaker`), and
+//! the breaker in front of the store of a segment.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use semaffore_config::SegmentsDocument;
+use semaffore_core::poll::TimerWaiter;
+use semaffore_core::segments::{
+    Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
+    SegmentSetup, Store, StoreError,
+};
+use semaffore_core::source::BoxFuture;
+use semaffore_rules::SegmentLookup;
+use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_testhelpers::ManualTicker;
+
+use BreakerState::{Closed, HalfOpen, Open};
+use Outcome::{Failure, Neutral, Success};
+
+const COOLDOWN: Duration = Duration::from_secs(10);
+/// One lookup segment with no cache, so every evaluation asks.
+const DOCUMENT: &str = "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {enabled: false}}\n";
+
+/// One call to the breaker: an allow (with whether it lets the call through), or a result reported with the generation
+/// of the latest allow (`Stale`: of the first one).
+#[derive(Clone, Copy)]
+enum Step {
+    Allow(u64, bool),
+    Record(u64, Outcome),
+    Stale(u64, Outcome),
+}
+
+type Row = (Step, BreakerState, u32);
+
+/// The named steps of semaphore's `TestBreaker`, with the state and the failure count after each.
+fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
+    use Step::{Allow, Record, Stale};
+    let first: [Row; 2] = [(Allow(0, true), Closed, 0), (Record(0, Failure), Closed, 1)];
+    let opens: [Row; 2] = [(Allow(0, true), Closed, 1), (Record(0, Failure), Open, 2)];
+    let probe: Row = (Allow(10_000, true), HalfOpen, 2);
+    let after = |parts: &[&[Row]]| parts.concat();
+    vec![
+        (
+            "closed counts consecutive failures and opens at the threshold",
+            after(&[
+                &first,
+                &[(Allow(1, true), Closed, 1), (Record(1, Success), Closed, 0)],
+                &first,
+                &opens,
+            ]),
+        ),
+        (
+            "a neutral result neither counts nor resets",
+            after(&[
+                &first,
+                &[(Allow(0, true), Closed, 1), (Record(0, Neutral), Closed, 1)],
+                &opens,
+            ]),
+        ),
+        (
+            "open refuses until the cool-down, then lets exactly one probe through",
+            after(&[
+                &first,
+                &opens,
+                &[
+                    (Allow(5_000, false), Open, 2),
+                    (Allow(9_999, false), Open, 2),
+                    probe,
+                    (Allow(10_000, false), HalfOpen, 2),
+                ],
+            ]),
+        ),
+        (
+            "a successful probe closes the breaker and resets the count",
+            after(&[
+                &first,
+                &opens,
+                &[
+                    probe,
+                    (Record(11_000, Success), Closed, 0),
+                    (Allow(11_000, true), Closed, 0),
+                ],
+            ]),
+        ),
+        (
+            "a failed probe reopens the breaker for a whole cool-down",
+            after(&[
+                &first,
+                &opens,
+                &[
+                    probe,
+                    (Record(12_000, Failure), Open, 2),
+                    (Allow(21_000, false), Open, 2),
+                    (Allow(22_000, true), HalfOpen, 2),
+                ],
+            ]),
+        ),
+        (
+            "a probe that learns nothing lets the next call probe again",
+            after(&[
+                &first,
+                &opens,
+                &[
+                    probe,
+                    (Record(11_000, Neutral), HalfOpen, 2),
+                    (Allow(11_000, true), HalfOpen, 2),
+                ],
+            ]),
+        ),
+        (
+            "a result of an older generation is not the result of the probe",
+            after(&[
+                &first,
+                &opens,
+                &[
+                    probe,
+                    (Stale(11_000, Success), HalfOpen, 2),
+                    (Stale(11_000, Failure), HalfOpen, 2),
+                    (Allow(11_000, false), HalfOpen, 2),
+                ],
+            ]),
+        ),
+        (
+            "a result that arrives while the breaker is open changes nothing",
+            after(&[
+                &first,
+                &opens,
+                &[(Stale(1, Success), Open, 2), (Stale(1, Failure), Open, 2)],
+            ]),
+        ),
+    ]
+}
+
+#[test]
+fn the_breaker_opens_probes_and_closes_as_semaphores_does() {
+    use Step::{Allow, Record, Stale};
+    let ms = Duration::from_millis;
+    for (name, steps) in breaker_cases() {
+        let mut breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
+        let mut generations: Vec<u64> = Vec::new();
+        for (at, (step, state, failures)) in steps.into_iter().enumerate() {
+            match step {
+                Allow(now, want) => {
+                    let got = breaker.allow(ms(now));
+                    assert_eq!(got.is_some(), want, "{name}: step {at}");
+                    generations.extend(got);
+                }
+                Record(now, outcome) | Stale(now, outcome) => {
+                    let generation = if matches!(step, Stale(..)) {
+                        generations.first()
+                    } else {
+                        generations.last()
+                    };
+                    let generation = generation.copied().unwrap_or_default();
+                    breaker.record(generation, outcome, ms(now));
+                }
+            }
+            assert_eq!(
+                (breaker.state(), breaker.failures()),
+                (state, failures),
+                "{name}: step {at}"
+            );
+        }
+    }
+}
+
+/// A set that holds `alice`, with a switch that makes every call fail, counting the calls.
+#[derive(Default)]
+struct Switched {
+    down: AtomicBool,
+    hang: AtomicBool,
+    calls: AtomicUsize,
+}
+
+impl Store for Switched {
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let replies = commands
+            .iter()
+            .map(|command| {
+                Ok(match command {
+                    Command::Members { ids, .. } => {
+                        Reply::Flags(ids.iter().map(|id| id == "alice").collect())
+                    }
+                    Command::Exists { .. } => Reply::Exists(true),
+                })
+            })
+            .collect();
+        let down = self.down.load(Ordering::SeqCst);
+        let hang = self.hang.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if hang {
+                std::future::pending::<()>().await;
+            }
+            if down {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(replies)
+            }
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succeeds() {
+    struct Step {
+        down: bool,
+        at: u64,
+        /// The answer for a new id, and the calls made so far.
+        want: (SegmentState, usize),
+    }
+    struct Case {
+        name: &'static str,
+        tuning: Option<BreakerTuning>,
+        steps: Vec<Step>,
+    }
+    let step = |down, at, want, calls| Step {
+        down,
+        at,
+        want: (want, calls),
+    };
+    let cases = [
+        Case {
+            name: "opens after two failures, refuses, probes after the cool-down and closes",
+            tuning: Some(BreakerTuning::new(Some(2), Some(COOLDOWN))),
+            steps: vec![
+                step(true, 0, Member, 1),
+                step(true, 0, Member, 2),
+                step(false, 9, Member, 2),
+                step(false, 10, NotMember, 3),
+                step(false, 10, NotMember, 4),
+            ],
+        },
+        Case {
+            name: "a failed probe opens it for another cool-down",
+            tuning: Some(BreakerTuning::new(Some(1), Some(COOLDOWN))),
+            steps: vec![
+                step(true, 0, Member, 1),
+                step(true, 10, Member, 2),
+                step(false, 19, Member, 2),
+                step(false, 20, NotMember, 3),
+            ],
+        },
+        Case {
+            name: "noBreaker sends every call",
+            tuning: None,
+            steps: vec![
+                step(true, 0, Member, 1),
+                step(true, 0, Member, 2),
+                step(false, 0, NotMember, 3),
+            ],
+        },
+    ];
+    for case in cases {
+        let clock = Arc::new(ManualTicker::default());
+        let store = Arc::new(Switched::default());
+        let dynamic: Arc<dyn Store> = store.clone();
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+            prefixes: BTreeMap::new(),
+            clock: clock.clone(),
+            lru: None,
+            max_id: 0,
+            states: ConnStates::default(),
+            call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
+        };
+        let parsed = SegmentsDocument::from_yaml(DOCUMENT).unwrap();
+        let segments = setup.build(&parsed.segments);
+        let mut now = 0;
+        for (at, step) in case.steps.into_iter().enumerate() {
+            clock.advance(Duration::from_secs(step.at.saturating_sub(now)));
+            now = step.at;
+            store.down.store(step.down, Ordering::SeqCst);
+            let got = segments.prefetch(&[("s", "bob")]).await;
+            let answer = got.state("s", Some(&serde_json::json!("bob")));
+            assert_eq!(
+                (answer, store.calls.load(Ordering::SeqCst)),
+                step.want,
+                "{}: step {at}",
+                case.name
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
+    let clock = Arc::new(ManualTicker::default());
+    let store = Arc::new(Switched::default());
+    let dynamic: Arc<dyn Store> = store.clone();
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock: clock.clone(),
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::new(None, Arc::new(TimerWaiter))
+            .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
+    };
+    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    store.down.store(true, Ordering::SeqCst);
+    segments.prefetch(&[("s", "bob")]).await;
+    clock.advance(COOLDOWN);
+    store.down.store(false, Ordering::SeqCst);
+    store.hang.store(true, Ordering::SeqCst);
+    tokio::select! {
+        biased;
+        _ = segments.prefetch(&[("s", "bob")]) => {}
+        () = std::future::ready(()) => {}
+    }
+    store.hang.store(false, Ordering::SeqCst);
+    let got = segments.prefetch(&[("s", "bob")]).await;
+    assert_eq!(
+        (
+            got.state("s", Some(&serde_json::json!("bob"))),
+            store.calls.load(Ordering::SeqCst)
+        ),
+        (NotMember, 3)
+    );
+}

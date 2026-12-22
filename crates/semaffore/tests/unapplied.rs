@@ -123,13 +123,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case(
             "segments",
             "segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breakerFailures: 2, breakerCooldown: 1s}}}\n",
-            &[
-                "segments.lru.shards",
-                "segments.resolver.maxOverdue",
-                "segments.resolver.shutdownGrace",
-                "segments.resolver.default.breakerFailures",
-                "segments.resolver.default.breakerCooldown",
-            ],
+            &["segments.lru.shards"],
         ),
         valkey(
             "exporters",

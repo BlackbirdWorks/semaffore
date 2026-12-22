@@ -17,7 +17,9 @@ use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
+use semaffore_core::segments::{
+    BreakerTuning, CallBound, ConnStates, SegmentSetup, Store, SystemTicker,
+};
 use semaffore_core::source::Source;
 use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
@@ -642,7 +644,8 @@ fn segment_setup(
                 .and_then(|r| r.call_timeout)
                 .map(semaffore_config::Duration::get),
             Arc::new(TimerWaiter),
-        ),
+        )
+        .with_breaker(breaker_tuning(bootstrap)),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),
@@ -654,6 +657,23 @@ fn segment_setup(
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0),
     }
+}
+
+/// The breaker of `segments.resolver.default`; `None` with `noBreaker`.
+fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
+    let tuning = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default);
+    if tuning.is_some_and(|t| t.no_breaker) {
+        return None;
+    }
+    Some(BreakerTuning::new(
+        tuning.and_then(|t| t.breaker_failures),
+        tuning
+            .and_then(|t| t.breaker_cooldown)
+            .map(semaffore_config::Duration::get),
+    ))
 }
 
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.
