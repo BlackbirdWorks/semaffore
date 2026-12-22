@@ -76,6 +76,7 @@ async fn run(
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
     stores.insert("mem".to_owned(), store.clone());
     prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         stores,
         prefixes: BTreeMap::default(),
         clock: Arc::new(ManualTicker::default()),

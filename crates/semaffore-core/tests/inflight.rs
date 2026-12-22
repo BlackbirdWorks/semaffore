@@ -100,6 +100,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
     let shared: Arc<dyn Store> = gated.clone();
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

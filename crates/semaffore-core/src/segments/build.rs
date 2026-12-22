@@ -8,6 +8,8 @@ use semaffore_config::{
     Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
 };
 
+use crate::poll::{TimerWaiter, Waiter};
+
 use super::{
     DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
     Store, Ticker, default_key, meta_key,
@@ -19,6 +21,51 @@ const DEFAULT_TTL: Duration = Duration::from_secs(30);
 const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 /// Default entries of a lookup cache.
 const DEFAULT_ENTRIES: usize = 10_000;
+
+/// Default bound of one lookup call (semaphore `resolver.DefaultCallTimeout`).
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The bound of one lookup call to a store (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
+/// still applies, so a call ends at the smaller of the two, as in semaphore.
+#[derive(Clone)]
+pub struct CallBound {
+    limit: Duration,
+    waiter: Arc<dyn Waiter>,
+}
+
+impl CallBound {
+    /// The configured bound, or semaphore's default of 2 s; `waiter` says when it has passed.
+    #[must_use]
+    pub fn new(limit: Option<Duration>, waiter: Arc<dyn Waiter>) -> Self {
+        Self {
+            limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
+            waiter,
+        }
+    }
+
+    /// What `call` answers, or `None` when the bound passed first; the call is then dropped.
+    pub(super) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            out = call => Some(out),
+            () = self.waiter.wait(self.limit) => None,
+        }
+    }
+}
+
+impl Default for CallBound {
+    fn default() -> Self {
+        Self::new(None, Arc::new(TimerWaiter))
+    }
+}
+
+impl std::fmt::Debug for CallBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallBound")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A monotonic clock that starts when it is made.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +100,8 @@ pub struct SegmentSetup {
     pub max_id: usize,
     /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
     pub states: super::ConnStates,
+    /// The bound of one lookup call.
+    pub call: CallBound,
 }
 
 impl std::fmt::Debug for SegmentSetup {
@@ -69,6 +118,7 @@ impl SegmentSetup {
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
         let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
         segments.set_states(self.states.clone());
+        segments.set_call_bound(self.call.clone());
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }

@@ -687,6 +687,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     let shared_store: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: clock.clone(),
@@ -757,6 +758,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
     let hung: Arc<dyn Store> = Arc::new(HangingSegmentStore);
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), hung)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -802,6 +804,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     let shared_store: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

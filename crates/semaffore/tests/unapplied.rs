@@ -127,7 +127,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "segments.waitForStores",
                 "segments.lru.shards",
                 "segments.resolver.maxOverdue",
-                "segments.resolver.callTimeout",
                 "segments.resolver.shutdownGrace",
                 "segments.resolver.default.breakerFailures",
                 "segments.resolver.default.breakerCooldown",

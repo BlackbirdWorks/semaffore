@@ -202,6 +202,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),

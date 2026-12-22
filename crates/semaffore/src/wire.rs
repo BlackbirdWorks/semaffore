@@ -14,10 +14,10 @@ use semaffore_core::flush::{
     FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
 };
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{Awaited, PollSettings};
+use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
-use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
+use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
@@ -593,6 +593,14 @@ fn segment_setup(
 ) -> SegmentSetup {
     SegmentSetup {
         states: ConnStates::default(),
+        call: CallBound::new(
+            bootstrap
+                .segments
+                .and_then(|s| s.resolver)
+                .and_then(|r| r.call_timeout)
+                .map(semaffore_config::Duration::get),
+            Arc::new(TimerWaiter),
+        ),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),

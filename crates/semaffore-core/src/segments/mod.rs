@@ -21,7 +21,7 @@ use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
-pub use build::{SegmentSetup, SystemTicker};
+pub use build::{CallBound, SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
@@ -347,6 +347,8 @@ pub struct Segments {
     watch: Mutex<HashMap<String, meta::Watch>>,
     /// The state of each connection, shared with every other flag set that uses it.
     states: ConnStates,
+    /// The bound of one lookup call.
+    call: CallBound,
     /// The check of the store of each connection (`segBinding.probe`); only the watcher reads it.
     probes: Mutex<HashMap<String, Probe>>,
 }
@@ -556,6 +558,7 @@ impl Segments {
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),
+            call: CallBound::default(),
             probes: Mutex::new(HashMap::new()),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
@@ -574,6 +577,11 @@ impl Segments {
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
     pub fn set_states(&mut self, states: ConnStates) {
         self.states = states;
+    }
+
+    /// Set the bound of one lookup call (semaphore `segments.resolver.callTimeout`).
+    pub fn set_call_bound(&mut self, call: CallBound) {
+        self.call = call;
     }
 
     /// Give a connection its store.
@@ -1202,6 +1210,39 @@ impl Segments {
         Ok((set.len() <= seg.spec.max_entries).then_some(set))
     }
 
+    /// The one round trip of a connection, within the bound of a call; `None` when the store gave no reply.
+    async fn ask(
+        &self,
+        connection: &str,
+        commands: &[Command],
+        tally: &mut Tally,
+        trace: &Trace,
+    ) -> Option<Vec<Result<Reply, StoreError>>> {
+        let store = self.stores.get(connection)?;
+        if commands.is_empty() {
+            return None;
+        }
+        bump(&self.stats.round_trips, 1);
+        tally.store_calls = tally.store_calls.saturating_add(1);
+        // a call over the bound is a store that did not answer: the segments follow their `onError`
+        let reply = self
+            .call
+            .run(store.round_trip_traced(commands, trace))
+            .await
+            .unwrap_or(Err(StoreError::Unavailable));
+        self.states
+            .of(connection)
+            .observe_call(connection, ended(&reply));
+        // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
+        if reply
+            .as_ref()
+            .map_or(true, |replies| replies.iter().any(Result::is_err))
+        {
+            tally.failed = true;
+        }
+        reply.ok()
+    }
+
     async fn fetch(
         &self,
         connection: &str,
@@ -1211,25 +1252,7 @@ impl Segments {
         trace: &Trace,
     ) {
         let (commands, slots) = self.plan(misses);
-        let replies = match self.stores.get(connection) {
-            Some(store) if !commands.is_empty() => {
-                bump(&self.stats.round_trips, 1);
-                out.tally.store_calls = out.tally.store_calls.saturating_add(1);
-                let reply = store.round_trip_traced(&commands, trace).await;
-                self.states
-                    .of(connection)
-                    .observe_call(connection, ended(&reply));
-                // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
-                if reply
-                    .as_ref()
-                    .map_or(true, |replies| replies.iter().any(Result::is_err))
-                {
-                    out.tally.failed = true;
-                }
-                reply.ok()
-            }
-            _ => None,
-        };
+        let replies = self.ask(connection, &commands, &mut out.tally, trace).await;
         let mut states = vec![SegmentState::Unknown; misses.len()];
         let mut cacheable = vec![false; misses.len()];
         let mut absent = vec![false; misses.len()];

@@ -27,6 +27,7 @@ fn segments(yaml: &str, store: &Arc<MemoryStore>) -> Segments {
     let shared: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

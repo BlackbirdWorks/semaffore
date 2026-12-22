@@ -28,6 +28,7 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
     let store: Arc<dyn Store> = Arc::new(memory);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

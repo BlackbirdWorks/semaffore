@@ -1267,6 +1267,7 @@ const STATIC_SEGMENTS: &str =
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
@@ -1698,6 +1699,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     stores.insert("mem".to_owned(), store.clone());
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1771,6 +1773,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     stores.insert("mem".to_owned(), store);
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1803,6 +1806,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1965,6 +1969,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
     let mut rig = rig_over(mem);
     let shared: Arc<dyn Store> = store.clone();
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("c".to_owned(), shared)]),
         prefixes: BTreeMap::new(),

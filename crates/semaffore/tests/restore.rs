@@ -161,6 +161,7 @@ fn loader(
     .with_cache(Box::new(cache.clone()))
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

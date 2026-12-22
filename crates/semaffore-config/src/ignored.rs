@@ -237,10 +237,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 fn resolver(resolver: &SegmentResolver, note: &mut impl FnMut(bool, &'static str)) {
     note(given(resolver.max_overdue), "segments.resolver.maxOverdue");
     note(
-        resolver.call_timeout.is_some(),
-        "segments.resolver.callTimeout",
-    );
-    note(
         resolver.shutdown_grace.is_some(),
         "segments.resolver.shutdownGrace",
     );
