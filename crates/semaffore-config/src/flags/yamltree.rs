@@ -631,11 +631,9 @@ impl Tree {
         let mut merged: Vec<Entry<'_>> = Vec::new();
         for (key_id, value) in pairs {
             // a key that is an alias is two decodes, the second one alias-driven, as any alias
+            self.step(aliased)?;
             if matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
-                self.step(aliased)?;
                 self.step(true)?;
-            } else {
-                self.step(aliased)?;
             }
             let key_at = self.place(*key_id);
             let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
