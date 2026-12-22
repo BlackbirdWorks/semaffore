@@ -112,7 +112,8 @@ type ObjectId = (String, String);
 type ParseOf = (ObjectId, Version);
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, String>)>;
-type FlagsParsed = (Flags, UnknownKeys, Queries);
+/// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
+type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
 type EntryIdentity = (String, Option<String>, Option<String>);
 
@@ -350,6 +351,7 @@ fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
         .and_then(|(mut flags, unknown)| {
             check_flags(&flags)?;
             // semaphore refuses these in its engine, not in the file check: the flag is left out, the rest is served
+            let written = flags.0.len();
             flags.0.retain(|_, flag| {
                 flag.span_attributes.as_ref().is_none_or(|lists| {
                     lists
@@ -359,7 +361,8 @@ fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
                 })
             });
             let queries = Queries::for_flags(flags.0.values());
-            Ok((flags, unknown, queries))
+            let rejected = written.saturating_sub(flags.0.len());
+            Ok((flags, unknown, queries, rejected))
         })
 }
 
@@ -639,6 +642,8 @@ struct CachedFlags {
     /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
     good: bool,
     flags: Arc<BTreeMap<String, Flag>>,
+    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
+    rejected: usize,
     queries: Arc<Queries>,
     refused: Option<Version>,
     /// The bytes and date of the good content, for the cache directory (empty without one).
@@ -801,6 +806,8 @@ pub struct Loader {
     // whether what is served is recorded for the cache directory
     recording: bool,
     build_records: Vec<ObjectRecord>,
+    // the flags the files of the flag set being built left out
+    build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, SetDef>,
@@ -941,6 +948,7 @@ impl Loader {
             cache: None,
             recording: false,
             build_records: Vec::new(),
+            build_rejected: 0,
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
@@ -1221,7 +1229,7 @@ impl Loader {
                 &id.0,
                 &id.1,
                 digest,
-                cached.flags.len(),
+                (cached.flags.len(), cached.rejected),
             ))
         });
         let segments = self.segment_objects(&rebuilt.segment_ids);
@@ -1288,6 +1296,7 @@ impl Loader {
         let mut segment_keys: Vec<String> = Vec::new();
         let mut segment_ids: BTreeSet<ObjectId> = BTreeSet::new();
         let mut flag_files = Vec::new();
+        let mut rejected = 0_usize;
         let mut segment_files = Vec::new();
         for object in &record.objects {
             let id = (object.connection.clone(), object.key.clone());
@@ -1304,7 +1313,9 @@ impl Loader {
                 ));
                 continue;
             }
-            let (flags, _, queries) = read_flags(&object.body, &self.refused_span_headers).ok()?;
+            let (flags, _, queries, left_out) =
+                read_flags(&object.body, &self.refused_span_headers).ok()?;
+            rejected = rejected.saturating_add(left_out);
             let queries = Arc::new(queries);
             let flags = Arc::new(flags.0);
             let version = Version::new("restored");
@@ -1315,6 +1326,7 @@ impl Loader {
                     content: version,
                     good: true,
                     flags: Arc::clone(&flags),
+                    rejected: left_out,
                     queries: Arc::clone(&queries),
                     refused: None,
                     body: Arc::clone(&object.body),
@@ -1363,6 +1375,7 @@ impl Loader {
         )
         .with_segments(Arc::new(terms), segments);
         state.record = Some(Arc::clone(record));
+        state.rejected = rejected;
         Some(Rebuilt {
             state,
             flag_files,
@@ -2224,16 +2237,15 @@ impl Loader {
             .run(parse_of, move || parse_flags(object, &key, &refused))
             .await;
         match parsed {
-            Ok((flags, unknown, queries)) => {
+            Ok((flags, unknown, queries, rejected)) => {
                 self.unknown_fields.insert(
                     id.clone(),
                     UnknownFields::of("flags", &id, &object.body, unknown),
                 );
-                let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(queries);
                 self.stats.queries_parsed =
                     self.stats.queries_parsed.saturating_add(queries.parses());
-                let kept = Arc::new(kept);
+                let kept = Arc::new(flags.0);
                 let content = object.version.clone();
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
@@ -2244,6 +2256,7 @@ impl Loader {
                         content: content.clone(),
                         good: true,
                         flags: Arc::clone(&kept),
+                        rejected,
                         queries: Arc::clone(&queries),
                         refused: None,
                         body,
@@ -2284,6 +2297,7 @@ impl Loader {
                     content: listed.clone(),
                     good: false,
                     flags: Arc::new(BTreeMap::new()),
+                    rejected: 0,
                     queries: Arc::new(Queries::default()),
                     refused: Some(read),
                     body: Arc::default(),
@@ -2626,6 +2640,7 @@ impl Loader {
 
     /// Give the state that was just built what it was built from, when there is a cache directory.
     fn record_set(&mut self, def: &SetDef, state: &mut FlagSetState) {
+        state.rejected = std::mem::take(&mut self.build_rejected);
         if !self.recording {
             return;
         }
@@ -2642,6 +2657,8 @@ impl Loader {
 
     fn record_flags(&mut self, connection: &str, key: &str) {
         let id = (connection.to_owned(), key.to_owned());
+        let left_out = self.flag_files.get(&id).map_or(0, |cached| cached.rejected);
+        self.build_rejected = self.build_rejected.saturating_add(left_out);
         if self.recording
             && let Some(cached) = self.flag_files.get(&id)
         {
@@ -3271,7 +3288,7 @@ impl Loader {
                 &id.0,
                 &id.1,
                 digest,
-                cached.flags.len(),
+                (cached.flags.len(), cached.rejected),
             ))
         });
         let set = def.file.as_ref().and_then(|id| {

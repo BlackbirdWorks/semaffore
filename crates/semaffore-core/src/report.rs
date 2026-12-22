@@ -65,13 +65,23 @@ pub struct ServedObject {
     pub size: u64,
     /// The flags the content holds (the flag sets, for a flag set file).
     pub flags: usize,
+    /// The flags of the content that are not served.
+    pub rejected: usize,
 }
 
 impl ServedObject {
     /// The flag file `key` of `connection` (semaphore `objectName`).
     #[must_use]
-    pub(crate) fn flags(connection: &str, key: &str, digest: &ContentDigest, flags: usize) -> Self {
-        Self::named(ObjectKind::Flags, (connection, key), digest, flags)
+    pub(crate) fn flags(
+        connection: &str,
+        key: &str,
+        digest: &ContentDigest,
+        (flags, rejected): (usize, usize),
+    ) -> Self {
+        Self {
+            rejected,
+            ..Self::named(ObjectKind::Flags, (connection, key), digest, flags)
+        }
     }
 
     /// The segments file `key` of `connection`; its count is the segments it defines.
@@ -100,6 +110,7 @@ impl ServedObject {
             checksum: digest.checksum.clone(),
             size: digest.size,
             flags,
+            rejected: 0,
         }
     }
 
@@ -116,6 +127,7 @@ impl ServedObject {
             checksum: digest.checksum.clone(),
             size: digest.size,
             flags: 1,
+            rejected: 0,
         }
     }
 }
@@ -179,6 +191,8 @@ pub struct SetReport {
     pub name: String,
     /// The flags served.
     pub flags: usize,
+    /// The flags of its files that are not served (semaphore `rejected`).
+    pub rejected: usize,
     /// How many API keys it has.
     pub api_keys: usize,
     /// Its segments, none for a flag set without segments whose rules name none.
@@ -301,6 +315,7 @@ impl Counter {
             .map(|set| SetReport {
                 name: set.name.clone(),
                 flags: set.flags.len(),
+                rejected: set.rejected,
                 api_keys: set.api_keys.len(),
                 segments: segment_counts(set),
             })

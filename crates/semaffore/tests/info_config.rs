@@ -171,7 +171,8 @@ impl Relay {
             default_set: None,
         };
         let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status))
-            .with_clock(Arc::<Stepping>::clone(&clock));
+            .with_clock(Arc::<Stepping>::clone(&clock))
+            .with_refused_span_headers(&["x-team".to_owned()]);
         let schedule = Arc::new(ManualWaiter::new());
         let (stop, stopped) = watch::channel(false);
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
@@ -683,4 +684,62 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
         assert!(!text.contains(&hash), "{place}: a hash of the key");
         assert!(!text.contains(&key), "{place}: the key");
     }
+}
+
+// semaphore run with `refusedHeaders: [x-team]`: a flag that asks for one is not served, its flag set and `/readyz` say
+// `degraded`, the flag is counted as rejected and no load is
+#[tokio::test]
+async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it() {
+    const ASKS: &str = "asks:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n  \
+                        spanAttributes: {requestHeaders: [x-team]}\n";
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    let states = [
+        (format!("{FLAG_A}{ASKS}"), "degraded", "degraded", 1),
+        (FLAG_A.to_owned(), "serving", "ready", 0),
+    ];
+    for (file, readiness, set_state, rejected) in states {
+        write(relay.dir.path(), "f.yaml", &file);
+        relay.pass().await;
+        let ready = reqwest::get(format!("{}/readyz", relay.base))
+            .await
+            .unwrap();
+        let ready = read_json::<Value>(ready).await.unwrap();
+        assert_eq!(ready["state"], readiness);
+        let config = relay.config().await;
+        let set = &config["flagSets"][0];
+        assert_eq!(
+            (&set["state"], &set["flags"], &set["rejected"]),
+            (
+                &Value::from(set_state),
+                &Value::from(1),
+                &Value::from(rejected)
+            ),
+        );
+        let object = config["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|object| object["kind"] == "flags")
+            .unwrap();
+        assert_eq!(
+            (
+                &object["flags"],
+                &object["rejected"],
+                &config["flagSources"]["flags"]
+            ),
+            (
+                &Value::from(1),
+                &Value::from(rejected),
+                &Value::from(1 + rejected)
+            ),
+        );
+        assert_eq!(config["reloads"]["rejected"], 0);
+        assert_eq!(config.get("lastRejected"), None);
+    }
+    relay.stop().await;
 }

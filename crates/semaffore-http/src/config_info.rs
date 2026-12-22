@@ -274,7 +274,7 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
             .objects
             .iter()
             .filter(|object| object.kind.word() == "flags")
-            .map(|object| object.flags)
+            .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
     }
 }
@@ -284,7 +284,11 @@ fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
     let lost = collisions.lost_keys.get(&set.name).copied();
     FlagSetInfo {
         name: set.name.clone(),
-        state: if lost.is_some() { "degraded" } else { "ready" },
+        state: if lost.is_some() || set.rejected > 0 {
+            "degraded"
+        } else {
+            "ready"
+        },
         problems: lost
             .map(|_| Problem {
                 code: "admin-key-collision",
@@ -293,7 +297,7 @@ fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
             .collect(),
         flags: set.flags,
         api_keys: set.api_keys.saturating_sub(lost.unwrap_or_default()),
-        rejected: 0,
+        rejected: u32::try_from(set.rejected).unwrap_or(u32::MAX),
         segments: set.segments.as_ref().map(segment_counts),
     }
 }
@@ -360,7 +364,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
                 checksum_held: object.checksum.clone(),
                 checksum_listed: object.checksum.clone(),
                 flags: object.flags,
-                rejected: 0,
+                rejected: u32::try_from(object.rejected).unwrap_or(u32::MAX),
                 kept: 0,
             })
             .collect(),

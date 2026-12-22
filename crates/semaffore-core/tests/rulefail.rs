@@ -55,6 +55,7 @@ fn load(yaml: &str, counter: &Arc<AtomicU64>) -> FlagSetState {
         name: "main".to_owned(),
         api_keys: Vec::new(),
         flags: Arc::new(flags),
+        rejected: 0,
         queries: Arc::new(queries),
         version: "1".to_owned(),
         terms: Arc::default(),

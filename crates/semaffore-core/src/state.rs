@@ -35,6 +35,8 @@ pub struct FlagSetState {
     pub api_keys: Vec<ApiKey>,
     /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
     pub flags: Arc<BTreeMap<String, Flag>>,
+    /// The flags of its files that are not served: they ask for a header the operator refuses.
+    pub rejected: usize,
     /// The parsed queries of the flags, made at load: a request never parses.
     pub queries: Arc<Queries>,
     /// Version of the content: changes when any object of the flag set changes.
@@ -103,6 +105,7 @@ impl FlagSetState {
             name,
             api_keys,
             flags,
+            rejected: 0,
             queries,
             version,
             terms: Arc::default(),
@@ -203,6 +206,7 @@ impl Snapshot {
             name: PUBLIC_NAME.to_owned(),
             api_keys: Vec::new(),
             flags: Arc::clone(&set.flags),
+            rejected: set.rejected,
             queries: Arc::clone(&set.queries),
             version: set.version.clone(),
             terms: Arc::clone(&set.terms),
@@ -242,6 +246,7 @@ impl Snapshot {
             api_keys: Vec::new(),
             // a collect fills the map nodes that the inserts left half empty
             flags: Arc::new(flags.into_iter().collect()),
+            rejected: sets.iter().map(|set| set.rejected).sum(),
             queries: Arc::new(queries),
             version,
             terms: Arc::new(terms),
@@ -694,6 +699,8 @@ impl Status {
             Readiness::Ready("empty")
         } else if self.degraded.load(Ordering::Acquire)
             || self.collisions.load().disabled_admin_keys > 0
+            // a flag set that does not serve a flag of its files
+            || self.report.load().sets.iter().any(|set| set.rejected > 0)
         {
             Readiness::Ready("degraded")
         } else {
