@@ -25,6 +25,7 @@ use crate::source::BoxFuture;
 
 /// Why a requested check gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RefreshError {
     /// The pass that answers the call failed.
     #[error("refresh: the pass failed")]

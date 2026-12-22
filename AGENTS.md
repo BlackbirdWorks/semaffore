@@ -185,8 +185,8 @@ meet the rule yet and new and changed code must.
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
   struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
   force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel`, `s3`
-  and `valkey` follow this; in `core` `SourceError`, `UsageError` and `InitError` do, and in `semaffore` `RunError`
-  and `WireError` do; `RefreshError` does not yet (from now on).
+  and `valkey` follow this; in `core` `SourceError`, `UsageError`, `InitError` and `RefreshError` do, and in
+  `semaffore` `RunError` and `WireError` do.
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
   (none today).
