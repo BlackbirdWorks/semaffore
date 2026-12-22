@@ -102,7 +102,7 @@ impl FlagSetDocument {
     /// ```
     /// use semaffore_config::{ConfigError, FlagSetDocument};
     ///
-    /// let refused = FlagSetDocument::from_yaml("apiVersion: semaphore/v1\nkind: Segments\n");
+    /// let refused = FlagSetDocument::from_yaml("apiVersion: semaphore/v1\nkind: Segments\nflagSets: []\n");
     /// assert!(matches!(refused, Err(ConfigError::Invalid { .. })));
     /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
