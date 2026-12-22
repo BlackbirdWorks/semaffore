@@ -9,7 +9,7 @@ it `ok`, and, when served, the answers `a` of the bulk route for two contexts (t
 files match). The flag key of each file is made unique (`c<n>_f`) for the relay and written as `f` in the row. The relay is stopped by its pid. Copy the output to
 `crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl`.
 """
-import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.request
+import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 
 class Number(str):
@@ -96,6 +96,15 @@ for name, fn in S.items():
 CONTEXTS = [{"targetingKey": "u"}, {"targetingKey": "u", "k": "x"}]
 
 
+def open_url(target, timeout):
+    """urlopen for http and https only; `target` is a URL or a Request."""
+    url = target.full_url if isinstance(target, urllib.request.Request) else target
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        raise ValueError(f"refused URL scheme {scheme!r} in {url!r}: only http and https are allowed")
+    return urllib.request.urlopen(target, timeout=timeout)  # nosec B310  # scheme checked above
+
+
 def run(relay, work, out, port):
     files = os.path.join(work, "files")
     shutil.rmtree(files, ignore_errors=True)
@@ -119,7 +128,7 @@ def run(relay, work, out, port):
         for _ in range(100):
             time.sleep(0.2)
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=10)
+                open_url(f"http://127.0.0.1:{port}/readyz", 10)
                 break
             except urllib.error.HTTPError:
                 break
@@ -134,7 +143,7 @@ def run(relay, work, out, port):
             req.add_header("Content-Type", "application/json")
             req.add_header("X-API-Key", f"key-{i}-abcdefgh")
             try:
-                r = urllib.request.urlopen(req, timeout=30)
+                r = open_url(req, 30)
                 return r.status, read_json(r.read())
             except urllib.error.HTTPError as e:
                 return e.code, None
