@@ -15,15 +15,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Miri on the pure crates: the golden and corpus tests read a spread sample (every Nth row, about 300 rows; under Miri that is the default, SEMAFFORE_SAMPLE changes it).
+  # Miri on the pure crates, one job each: the golden and corpus tests read a spread sample (about SEMAFFORE_SAMPLE rows).
   miri:
-    name: miri
+    name: miri (${{ matrix.crate }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [semaffore-config, semaffore-rules, semaffore-eval]
     permissions:
       contents: read
     env:
-      SEMAFFORE_SAMPLE: "300"
+      SEMAFFORE_SAMPLE: "30"
       # Miri isolates the environment: without this the tests never see SEMAFFORE_SAMPLE and read every row
       MIRIFLAGS: "-Zmiri-env-forward=SEMAFFORE_SAMPLE"
       # cargo-miri hands every dependency to every target, which trips the workspace `unused_crate_dependencies` deny
@@ -36,7 +40,7 @@ jobs:
       - name: Install nightly with Miri
         run: rustup toolchain install nightly --profile minimal --component miri --component rust-src
       - name: Run Miri
-        run: cargo +nightly miri test --locked -p semaffore-config -p semaffore-rules -p semaffore-eval --test '*'
+        run: cargo +nightly miri test --locked -p ${{ matrix.crate }} --test '*'
 
   # AddressSanitizer with leak detection over the whole workspace.
   asan:

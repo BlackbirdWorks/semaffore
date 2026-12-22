@@ -115,13 +115,36 @@ fn sample() -> Option<usize> {
     let set = std::env::var("SEMAFFORE_SAMPLE")
         .ok()
         .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(300))
+    set.or_else(|| cfg!(miri).then_some(30))
         .filter(|rows| *rows > 0)
 }
 
-/// Every `step`th row, so that the sample spreads over the whole corpus.
-fn spread(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+/// Every row, or about `sample()` rows spread over the whole corpus by position. A sample cuts out only the lines it
+/// reads: under Miri, cutting every line of a file of megabytes alone takes longer than the job may run.
+fn corpus_rows(text: &'static str) -> Vec<&'static str> {
+    let Some(rows) = sample() else {
+        return text.lines().collect();
+    };
+    let gap = text.len().div_ceil(rows).max(1);
+    (0..text.len())
+        .step_by(gap)
+        .filter_map(|at| {
+            let start = match at {
+                0 => 0,
+                _ => text
+                    .as_bytes()
+                    .iter()
+                    .skip(at)
+                    .position(|b| *b == b'\n')?
+                    .checked_add(at)?
+                    .checked_add(1)?,
+            };
+            text.get(start..)?
+                .split('\n')
+                .next()
+                .filter(|line| !line.is_empty())
+        })
+        .collect()
 }
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
@@ -139,8 +162,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
     let mut wrong = Vec::new();
     let mut wrong_paths = Vec::new();
     let mut compared = 0_usize;
-    let rows: Vec<&str> = ROWS.lines().collect();
-    for line in rows.iter().step_by(spread(rows.len())) {
+    for line in corpus_rows(ROWS) {
         let row: Value = serde_norway::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let go_accepts = row["go"].as_str() == Some("accept");
