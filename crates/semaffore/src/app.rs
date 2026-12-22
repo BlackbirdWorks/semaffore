@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{WireError, from_bootstrap, with_cache};
+use crate::wire::{Parts, WireError, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -221,6 +221,7 @@ fn make_loader(
 ) {
     let (sender, changes) = watch::channel(config.set_sources.clone());
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
+        .with_clock(Arc::new(WallClock))
         .with_segments(segments)
         .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
@@ -231,6 +232,15 @@ fn make_loader(
         None => loader,
     };
     (loader, places, clock, sender)
+}
+
+/// The readiness facts of a relay that is about to start.
+fn new_status(parts: &Parts) -> Arc<Status> {
+    let status = Arc::new(Status::new());
+    status.set_request_limits(parts.request_limits.clone());
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
+    status
 }
 
 /// Run until SIGTERM or SIGINT.
@@ -269,9 +279,7 @@ pub async fn run_with(
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let registry = Arc::new(Registry::new());
-    let status = Arc::new(Status::new());
-    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
-    status.waiting_for_connections(!parts.waits.is_empty());
+    let status = new_status(&parts);
     let held = held_stores(&parts);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(

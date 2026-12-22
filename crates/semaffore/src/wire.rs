@@ -16,6 +16,7 @@ use semaffore_core::flush::{
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
+use semaffore_core::report::RequestLimit;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
@@ -82,6 +83,8 @@ pub struct Parts {
     pub loader: LoaderConfig,
     /// `cacheDir`: where what is served is saved, none when unset or empty.
     pub cache_dir: Option<String>,
+    /// The connections that have `maxRequestsPerSecond`, by name.
+    pub request_limits: Vec<RequestLimit>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The poll schedule.
@@ -138,6 +141,18 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
         )
 }
 
+/// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
+fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
+    let per_second = configured
+        .filter(|limit| *limit > 0)
+        .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
+    Some(RequestLimit {
+        connection: name.to_owned(),
+        max_per_second: per_second,
+        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+    })
+}
+
 /// Make the parts of a relay from a bootstrap file.
 ///
 /// # Errors
@@ -150,6 +165,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
+    let mut limits: Vec<RequestLimit> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -158,14 +174,11 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                     .clone()
                     .ok_or_else(|| WireError::NoPath(name.clone()))?;
                 let source = FileSource::new(path);
-                match file
-                    .max_requests_per_second
-                    .filter(|l| *l > 0)
-                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
-                {
+                match request_limit(name, file.max_requests_per_second) {
                     Some(limit) => {
-                        let limited = Limited::new(source, limit, Monotonic::start());
+                        let limited = Limited::behind(source, Arc::clone(&limit.limit));
                         sources.insert(name.clone(), Arc::new(limited));
+                        limits.push(limit);
                     }
                     None => {
                         sources.insert(name.clone(), Arc::new(source));
@@ -175,13 +188,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3).await?;
                 // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = s3
-                    .max_requests_per_second
-                    .filter(|l| *l > 0)
-                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
-                {
-                    source = source
-                        .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
+                if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
+                    source = source.with_limit(Arc::clone(&limit.limit));
+                    limits.push(limit);
                 }
                 sources.insert(name.clone(), Arc::new(source));
             }
@@ -220,6 +229,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         ),
         loader,
         cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
+        request_limits: limits,
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         config_sync_interval: config_sync_interval(bootstrap),

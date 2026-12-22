@@ -125,6 +125,11 @@ impl<S: Source> Limited<S> {
         }
     }
 
+    /// `inner` behind a limit that the caller keeps, to read its count while the source is in use.
+    pub const fn behind(inner: S, limit: Arc<Limit>) -> Self {
+        Self { inner, limit }
+    }
+
     /// Requests that were not made because the limit was reached.
     pub fn refused(&self) -> u64 {
         self.limit.refused()

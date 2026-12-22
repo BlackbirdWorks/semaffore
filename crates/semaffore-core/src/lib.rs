@@ -16,6 +16,7 @@ pub mod loader;
 pub mod poll;
 pub mod ratelimit;
 pub mod refresh;
+pub mod report;
 pub mod rulefail;
 pub mod secret;
 pub mod segments;

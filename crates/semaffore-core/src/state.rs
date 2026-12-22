@@ -7,8 +7,8 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 use semaffore_config::{ApiKey, Flag, constant_time_eq};
@@ -16,6 +16,7 @@ use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
 use tokio::sync::watch;
@@ -342,6 +343,25 @@ pub struct Status {
     empty: AtomicBool,
     passes: AtomicU64,
     passes_tx: watch::Sender<u64>,
+    report: ArcSwap<LoadReport>,
+    limits: OnceLock<Vec<RequestLimit>>,
+    cache_dir: AtomicBool,
+    saves: AtomicU64,
+    save_errors: AtomicU64,
+    save_failed: AtomicBool,
+}
+
+/// How the cache directory is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheState {
+    /// The relay has one.
+    pub enabled: bool,
+    /// Saves that worked.
+    pub saves: u64,
+    /// Saves that failed.
+    pub save_errors: u64,
+    /// The last save failed.
+    pub last_failed: bool,
 }
 
 impl Default for Status {
@@ -355,6 +375,12 @@ impl Default for Status {
             empty: AtomicBool::new(true),
             passes: AtomicU64::new(0),
             passes_tx: watch::channel(0).0,
+            report: ArcSwap::default(),
+            limits: OnceLock::new(),
+            cache_dir: AtomicBool::new(false),
+            saves: AtomicU64::new(0),
+            save_errors: AtomicU64::new(0),
+            save_failed: AtomicBool::new(false),
         }
     }
 }
@@ -364,6 +390,55 @@ impl Status {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// What the loader counted and serves, as of its last pass.
+    #[must_use]
+    pub fn report(&self) -> Arc<LoadReport> {
+        self.report.load_full()
+    }
+
+    /// Publish what the loader counted and serves.
+    pub fn publish_report(&self, report: LoadReport) {
+        self.report.store(Arc::new(report));
+    }
+
+    /// The request limits of the connections; set once, at the start.
+    pub fn set_request_limits(&self, limits: Vec<RequestLimit>) {
+        let _ = self.limits.set(limits);
+    }
+
+    /// The request limits of the connections.
+    #[must_use]
+    pub fn request_limits(&self) -> &[RequestLimit] {
+        self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The relay has a cache directory.
+    pub fn cache_in_use(&self) {
+        self.cache_dir.store(true, Ordering::Release);
+    }
+
+    /// Record the end of a save of the cache directory.
+    pub fn saved(&self, worked: bool) {
+        let counter = if worked {
+            &self.saves
+        } else {
+            &self.save_errors
+        };
+        counter.fetch_add(1, Ordering::AcqRel);
+        self.save_failed.store(!worked, Ordering::Release);
+    }
+
+    /// How the cache directory is doing.
+    #[must_use]
+    pub fn cache_state(&self) -> CacheState {
+        CacheState {
+            enabled: self.cache_dir.load(Ordering::Acquire),
+            saves: self.saves.load(Ordering::Acquire),
+            save_errors: self.save_errors.load(Ordering::Acquire),
+            last_failed: self.save_failed.load(Ordering::Acquire),
+        }
     }
 
     /// Record the end of a pass of the loader.

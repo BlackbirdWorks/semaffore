@@ -26,6 +26,7 @@ use crate::lanes::{Gather, LaneKey, LaneOut};
 use crate::loader::{Loader, PassReport, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
+use crate::report::PlaceReport;
 
 /// The longest the stop waits for the lanes to end before it aborts what is left.
 pub const JOIN_BOUND: Duration = Duration::from_secs(5);
@@ -125,6 +126,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             unread: true,
             degraded: true,
             incomplete: true,
+            report: PlaceReport::default(),
         },
         |last| LaneOut {
             degraded: true,

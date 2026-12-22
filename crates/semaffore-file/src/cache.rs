@@ -297,10 +297,10 @@ impl SnapshotCache for StateDir {
         Box::pin(self.load())
     }
 
-    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, ()> {
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             if !self.open().await {
-                return;
+                return false;
             }
             if let Err(err) = self.store(sets).await {
                 let reason = match err.kind() {
@@ -309,7 +309,9 @@ impl SnapshotCache for StateDir {
                     _ => "io",
                 };
                 tracing::warn!(reason, "cache directory: save failed, polling goes on");
+                return false;
             }
+            true
         })
     }
 }

@@ -9,9 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
+use semaffore_eval::Clock;
 
 use crate::loader::{DefaultSet, SetSource};
 use crate::refresh::PlaceMap;
+use crate::report::{Counter, PlaceReport};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
@@ -67,6 +69,8 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// What the pass found, for `/info`.
+    pub report: PlaceReport,
 }
 
 /// What a lane looks at: the identity of a place. A lane whose place is still configured after a change keeps running.
@@ -83,6 +87,7 @@ pub struct Gather {
     registry: Arc<Registry>,
     status: Arc<Status>,
     place_map: Option<Arc<PlaceMap>>,
+    clock: Option<Arc<dyn Clock + Send + Sync>>,
     inner: Mutex<Slots>,
 }
 
@@ -94,6 +99,7 @@ struct Slots {
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+    counter: Counter,
 }
 
 /// Whether the flag set file `file` is one that the source looks at.
@@ -156,8 +162,21 @@ impl Gather {
             registry,
             status,
             place_map,
-            inner: Mutex::new(Slots { order, outs, held }),
+            clock: None,
+            inner: Mutex::new(Slots {
+                order,
+                outs,
+                held,
+                counter: Counter::default(),
+            }),
         }
+    }
+
+    /// The same gather with the clock that dates what `/info` reports; without one it reports no times.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Option<Arc<dyn Clock + Send + Sync>>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
@@ -174,10 +193,13 @@ impl Gather {
         {
             held.clear();
         }
+        let complete = !out.incomplete && !out.unread;
+        let now = self.now();
+        slots.counter.pass(complete, now);
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
-        self.store(&slots);
+        self.store(&mut slots);
         drop(slots);
     }
 
@@ -191,6 +213,7 @@ impl Gather {
             *slot = Some(out);
         }
         let (snapshot, where_is) = Self::merge(&slots);
+        self.report(&mut slots, &snapshot.0);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -243,22 +266,29 @@ impl Gather {
                 }
             }
         }
-        *slots = Slots { order, outs, held };
-        self.store(&slots);
+        let counter = std::mem::take(&mut slots.counter);
+        *slots = Slots {
+            order,
+            outs,
+            held,
+            counter,
+        };
+        self.store(&mut slots);
         drop(slots);
     }
 
     /// No place is looked at: serve nothing and tell the readiness that the first pull is complete.
     pub fn settle_empty(&self) {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.store(&slots);
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store(&mut slots);
         drop(slots);
     }
 
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
-    fn store(&self, slots: &Slots) {
+    fn store(&self, slots: &mut Slots) {
         let (snapshot, where_is) = Self::merge(slots);
+        self.report(slots, &snapshot.0);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -273,6 +303,25 @@ impl Gather {
             .iter()
             .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
         self.status.pass_done(unread, degraded, snapshot.1);
+    }
+
+    fn now(&self) -> Option<jiff::Timestamp> {
+        self.clock.as_ref().map(|clock| clock.now())
+    }
+
+    /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass.
+    fn report(&self, slots: &mut Slots, snapshot: &Snapshot) {
+        let mut place = PlaceReport::default();
+        for out in slots.outs.iter().flatten() {
+            place.objects.extend(out.report.objects.iter().cloned());
+            place.invalid.extend(out.report.invalid.iter().cloned());
+            place
+                .incomplete
+                .extend(out.report.incomplete.iter().cloned());
+        }
+        let now = self.now();
+        let report = slots.counter.serve(snapshot, place, now);
+        self.status.publish_report(report);
     }
 
     /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.

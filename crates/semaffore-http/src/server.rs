@@ -20,6 +20,7 @@ use serde::Serialize;
 use tower_service::Service;
 
 use crate::auth::carries_credential;
+use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
@@ -467,14 +468,15 @@ async fn ops_headers_layer(
     response
 }
 
-/// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `openTelemetry` and `listeners` are
-/// served; `config` is left out (all fields are optional there): this relay keeps no round, generation or reload counters.
+/// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
+/// `listeners`.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
     cache_refresh: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     flagsets: BTreeMap<String, String>,
+    config: ConfigInfo,
     #[serde(rename = "openTelemetry", skip_serializing_if = "Option::is_none")]
     open_telemetry: Option<&'a OpenTelemetryInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -497,6 +499,7 @@ async fn info(State(state): State<AppState>) -> Response {
             .iter()
             .map(|(name, at)| (name.clone(), at.to_string()))
             .collect(),
+        config: config_info(&state.status, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
     };

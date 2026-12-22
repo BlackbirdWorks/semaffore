@@ -67,8 +67,8 @@ pub trait SnapshotCache: Send + Sync {
     /// The flag sets saved by an earlier run; empty when there is nothing usable.
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
 
-    /// Save the flag sets that are served now.
-    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, ()>;
+    /// Save the flag sets that are served now; false when that failed.
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool>;
 }
 
 /// Save what is served after each change, once every source was read, until the stop; the last state is written before
@@ -79,6 +79,7 @@ pub(crate) async fn run_writer(
     status: Arc<Status>,
     mut stop: watch::Receiver<bool>,
 ) {
+    status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
     let mut saved: Vec<Arc<SetRecord>> = Vec::new();
@@ -94,7 +95,7 @@ pub(crate) async fn run_writer(
                 .filter_map(|set| set.record.clone())
                 .collect();
             if now != saved {
-                cache.save(&now).await;
+                status.saved(cache.save(&now).await);
                 saved = now;
             }
         }
