@@ -188,8 +188,7 @@ meet the rule yet and new and changed code must.
   and `valkey` follow this; in `core` `SourceError`, `UsageError`, `InitError` and `RefreshError` do, and in
   `semaffore` `RunError` and `WireError` do.
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
-  errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
-  (none today).
+  errors (a `String` as the error type) and no `Box<dyn Error>` in a library crate (none of either today).
 - **Context is passed explicitly:** no `lazy_static` or global state. Shared state is a struct handed in (`AppState`).
 - **Cancellation by token or `select!`**; every spawned task has an owner that joins it at shutdown (`Ended` in
   `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
