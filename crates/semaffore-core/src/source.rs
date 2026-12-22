@@ -77,6 +77,14 @@ pub enum SourceError {
     /// The object has no bytes: semaphore keeps what it had and tries again (`the object is empty`).
     #[error("the object is empty")]
     Empty,
+    /// The root of the source cannot be opened: missing, not mounted, not a directory or not readable. Never a removal
+    /// (semaphore `ErrRootUnavailable`): what was read from the source stands.
+    #[error("root directory unavailable")]
+    RootUnavailable,
+    /// The store refuses the object: permissions, a link that leaves the root, a link loop, not a regular file
+    /// (semaphore `ReasonDenied`).
+    #[error("the store refuses the object (denied)")]
+    Denied,
     /// The store failed; the text is the kind of the failure.
     #[error("source failed: {0}")]
     Failed(String),

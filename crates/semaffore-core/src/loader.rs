@@ -1219,9 +1219,11 @@ impl Loader {
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
             SourceError::Empty => ProblemKind::Empty,
-            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => {
-                ProblemKind::Unreadable
-            }
+            SourceError::NotFound
+            | SourceError::BadKey
+            | SourceError::RootUnavailable
+            | SourceError::Denied
+            | SourceError::Failed(_) => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
@@ -1229,6 +1231,8 @@ impl Loader {
             SourceError::NotFound
             | SourceError::BadKey
             | SourceError::Empty
+            | SourceError::RootUnavailable
+            | SourceError::Denied
             | SourceError::Failed(_) => err.to_string(),
         };
         (kind, reason)
@@ -1265,7 +1269,11 @@ impl Loader {
         let code = match err {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Failed(text) if text == REFUSED => "refused",
-            SourceError::Failed(_) | SourceError::Empty | SourceError::TooLarge => "unavailable",
+            SourceError::Failed(_)
+            | SourceError::RootUnavailable
+            | SourceError::Denied
+            | SourceError::Empty
+            | SourceError::TooLarge => "unavailable",
         };
         self.unlisted.push(IncompleteSource {
             source: format!("{connection}/{part}"),
@@ -1474,6 +1482,13 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
+                // semaphore: a refused file whose last content stands in leaves the flag set `serving`
+                let restored = self
+                    .restored
+                    .contains_key(&set_id(Some((connection, &info.key))));
+                if (kept || restored) && err == SourceError::Denied {
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
                 self.note_set(&id, kind, reason, kept);
                 self.set_read = SetRead::StoreFailed { held: kept };
@@ -1571,7 +1586,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if err == SourceError::TooLarge {
+                if err == SourceError::TooLarge || (kept && err == SourceError::Denied) {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);

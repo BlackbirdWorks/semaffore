@@ -292,6 +292,10 @@ impl Gather {
 
     /// The restored answer of a place before its lane looked: served at once, the readiness is not told.
     pub fn seed(&self, key: &LaneKey, restored: RestoredLane) {
+        // nothing restored is not an answer: publishing it would count a generation that semaphore does not
+        if restored.out.is_none() && restored.ghosts.is_empty() {
+            return;
+        }
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
