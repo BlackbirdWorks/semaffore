@@ -112,6 +112,29 @@ struct SetBody<'a> {
 }
 
 /// A cache directory. An unusable one is logged once and then ignored: it never stops the relay.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::cache::{Clock, SnapshotCache};
+/// use semaffore_file::StateDir;
+///
+/// struct Epoch;
+///
+/// impl Clock for Epoch {
+///     fn now(&self) -> jiff::Timestamp {
+///         jiff::Timestamp::UNIX_EPOCH
+///     }
+/// }
+///
+/// let dir = tempfile::tempdir()?;
+/// let mut copy = StateDir::new(dir.path().join("cache"), Arc::new(Epoch));
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// assert!(runtime.block_on(copy.restore()).is_empty());
+/// assert!(runtime.block_on(copy.save(&[])));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct StateDir {
     dir: PathBuf,
     clock: Arc<dyn Clock + Send + Sync>,

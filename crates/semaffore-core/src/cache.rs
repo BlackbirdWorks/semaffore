@@ -67,6 +67,34 @@ pub fn set_id(file: Option<(&str, &str)>) -> String {
 
 /// The place where the served flag sets are kept between runs. One writer owns it. Failures are the adapter's to log:
 /// they never stop the relay.
+///
+/// # Examples
+///
+/// A copy that is kept in memory:
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::cache::{SetRecord, SnapshotCache};
+/// use semaffore_core::source::BoxFuture;
+///
+/// #[derive(Default)]
+/// struct Memory(Vec<Arc<SetRecord>>);
+///
+/// impl SnapshotCache for Memory {
+///     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+///         Box::pin(async move { self.0.clone() })
+///     }
+///
+///     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+///         Box::pin(async move {
+///             self.0 = sets.to_vec();
+///             true
+///         })
+///     }
+/// }
+///
+/// assert!(!Memory::default().refused());
+/// ```
 pub trait SnapshotCache: Send + Sync {
     /// The flag sets saved by an earlier run; empty when there is nothing usable.
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
