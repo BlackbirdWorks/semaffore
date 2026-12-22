@@ -357,11 +357,13 @@ struct Tally {
 fn rule_matches(
     rule: &Rule,
     ctx: &Context,
-    queries: &Queries,
-    segments: &dyn SegmentLookup,
+    inputs: EvalInputs<'_>,
     tally: &mut Tally,
     rule_index: usize,
 ) -> bool {
+    let EvalInputs {
+        queries, segments, ..
+    } = inputs;
     let Some(text) = rule
         .query
         .as_deref()
@@ -440,14 +442,63 @@ fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: i128) -> Option<S
     rule.variation.clone()
 }
 
-/// Evaluate `original` (the flag named `flag_key`) for `ctx`, after the scheduled steps that are due. `queries` holds
+/// What an evaluation reads besides the flag and the context: the time, the parsed queries and the segments.
+#[derive(Clone, Copy)]
+pub struct EvalInputs<'a> {
+    clock: &'a dyn Clock,
+    queries: &'a Queries,
+    segments: &'a dyn SegmentLookup,
+}
+
+impl<'a> EvalInputs<'a> {
+    /// The clock of the evaluation, the parsed queries of the flags and the segment lookup.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{Clock, EvalInputs, Queries};
+    /// use semaffore_rules::NoSegments;
+    ///
+    /// struct Epoch;
+    ///
+    /// impl Clock for Epoch {
+    ///     fn now(&self) -> jiff::Timestamp {
+    ///         jiff::Timestamp::UNIX_EPOCH
+    ///     }
+    /// }
+    ///
+    /// let queries = Queries::default();
+    /// let inputs = EvalInputs::new(&Epoch, &queries, &NoSegments);
+    /// # let _ = inputs;
+    /// ```
+    #[must_use]
+    pub fn new(
+        clock: &'a dyn Clock,
+        queries: &'a Queries,
+        segments: &'a dyn SegmentLookup,
+    ) -> Self {
+        Self {
+            clock,
+            queries,
+            segments,
+        }
+    }
+}
+
+impl std::fmt::Debug for EvalInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvalInputs").finish_non_exhaustive()
+    }
+}
+
+/// Evaluate `original` (the flag named `flag_key`) for `ctx`, after the scheduled steps that are due. `inputs` holds
 /// the parsed queries of the flag, made when it was loaded.
 ///
 /// # Examples
 ///
 /// ```
 /// use semaffore_config::Flags;
-/// use semaffore_eval::{Clock, Context, Queries, Reason, evaluate};
+/// use semaffore_eval::{Clock, Context, EvalInputs, Queries, Reason, evaluate};
 /// use semaffore_rules::NoSegments;
 ///
 /// struct Epoch;
@@ -472,21 +523,15 @@ fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: i128) -> Option<S
 ///     key: "user-1".to_owned(),
 ///     ..Context::default()
 /// };
-/// let outcome = evaluate(&flags.0["banner"], "banner", &context, &Epoch, &queries, &NoSegments);
+/// let inputs = EvalInputs::new(&Epoch, &queries, &NoSegments);
+/// let outcome = evaluate(&flags.0["banner"], "banner", &context, inputs);
 /// assert_eq!(outcome.variation, "new");
 /// assert_eq!(outcome.reason, Reason::TargetingMatch);
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[must_use]
-pub fn evaluate(
-    original: &Flag,
-    flag_key: &str,
-    ctx: &Context,
-    clock: &dyn Clock,
-    queries: &Queries,
-    segments: &dyn SegmentLookup,
-) -> Outcome {
-    let now = current_date(ctx, clock);
+pub fn evaluate(original: &Flag, flag_key: &str, ctx: &Context, inputs: EvalInputs<'_>) -> Outcome {
+    let now = current_date(ctx, inputs.clock);
     let stepped = schedule::with_due_steps(original, now);
     let flag = stepped.as_ref().unwrap_or(original);
     let Some(key) = bucketing_key(original, ctx) else {
@@ -511,8 +556,7 @@ pub fn evaluate(
         if key.is_empty() && rule_requires_bucketing(rule) {
             return failed(flag, ErrorCode::FlagConfig, tally.failures);
         }
-        if rule.disable.unwrap_or(false)
-            || !rule_matches(rule, ctx, queries, segments, &mut tally, rule_index)
+        if rule.disable.unwrap_or(false) || !rule_matches(rule, ctx, inputs, &mut tally, rule_index)
         {
             continue;
         }

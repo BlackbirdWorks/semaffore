@@ -26,6 +26,7 @@ use thiserror::Error;
 
 /// Why the OpenTelemetry setup failed.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum OtelError {
     /// The OTLP exporter could not be built.
     #[error("building the OTLP exporter: {0}")]
@@ -215,6 +216,7 @@ pub(crate) fn http_client(
 
 /// Why shutting down a telemetry signal failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ShutdownError {
     /// Flushing or stopping the OpenTelemetry SDK provider failed.
     #[error("{0}")]
@@ -323,10 +325,8 @@ pub async fn shutdown_bounded(
         .name("telemetry-shutdown".to_owned())
         .spawn(move || {
             let outcome = shutdown_pair(
-                traces.map(|otel| move |left| otel.shutdown(left).map_err(ShutdownError::Provider)),
-                metrics.map(|provider| {
-                    move |left| provider.shutdown(left).map_err(ShutdownError::Provider)
-                }),
+                traces.map(|otel| move |left| otel.shutdown(left)),
+                metrics.map(|provider| move |left| provider.shutdown(left)),
                 bound,
                 clock.as_ref(),
             );

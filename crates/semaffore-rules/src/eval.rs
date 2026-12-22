@@ -15,6 +15,7 @@ use crate::num::{float_to_int, int_to_float, is_integral};
 
 /// What can go wrong while evaluating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum EvalError {
     /// A path goes through a value that is not an object.
     #[error("interface conversion: the value in the attribute path is not an object")]
@@ -151,7 +152,7 @@ impl<'a> Operand<'a> {
         match self {
             Self::Int(i) => Some(i),
             Self::Float(f) => float_to_int(f),
-            _ => None,
+            Self::Missing | Self::Bool(_) | Self::Str(_) | Self::Other => None,
         }
     }
 
@@ -159,7 +160,7 @@ impl<'a> Operand<'a> {
         match self {
             Self::Int(i) => Some(int_to_float(i)),
             Self::Float(f) => Some(f),
-            _ => None,
+            Self::Missing | Self::Bool(_) | Self::Str(_) | Self::Other => None,
         }
     }
 }
@@ -191,7 +192,7 @@ const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
             op,
             CompareOp::Co | CompareOp::Sw | CompareOp::Ew | CompareOp::In
         ),
-        _ => false,
+        Literal::Str { .. } | Literal::Strs(_) => false,
     }
 }
 
@@ -201,7 +202,14 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
         Literal::Null => match op {
             CompareOp::Eq => Some(matches!(left, Operand::Missing)),
             CompareOp::Ne => Some(!matches!(left, Operand::Missing)),
-            _ => None,
+            CompareOp::Gt
+            | CompareOp::Lt
+            | CompareOp::Ge
+            | CompareOp::Le
+            | CompareOp::Co
+            | CompareOp::Sw
+            | CompareOp::Ew
+            | CompareOp::In => None,
         },
         Literal::Bool(want) => {
             let Operand::Bool(have) = left else {
@@ -210,7 +218,14 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             match op {
                 CompareOp::Eq => Some(have == *want),
                 CompareOp::Ne => Some(have != *want),
-                _ => None,
+                CompareOp::Gt
+                | CompareOp::Lt
+                | CompareOp::Ge
+                | CompareOp::Le
+                | CompareOp::Co
+                | CompareOp::Sw
+                | CompareOp::Ew
+                | CompareOp::In => None,
             }
         }
         Literal::Str { folded, .. } => {
@@ -223,7 +238,12 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
                 CompareOp::Ew => Some(have.ends_with(folded.as_str())),
                 CompareOp::In => None,
-                _ => from_ordering(op, have.as_str().cmp(folded.as_str())),
+                CompareOp::Eq
+                | CompareOp::Ne
+                | CompareOp::Gt
+                | CompareOp::Lt
+                | CompareOp::Ge
+                | CompareOp::Le => from_ordering(op, have.as_str().cmp(folded.as_str())),
             }
         }
         Literal::Int(want) => from_ordering(op, left.to_int()?.cmp(want)),
@@ -232,7 +252,14 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             match op {
                 CompareOp::Eq => Some(float_eq(have, *want)),
                 CompareOp::Ne => Some(!float_eq(have, *want)),
-                _ => from_ordering(op, have.partial_cmp(want)?),
+                CompareOp::Gt
+                | CompareOp::Lt
+                | CompareOp::Ge
+                | CompareOp::Le
+                | CompareOp::Co
+                | CompareOp::Sw
+                | CompareOp::Ew
+                | CompareOp::In => from_ordering(op, have.partial_cmp(want)?),
             }
         }
         Literal::Version(want) => {
@@ -242,21 +269,50 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let have = crate::version::Version::parse(have)?;
             from_ordering(op, have.compare(want))
         }
-        Literal::Ints(list) => match (op, left) {
-            (CompareOp::In, Operand::Int(i)) => Some(list.contains(&i)),
-            _ => None,
+        Literal::Ints(_) | Literal::Floats(_) | Literal::Strs(_) => match op {
+            CompareOp::In => member(left, right),
+            CompareOp::Eq
+            | CompareOp::Ne
+            | CompareOp::Gt
+            | CompareOp::Lt
+            | CompareOp::Ge
+            | CompareOp::Le
+            | CompareOp::Co
+            | CompareOp::Sw
+            | CompareOp::Ew => None,
         },
-        Literal::Floats(list) => match op {
-            CompareOp::In => {
-                let have = left.to_float()?;
-                Some(list.iter().any(|f| float_eq(*f, have)))
-            }
-            _ => None,
+    }
+}
+
+/// `in` of a list literal; a literal that is no list holds nothing.
+fn member(left: Operand<'_>, right: &Literal) -> Option<bool> {
+    match right {
+        Literal::Ints(list) => match left {
+            Operand::Int(i) => Some(list.contains(&i)),
+            Operand::Missing
+            | Operand::Bool(_)
+            | Operand::Float(_)
+            | Operand::Str(_)
+            | Operand::Other => None,
         },
-        Literal::Strs(list) => match (op, left) {
-            (CompareOp::In, Operand::Str(s)) => Some(list.iter().any(|item| item == s)),
-            _ => None,
+        Literal::Floats(list) => {
+            let have = left.to_float()?;
+            Some(list.iter().any(|f| float_eq(*f, have)))
+        }
+        Literal::Strs(list) => match left {
+            Operand::Str(s) => Some(list.iter().any(|item| item == s)),
+            Operand::Missing
+            | Operand::Bool(_)
+            | Operand::Int(_)
+            | Operand::Float(_)
+            | Operand::Other => None,
         },
+        Literal::Null
+        | Literal::Bool(_)
+        | Literal::Int(_)
+        | Literal::Float(_)
+        | Literal::Str { .. }
+        | Literal::Version(_) => None,
     }
 }
 
@@ -280,7 +336,9 @@ fn resolve<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Result<Resolved<'a>, E
             Resolved::Json(Value::Object(map)) => {
                 map.get(name).map_or(Resolved::Missing, Resolved::Json)
             }
-            _ => return Err(EvalError::NotAnObject),
+            Resolved::Bool(_) | Resolved::Str(_) | Resolved::Json(_) => {
+                return Err(EvalError::NotAnObject);
+            }
         };
     }
     Ok(current)

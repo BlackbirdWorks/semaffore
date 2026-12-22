@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, Queries, RuleFailure, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, Queries, RuleFailure, evaluate};
 
 struct Fixed;
 impl Clock for Fixed {
@@ -131,9 +131,11 @@ fn reasons() {
             flag,
             name,
             ctx,
-            &Fixed,
-            &Queries::for_flags([flag]),
-            &semaffore_rules::NoSegments,
+            EvalInputs::new(
+                &Fixed,
+                &Queries::for_flags([flag]),
+                &semaffore_rules::NoSegments,
+            ),
         );
         let label = format!("{name} {ctx:?}");
         assert_eq!(got.variation, want_variation, "{label}");
@@ -159,9 +161,11 @@ fn rule_name_and_metadata() {
         flags.get("ruled").unwrap(),
         "ruled",
         &admin,
-        &Fixed,
-        &Queries::for_flags(flags.values()),
-        &semaffore_rules::NoSegments,
+        EvalInputs::new(
+            &Fixed,
+            &Queries::for_flags(flags.values()),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(got.rule_name.as_deref(), Some("admins"));
     assert_eq!(
@@ -203,9 +207,11 @@ sub-micro:
             flag,
             "sub-micro",
             &ctx,
-            &Fixed,
-            &Queries::for_flags([flag]),
-            &semaffore_rules::NoSegments,
+            EvalInputs::new(
+                &Fixed,
+                &Queries::for_flags([flag]),
+                &semaffore_rules::NoSegments,
+            ),
         )
         .variation
     };
@@ -247,9 +253,11 @@ late:
             flag,
             "late",
             &ctx,
-            &Fixed,
-            &Queries::for_flags([flag]),
-            &semaffore_rules::NoSegments,
+            EvalInputs::new(
+                &Fixed,
+                &Queries::for_flags([flag]),
+                &semaffore_rules::NoSegments,
+            ),
         )
         .variation
     };
@@ -280,9 +288,11 @@ f:
         flags.get("f").unwrap(),
         "f",
         &Context::default(),
-        &Fixed,
-        &Queries::for_flags(flags.values()),
-        &semaffore_rules::NoSegments,
+        EvalInputs::new(
+            &Fixed,
+            &Queries::for_flags(flags.values()),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(got.variation, "on");
     assert_eq!(
@@ -329,9 +339,11 @@ f:
         flag,
         "f",
         &ctx,
-        &Fixed,
-        &Queries::for_flags([flag]),
-        &semaffore_rules::NoSegments,
+        EvalInputs::new(
+            &Fixed,
+            &Queries::for_flags([flag]),
+            &semaffore_rules::NoSegments,
+        ),
     );
     assert_eq!(
         got.error_code.map(semaffore_eval::ErrorCode::as_str),
@@ -418,9 +430,11 @@ unset:
             flag,
             case.flag,
             &ctx,
-            &Fixed,
-            &Queries::for_flags([flag]),
-            &semaffore_rules::NoSegments,
+            EvalInputs::new(
+                &Fixed,
+                &Queries::for_flags([flag]),
+                &semaffore_rules::NoSegments,
+            ),
         );
         assert_eq!(got.variation, case.want_variation, "{}", case.name);
         assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);
