@@ -4,16 +4,27 @@
 #![cfg(test)]
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, scaled};
 
+/// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
 const BOUND: Duration = Duration::from_secs(20);
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
+
+/// The `shutdown` block with the drain delay `drain` and a timeout that grows with the factor of a sanitized build.
+fn shutdown(drain: &str) -> String {
+    format!(
+        "  shutdown: {{drainDelay: {drain}, timeout: {}s}}\n",
+        scaled(Duration::from_secs(5)).as_secs()
+    )
+}
 
 /// A directory with one flag set and a bootstrap file that serves it on `port`.
 struct Site {
@@ -127,7 +138,8 @@ impl Drop for Relay {
 /// Poll `done` until it holds or [`BOUND`] is over.
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    while began.elapsed() < BOUND {
+    let bound = scaled(BOUND);
+    while began.elapsed() < bound {
         if done() {
             return true;
         }
@@ -139,7 +151,9 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 /// The status of `GET path` on `port`, none when nothing answers.
 fn status(port: u16, path: &str) -> Option<u16> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream
+        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
+        .ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
@@ -173,7 +187,7 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
     ];
     for case in cases {
         let port = free_port();
-        let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+        let site = Site::new(port, &shutdown("60s"));
         let config = site.config();
         let mut relay = Relay::start(
             site.dir.path(),
@@ -206,7 +220,7 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
 #[test]
 fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
     let port = free_port();
-    let site = Site::new(port, "  shutdown: {drainDelay: 1s, timeout: 5s}\n");
+    let site = Site::new(port, &shutdown("1s"));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
@@ -390,7 +404,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
 #[test]
 fn a_sighup_after_the_stop_signal_is_not_read() {
     let port = free_port();
-    let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+    let site = Site::new(port, &shutdown("60s"));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
@@ -482,6 +496,37 @@ fn the_variables_resolve_to_overrides_with_their_source() {
             "{}",
             case.name
         );
+    }
+}
+
+#[test]
+fn the_debug_form_of_the_environment_shows_names_only() {
+    struct Case {
+        name: &'static str,
+        input: &'static [(&'static str, &'static str)],
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "nothing set",
+            input: &[],
+            want: "{}",
+        },
+        Case {
+            name: "a collector URL and a path",
+            input: &[
+                (
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    "http://collector:4318/private",
+                ),
+                ("SEMAPHORE_CONFIG", "v.yaml"),
+            ],
+            want: r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "SEMAPHORE_CONFIG"}"#,
+        },
+    ];
+    for case in cases {
+        let got = format!("{:?}", environment(case.input));
+        assert_eq!(got, case.want, "{}", case.name);
     }
 }
 
@@ -840,6 +885,142 @@ fn the_one_argument_is_version() {
         assert!(
             relay.output().contains(case.out),
             "{}: {}",
+            case.name,
+            relay.output()
+        );
+    }
+}
+
+/// A server that takes every connection and never answers: a call into it is held open. The row reads how many
+/// connections came. Dropping it stops the accept thread and the readers and joins them.
+struct Hung {
+    address: String,
+    accepted: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Hung {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (count, stopping) = (Arc::clone(&accepted), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            let mut readers = Vec::new();
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                let held = stream.try_clone().unwrap();
+                // the connection is read until the peer goes away or this server closes it; nothing is answered
+                let reader = std::thread::spawn(move || {
+                    let mut buffer = [0_u8; 64];
+                    while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
+                });
+                readers.push((held, reader));
+            }
+            for (held, reader) in readers {
+                let _ = held.shutdown(std::net::Shutdown::Both);
+                let _ = reader.join();
+            }
+        });
+        Self {
+            address,
+            accepted,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn reached(&self) -> bool {
+        until(|| self.accepted.load(Ordering::SeqCst) > 0)
+    }
+}
+
+impl Drop for Hung {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // a connection wakes the accept thread, which sees the flag and ends
+        let _ = TcpStream::connect(&self.address);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The second signal ends the last stage, the stop of OpenTelemetry, and the exit is clean: Go `stopTelemetry` returns
+/// nothing, so a cut stage adds no error (the Go test of the name holds the core stop, see `shutdown_join.rs`). The
+/// collector never answers.
+#[test]
+fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
+    struct Case {
+        name: &'static str,
+        shutdown: &'static str,
+        want_code: Option<i32>,
+    }
+    let cases = [Case {
+        name: "a collector that never answers, a timeout of a minute",
+        shutdown: "drainDelay: 0s, timeout: 60s",
+        want_code: Some(0),
+    }];
+    for case in cases {
+        let port = free_port();
+        let collector = Hung::start();
+        let site = Site::new(
+            port,
+            &format!(
+                "  shutdown: {{{}}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://{}\"}}\n",
+                case.shutdown, collector.address
+            ),
+        );
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        relay.signal("TERM");
+        assert!(
+            relay.has_logged("shutdown: OpenTelemetry is stopping, last"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            collector.reached(),
+            "{}: the last spans were not sent",
+            case.name
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: the last stage ended without the second signal: {}",
+            case.name,
+            relay.output()
+        );
+        relay.signal("INT");
+        assert_eq!(
+            relay.code(),
+            case.want_code,
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            !relay.output().contains("stopped hard"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        // left to its own bound the stage ends with the same code, and says so
+        assert!(
+            !relay
+                .output()
+                .contains("did not stop within the shutdown bound"),
+            "{}: the second signal did not cut the stage: {}",
             case.name,
             relay.output()
         );
