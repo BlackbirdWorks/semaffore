@@ -72,7 +72,7 @@ tasks:
     cmds:
       - goreleaser check
   release-snapshot:
-    desc: Snapshot release into dist/, nothing published (CI job release-config; needs goreleaser, zig, cargo-zigbuild, cargo-about, syft, Docker buildx)
+    desc: Snapshot release into dist/, nothing published (not built by CI, the release workflow dry run builds it; needs goreleaser, zig, cargo-zigbuild, cargo-about, syft, Docker buildx)
     cmds:
       - SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
   ci:
