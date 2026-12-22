@@ -307,7 +307,7 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        let request = in_flight_request(port);
+        let mut request = in_flight_request(port);
         relay.signal("TERM");
         assert!(
             until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
@@ -329,7 +329,15 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             case.name,
             relay.output()
         );
-        drop(request);
+        let mut answer = Vec::new();
+        // the end may be a close or a reset
+        let _ = request.read_to_end(&mut answer);
+        assert_eq!(
+            answer,
+            Vec::<u8>::new(),
+            "{}: nothing is answered",
+            case.name
+        );
     }
 }
 

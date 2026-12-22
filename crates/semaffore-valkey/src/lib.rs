@@ -3,8 +3,9 @@
 //!
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
 //! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
-//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot (semaphore
-//! sends them in one `DoMulti`, which answers each command; the client library here answers a request only as a whole).
+//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot. Each
+//! lookup goes to the client of the primary that owns its slot ([`shards`]), so a node that hangs or is down costs
+//! only its own lookups; a `MOVED` or `ASK` answer is sent once more by the cluster client and the slots are read again.
 //! Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
 //! and the batch has no transaction (`atomic: false`): valkey-go never sends `MULTI`/`EXEC` again. The count and the
@@ -39,6 +40,7 @@ use semaffore_core::trace::{Child, Trace};
 use thiserror::Error;
 
 mod connector;
+pub mod shards;
 mod topology;
 
 /// `COUNT` hint of each `SSCAN` page.
@@ -302,6 +304,8 @@ pub struct ValkeyStore {
     /// What the client was made from, kept for a standalone connection with one address that is not yet known to be
     /// read-only: a late `No primary node found` rebuilds the client in the static way from it.
     link: Option<Link>,
+    /// What the node clients of a cluster are made from.
+    cluster_link: Link,
     tx: Arc<Transaction>,
     /// The first address, dialled by the relay itself to tell why a connection cannot be made.
     dial: Option<dial::Dial>,
@@ -313,6 +317,8 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The task of the last read of the slots; ended with the store.
+    reload: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The task that owns the connection's life ([`connector`]); ended with the store.
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Whether the connection was made, as lookups wait for it (Go: `connection.first`).
@@ -336,6 +342,8 @@ struct Endpoint {
     client: ArcSwap<Client>,
     read_only: AtomicBool,
     rebuild: tokio::sync::Mutex<()>,
+    /// The clients of the primaries of a cluster.
+    shards: shards::Shards,
 }
 
 impl Endpoint {
@@ -375,15 +383,18 @@ impl ValkeyStore {
     /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
     /// the connection has ended; one still dialling is cancelled.
     async fn close(&self) {
-        let task = self
-            .late
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            task.abort();
-            let _ = task.await;
+        // the reload first, so that no shard is made after the shards are closed
+        for owned in [&self.late, &self.reload] {
+            let task = owned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                task.abort();
+                let _ = task.await;
+            }
         }
+        self.endpoint.shards.close().await;
     }
 }
 
@@ -395,6 +406,14 @@ impl Drop for ValkeyStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(task) = task {
+            task.abort();
+        }
+        let reload = self
+            .reload
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = reload {
             task.abort();
         }
         let late = self
@@ -509,6 +528,7 @@ pub fn classify(err: &GlideError) -> StoreError {
         | GlideError::CircuitBreaker(_) => StoreError::Unavailable,
         // a lazy client that cannot reach the store words it as a request error with the I/O error in the text
         GlideError::Request(message) if message.contains("IoError") => StoreError::Unavailable,
+        _ if reply_code(err).as_deref() == Some("WRONGTYPE") => StoreError::WrongType,
         _ => StoreError::Protocol,
     }
 }
@@ -863,6 +883,38 @@ impl ValkeyStore {
         Ok(())
     }
 
+    /// What the clients of the connection are made from, and the relay's own dial of the first address.
+    async fn link(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+    ) -> Result<(Link, Option<dial::Dial>), ValkeyBuildError> {
+        let addresses = conn
+            .addresses
+            .iter()
+            .map(|a| split_address(name, a))
+            .collect::<Result<Vec<_>, _>>()?;
+        let timeouts = conn.timeouts;
+        let connect_timeout = timeouts
+            .and_then(|t| t.connect)
+            .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
+        let tls = conn.tls.as_ref().filter(|t| t.enable);
+        let roots = Self::roots(name, tls, options).await?;
+        let credentials = Self::credentials(name, conn).await?;
+        let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
+        let link = Link {
+            addresses,
+            read_from: options.read_from.clone().unwrap_or_default(),
+            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
+            connect_timeout,
+            tls: roots.as_ref().map(dial::Roots::pems),
+            credentials,
+            db: conn.db.unwrap_or(0),
+            read_only_endpoint: options.read_only_endpoint,
+        };
+        Ok((link, dial))
+    }
+
     /// Like [`Self::connect`], with the deployment settings of `options`.
     ///
     /// # Errors
@@ -885,41 +937,21 @@ impl ValkeyStore {
         if conn.addresses.is_empty() {
             return Err(ValkeyBuildError::NoAddress(name.to_owned()));
         }
-        let addresses = conn
-            .addresses
-            .iter()
-            .map(|a| split_address(name, a))
-            .collect::<Result<Vec<_>, _>>()?;
-        let timeouts = conn.timeouts;
-        let io_timeout = io_timeout_of(timeouts.and_then(|t| t.io), options);
-        let connect_timeout = timeouts
-            .and_then(|t| t.connect)
-            .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let lookup_timeout = conn
             .lookup_timeout
             .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
-        let tls = conn.tls.as_ref().filter(|t| t.enable);
-        let roots = Self::roots(name, tls, options).await?;
-        let credentials = Self::credentials(name, conn).await?;
-        let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
-        let link = Link {
-            addresses,
-            read_from: options.read_from.clone().unwrap_or_default(),
-            io_timeout,
-            connect_timeout,
-            tls: roots.as_ref().map(dial::Roots::pems),
-            credentials,
-            db: conn.db.unwrap_or(0),
-            read_only_endpoint: options.read_only_endpoint,
-        };
+        let (link, dial) = Self::link(name, conn, options).await?;
+        let (io_timeout, connect_timeout) = (link.io_timeout, link.connect_timeout);
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
         let dialing = link.clone();
+        let cluster_link = link.clone();
         let (client, read_only, link) = Self::placeholder(name, link, options.cluster).await?;
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
+            shards: shards::Shards::new(options.waiter()),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
         // with several seeds the client tries each of them: a look at the first address alone would call a live
@@ -944,6 +976,7 @@ impl ValkeyStore {
             name: name.to_owned(),
             endpoint,
             link,
+            cluster_link,
             late: Mutex::new(Some(connector)),
             phases,
             tx: Arc::new(Transaction {
@@ -961,6 +994,7 @@ impl ValkeyStore {
             eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
+            reload: Mutex::new(None),
             read_retry: retries_of(conn),
             reconnect,
             lookup_timeout,
@@ -1073,15 +1107,23 @@ impl ValkeyStore {
         &self,
         pipeline: &glide::pipeline::Pipeline,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        self.run_mode(pipeline, false).await
+        self.run_mode(pipeline, false, None).await
     }
 
     async fn run_mode(
         &self,
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
+        shard: Option<&shards::Shard<shards::GlideNode>>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready().await?;
+        if let Some(shard) = shard {
+            match shard.send(pipeline).await {
+                shards::Sent::Answer(answer) => return answer,
+                // the slots are read again and the cluster client, which follows redirects, sends it once more
+                shards::Sent::Redirected => self.endpoint.shards.doubt(),
+            }
+        }
         let client = self.endpoint.client.load_full();
         let result = Self::run_on(&client, pipeline, inline).await;
         match result {
@@ -1230,7 +1272,7 @@ impl ValkeyStore {
         };
         let mut pipeline = pipe();
         pipeline.cmd("HMGET").arg(&key).arg("version");
-        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => match err.err_code() {
                     "WRONGTYPE" => Check::Passed,
@@ -1384,7 +1426,7 @@ impl ValkeyStore {
             }
         }
         self.reached().await?;
-        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await {
             Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
                 .into_iter()
                 .map(|reply| match reply {
@@ -1536,6 +1578,24 @@ impl ValkeyStore {
         *slot = Some(task);
     }
 
+    /// Starts a read of the slots when one is due; no evaluation waits for it.
+    fn start_reload(&self) {
+        if !self.endpoint.shards.claim() {
+            return;
+        }
+        let link = self.cluster_link.clone();
+        let endpoint = Arc::clone(&self.endpoint);
+        let bound = self.io_timeout;
+        let task = tokio::spawn(async move {
+            let cluster = endpoint.client.load_full();
+            endpoint.shards.load(&link, &cluster, bound).await;
+        });
+        *self
+            .reload
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
     fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
         let mut pipeline = pipe();
         if transaction {
@@ -1574,13 +1634,14 @@ impl ValkeyStore {
         plain: bool,
         trace: &Trace,
         deadline: tokio::time::Instant,
+        node: Option<&shards::Shard<shards::GlideNode>>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
         self.sends.fetch_add(1, Ordering::Relaxed);
-        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await;
+        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await;
         match first {
             Ok(Ok(values)) => {
                 Self::settle(&mut span, &values);
@@ -1595,7 +1656,8 @@ impl ValkeyStore {
                 let pipeline = Self::batch(commands, false);
                 let mut plain = client_span(trace, Some("valkey"), false, commands);
                 self.sends.fetch_add(1, Ordering::Relaxed);
-                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true)).await {
+                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await
+                {
                     Ok(Ok(values)) => {
                         Self::settle(&mut plain, &values);
                         Ok(values)
@@ -1633,16 +1695,23 @@ impl ValkeyStore {
         trace: &Trace,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, Failure> {
+        let slot = commands.first().map(|c| slot_of(key_of(c)));
+        let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
         let mut last = Failure::Batch(StoreError::Unavailable);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
-            match self.once(commands, plain, trace, deadline).await {
+            match self
+                .once(commands, plain, trace, deadline, node.as_deref())
+                .await
+            {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
                 }
                 Err(Failure::Batch(StoreError::Unavailable)) => {
                     self.note(false);
+                    // a primary that does not answer may have been replaced
+                    self.endpoint.shards.doubt();
                     last = Failure::Batch(StoreError::Unavailable);
                 }
                 Err(err) => return Err(err),
@@ -1684,6 +1753,7 @@ impl ValkeyStore {
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
         }
+        self.start_reload();
         let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
         let mut calls = Vec::with_capacity(checked.len());
         for indexes in checked {
@@ -1944,7 +2014,8 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
+            {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
                     Ok(values.iter().map(decode_meta).collect())
@@ -1990,7 +2061,8 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
+            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
+            {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
                     let (gets, hashes) = values.split_at(versions.len());
@@ -2361,7 +2433,7 @@ fn without_address(message: &str) -> &str {
 /// | a message that STARTS with `failed to lookup address` | `*net.DNSError` | `dns` |
 /// | anything else | | `other` |
 ///
-/// The address the relay supplied is cut out before any test ([`without_address`]), so a host name holding `tls`,
+/// The address the relay supplied is cut out before any test (`without_address`), so a host name holding `tls`,
 /// `dns` or `noauth` decides nothing. The client reports a failure to make the connection (refused, no such name, TLS)
 /// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`dial`]).
 #[must_use]

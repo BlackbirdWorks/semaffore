@@ -161,21 +161,22 @@ impl Refresher {
                         let state = self.state();
                         (state.stopped, state.idle)
                     };
-                    if changed.is_err() || stopped {
-                        return Err(RefreshError::Stopped);
-                    }
+                    // a retired place is stopped too: it is done, not failed
                     if idle {
                         return Ok(None);
+                    }
+                    if changed.is_err() || stopped {
+                        return Err(RefreshError::Stopped);
                     }
                 }
             }
         }
         let mut state = self.state();
-        if state.stopped {
-            return Err(RefreshError::Stopped);
-        }
         if state.idle {
             return Ok(None);
+        }
+        if state.stopped {
+            return Err(RefreshError::Stopped);
         }
         if state.asked_at.is_none_or(|at| at < slot) {
             let now = self.0.clock.elapsed().max(slot);

@@ -22,6 +22,7 @@ use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::server::{AppState, Settings, ops_router, serve};
 use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::read_json;
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -222,8 +223,7 @@ impl Relay {
 
     async fn config(&self) -> Value {
         let response = reqwest::get(format!("{}/info", self.base)).await.unwrap();
-        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        body["config"].clone()
+        read_json::<Info>(response).await.unwrap().config
     }
 
     async fn stop(self) {
@@ -233,6 +233,12 @@ impl Relay {
             .unwrap()
             .unwrap();
     }
+}
+
+/// What the tests read of `GET /info`: the `config` object, whose keys they compare one by one.
+#[derive(serde::Deserialize)]
+struct Info {
+    config: Value,
 }
 
 fn source(connection: &str, prefix: &str) -> SetSource {

@@ -306,12 +306,13 @@ impl Counter {
         for object in &place.objects {
             let _ = writeln!(content, "{} {}", object.name, object.checksum);
         }
+        // nothing that comes from an API key is hashed, their number included: a change of it is seen by comparison
         for set in &sets {
-            let _ = writeln!(content, "{} {} {}", set.name, set.flags, set.api_keys);
+            let _ = writeln!(content, "{} {}", set.name, set.flags);
         }
         let checksum = sha256_hex(content.as_bytes());
         let report = &mut self.report;
-        if checksum != report.content_checksum {
+        if checksum != report.content_checksum || sets != report.sets {
             let tally = &mut report.tally;
             tally.generation = tally.generation.saturating_add(1);
             tally.last_applied = now;

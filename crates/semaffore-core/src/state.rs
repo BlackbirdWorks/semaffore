@@ -200,7 +200,7 @@ impl Snapshot {
             Arc::new(FlagSetState {
                 name: PUBLIC_NAME.to_owned(),
                 api_keys: Vec::new(),
-                flags: Arc::new(public_flags),
+                flags: Arc::new(public_flags.into_iter().collect()),
                 queries: Arc::new(public_queries),
                 version: public_version,
                 terms: Arc::new(public_terms),

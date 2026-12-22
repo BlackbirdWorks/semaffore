@@ -21,10 +21,20 @@ tasks:
     desc: Clippy with warnings denied (CI job clippy)
     cmds:
       - cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+  doc:
+    desc: API docs with warnings denied (CI job doc)
+    env:
+      RUSTDOCFLAGS: -D warnings
+    cmds:
+      - cargo doc --locked --no-deps --workspace
   test:
     desc: Run the tests, golden and replay included (CI job test)
     cmds:
       - cargo test --locked --workspace -j 3
+  coverage:
+    desc: Line coverage of the tests into lcov.info (CI job coverage; needs cargo-llvm-cov)
+    cmds:
+      - cargo llvm-cov --locked --workspace --lcov --output-path lcov.info
   test-emulator:
     desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
@@ -70,6 +80,7 @@ tasks:
     cmds:
       - task: fmt-check
       - task: lint
+      - task: doc
       - task: test
       - task: test-emulator
       - task: deny

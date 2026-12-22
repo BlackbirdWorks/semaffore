@@ -23,7 +23,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::cache::{SetRecord, SnapshotCache, run_writer};
 use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
-use crate::loader::{Loader, PassReport, SetSource};
+use crate::loader::{Loader, PassReport, RebuiltSets, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 use crate::report::PlaceReport;
@@ -127,6 +127,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             degraded: true,
             incomplete: true,
             listing: Listing::Failed,
+            set_files: None,
             report: PlaceReport::default(),
         },
         |last| LaneOut {
@@ -376,6 +377,12 @@ impl Supervisor {
                     || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
             });
         self.running = kept;
+        // retired first: a check that waits for a removed place is done, not stopped with its lane
+        if let Some(places) = &self.env.places {
+            for place in gone.iter().filter_map(|entry| entry.place) {
+                places.remove(place);
+            }
+        }
         let mut pending = Vec::new();
         for entry in &gone {
             entry.stop.send_replace(true);
@@ -383,11 +390,6 @@ impl Supervisor {
         }
         self.join(pending).await;
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        if let Some(places) = &self.env.places {
-            for place in gone.iter().filter_map(|entry| entry.place) {
-                places.remove(place);
-            }
-        }
         let mut order: Vec<(LaneKey, usize)> = self
             .running
             .iter()
@@ -417,7 +419,10 @@ impl Supervisor {
         }
         self.gather.reshape(order);
         for (key, place) in added {
-            self.spawn_lane(template.lane_of(key, place));
+            let held = self.gather.held_for(&key);
+            let mut lane = template.lane_of(key, place);
+            lane.take_held(held);
+            self.spawn_lane(lane);
         }
     }
 
@@ -473,7 +478,6 @@ pub async fn run_lanes(
 ) {
     let mut cache = loader.take_cache();
     let (registry, status) = loader.state_parts();
-    let writer_stop = stop.clone();
     let (waiter, bound) = waits;
     let reload = loader.take_reload();
     // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
@@ -487,9 +491,28 @@ pub async fn run_lanes(
     retire_idle(&loader, &env);
     let (gather, mut lanes) = loader.into_lanes();
     let restored = match cache.as_mut() {
-        Some(cache) => restore_places(cache.as_mut(), &gather, &mut lanes).await,
+        Some(cache) => {
+            let (give_up, waiting) = watch::channel(false);
+            let mut restore =
+                std::pin::pin!(restore_places(cache.as_mut(), &gather, &mut lanes, waiting));
+            tokio::select! {
+                restored = &mut restore => restored,
+                // nothing restored is dropped: what is left is built without waiting for its segment store
+                () = async {
+                    tokio::select! {
+                        () = env.bound.wait(settings.pass_timeout()) => {}
+                        () = halted(&mut stop) => {}
+                    }
+                } => {
+                    give_up.send_replace(true);
+                    restore.await
+                }
+            }
+        }
         None => Vec::new(),
     };
+    // a refused directory is not in use: there is nothing to write and `/info` does not say there is
+    let cache = cache.filter(|cache| !cache.refused());
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {
@@ -510,12 +533,17 @@ pub async fn run_lanes(
         supervisor.gather.settle_empty();
     }
     // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
+    let (ended, writer_stop) = watch::channel(false);
     let writer = async {
         if let Some(cache) = cache {
             run_writer(cache, registry, status, restored, writer_stop).await;
         }
     };
-    let lanes = supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged);
+    let lanes = async {
+        supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged).await;
+        // the last save comes after the last change of the lanes: a source list followed at the stop is saved too
+        ended.send_replace(true);
+    };
     tokio::join!(lanes, writer);
 }
 
@@ -524,10 +552,12 @@ async fn restore_places(
     cache: &mut dyn SnapshotCache,
     gather: &Gather,
     lanes: &mut [Loader],
+    give_up: watch::Receiver<bool>,
 ) -> Vec<Arc<SetRecord>> {
     let records = cache.restore().await;
+    let mut built = RebuiltSets::until(give_up);
     for lane in lanes {
-        let restored = Box::pin(lane.restore(&records)).await;
+        let restored = Box::pin(lane.restore(&records, &mut built)).await;
         if let Some(key) = lane.lane_key() {
             gather.seed(key, restored);
         }

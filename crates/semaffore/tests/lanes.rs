@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
+use semaffore_core::ratelimit::{Elapsed, Monotonic, REFUSED};
 use semaffore_core::refresh::Places;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -33,6 +34,8 @@ struct Double {
     lists: watch::Sender<u64>,
     hang: AtomicBool,
     fail: AtomicBool,
+    /// A prefix that can never be listed.
+    denied: Mutex<Option<&'static str>>,
     panics: AtomicBool,
     gated: AtomicBool,
     gate: Semaphore,
@@ -41,6 +44,26 @@ struct Double {
     parked: watch::Sender<u64>,
     let_go: Mutex<std::sync::mpsc::Receiver<()>>,
     go: std::sync::mpsc::Sender<()>,
+    /// The drop of a hung listing parks its thread until the test lets it go: its lane cannot be joined meanwhile.
+    hold_drop: AtomicBool,
+    dropping: watch::Sender<u64>,
+    /// What every read of a flag file answers instead of the file.
+    read_fails: Mutex<Option<fn() -> SourceError>>,
+}
+
+/// Held by a hung listing of a double with `hold_drop`.
+struct HeldDrop<'a>(&'a Double);
+
+impl Drop for HeldDrop<'_> {
+    fn drop(&mut self) {
+        self.0.dropping.send_modify(|n| *n = n.saturating_add(1));
+        let _ = self
+            .0
+            .let_go
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv_timeout(GUARD);
+    }
 }
 
 impl Double {
@@ -55,10 +78,14 @@ impl Double {
             parked: watch::channel(0).0,
             let_go: Mutex::new(let_go),
             go,
+            hold_drop: AtomicBool::new(false),
+            dropping: watch::channel(0).0,
+            read_fails: Mutex::new(None),
             files: Mutex::new(files),
             lists: watch::channel(0).0,
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
+            denied: Mutex::new(None),
             panics: AtomicBool::new(false),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
@@ -101,6 +128,10 @@ impl Double {
                 .recv_timeout(GUARD);
         }
         if self.hang.load(Ordering::SeqCst) {
+            let _held = self
+                .hold_drop
+                .load(Ordering::SeqCst)
+                .then(|| HeldDrop(self));
             self.parked.send_modify(|n| *n = n.saturating_add(1));
             std::future::pending::<()>().await;
         }
@@ -113,6 +144,14 @@ impl Double {
             return Err(SourceError::Failed("down".to_owned()));
         }
         Ok(())
+    }
+
+    async fn dropping(&self) {
+        let mut seen = self.dropping.subscribe();
+        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= 1))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(reached, "the hung listing was never dropped");
     }
 
     async fn parked(&self) {
@@ -141,6 +180,9 @@ impl Double {
 impl Source for Double {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            if *self.denied.lock().unwrap_or_else(PoisonError::into_inner) == Some(prefix) {
+                return Err(SourceError::Denied);
+            }
             // only the listing of the flag set files is a pass of the place; the listing of a flag file is part of it
             if prefix.starts_with("set") {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
@@ -157,6 +199,13 @@ impl Source for Double {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            let fails = *self
+                .read_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
+                return Err(error());
+            }
             let text = self
                 .files()
                 .get(key)
@@ -221,6 +270,10 @@ impl Rig {
     }
 
     fn start_with(doubles: &[Arc<Double>], which: &[usize]) -> Self {
+        Self::start_cached(doubles, which, None)
+    }
+
+    fn start_cached(doubles: &[Arc<Double>], which: &[usize], cache: Option<Saved>) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
@@ -233,9 +286,12 @@ impl Rig {
             &waiter,
         ));
         let (sources, changed) = watch::channel(Vec::new());
-        let loader = Self::loader(doubles, which, &registry, &status)
+        let mut loader = Self::loader(doubles, which, &registry, &status)
             .with_place_map(places.map())
             .with_reload(changed);
+        if let Some(cache) = cache {
+            loader = loader.with_cache(Box::new(cache));
+        }
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
         let task = tokio::spawn({
@@ -799,4 +855,211 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
     }
     let _ = rig.stop.send(true);
     assert!(rig.task.await.is_ok());
+}
+
+/// Semaphore `Source.takenOver`: the new place says which flag set files it found. A held flag set whose file is not
+/// among them goes, also when another entry of that place cannot be listed, unless what cannot be listed covers it.
+#[tokio::test]
+async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
+    struct Case {
+        name: &'static str,
+        /// The prefix that the flag set `z` names and that cannot be listed.
+        denied: &'static str,
+        delete: bool,
+        /// The flags of the flag set `x` once the new place has listed.
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "the file is deleted",
+            denied: "bad/",
+            delete: true,
+            want: None,
+        },
+        Case {
+            name: "the file is there",
+            denied: "bad/",
+            delete: false,
+            want: Some(1),
+        },
+        Case {
+            name: "what cannot be listed covers the deleted file",
+            denied: "sets/x",
+            delete: true,
+            want: Some(1),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(&format!("{SET}apiKeys: [set-x]\n"), ONE);
+        double.put(
+            "sets/z.yaml",
+            &format!(
+                "name: z\napiKeys: [set-z]\nflags:\n  - prefix: {}\n",
+                case.denied
+            ),
+        );
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: before", case.name);
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        if case.delete {
+            double.files().remove("sets/x.yaml");
+        }
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        // one report of the change itself, one of the new place
+        rig.passes(3).await;
+        assert_eq!(rig.serves("x"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A cache directory in memory: the names of the last save. Its drop tells that the writer ended.
+struct Saved {
+    names: watch::Sender<Vec<String>>,
+    _ended: tokio::sync::oneshot::Sender<()>,
+}
+
+impl SnapshotCache for Saved {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        let mut names: Vec<String> = sets.iter().map(|set| set.name.clone()).collect();
+        names.sort();
+        self.names.send_replace(names);
+        Box::pin(async { true })
+    }
+}
+
+fn three(set: &str) -> Arc<Double> {
+    let file = format!("name: {set}\nflags:\n  - key: {set}.yaml\n");
+    let double = Double::new(&file, ONE);
+    double.put(
+        &format!("{set}.yaml"),
+        &ONE.replace("one:", &format!("{set}:")),
+    );
+    double
+}
+
+fn source_of(place: usize) -> SetSource {
+    SetSource {
+        connection: format!("c{place}"),
+        prefix: Some("sets/".to_owned()),
+        key: None,
+    }
+}
+
+/// A source list that drops places while the stop comes: a check that waits for a dropped place is done, and the
+/// copy is written after the last change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_list_followed_around_the_stop() {
+    struct Case {
+        name: &'static str,
+        stop_meanwhile: bool,
+    }
+    let cases = [
+        Case {
+            name: "a check waits for a removed place",
+            stop_meanwhile: false,
+        },
+        Case {
+            name: "the stop comes while the removal is followed",
+            stop_meanwhile: true,
+        },
+    ];
+    for case in cases {
+        let (a, b, c) = (three("a"), three("b"), three("c"));
+        let names = watch::Sender::new(Vec::new());
+        let (ended, mut writer_ended) = tokio::sync::oneshot::channel();
+        let cache = Saved {
+            names: names.clone(),
+            _ended: ended,
+        };
+        let doubles = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
+        let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
+        rig.passes(3).await;
+        let saved = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n.len() == 3))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(saved, "{}: the first save", case.name);
+        b.hang.store(true, Ordering::SeqCst);
+        c.hang.store(true, Ordering::SeqCst);
+        c.hold_drop.store(true, Ordering::SeqCst);
+        let gate = rig.places.get(1).unwrap();
+        let check = tokio::spawn(async move { gate.refresh().await });
+        b.parked().await;
+        rig.schedule.tick();
+        rig.schedule.tick();
+        rig.schedule.tick();
+        c.parked().await;
+
+        rig.sources.send_replace(vec![source_of(0)]);
+        c.dropping().await;
+        let answer = tokio::time::timeout(GUARD, check).await;
+        assert!(
+            matches!(answer, Ok(Ok(Ok(())))),
+            "{}: {answer:?}",
+            case.name
+        );
+        if case.stop_meanwhile {
+            rig.stop.send_replace(true);
+            // the writer must not end here; the bound is for the event that is not to come
+            let early = tokio::time::timeout(Duration::from_millis(500), &mut writer_ended).await;
+            assert!(early.is_err(), "{}: the writer ended early", case.name);
+            c.let_go();
+        } else {
+            c.let_go();
+            let followed = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n == &["a"]))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(followed, "{}: the removal is saved", case.name);
+        }
+        rig.stopped().await;
+        assert_eq!(*names.borrow(), ["a"], "{}", case.name);
+    }
+}
+
+/// A place that takes over a flag set of a removed one keeps serving it until it has read it, as a place keeps its
+/// own last good flags.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
+    struct Case {
+        name: &'static str,
+        error: fn() -> SourceError,
+    }
+    let cases = [
+        Case {
+            name: "the flag file cannot be read",
+            error: || SourceError::Failed("down".to_owned()),
+        },
+        Case {
+            name: "the request limit cuts the pass",
+            error: || SourceError::Failed(REFUSED.to_owned()),
+        },
+    ];
+    for case in cases {
+        let a = Double::new(SET, ONE);
+        let rig = Rig::start(&[Arc::clone(&a)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: served", case.name);
+        *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.error);
+        let before = rig.status.passes();
+        // another spelling of the prefix: a new place that covers the flag set file
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: after the reload", case.name);
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: after a pass", case.name);
+        rig.stopped().await;
+    }
 }

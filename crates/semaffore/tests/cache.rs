@@ -32,6 +32,8 @@ struct Site {
     prefixes: &'static [&'static str],
     /// More of the bootstrap file.
     more: &'static str,
+    /// Add a second connection, at `apart/`.
+    apart: bool,
 }
 
 impl Site {
@@ -40,6 +42,7 @@ impl Site {
             dir: tempfile::tempdir().unwrap(),
             prefixes: &["flagsets/"],
             more: "",
+            apart: false,
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
         std::fs::write(site.path("flagsets/s.yaml"), "flags:\n  - key: f.yaml\n").unwrap();
@@ -53,15 +56,21 @@ impl Site {
 
     fn start(&self) -> Relay {
         let port = free_port();
-        let sources = self
+        let mut sources = self
             .prefixes
             .iter()
             .map(|prefix| format!("    - {{connection: control, prefix: {prefix}}}\n"))
             .collect::<Vec<_>>()
             .concat();
+        let mut apart = String::new();
+        if self.apart {
+            let root = self.path("apart");
+            apart = format!("  apart: {{type: file, path: {}}}\n", root.display());
+            sources.push_str("    - {connection: apart, prefix: flagsets/}\n");
+        }
         let more = self.more;
         let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\n{apart}flagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             root = self.dir.path().display()
         );
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
@@ -250,6 +259,11 @@ fn a_damaged_copy_is_not_served() {
             want_log: "objects discarded",
         },
         Case {
+            name: "a flag set that cannot be built from what is left",
+            damage: |site| std::fs::remove_file(&site.objects()[0]).unwrap(),
+            want_log: "cannot be built, starting empty",
+        },
+        Case {
             name: "truncated object",
             damage: |site| std::fs::write(&site.objects()[0], "x").unwrap(),
             want_log: "objects discarded",
@@ -407,6 +421,134 @@ fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
     relay.stop();
     mode(&site.path("flagsets"), 0o700);
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+}
+
+/// A flag set file with the API key list `keys` (empty: a public set).
+fn write_set(site: &Site, path: &str, keys: &str) {
+    let line = if keys.is_empty() {
+        String::new()
+    } else {
+        format!("apiKeys: [{keys}]\n")
+    };
+    std::fs::write(site.path(path), format!("{line}flags:\n  - key: f.yaml\n")).unwrap();
+}
+
+struct KeyChange {
+    name: &'static str,
+    /// The keys of the flag set `a` at first, empty for a public set.
+    before: &'static str,
+    change: fn(&Site, [&str; 3]),
+    /// The keys, as indexes into the three test keys (`None`: no key): one that answers after the change and
+    /// after the restart, and one that is refused both times.
+    live: usize,
+    refused: Option<usize>,
+}
+
+fn key_changes() -> [KeyChange; 6] {
+    [
+        KeyChange {
+            name: "the set is removed",
+            before: "old",
+            change: |site, _| std::fs::remove_file(site.path("flagsets/a.yaml")).unwrap(),
+            live: 2,
+            refused: Some(0),
+        },
+        KeyChange {
+            name: "the set is renamed and its key rotated",
+            before: "old",
+            change: |site, keys| {
+                std::fs::remove_file(site.path("flagsets/a.yaml")).unwrap();
+                write_set(site, "flagsets/c.yaml", keys[1]);
+            },
+            live: 2,
+            refused: Some(0),
+        },
+        KeyChange {
+            name: "the new keys are not valid",
+            before: "old",
+            change: |site, _| write_set(site, "flagsets/a.yaml", "\"\""),
+            live: 2,
+            refused: Some(0),
+        },
+        KeyChange {
+            name: "a set loses its claim",
+            before: "old",
+            change: |site, keys| write_set(site, "flagsets/b.yaml", keys[0]),
+            live: 0,
+            refused: Some(2),
+        },
+        KeyChange {
+            name: "the key is rotated",
+            before: "old",
+            change: |site, keys| write_set(site, "flagsets/a.yaml", keys[1]),
+            live: 1,
+            refused: Some(0),
+        },
+        KeyChange {
+            name: "a public set gets a key",
+            before: "",
+            change: |site, keys| write_set(site, "flagsets/a.yaml", keys[1]),
+            live: 1,
+            refused: None,
+        },
+    ]
+}
+
+#[test]
+fn a_key_the_relay_refuses_is_not_restored_while_another_connection_was_never_read() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    // the first key of `a`, its next key and the key of `b`
+    let [old, new, other] = ["a2V5LWFhYQ==", "a2V5LWJiYg==", "a2V5LWNjYw=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let keys = [old.as_str(), new.as_str(), other.as_str()];
+    for case in key_changes() {
+        let mut site = Site::new();
+        std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+        let before = if case.before.is_empty() { "" } else { keys[0] };
+        write_set(&site, "flagsets/a.yaml", before);
+        write_set(&site, "flagsets/b.yaml", keys[2]);
+        let live = keys[case.live];
+        let refused = case.refused.map_or("", |key| keys[key]);
+
+        let relay = site.start();
+        assert!(
+            relay.readyz_says("serving"),
+            "{}: {}",
+            case.name,
+            site.log()
+        );
+        relay.stop();
+
+        site.apart = true;
+        std::fs::create_dir_all(site.path("apart/flagsets")).unwrap();
+        mode(&site.path("apart/flagsets"), 0o000);
+        (case.change)(&site, keys);
+        let relay = site.start();
+        let changed = until(|| {
+            relay.value_of(refused).starts_with("HTTP/1.1 401")
+                && relay.value_of(live).starts_with("HTTP/1.1 200")
+        });
+        let unread = relay.readyz_says("flag-source-unread");
+        relay.stop();
+        assert!(changed && unread, "{}: {}", case.name, site.log());
+
+        mode(&site.path("flagsets"), 0o000);
+        let relay = site.start();
+        // the restored state is served once the live key answers
+        let restored = until(|| relay.value_of(live).starts_with("HTTP/1.1 200"));
+        let answer = relay.value_of(refused);
+        relay.stop();
+        mode(&site.path("flagsets"), 0o700);
+        mode(&site.path("apart/flagsets"), 0o700);
+        assert!(restored, "{}: {}", case.name, site.log());
+        assert!(
+            answer.starts_with("HTTP/1.1 401"),
+            "{}: {answer}",
+            case.name
+        );
+    }
 }
 
 #[test]

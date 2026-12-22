@@ -999,7 +999,7 @@ fn classification_of_replies() {
             GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
             StoreError::ReadOnly,
         ),
-        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::Protocol),
+        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::WrongType),
         (GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol),
         (GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol),
         (GlideError::Timeout("t".to_owned()), StoreError::Unavailable),
@@ -2392,20 +2392,25 @@ fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
     assert_eq!(keys, slot_order);
 }
 
+/// The first and last slot of the node at `port`, as the `CLUSTER NODES` line of the cluster says.
+fn slots_served(server: &Server, port: u16) -> (u16, u16) {
+    let nodes_line = server.cli(&["CLUSTER", "NODES"]);
+    nodes_line
+        .lines()
+        .find(|l| l.contains(&format!(":{port}@")))
+        .and_then(|l| l.split_whitespace().last())
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
+        .unwrap()
+}
+
 /// A node of a cluster that is down fails only the lookups of its own hash slots; the other nodes' lookups are
 /// answered (semaphore `fillAll` on the indexes of the group). The slots of the node are read from the cluster.
 #[tokio::test]
 async fn a_node_that_is_down_fails_only_its_own_lookups() {
     let (servers, nodes) = cluster("down").await;
-    // the slots of the node that goes down, as the `CLUSTER NODES` line of the cluster says
-    let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
-    let (low, high) = nodes_line
-        .lines()
-        .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
-        .and_then(|l| l.split_whitespace().last())
-        .and_then(|r| r.split_once('-'))
-        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
-        .unwrap();
+    // the slots of the node that goes down
+    let (low, high) = slots_served(servers.first().unwrap(), servers.get(1).unwrap().port);
     let owner = |name: &str| {
         let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
         usize::from(!(low..=high).contains(&slot))
@@ -2476,22 +2481,109 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
 }
 
+/// A slot that moved to another primary after the slots were read: the first lookup is answered through the redirect,
+/// and so are the ones after it, with and without a transaction.
+#[tokio::test]
+async fn a_slot_that_moved_is_answered_by_its_new_primary() {
+    let (servers, nodes) = cluster("moved").await;
+    let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
+    let (low, high) = slots_served(from, from.port);
+    let names: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| {
+            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
+            (low..=high).contains(&slot)
+        })
+        .take(2)
+        .collect();
+    let mut defs = String::from("segments:\n");
+    for (name, missing) in names.iter().zip(["", ", missingKey: unknown"]) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(from.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{missing}}}"
+        )
+        .unwrap();
+    }
+    let wanted: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "alice")).collect();
+    let mut stores = Vec::new();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        let options = GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        };
+        let store = connect(&nodes, atomic, &options).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await, "{atomic}");
+        stores.push((atomic, segments(store, &defs)));
+    }
+    let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
+    for name in &names {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        let slot = slot_of(&key).to_string();
+        to.cli(&["CLUSTER", "SETSLOT", &slot, "IMPORTING", &id_of(from)]);
+        from.cli(&["CLUSTER", "SETSLOT", &slot, "MIGRATING", &id_of(to)]);
+        let port = to.port.to_string();
+        from.cli(&["MIGRATE", "127.0.0.1", &port, &key, "0", "5000"]);
+        for server in &servers {
+            server.cli(&["CLUSTER", "SETSLOT", &slot, "NODE", &id_of(to)]);
+        }
+        assert_eq!(to.cli(&["SISMEMBER", &key, "alice"]), "1", "{name}: moved");
+    }
+    for (atomic, segments) in &stores {
+        for round in 0..2 {
+            let got = segments.prefetch(&wanted).await;
+            for (segment, id) in &wanted {
+                let subject = Value::String((*id).to_owned());
+                assert_eq!(
+                    got.state(segment, Some(&subject)),
+                    SegmentState::Member,
+                    "{atomic}: round {round}: {segment}"
+                );
+            }
+        }
+    }
+}
+
+/// After commands went to a hung node the healthy nodes still answer at once. Two rounds: after the node timeout of the
+/// cluster (15 s) the healthy nodes answer `CLUSTERDOWN`, to semaphore too.
+async fn healthy_stay_answered(
+    atomic: &str,
+    segments: &Segments,
+    all: &[(&str, &str)],
+    only_healthy: &[(&str, &str)],
+) {
+    for round in 0..2 {
+        let got = segments.prefetch(all).await;
+        let asked = Instant::now();
+        let after = segments.prefetch(only_healthy).await;
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "{atomic}: round {round}: {took:?}"
+        );
+        for (segment, id) in only_healthy {
+            let subject = Value::String((*id).to_owned());
+            assert_eq!(
+                (
+                    got.state(segment, Some(&subject)),
+                    after.state(segment, Some(&subject))
+                ),
+                (SegmentState::Member, SegmentState::Member),
+                "{atomic}: round {round}: {segment}"
+            );
+        }
+    }
+}
+
 /// A node of a cluster that hangs (accepts the connection and never answers) fails only the lookups of its own hash
 /// slots; the lookups of the healthy nodes are answered at once (semaphore `askExists`, one answer for each node
-/// group). A call that holds only keys of the healthy nodes is not held by the hung node. Each connection asks for the
-/// keys of the hung node in one call only: the client library may hold the calls that follow (the known difference of
-/// issue 79).
+/// group). Neither a call that holds only keys of the healthy nodes nor one made after the node was asked is held by the hung
+/// node.
 #[tokio::test]
 async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     let (servers, nodes) = cluster("hung").await;
-    let nodes_line = servers.first().unwrap().cli(&["CLUSTER", "NODES"]);
-    let (low, high) = nodes_line
-        .lines()
-        .find(|l| l.contains(&format!(":{}@", servers.get(1).unwrap().port)))
-        .and_then(|l| l.split_whitespace().last())
-        .and_then(|r| r.split_once('-'))
-        .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)))
-        .unwrap();
+    let (low, high) = slots_served(servers.first().unwrap(), servers.get(1).unwrap().port);
     let on_victim = |name: &str| {
         let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
         (low..=high).contains(&slot)
@@ -2508,12 +2600,14 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         .collect();
     let first = servers.first().unwrap();
     let mut defs = String::from("segments:\n");
-    for name in hung.iter().chain(&healthy) {
+    // every second segment is checked: in the atomic store its lookups run in `MULTI`/`EXEC`, on the hung node too
+    for (place, name) in hung.iter().chain(&healthy).enumerate() {
         let key = default_key("", name, semaffore_config::Layout::Set);
         assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        let missing = ["", ", missingKey: unknown"][place % 2];
         writeln!(
             defs,
-            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{missing}}}"
         )
         .unwrap();
     }
@@ -2574,6 +2668,9 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
                 "{atomic}: mixed: {segment}"
             );
         }
+    }
+    for (atomic, segments) in &stores {
+        healthy_stay_answered(atomic, segments, &all, &only_healthy).await;
     }
     servers.get(1).unwrap().signal("unpause");
 }

@@ -1,6 +1,6 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
@@ -23,8 +23,8 @@ pub struct Entry {
 pub struct SetFile {
     /// Name; defaults to the file name without its extension.
     pub name: Option<String>,
-    /// Plain API keys; none means public.
-    #[serde(default)]
+    /// Plain API keys; none means public. A null entry is an empty key.
+    #[serde(default, deserialize_with = "written_keys")]
     pub api_keys: Vec<ApiKey>,
     /// Flag files.
     #[serde(default)]
@@ -34,20 +34,39 @@ pub struct SetFile {
     pub segments: Vec<Entry>,
 }
 
+/// The keys as `yaml.v3` decodes them into a list of strings: a number, a boolean or a date is its written text. An
+/// empty entry becomes an empty key, which the loader refuses. semaphore drops it, so a list of empty entries only is
+/// public there: a key that lost its value must not publish the set (as with GO Feature Flag, nobody reads it).
+fn written_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ApiKey>, D::Error> {
+    Ok(Vec::<Option<String>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|key| ApiKey::from(key.unwrap_or_default()))
+        .collect())
+}
+
 impl SetFile {
     /// Read a YAML flag set file.
     ///
     /// # Errors
     /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
     /// a document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let set = SetFile::from_yaml("name: checkout\nflags:\n  - key: flags/checkout.yaml\n")?;
+    /// assert_eq!(set.flags[0].key.as_deref(), Some("flags/checkout.yaml"));
+    /// assert!(set.segments.is_empty());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let file = serde_norway::from_str::<Option<Self>>(text)?;
-        // `flagsource.DecodeSetFile`: no document at all is an empty file, a null document is a set file with nothing
-        // in it (it then has no source to serve). Only the latter has a scalar that reads as a string
-        if file.is_none() && serde_norway::from_str::<String>(text).is_err() {
-            return Err(ConfigError::invalid("flag set file", "the file is empty"));
-        }
-        Ok(file.unwrap_or_default())
+        // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
+        // in it (it then has no source to serve)
+        ConfigError::read_set_file::<Option<Self>>(text)?
+            .map(Option::unwrap_or_default)
+            .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }
 }
 
@@ -85,8 +104,18 @@ impl FlagSetDocument {
     ///
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] for a wrong header or a duplicate name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{ConfigError, FlagSetDocument};
+    ///
+    /// let refused = FlagSetDocument::from_yaml("apiVersion: semaphore/v1\nkind: Segments\nflagSets: []\n");
+    /// assert!(matches!(refused, Err(ConfigError::Invalid { .. })));
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let doc: Self = serde_norway::from_str(text)?;
+        let doc: Self = ConfigError::read_yaml(text)?
+            .ok_or_else(|| ConfigError::invalid("flagSets", "the document is empty"))?;
         if doc
             .api_version
             .as_deref()

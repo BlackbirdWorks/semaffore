@@ -9,9 +9,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use semaffore_core::cache::Clock;
 use semaffore_core::cache::SnapshotCache as _;
 use semaffore_core::source::{Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
+
+/// A clock that stands still.
+struct At(jiff::Timestamp);
+
+impl Clock for At {
+    fn now(&self) -> jiff::Timestamp {
+        self.0
+    }
+}
+
+fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
+    StateDir::new(dir, Arc::new(At(jiff::Timestamp::UNIX_EPOCH)))
+}
 
 /// The longest a row waits for something that has to happen: a guard against a hang, never a pause.
 const GUARD: Duration = Duration::from_secs(20);
@@ -166,7 +180,7 @@ fn a_cache_path_that_is_not_what_it_should_be_never_holds_a_save() {
     for case in cases {
         let base = tempfile::tempdir().unwrap();
         let cache = base.path().join("cache");
-        let mut first = StateDir::new(&cache);
+        let mut first = state_dir(&cache);
         assert!(bounded(case.name, first.save(&[])), "{}: first", case.name);
         drop(first);
         let path = cache.join(case.at);
@@ -178,7 +192,7 @@ fn a_cache_path_that_is_not_what_it_should_be_never_holds_a_save() {
         if !(case.make)(&path) {
             continue;
         }
-        let mut state = StateDir::new(&cache);
+        let mut state = state_dir(&cache);
         let got = bounded(case.name, async {
             let _ = state.restore().await;
             state.save(&[]).await

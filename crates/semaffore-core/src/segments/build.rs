@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::{
     Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
+    SegmentsDocument,
 };
 
 use crate::poll::{TimerWaiter, Waiter};
 
 use super::{
     DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
-    Store, Ticker, default_key, meta_key,
+    Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -109,6 +110,33 @@ impl std::fmt::Debug for SegmentSetup {
         f.debug_struct("SegmentSetup")
             .field("connections", &self.stores.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
+    }
+}
+
+impl Segments {
+    /// Check the store once for each segments file and connection, shared with every flag set that holds the same
+    /// document (semaphore binds, and checks, a segments object once), not once for each flag set.
+    #[must_use]
+    pub fn checked_by_file<'a>(
+        mut self,
+        setup: &SegmentSetup,
+        files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+    ) -> Self {
+        for file in files {
+            let checks = self.states.file_checks(file, || {
+                let own = setup.build(&file.segments);
+                own.plans()
+                    .into_iter()
+                    .map(|(connection, plan)| StoreCheck {
+                        connection: connection.to_owned(),
+                        plan,
+                        probe: Arc::default(),
+                    })
+                    .collect()
+            });
+            self.checks.extend(checks);
+        }
+        self
     }
 }
 

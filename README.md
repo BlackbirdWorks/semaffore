@@ -1,5 +1,8 @@
 # semaffore
 
+[![codecov](https://codecov.io/gh/BlackbirdWorks/semaffore/graph/badge.svg)](https://codecov.io/gh/BlackbirdWorks/semaffore)
+[![CodeFactor](https://www.codefactor.io/repository/github/blackbirdworks/semaffore/badge)](https://www.codefactor.io/repository/github/blackbirdworks/semaffore)
+
 A Rust re-implementation of one use case of the Go feature flag relay
 [semaphore](../semaphore): read flag set files, flag files and segments files from S3 buckets, resolve segments from
 YAML or Valkey, and answer OpenFeature clients over OFREP.

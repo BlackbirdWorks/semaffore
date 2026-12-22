@@ -6,6 +6,8 @@
 use std::sync::Arc;
 
 use semaffore_config::ApiKey;
+/// The clock that dates a saved generation.
+pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
@@ -67,14 +69,19 @@ pub trait SnapshotCache: Send + Sync {
     /// The flag sets saved by an earlier run; empty when there is nothing usable.
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
 
+    /// True when the place is not used at all, as [`SnapshotCache::restore`] found it: nothing is saved then and
+    /// `/info` does not show it as in use.
+    fn refused(&self) -> bool {
+        false
+    }
+
     /// Save the flag sets that are served now; false when that failed.
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool>;
 }
 
-/// Save what is served after each change, once every source was read, until the stop; the last state is written before
-/// this returns. The channels hold the newest value only, so a slow disk skips what was replaced meanwhile.
-/// `saved` is what was restored, so that the removal of the last flag set is written too (semaphore writes every
-/// changed generation, also an empty one).
+/// Save what is served after each change until the stop; the last state is written before this returns. The channels
+/// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
+/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
 pub(crate) async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
@@ -85,22 +92,22 @@ pub(crate) async fn run_writer(
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
+    // a dropped sender is a stop too: without this the wait below returns at once on every turn
+    let mut abandoned = false;
     loop {
-        let stopping = *stop.borrow();
+        let stopping = abandoned || *stop.borrow();
         published.mark_unchanged();
         passes.mark_unchanged();
-        let served: Vec<Arc<SetRecord>> = registry
+        // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
+        // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
+        // valid or without its claim leaves the copy although another source is unread. A source that is down takes
+        // nothing away, because its restored flag sets are served. Only a save that fails leaves an older copy, and it
+        // is tried again after each pass and at the stop. (semaphore waits for every source and keeps such keys.)
+        let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
-        // a first state that a source has not reported would be a partial one; only the changed keys of what is saved
-        // are written before, so that a key the relay refuses does not come back with a restart
-        let now = if status.flag_sources_read() {
-            served
-        } else {
-            rekeyed(&saved, &served)
-        };
         if now != saved {
             let worked = cache.save(&now).await;
             status.saved(worked);
@@ -115,20 +122,7 @@ pub(crate) async fn run_writer(
         tokio::select! {
             changed = published.changed() => if changed.is_err() { return },
             changed = passes.changed() => if changed.is_err() { return },
-            _ = stop.wait_for(|stopped| *stopped) => {}
+            stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
     }
-}
-
-/// The saved flag sets, with the served one in place of each whose API keys changed.
-fn rekeyed(saved: &[Arc<SetRecord>], served: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
-    saved
-        .iter()
-        .map(|old| {
-            let new = served
-                .iter()
-                .find(|new| new.name == old.name && new.api_keys != old.api_keys);
-            Arc::clone(new.unwrap_or(old))
-        })
-        .collect()
 }

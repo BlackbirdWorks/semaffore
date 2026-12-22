@@ -3,6 +3,7 @@ name = "semaffore-rules"
 description = "Query language of the targeting rules of semaffore (port of semaphore rules/parser)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

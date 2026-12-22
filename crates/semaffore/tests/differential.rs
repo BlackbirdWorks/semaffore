@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
-use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE};
+use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, wait_until};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -102,16 +102,9 @@ impl Drop for Rig {
     }
 }
 
-async fn wait_for(what: &str, diag: impl Fn() -> String, mut ready: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now().checked_add(Duration::from_secs(90)).unwrap();
-    while !ready().await {
-        assert!(
-            Instant::now() < deadline,
-            "{what} not ready in 90 s\n{}",
-            diag()
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+async fn wait_for(what: &str, diag: impl Fn() -> String, ready: impl AsyncFnMut() -> bool) {
+    let became = wait_until(Duration::from_millis(200), Duration::from_secs(90), ready).await;
+    assert!(became, "{what} not ready in 90 s\n{}", diag());
 }
 
 const FLAGS: &str = r#"bool-flag:

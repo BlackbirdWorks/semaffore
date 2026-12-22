@@ -3,6 +3,7 @@ name = "semaffore-file"
 description = "The file adapter of semaffore: a directory as a source of flag files"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

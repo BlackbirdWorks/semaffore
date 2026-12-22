@@ -343,7 +343,10 @@ pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
 #[must_use]
 pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
     match dir {
-        Some(dir) => loader.with_cache(Box::new(StateDir::new(dir))),
+        Some(dir) => loader.with_cache(Box::new(StateDir::new(
+            dir,
+            Arc::new(crate::app::WallClock),
+        ))),
         None => loader,
     }
 }

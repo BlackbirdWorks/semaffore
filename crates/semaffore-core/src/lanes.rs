@@ -12,9 +12,11 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
 use crate::cache::set_id;
-use crate::loader::{DefaultSet, SetSource, ToldUnknown, UnknownFields, tell_unknown};
+use crate::loader::{
+    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
+};
 use crate::refresh::PlaceMap;
-use crate::report::{Counter, PlaceReport};
+use crate::report::{Counter, PlaceReport, ServedObject};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
@@ -34,9 +36,8 @@ pub struct LaneEntry {
     pub yields: bool,
     /// The unknown fields of the files of this flag set.
     pub unknown: Vec<UnknownFields>,
-    /// The connection and key of each flag file and segments file this flag set was built from: `/info` lists no file
-    /// that only flag sets without a place in the answer name.
-    pub files: Vec<(String, String)>,
+    /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
+    pub objects: Vec<ServedObject>,
 }
 
 impl LaneEntry {
@@ -50,7 +51,7 @@ impl LaneEntry {
             file: None,
             yields: false,
             unknown: Vec::new(),
-            files: Vec::new(),
+            objects: Vec::new(),
         }
     }
 
@@ -83,6 +84,8 @@ pub struct LaneOut {
     pub incomplete: bool,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
+    /// The flag set files the pass found, as connection and key; none when it did not list them.
+    pub set_files: Option<BTreeSet<(String, String)>>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
 }
@@ -162,41 +165,12 @@ impl<'a> Claims<'a> {
 /// Entries with what the caller keeps beside each.
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
-/// Files as connection and key.
-type Files = BTreeSet<(String, String)>;
-
-/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files nothing serves from.
+/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from.
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
-    (BTreeSet<String>, Files),
+    (BTreeSet<String>, Vec<ServedObject>),
 );
-
-/// The files that only entries without a place in the answer name.
-fn unserved_files<T>(all: &[&LaneEntry], kept: &[(&LaneEntry, T)]) -> Files {
-    let stands = |entry: &LaneEntry| kept.iter().any(|(kept, _)| std::ptr::eq(*kept, entry));
-    let files = |entry: &LaneEntry| {
-        let record = entry.state.as_ref().and_then(|s| s.record.as_ref());
-        let recorded = record.into_iter().flat_map(|r| &r.objects);
-        entry
-            .files
-            .iter()
-            .chain(&entry.file)
-            .cloned()
-            .chain(recorded.map(|o| (o.connection.clone(), o.key.clone())))
-            .collect::<Vec<_>>()
-    };
-    let mut unserved = Files::new();
-    for entry in all.iter().filter(|entry| !stands(entry)) {
-        unserved.extend(files(entry));
-    }
-    for (entry, _) in kept {
-        for file in files(entry) {
-            unserved.remove(&file);
-        }
-    }
-    unserved
-}
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
@@ -364,17 +338,40 @@ impl Gather {
 
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
-    pub fn publish(&self, key: &LaneKey, out: LaneOut) {
+    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
-        // a pass that read everything says what the place holds now
-        if !out.incomplete
-            && !out.unread
-            && let Some(held) = slots.held.get_mut(index)
+        // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
+        // for the place stays served, and so stays in the cache directory
+        if out.unread
+            && out.listing == Listing::Failed
+            && out.entries.is_empty()
+            && let Some(Some(before)) = slots.outs.get(index)
         {
-            held.clear();
+            out.entries.clone_from(&before.entries);
+            out.modified.clone_from(&before.modified);
+        }
+        if let Some(held) = slots.held.get_mut(index) {
+            if !out.incomplete && !out.unread {
+                // a pass that read everything says what the place holds now
+                held.clear();
+            } else if let Some(found) = &out.set_files {
+                // semaphore `Source.takenOver`: the new place listed its files, so a held set whose file is not there
+                // is gone, unless something that could not be listed covers it
+                held.retain(|(entry, _)| {
+                    entry.file.as_ref().is_none_or(|file| {
+                        let name = format!("{}/{}", file.0, file.1);
+                        found.contains(file)
+                            || out
+                                .report
+                                .incomplete
+                                .iter()
+                                .any(|part| name.starts_with(&part.source))
+                    })
+                });
+            }
         }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
@@ -438,14 +435,25 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, unserved)) = Self::merge(&slots);
+        let (snapshot, where_is, (lost, served)) = Self::merge(&slots);
         tell_lost(lost, &mut slots.told_lost);
-        self.report(&mut slots, &snapshot.0, &unserved);
+        self.report(&mut slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
         }
         drop(slots);
+    }
+
+    /// What a removed place served that the place `key` is to cover.
+    pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(LaneEntry, Option<jiff::Timestamp>)> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let held = index
+            .and_then(|index| slots.held.get(index).cloned())
+            .unwrap_or_default();
+        drop(slots);
+        held
     }
 
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
@@ -521,9 +529,9 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, unserved)) = Self::merge(slots);
+        let (snapshot, where_is, (lost, served)) = Self::merge(slots);
         tell_lost(lost, &mut slots.told_lost);
-        self.report(slots, &snapshot.0, &unserved);
+        self.report(slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -553,24 +561,20 @@ impl Gather {
     }
 
     /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass.
-    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, unserved: &Files) {
-        let mut place = PlaceReport::default();
+    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, served: Vec<ServedObject>) {
+        let mut place = PlaceReport {
+            objects: served,
+            ..PlaceReport::default()
+        };
         for out in slots.outs.iter().flatten() {
-            place.objects.extend(out.report.objects.iter().cloned());
             place.invalid.extend(out.report.invalid.iter().cloned());
             place
                 .incomplete
                 .extend(out.report.incomplete.iter().cloned());
         }
-        // a flag set file is listed under the name of its document, not under its own key
-        let set_names: BTreeSet<String> = unserved
-            .iter()
-            .map(|(connection, key)| set_id(Some((connection, key))))
-            .collect();
-        place.objects.retain(|object| {
-            !set_names.contains(&object.name)
-                && !unserved.contains(&(object.connection.clone(), object.key.clone()))
-        });
+        // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
+        place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
+        place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
         let report = slots.counter.serve(snapshot, place, now);
         self.status.publish_report(report);
@@ -625,20 +629,14 @@ impl Gather {
             })?;
             Some((&ghost.entry, (ghost.modified, place)))
         });
-        let placed: Vec<_> = placed.collect();
-        let unconfirmed: Vec<_> = unconfirmed.collect();
-        let all: Vec<&LaneEntry> = placed
-            .iter()
-            .chain(&unconfirmed)
-            .map(|(entry, _)| *entry)
-            .collect();
-        let (kept, lost) = resolve(placed.into_iter(), unconfirmed.into_iter());
-        let unserved = unserved_files(&all, &kept);
+        let (kept, lost) = resolve(placed, unconfirmed);
+        let mut served = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
         for (entry, (date, place)) in kept {
             where_is.insert(entry.name.clone(), place);
+            served.extend(entry.objects.iter().cloned());
             let Some(state) = &entry.state else {
                 continue;
             };
@@ -657,7 +655,7 @@ impl Gather {
         (
             (Snapshot::new(states).with_modified(modified), empty),
             where_is,
-            (lost, unserved),
+            (lost, served),
         )
     }
 }

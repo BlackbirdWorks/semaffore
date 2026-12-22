@@ -10,6 +10,7 @@ use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::segments::SegmentsDocument;
+mod events;
 mod yamltree;
 
 pub use yamltree::UnknownKeys;
@@ -59,7 +60,7 @@ pub struct Rule {
     /// Percentages by variation.
     pub percentage: Option<BTreeMap<String, f64>>,
     /// Progressive rollout.
-    pub progressive_rollout: Option<ProgressiveRollout>,
+    pub progressive_rollout: Option<Box<ProgressiveRollout>>,
     /// Disabled rule.
     pub disable: Option<bool>,
     /// Query failure behaviour.
@@ -160,6 +161,16 @@ impl Flags {
     ///
     /// # Errors
     /// A YAML error when the text does not fit the model.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let flags = Flags::from_yaml("f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n")?;
+    /// assert!(flags.0.contains_key("f"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         Self::from_yaml_noting(text).map(|(flags, _)| flags)
     }
@@ -184,7 +195,9 @@ impl Flags {
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
         let (flags, unknown) = read_noting::<Self>(text)?;
-        Ok((flags.unwrap_or_else(|| Self(BTreeMap::new())), unknown))
+        // the reader inserts one by one, which leaves the map nodes half empty; a collect fills them
+        let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());
+        Ok((Self(flags), unknown))
     }
 }
 
@@ -193,6 +206,10 @@ impl Flags {
 fn read_noting<T: serde::de::DeserializeOwned>(
     text: &str,
 ) -> Result<(Option<T>, UnknownKeys), ConfigError> {
+    // semaphore reads a JSON text with its JSON reader before its YAML reader, and the first refuses numbers out of range
+    if yamltree::is_json(text) {
+        yamltree::Tree::parse_json(text)?;
+    }
     let tree = yamltree::Tree::parse(text)?;
     let doc = yamltree::read(&tree)?;
     Ok((doc, tree.unknown_keys()))
@@ -204,7 +221,11 @@ impl SegmentsDocument {
     pub(crate) fn read_document(
         text: &str,
     ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
-        let mut tree = yamltree::Tree::parse(text)?;
+        let mut tree = if yamltree::is_json(text) {
+            yamltree::Tree::parse_json(text)?
+        } else {
+            yamltree::Tree::parse(text)?
+        };
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
         let doc = yamltree::read(&tree)?;
@@ -216,8 +237,14 @@ impl SegmentsDocument {
 /// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
 /// null has no rules).
 fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Rule>>, D::Error> {
-    Ok(Option::<Vec<Option<Rule>>>::deserialize(deserializer)?
-        .map(|items| items.into_iter().flatten().collect()))
+    Ok(
+        Option::<Vec<Option<Rule>>>::deserialize(deserializer)?.map(|items| {
+            let mut rules: Vec<Rule> = items.into_iter().flatten().collect();
+            // kept as long as the flag is served: one rule must not hold the room of four
+            rules.shrink_to_fit();
+            rules
+        }),
+    )
 }
 
 /// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).

@@ -164,3 +164,10 @@
 {"yaml": "  # c\n%YAML 1.1\n---\nc163_f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": {"flags": {"c163_f": 1}}}
 {"yaml": "  # c\n%TAG ! tag:x,2000:\n---\nc164_f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": {"flags": {"c164_f": 1}}}
 {"yaml": "# c\n%YAML 1.2\n---\nc165_f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": "refuse"}
+{"yaml": "f:\n  variations: {a: \"x\\/y\"}\n  defaultRule: {variation: a}\n", "class": "slash-escape", "want": "refuse"}
+{"yaml": "g:\n  variations:\n    a: !!str # see a\\/b\n      \"v\"\n  defaultRule: {variation: a}\n", "class": "slash-in-comment", "want": {"flags": {"g": "v"}}}
+{"yaml": "f:\n  variations:\n    a: !!str%00x y\n  defaultRule: {variation: a}\n", "class": "tag-nul", "want": "refuse"}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata: {m: !!int%00 5}\n", "class": "tag-nul", "want": "refuse"}
+{"yaml": "%YAML 1.2\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": "refuse"}
+{"yaml": "%YAML 1.1\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": {"flags": {"f": 1}}}
+{"yaml": "%FOO x\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": "refuse"}

@@ -41,13 +41,12 @@ fn merge_rule(rule: &mut Rule, update: &Rule) {
         rule.on_error = update.on_error;
     }
     if let Some(rollout) = &update.progressive_rollout {
-        let mut merged = rule
-            .progressive_rollout
-            .take()
-            .unwrap_or(ProgressiveRollout {
+        let mut merged = rule.progressive_rollout.take().unwrap_or_else(|| {
+            Box::new(ProgressiveRollout {
                 initial: Some(empty_step()),
                 end: Some(empty_step()),
-            });
+            })
+        });
         if let Some(initial) = &rollout.initial {
             merge_step(&mut merged.initial, initial);
         }

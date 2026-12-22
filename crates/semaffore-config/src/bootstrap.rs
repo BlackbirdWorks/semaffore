@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde::de::{MapAccess, Visitor};
 use serde_norway::Value;
 
 use crate::apikey::ApiKey;
@@ -12,6 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
+use crate::{ANY_KEYS, ENRICHMENT};
 
 /// The only schema version of the bootstrap file.
 pub const VERSION: i64 = 2;
@@ -109,7 +111,7 @@ pub struct Auth {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Evaluation {
     /// Merged into the context of every evaluation (user data by nature).
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    #[serde(default, deserialize_with = "enrichment")]
     pub context_enrichment: BTreeMap<String, Value>,
     /// Added to the enrichment under the key `env`.
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
@@ -1045,13 +1047,60 @@ pub struct Bootstrap {
     pub unusable_connections: BTreeMap<String, String>,
 }
 
+/// A value of the bootstrap file that is only looked at for some of its keys: a key of any type is its text, as
+/// `yaml.v3` gives it to a map with string keys.
+#[derive(Debug)]
+struct AnyKeys(Value);
+
+impl<'de> Deserialize<'de> for AnyKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Looked;
+        impl<'de> Visitor<'de> for Looked {
+            type Value = AnyKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a value")
+            }
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<AnyKeys, D::Error> {
+                Value::deserialize(deserializer).map(AnyKeys)
+            }
+        }
+        deserializer.deserialize_newtype_struct(ANY_KEYS, Looked)
+    }
+}
+
+/// `evaluation.contextEnrichment`: a top-level key is any scalar, and an entry with a null key is checked and left out,
+/// as `yaml.v3` leaves it out of a map with string keys.
+fn enrichment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    struct Entries;
+    impl<'de> Visitor<'de> for Entries {
+        type Value = BTreeMap<String, Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                out.insert(name, value);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_struct(ENRICHMENT, &[], Entries)
+}
+
 /// Exporters of a kind with no adapter are left out whole: their keys are not modelled here.
 fn served_exporters<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Exporter>, D::Error> {
-    Option::<BTreeMap<String, Value>>::deserialize(deserializer)?
+    Option::<BTreeMap<String, AnyKeys>>::deserialize(deserializer)?
         .unwrap_or_default()
         .into_iter()
+        .map(|(name, AnyKeys(entry))| (name, entry))
         .filter(|(_, entry)| !IgnoredKey::unserved_exporter(entry))
         .map(|(name, entry)| match Exporter::deserialize(entry) {
             Ok(exporter) => Ok((name, exporter)),
@@ -1068,6 +1117,24 @@ impl Bootstrap {
     /// # Errors
     /// [`ConfigError::NotSupported`] for a setting the relay cannot run without, a YAML error for a syntax, unknown key
     /// or type problem, [`ConfigError::Invalid`] for a broken rule.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Bootstrap;
+    ///
+    /// let yaml = "
+    /// version: 2
+    /// connections:
+    ///   control: {type: file, path: flags}
+    /// flagSets:
+    ///   sources:
+    ///     - {connection: control, prefix: flagsets/}
+    /// ";
+    /// let bootstrap = Bootstrap::from_yaml(yaml)?;
+    /// assert!(bootstrap.connections.contains_key("control"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         Self::from_yaml_with(text, &Overrides::default())
     }
@@ -1078,9 +1145,16 @@ impl Bootstrap {
     /// # Errors
     /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
     pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
-        let tree: Value = serde_norway::from_str(text)?;
-        refuse_unusable(&tree)?;
-        let mut parsed: Self = serde_norway::from_str(text)?;
+        let empty = || ConfigError::invalid("version", "version 2 required");
+        // a connection that cannot be served is told before the typed reading, which may refuse the file for something
+        // else first. A tree too deep for this reading is left to the typed one, which names the unknown key as
+        // semaphore does.
+        let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
+        if let Ok(Some(AnyKeys(tree))) = &tree {
+            refuse_unusable(tree)?;
+        }
+        let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
+        let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
         match parsed.validate() {
             Ok(()) => {}

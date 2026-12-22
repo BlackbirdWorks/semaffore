@@ -2,18 +2,22 @@
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::cache::{SetRecord, SnapshotCache};
+use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::REFUSED;
-use semaffore_core::segments::{ConnStates, SegmentSetup};
+use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use semaffore_file::StateDir;
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -27,6 +31,9 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 /// In `down`: the root itself is gone.
 const ROOT: &str = "/";
 
+/// In `down`: a listing panics.
+const PANICS: &str = "panics";
+
 /// Makes the error of a read that fails.
 type Failure = fn() -> SourceError;
 
@@ -36,11 +43,18 @@ struct Bucket {
     files: Mutex<BTreeMap<String, String>>,
     down: Mutex<Vec<&'static str>>,
     fails: Mutex<BTreeMap<&'static str, Failure>>,
+    /// The second set source is on a connection of its own that can never be listed and has nothing saved.
+    apart: AtomicBool,
+    /// The API keys that the bootstrap file gives the flag set `default`.
+    default_keys: Mutex<Vec<String>>,
+    /// The segments store of connection `v`; it counts its round trips.
+    store: Arc<MemoryStore>,
 }
 
 impl Source for Bucket {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            assert!(!lock(&self.down).contains(&PANICS), "the double panics");
             if lock(&self.down).contains(&ROOT) {
                 return Err(SourceError::RootUnavailable);
             }
@@ -78,9 +92,13 @@ impl Source for Bucket {
     }
 }
 
-/// The saved flag sets, and the number of saves that fail from now on.
+/// The saved flag sets, the number of saves that fail from now on and the number that worked.
 #[derive(Clone, Default)]
-struct Cache(Arc<Mutex<Vec<Arc<SetRecord>>>>, Arc<watch::Sender<usize>>);
+struct Cache(
+    Arc<Mutex<Vec<Arc<SetRecord>>>>,
+    Arc<watch::Sender<usize>>,
+    Arc<AtomicUsize>,
+);
 
 impl SnapshotCache for Cache {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
@@ -94,6 +112,7 @@ impl SnapshotCache for Cache {
                 return false;
             }
             *lock(&self.0) = sets.to_vec();
+            self.2.fetch_add(1, Ordering::Relaxed);
             true
         })
     }
@@ -109,8 +128,11 @@ struct Looked {
     served: Vec<String>,
     saved: Vec<String>,
     generation: u64,
+    checksum: String,
     registry: Arc<Registry>,
     objects: Vec<String>,
+    readiness: Readiness,
+    invalid: Vec<String>,
 }
 
 /// The loader of one run and the number of its places.
@@ -130,7 +152,11 @@ fn loader(
         };
         DefaultSet {
             connection: "c".to_owned(),
-            api_keys: Vec::<ApiKey>::new(),
+            api_keys: lock(&files.default_keys)
+                .iter()
+                .cloned()
+                .map(ApiKey::from)
+                .collect(),
             segments: Vec::new(),
             sources: vec![Entry {
                 connection: None,
@@ -139,13 +165,18 @@ fn loader(
             }],
         }
     });
+    let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&files.store);
+    let apart = files.apart.load(Ordering::Relaxed);
+    let unreachable = Arc::new(Bucket::default());
+    lock(&unreachable.down).push("two/");
+    let unreachable: Arc<dyn Source> = unreachable;
     let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
     let cfg = LoaderConfig {
         unusable: std::collections::BTreeMap::new(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {
-                connection: "c".to_owned(),
+                connection: if apart && prefix == "two/" { "d" } else { "c" }.to_owned(),
                 prefix: Some(prefix.to_owned()),
                 key: None,
             })
@@ -154,7 +185,7 @@ fn loader(
     };
     let loader = Loader::new(
         cfg,
-        BTreeMap::from([("c".to_owned(), source)]),
+        BTreeMap::from([("c".to_owned(), source), ("d".to_owned(), unreachable)]),
         Arc::clone(registry),
         Arc::clone(status),
     )
@@ -162,7 +193,7 @@ fn loader(
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
-        stores: BTreeMap::new(),
+        stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
@@ -192,7 +223,8 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     // a place whose source is down may never be read; else wait until each place has answered
     let source_down = lock(&files.down)
         .iter()
-        .any(|down| [ROOT, "one/", "two/"].contains(down));
+        .any(|down| [ROOT, PANICS, "one/", "two/"].contains(down))
+        || files.apart.load(Ordering::Relaxed);
     let looked = tokio::time::timeout(
         GUARD,
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
@@ -218,9 +250,18 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
     Looked {
+        readiness: status.readiness(),
+        invalid: status
+            .report()
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.file.clone())
+            .collect(),
         served,
         saved,
         generation: status.report().tally.generation,
+        checksum: status.report().content_checksum.clone(),
         objects: status
             .report()
             .place
@@ -375,6 +416,58 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
             assert_eq!(served, ["a:1", "default:1"], "{}: {restart}", case.name);
             assert_eq!(saved, ["a", "default"], "{}: {restart}", case.name);
         }
+    }
+}
+
+/// A sender that is dropped without sending `true` is a stop too (semaphore: a context that ends).
+#[tokio::test]
+async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
+    struct Case {
+        name: &'static str,
+        stop: fn(watch::Sender<bool>),
+    }
+    let cases = [
+        Case {
+            name: "true is sent",
+            stop: |stop| {
+                stop.send_replace(true);
+            },
+        },
+        Case {
+            name: "the sender is dropped",
+            stop: drop,
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        // the first save fails, so a later one has to write the copy
+        cache.1.send_replace(1);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
+            (Arc::<ManualWaiter>::clone(&waiter), waiter);
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let mut failing = cache.1.subscribe();
+        let failed = tokio::time::timeout(GUARD, failing.wait_for(|left| *left == 0))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(failed, "{}: nothing was saved", case.name);
+
+        (case.stop)(stop);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
+        let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+        assert_eq!(saved, ["a"], "{}", case.name);
     }
 }
 
@@ -712,8 +805,8 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
             },
         },
         Case {
-            name: "a second source has nothing restored and is down",
-            break_it: |files| lock(&files.down).push("two/"),
+            name: "a second connection has nothing saved and is never read",
+            break_it: |files| files.apart.store(true, Ordering::Relaxed),
         },
     ];
     for case in cases {
@@ -734,6 +827,107 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
 }
 
 #[tokio::test]
+async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.default_keys).clone_from(&vec![old]);
+    run(&files, &cache, "d/g.yaml").await;
+
+    lock(&files.default_keys).clone_from(&vec![new.clone()]);
+    // no pass of any place ends, so what answers is what was restored
+    lock(&files.down).push(PANICS);
+    let mut want = vec![new, "set-a".to_owned()];
+    want.sort();
+    for restart in ["first", "second"] {
+        let looked = look(&files, &cache, "d/g.yaml").await;
+        assert_eq!(seen(&looked).1, want, "{restart}: served");
+        assert_eq!(saved_keys(&cache), want, "{restart}: saved");
+    }
+}
+
+#[tokio::test]
+async fn the_content_checksum_takes_nothing_from_the_api_keys() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let mut checksums = Vec::new();
+    for keys in [vec![old.clone()], vec![old, new]] {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&keys);
+        checksums.push(look(&files, &cache, "d/g.yaml").await.checksum);
+    }
+    assert_eq!(checksums.first(), checksums.last());
+}
+
+#[tokio::test]
+async fn info_lists_no_restored_file_that_the_flag_set_no_longer_names() {
+    struct Case {
+        name: &'static str,
+        /// The entry of the `flags` block before and after the restart.
+        entry: (&'static str, &'static str),
+        /// The flag file of the flag set file after the restart.
+        named: &'static str,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "the source of the flags block changes",
+            entry: ("d/a.yaml", "d/b.yaml"),
+            named: "f.yaml",
+            want: &["d/b.yaml", "f.yaml"],
+        },
+        Case {
+            name: "the flag set file names another flag file",
+            entry: ("d/a.yaml", "d/a.yaml"),
+            named: "h.yaml",
+            want: &["d/a.yaml", "h.yaml"],
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/a.yaml".to_owned(), FLAG.replace("f:", "a:"));
+        lock(&files.files).insert("d/b.yaml".to_owned(), FLAG.replace("f:", "b:"));
+        lock(&files.files).insert("h.yaml".to_owned(), FLAG.to_owned());
+        run(&files, &cache, case.entry.0).await;
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            format!("apiKeys: [set-a]\nflags:\n  - key: {}\n", case.named),
+        );
+        let looked = look(&files, &cache, case.entry.1).await;
+        let flags: Vec<String> = seen(&looked)
+            .2
+            .into_iter()
+            .filter(|key| !key.starts_with("flagsets/"))
+            .collect();
+        assert_eq!(flags, case.want, "{}", case.name);
+    }
+}
+
+/// Every place of a connection knows the saved flag sets of it, and the segments of each are built, and read from
+/// their store, once.
+#[tokio::test]
+async fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connection() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert(
+        "seg/s.yaml".to_owned(),
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n".to_owned(),
+    );
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n".to_owned(),
+    );
+    run(&files, &cache, "").await;
+    let before = files.store.set_reads();
+    // no pass of any place ends, so only the restore reads the store
+    lock(&files.down).push(PANICS);
+    let looked = look(&files, &cache, "").await;
+    assert_eq!(looked.served, ["a:1"]);
+    assert_eq!(files.store.set_reads().saturating_sub(before), 1);
+}
+
+#[tokio::test]
 async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let (files, cache) = source(true);
     lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
@@ -744,4 +938,446 @@ async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let looked = look(&files, &cache, "").await;
     assert_eq!(looked.served, ["a:1"]);
     assert_eq!(seen(&looked).2, ["f.yaml", "flagsets/25fcc77dbf8b.yaml"]);
+}
+
+#[tokio::test]
+async fn a_first_pass_that_panics_keeps_the_restored_default_flag_set_in_the_copy() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    run(&files, &cache, "d/g.yaml").await;
+    lock(&files.down).push(PANICS);
+    let (served, saved) = run(&files, &cache, "d/g.yaml").await;
+    assert_eq!(served, ["a:1", "default:1"], "served");
+    assert_eq!(saved, ["a", "default"], "saved");
+}
+
+/// The files of every saved flag set, one line each.
+fn saved_files(cache: &Cache) -> Vec<String> {
+    lock(&cache.0)
+        .iter()
+        .flat_map(|set| {
+            set.objects
+                .iter()
+                .map(|object| format!("{}:{}", set.name, object.key))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_segments_listing_does_not_grow_the_copy() {
+    let (files, cache) = source(false);
+    let segments =
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
+    lock(&files.files).insert("seg/s.yaml".to_owned(), segments.to_owned());
+    lock(&files.files).insert("more/t.yaml".to_owned(), segments.replace("s,", "t,"));
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n  - key: more/t.yaml\n"
+            .to_owned(),
+    );
+    run(&files, &cache, "").await;
+    let want = ["a:f.yaml", "a:seg/s.yaml", "a:more/t.yaml"];
+    assert_eq!(saved_files(&cache), want);
+    let saves = cache.2.load(Ordering::Relaxed);
+    lock(&files.down).push("more/");
+    for restart in ["first", "second", "third"] {
+        run(&files, &cache, "").await;
+        assert_eq!(saved_files(&cache), want, "{restart}");
+        assert_eq!(cache.2.load(Ordering::Relaxed), saves, "{restart}: saves");
+    }
+}
+
+#[tokio::test]
+async fn a_flag_set_refused_for_an_empty_api_key_entry_leaves_the_relay_and_the_copy() {
+    struct Case {
+        name: &'static str,
+        /// The `apiKeys` line of the file when it is saved, and after.
+        saved: &'static str,
+        now: &'static str,
+    }
+    let case = |name, saved, now| Case { name, saved, now };
+    let cases = [
+        case("a null entry", "apiKeys: [set-a]\n", "apiKeys: [null]\n"),
+        case("an empty entry", "apiKeys: [set-a]\n", "apiKeys: [\"\"]\n"),
+        case(
+            "a null entry beside a key",
+            "apiKeys: [set-a]\n",
+            "apiKeys: [set-a, null]\n",
+        ),
+        case("a public set gets a null entry", "", "apiKeys: [null]\n"),
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        let set = |keys: &str| format!("{keys}flags:\n  - key: f.yaml\n");
+        lock(&files.files).insert("one/a.yaml".to_owned(), set(case.saved));
+        let (served, saved) = run(&files, &cache, "").await;
+        assert_eq!(
+            (served, saved),
+            (vec!["a:1".to_owned()], vec!["a".to_owned()])
+        );
+
+        lock(&files.files).insert("one/a.yaml".to_owned(), set(case.now));
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            let none = Vec::<String>::new();
+            assert_eq!(looked.served, none, "{}: {restart}: served", case.name);
+            assert_eq!(looked.saved, none, "{}: {restart}: saved", case.name);
+            assert_eq!(answers(&looked, "set-a"), none, "{}: {restart}", case.name);
+        }
+    }
+}
+
+/// The flag keys that answer under an API key.
+fn answers(looked: &Looked, key: &str) -> Vec<String> {
+    looked
+        .registry
+        .load()
+        .resolve(key)
+        .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect())
+}
+
+#[tokio::test]
+async fn a_flag_set_never_serves_what_was_saved_for_its_name_in_another_place() {
+    struct Case {
+        name: &'static str,
+        /// Where the saved flag set file was, and whether it is still there after the restart.
+        saved: (&'static str, bool),
+    }
+    let cases = [
+        Case {
+            name: "the saved file of another place is gone",
+            saved: ("two/a.yaml", false),
+        },
+        Case {
+            name: "the saved file of another place is still there",
+            saved: ("two/a.yaml", true),
+        },
+        Case {
+            name: "the saved file of the same place is gone",
+            saved: ("one/old/a.yaml", false),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).remove("one/a.yaml");
+        lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+        let (saved, stays) = case.saved;
+        lock(&files.files).insert(
+            saved.to_owned(),
+            "apiKeys: [set-b]\nflags:\n  - key: g.yaml\n".to_owned(),
+        );
+        run(&files, &cache, "").await;
+        if !stays {
+            lock(&files.files).remove(saved);
+        }
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            let got = (answers(&looked, "set-a"), answers(&looked, "set-b"));
+            // the new file claims the name and has nothing of its own to serve
+            let none = (Vec::<String>::new(), Vec::<String>::new());
+            assert_eq!(got, none, "{}: {restart}", case.name);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
+    struct Case {
+        name: &'static str,
+        failure: Failure,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "denied",
+            failure: || SourceError::Denied,
+            want: "serving",
+        },
+        Case {
+            name: "too large",
+            failure: || SourceError::TooLarge,
+            want: "serving",
+        },
+        Case {
+            name: "the store fails",
+            failure: || SourceError::Failed("down".to_owned()),
+            want: "degraded",
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(true);
+        lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: []".to_owned());
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        lock(&files.fails).insert("seg/s.yaml", case.failure);
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(looked.served, ["b:1"], "{}", case.name);
+        assert_eq!(
+            looked.readiness,
+            Readiness::Ready(case.want),
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// semaphore `Consumer.apply`: the status lists the first 20 unusable flag set files.
+#[tokio::test]
+async fn info_lists_the_first_twenty_unusable_flag_set_files() {
+    let (files, cache) = source(false);
+    for number in 10..25 {
+        for place in ["one", "two"] {
+            lock(&files.files).insert(format!("{place}/b{number}.yaml"), "flags: [".to_owned());
+        }
+    }
+    let looked = look(&files, &cache, "").await;
+    let want: Vec<String> = (10..25)
+        .map(|number| format!("c/one/b{number}.yaml"))
+        .chain((10..15).map(|number| format!("c/two/b{number}.yaml")))
+        .collect();
+    assert_eq!(looked.invalid, want);
+}
+
+/// `/info` lists the files of what is served: not those of a flag set that lost its claim, nor those of a
+/// definition that is not served yet.
+#[tokio::test]
+async fn info_lists_the_files_of_what_is_served() {
+    struct Case {
+        name: &'static str,
+        start: fn(&Bucket),
+        change: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the set that lost its claim reads a file of the one whose source is down",
+            start: |files| {
+                for set in ["one/a.yaml", "two/b.yaml"] {
+                    lock(&files.files).insert(
+                        set.to_owned(),
+                        "apiKeys: [shared]\nflags:\n  - key: f.yaml\n".to_owned(),
+                    );
+                }
+            },
+            change: |files| {
+                lock(&files.down).push("one/");
+                lock(&files.files).insert(
+                    "f.yaml".to_owned(),
+                    FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+                );
+            },
+        },
+        Case {
+            name: "the new definition names a segments file that never loaded",
+            start: |_| {},
+            change: |files| {
+                lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+                lock(&files.files).insert(
+                    "one/a.yaml".to_owned(),
+                    "apiKeys: [set-a]\nflags:\n  - key: g.yaml\nsegments:\n  - key: missing.yaml\n"
+                        .to_owned(),
+                );
+            },
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        (case.start)(&files);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let mut seen = status.subscribe();
+        let mut listed = Vec::new();
+        for (passes, change) in [(2, false), (4, true)] {
+            if change {
+                (case.change)(&files);
+                waiter.tick();
+                waiter.tick();
+            }
+            let looked = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= passes))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(looked, "{}: no pass", case.name);
+            let objects: Vec<String> = status
+                .report()
+                .place
+                .objects
+                .iter()
+                .map(|object| object.name.clone())
+                .collect();
+            listed.push(objects);
+        }
+        assert_eq!(listed.first(), listed.get(1), "{}", case.name);
+        assert_eq!(listed.first().map(Vec::len), Some(2), "{}", case.name);
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(
+            matches!(joined, Ok(Ok(()))),
+            "{}: the loop is joined",
+            case.name
+        );
+    }
+}
+
+/// Semaphore `assignClaims`: a saved set that stands in for a file that does not parse yields its name to a file that
+/// is readable, also in the same prefix.
+#[tokio::test]
+async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
+    let files = Arc::new(Bucket::default());
+    let cache = Cache::default();
+    lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "name: x\nflags:\n  - key: f.yaml\n".to_owned(),
+    );
+    run(&files, &cache, "").await;
+    unparsable(&files);
+    lock(&files.files).insert(
+        "g.yaml".to_owned(),
+        FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+    );
+    lock(&files.files).insert(
+        "one/z.yaml".to_owned(),
+        "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
+    );
+    assert_eq!(look(&files, &cache, "").await.served, ["x:2"]);
+}
+
+/// The restore runs before the lanes: a segment store that never answers holds it only until the stop or the bound.
+#[tokio::test]
+async fn a_restore_does_not_wait_for_a_silent_segment_store() {
+    struct Case {
+        name: &'static str,
+        stop_first: bool,
+    }
+    let cases = [
+        Case {
+            name: "the stop comes",
+            stop_first: true,
+        },
+        Case {
+            name: "the bound runs out",
+            stop_first: false,
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n"
+                .to_owned(),
+        );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run(&files, &cache, "").await;
+        files.store.hang();
+        lock(&files.down).push("one/");
+        let reads = files.store.set_reads();
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let bound = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::new(ManualWaiter::new()),
+            Arc::<ManualWaiter>::clone(&bound),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let stuck = tokio::time::timeout(GUARD, async {
+            while files.store.set_reads() == reads {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(stuck.is_ok(), "{}: the restore reads the store", case.name);
+        if !case.stop_first {
+            bound.tick();
+            let served = tokio::time::timeout(GUARD, async {
+                while registry.load().sets().count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(served.is_ok(), "{}: the restored set is served", case.name);
+        }
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
+        let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+        assert_eq!(saved, ["a"], "{}: the copy is kept", case.name);
+    }
+}
+
+/// A clock that stands still.
+struct Epoch;
+
+impl Clock for Epoch {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::UNIX_EPOCH
+    }
+}
+
+/// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
+#[tokio::test]
+async fn a_refused_cache_directory_is_not_shown_as_in_use() {
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("cache");
+    std::fs::write(&file, "not a directory").unwrap();
+    let (files, cache) = source(false);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, places) = loader(&files, &cache, "", &registry, &status);
+    let loader = loader.with_cache(Box::new(StateDir::new(&file, Arc::new(Epoch))));
+    let (stop, stopped) = watch::channel(false);
+    let waiter = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
+    let task = tokio::spawn(run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        Spread::new(7),
+        stopped,
+        None,
+        None,
+    ));
+    let want = u64::try_from(places).unwrap_or_default();
+    let looked = tokio::time::timeout(GUARD, status.subscribe().wait_for(|n| *n >= want))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "no pass");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the run ends");
+    let state = status.cache_state();
+    assert_eq!((state.enabled, state.save_errors), (false, 0));
 }
