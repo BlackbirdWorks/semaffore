@@ -24,14 +24,16 @@ pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker, WatchRead};
+use semaffore_core::segments::{
+    Command, InitError, MetaRead, ProbePlan, Reply, Store, StoreError, Ticker, WatchRead,
+};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
@@ -54,6 +56,10 @@ pub struct MemoryStore {
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
+    inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
+    init_plans: Mutex<Vec<ProbePlan>>,
+    has_check: AtomicBool,
+    meta_denied: AtomicBool,
 }
 
 impl MemoryStore {
@@ -61,6 +67,23 @@ impl MemoryStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The answers of the next checks of the store ([`Store::init`]), in order; once they are used up it passes.
+    pub fn script_init(&self, answers: impl IntoIterator<Item = Option<Result<(), InitError>>>) {
+        self.has_check.store(true, Ordering::SeqCst);
+        lock(&self.inits).extend(answers);
+    }
+
+    /// Leaves a refusal of the metadata read for [`Store::take_meta_denial`], as a check of the store does.
+    pub fn deny_meta_check(&self) {
+        self.meta_denied.store(true, Ordering::SeqCst);
+    }
+
+    /// The plan of every check asked so far.
+    #[must_use]
+    pub fn init_plans(&self) -> Vec<ProbePlan> {
+        lock(&self.init_plans).clone()
     }
 
     /// Puts a set with its members.
@@ -139,6 +162,20 @@ impl Store for MemoryStore {
 
     fn transactional(&self) -> bool {
         true
+    }
+
+    fn checks_after_start(&self) -> bool {
+        self.has_check.load(Ordering::SeqCst)
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::SeqCst)
+    }
+
+    fn init<'a>(&'a self, plan: &'a ProbePlan) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        lock(&self.init_plans).push(plan.clone());
+        let answer = lock(&self.inits).pop_front().unwrap_or(Some(Ok(())));
+        Box::pin(async move { answer })
     }
 
     fn round_trip<'a>(
