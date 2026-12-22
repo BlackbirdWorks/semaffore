@@ -327,6 +327,8 @@ struct SnapshotSegment {
     loaded: Mutex<bool>,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
+    /// The last failure was about this set alone (semaphore `ClassSet`): it says nothing of the store.
+    broken: AtomicBool,
     /// No refresh worked for three intervals (`Holder.overdue`): the set answers STALE.
     overdue: AtomicBool,
 }
@@ -352,6 +354,74 @@ pub struct Segments {
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
+}
+
+/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
+    Set,
+    /// The version could not be read.
+    Version,
+    /// The members could not be read.
+    Read,
+}
+
+impl Class {
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Version => "version",
+            Self::Read => "read",
+        }
+    }
+}
+
+/// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
+/// the state of the whole connection then.
+#[derive(Debug)]
+pub(crate) enum PassLine {
+    /// The check of the store failed.
+    Check(InitError),
+    /// The version keys of lookup segments could not be read.
+    Versions { failed: usize, error: String },
+    /// The metadata of the segment writer could not be read.
+    Metadata(String),
+    /// One snapshot segment could not be refreshed.
+    Snapshot { segment: String, class: Class },
+}
+
+impl PassLine {
+    /// Write the line of `connection`: a warning, or detail while the connection is down (its state line tells that),
+    /// except for a set that the store answered about, which is always a warning.
+    pub(crate) fn write(&self, connection: &str, down: bool) {
+        macro_rules! line {
+            ($detail:expr, $($rest:tt)*) => {
+                if $detail {
+                    tracing::debug!($($rest)*);
+                } else {
+                    tracing::warn!($($rest)*);
+                }
+            };
+        }
+        match self {
+            Self::Check(error) => {
+                let error = format!(
+                    "connection {connection:?}: the segment store check: valkey segment: init failed: {error}"
+                );
+                line!(down, error = %error, "a segment could not be refreshed");
+            }
+            Self::Versions { failed, error } => {
+                line!(down, connection = %connection, failed, error = %error, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
+            }
+            Self::Metadata(error) => {
+                line!(down, connection = %connection, error = %error, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
+            }
+            Self::Snapshot { segment, class } => {
+                line!(down && *class != Class::Set, connection = %connection, segment = %segment, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
+            }
+        }
+    }
 }
 
 /// One check of the store of a connection (semaphore `segBinding.probe`).
@@ -713,7 +783,8 @@ impl Segments {
                 continue;
             }
             let fails = snap.failing.load(Ordering::Acquire);
-            if !fails && !*lock(&snap.loaded) {
+            // a set that the store answered about is not counted: one broken set is not a store that fails
+            if snap.broken.load(Ordering::Acquire) || (!fails && !*lock(&snap.loaded)) {
                 continue;
             }
             failing = failing.saturating_add(usize::from(fails));
@@ -752,7 +823,7 @@ impl Segments {
             let Some(answer) = store.init(&plan).await else {
                 continue;
             };
-            self.states.of(connection).record_check(answer.is_ok());
+            self.states.of(connection).record(answer.is_ok());
             failures.extend(Self::note_probe(&mut lock(&probe), answer));
         }
         failures
@@ -771,29 +842,6 @@ impl Segments {
                 probe.told = Some(error);
                 Some(error)
             }
-        }
-    }
-
-    /// Is the last lookup or read of `connection` a failure, for segments that look ids up there? A check of the store
-    /// is neither.
-    pub(crate) fn lookups_failing(&self, connection: &str) -> bool {
-        self.lookups
-            .values()
-            .any(|seg| seg.spec.connection == connection)
-            && self.states.of(connection).is_failing_calls()
-    }
-
-    /// The line of a failed check (semaphore `reportErrors`): a warning, detail only while the connection is down for
-    /// the segments of every flag set (`connectionDown`; the state line of the connection tells that). Call it after the
-    /// reads of the whole pass.
-    pub fn report_probe(connection: &str, error: InitError, down: bool) {
-        let error = format!(
-            "connection {connection:?}: the segment store check: valkey segment: init failed: {error}"
-        );
-        if down {
-            tracing::debug!(error = %error, "a segment could not be refreshed");
-        } else {
-            tracing::warn!(error = %error, "a segment could not be refreshed");
         }
     }
 
@@ -836,6 +884,7 @@ impl Segments {
                 seen_version: Mutex::new(None),
                 loaded: Mutex::new(false),
                 failing: AtomicBool::new(false),
+                broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
             },
         );
@@ -1010,6 +1059,7 @@ impl Segments {
         *lock(&snap.loaded) = true;
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
+        snap.broken.store(false, Ordering::Release);
         Ok(())
     }
 

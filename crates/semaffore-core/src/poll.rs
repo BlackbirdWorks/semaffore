@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::loader::Loader;
 use crate::refresh::Places;
-use crate::segments::Segments;
+use crate::segments::PassLine;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Snapshot, Status};
 pub use crate::supervisor::run_lanes;
@@ -577,15 +577,28 @@ pub async fn run_holder_traced(
 ) {
     loop {
         let snapshot = registry.load();
-        let mut failed = 0_usize;
+        // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
+        let (mut told, mut quiet) = (0_usize, 0_usize);
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                failed = failed.saturating_add(handle.0.refresh_held_traced(tracer.as_ref()).await);
+                let failed = handle.0.refresh_held_by_connection(tracer.as_ref()).await;
+                for (connection, failed) in failed {
+                    if connection_down(&connection, &snapshot) {
+                        quiet = quiet.saturating_add(failed);
+                    } else {
+                        told = told.saturating_add(failed);
+                    }
+                }
             }
         }
-        if failed > 0 {
+        if told > 0 {
             tracing::warn!(
-                failed,
+                failed = told,
+                "held segment sets could not be read, the last set keeps answering until its ttl"
+            );
+        } else if quiet > 0 {
+            tracing::debug!(
+                failed = quiet,
                 "held segment sets could not be read, the last set keeps answering until its ttl"
             );
         }
@@ -764,13 +777,14 @@ pub async fn run_meta_watch_traced(
                 let alive = Arc::clone(&progress);
                 running = Some(Running {
                     work: Box::pin(async move {
-                        let mut failures = Vec::new();
+                        let mut lines = Vec::new();
                         for (segments, due, checks) in work {
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
-                                failures.extend(segments.ask_store(&name, checks).await);
+                                let failed = segments.ask_store(&name, checks).await;
+                                lines.extend(failed.into_iter().map(PassLine::Check));
                                 segments
-                                    .watch_pass_traced(&name, due, pass_tracer.as_ref())
+                                    .watch_pass_lines(&name, due, pass_tracer.as_ref(), &mut lines)
                                     .await;
                             });
                             if read.catch_unwind().await.is_err() {
@@ -778,12 +792,12 @@ pub async fn run_meta_watch_traced(
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        // their lines after every read of the pass, by the state of the whole connection
+                        // the lines after every read of the pass, by the state of the whole connection
                         // (semaphore `reportErrors`)
-                        if !failures.is_empty() {
-                            let down = down_but_for_checks(&name, &served.load());
-                            for error in failures {
-                                Segments::report_probe(&name, error, down);
+                        if !lines.is_empty() {
+                            let down = connection_down(&name, &served.load());
+                            for line in lines {
+                                line.write(&name, down);
                             }
                         }
                         done(false);
@@ -830,24 +844,6 @@ fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
         if lookups {
             return true;
         }
-        failing = failing.saturating_add(sets_failing);
-        total = total.saturating_add(sets);
-    }
-    total > 0 && failing == total
-}
-
-/// [`connection_down`] as the line of a failed check sees it (semaphore `reportErrors`): the sets of every flag set, and
-/// the lookups without what the checks themselves found.
-fn down_but_for_checks(connection: &str, snapshot: &Snapshot) -> bool {
-    let (mut failing, mut total) = (0_usize, 0_usize);
-    for state in snapshot.sets() {
-        let Some(handle) = &state.segments else {
-            continue;
-        };
-        if handle.0.lookups_failing(connection) {
-            return true;
-        }
-        let (_, sets_failing, sets) = handle.0.health(connection);
         failing = failing.saturating_add(sets_failing);
         total = total.saturating_add(sets);
     }

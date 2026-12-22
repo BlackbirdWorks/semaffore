@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::run_meta_watch;
+use semaffore_core::poll::{run_holder, run_meta_watch};
 use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
@@ -109,46 +109,105 @@ async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_a
     }
 }
 
-#[tokio::test]
-async fn the_line_of_a_failed_check_is_a_warning_and_detail_only_while_the_connection_is_down_for_every_flag_set()
- {
-    struct Case {
-        name: &'static str,
-        /// One flag set for each: its segments file, and whether its reads fail.
-        sets: &'static [(&'static str, bool)],
-        level: &'static str,
-    }
-    let case = |name, sets, level| Case { name, sets, level };
-    let cases = [
+/// What the store of one flag set does beyond refusing the check.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// Every read works.
+    None,
+    /// The store cannot be reached.
+    Down,
+    /// The check was refused the metadata read too: every command is refused.
+    MetadataDenied,
+    /// The key of the set holds a value of another type.
+    WrongType,
+}
+
+struct PassCase {
+    name: &'static str,
+    /// One flag set for each: its segments file, and what its store does.
+    sets: &'static [(&'static str, Fault)],
+    /// The level of each line of a failed check.
+    check: &'static str,
+    /// The warnings and the detail lines of sets that could not be refreshed.
+    refresh: (usize, usize),
+}
+fn pass_cases() -> [PassCase; 8] {
+    let case = |name, sets, check, refresh| PassCase {
+        name,
+        sets,
+        check,
+        refresh,
+    };
+    [
         case(
             "lookup segments, the reads work",
-            &[(LOOKUP, false)],
+            &[(LOOKUP, Fault::None)],
             "WARN",
+            (0, 0),
         ),
-        case("a snapshot set that was read", &[(SNAPSHOT, false)], "WARN"),
-        case("every snapshot set fails", &[(SNAPSHOT, true)], "DEBUG"),
+        case(
+            "lookup segments, every command refused",
+            &[(LOOKUP, Fault::MetadataDenied)],
+            "DEBUG",
+            (0, 0),
+        ),
+        case(
+            "a snapshot set that was read",
+            &[(SNAPSHOT, Fault::None)],
+            "WARN",
+            (0, 0),
+        ),
+        case(
+            "every snapshot set fails",
+            &[(SNAPSHOT, Fault::Down)],
+            "DEBUG",
+            (0, 1),
+        ),
         case(
             "the sets of one flag set fail, those of another are read",
-            &[(SNAPSHOT, true), (SNAPSHOT, false)],
+            &[(SNAPSHOT, Fault::Down), (SNAPSHOT, Fault::None)],
             "WARN",
+            (1, 0),
         ),
         case(
             "the sets of every flag set fail",
-            &[(SNAPSHOT, true), (SNAPSHOT, true)],
+            &[(SNAPSHOT, Fault::Down), (SNAPSHOT, Fault::Down)],
             "DEBUG",
+            (0, 2),
         ),
-    ];
+        case(
+            "one set of another type says nothing of the store",
+            &[(SNAPSHOT, Fault::WrongType)],
+            "WARN",
+            (1, 0),
+        ),
+        case(
+            "a set of another type is told beside a store that fails",
+            &[(SNAPSHOT, Fault::WrongType), (SNAPSHOT, Fault::Down)],
+            "DEBUG",
+            (1, 1),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_lines_of_a_pass_are_detail_while_the_connection_is_down_for_every_flag_set() {
     let log = capture_logs();
     let mut seen = 0;
-    for case in cases {
+    for case in pass_cases() {
         let states = ConnStates::default();
         let sets = case
             .sets
             .iter()
-            .map(|&(yaml, down)| {
+            .map(|&(yaml, fault)| {
                 let store = Arc::new(MemoryStore::new());
-                store.set_down(down);
                 store.script_init([Some(Err(InitError::Command("SSCAN")))]);
+                match fault {
+                    Fault::None => {}
+                    Fault::Down => store.set_down(true),
+                    Fault::MetadataDenied => store.deny_meta_check(),
+                    Fault::WrongType => store.set_wrong_type(true),
+                }
                 Arc::new(flag_set(&states, &store, &[&file(yaml)]))
             })
             .collect();
@@ -156,21 +215,98 @@ async fn the_line_of_a_failed_check_is_a_warning_and_detail_only_while_the_conne
         watched.ten_seconds().await;
         watched.end().await;
         let text = log.text();
-        let lines: Vec<&str> = text
-            .lines()
+        let all: Vec<&str> = text.lines().skip(seen).collect();
+        seen = text.lines().count();
+        let checks: Vec<&&str> = all
+            .iter()
             .filter(|line| line.contains("the segment store check"))
-            .skip(seen)
             .collect();
-        assert_eq!(lines.len(), case.sets.len(), "{}: {text}", case.name);
-        seen += lines.len();
-        for line in lines {
-            assert!(line.contains(case.level), "{}: {line}", case.name);
+        assert_eq!(checks.len(), case.sets.len(), "{}: {all:?}", case.name);
+        for line in checks {
+            assert!(line.contains(case.check), "{}: {line}", case.name);
             assert!(
                 line.contains("the segment store check: valkey segment: init failed: the command SSCAN is not available: valkey segment: store returned an error"),
                 "{}: {line}",
                 case.name
             );
         }
+        let refreshed = |level: &str| {
+            all.iter()
+                .filter(|line| line.contains("it keeps the last good set"))
+                .filter(|line| line.contains(level))
+                .count()
+        };
+        assert_eq!(
+            (refreshed("WARN"), refreshed("DEBUG")),
+            case.refresh,
+            "{}: {all:?}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
+    struct Case {
+        name: &'static str,
+        /// A lookup that failed before the step: the connection is down.
+        looked_up: bool,
+        level: &'static str,
+    }
+    let case = |name, looked_up, level| Case {
+        name,
+        looked_up,
+        level,
+    };
+    let cases = [
+        case("nothing says the connection is down", false, "WARN"),
+        case("a lookup failed: the connection is down", true, "DEBUG"),
+    ];
+    let log = capture_logs();
+    let mut seen = 0;
+    for case in cases {
+        let store = Arc::new(MemoryStore::new());
+        store.set_down(true);
+        let segments = Arc::new(segments(LOOKUP, &store));
+        if case.looked_up {
+            segments.prefetch(&[("beta", "u")]).await;
+        }
+        let registry = Arc::new(Registry::new());
+        registry.store(Snapshot::new(vec![
+            FlagSetState::new(
+                "set".to_owned(),
+                Vec::new(),
+                BTreeMap::new(),
+                Queries::default(),
+                "v".to_owned(),
+                Arc::new(AtomicU64::new(0)),
+            )
+            .with_segments(BTreeMap::new(), Some(SegmentsHandle(segments))),
+        ]));
+        let waiter = Arc::new(ManualWaiter::new());
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn({
+            let waiter = Arc::clone(&waiter);
+            async move { run_holder(registry, waiter.as_ref(), stopped).await }
+        });
+        while waiter.waits() < 1 {
+            tokio::task::yield_now().await;
+        }
+        stop.send_replace(true);
+        task.await.unwrap();
+        let text = log.text();
+        let held: Vec<&str> = text
+            .lines()
+            .skip(seen)
+            .filter(|line| line.contains("held segment sets could not be read"))
+            .collect();
+        seen = text.lines().count();
+        assert_eq!(held.len(), 1, "{}: {held:?}", case.name);
+        assert!(
+            held.iter().all(|line| line.contains(case.level)),
+            "{}: {held:?}",
+            case.name
+        );
     }
 }
 
