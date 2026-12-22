@@ -1232,7 +1232,7 @@ fn info(port: u16) -> Option<serde_json::Value> {
 }
 
 /// The `openTelemetry` and `listeners` of the answer of a running relay, as the Go relay gives them for the same file
-/// (two differences: no `baggage` runs here, and the default service name is this relay's own).
+/// (one difference: the default service name is this relay's own).
 #[test]
 fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
     struct Case {
@@ -1262,7 +1262,7 @@ fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
                 "metrics": signal,
                 "serviceName": "semaffore",
                 "serviceNameSource": "default",
-                "propagators": ["traceparent", "tracestate"],
+                "propagators": ["baggage", "traceparent", "tracestate"],
                 "enabled": true,
             }),
             want_listeners: serde_json::Value::Null,
