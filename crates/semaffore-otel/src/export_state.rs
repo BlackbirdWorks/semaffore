@@ -6,22 +6,28 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{Request, Response};
 use opentelemetry_http::{HttpClient, HttpError};
-use std::time::{Duration, Instant};
-
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
 
 /// The time after which an export that keeps failing logs a reminder (Go `exportRemindEvery`).
 const REMIND_EVERY: Duration = Duration::from_mins(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    Traces,
+    Metrics,
+}
 
 /// The closed set of failure classes an operator can act on (Go `connectcheck.Class`, the ones an export can have).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,15 +159,31 @@ impl ObservingClient {
 impl HttpClient for ObservingClient {
     async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
         let result = HttpClient::send_bytes(&self.inner, request).await;
-        if let Err(error) = &result {
-            let status = error
-                .downcast_ref::<reqwest::Error>()
-                .and_then(reqwest::Error::status)
-                .map_or(0, |code| code.as_u16());
-            self.observed
-                .class
-                .store(Class::of(error.as_ref()).code(), Ordering::Relaxed);
-            self.observed.status.store(status, Ordering::Relaxed);
+        match &result {
+            Ok(response) if response.status().is_success() => {
+                self.observed
+                    .class
+                    .store(Class::Other.code(), Ordering::Relaxed);
+                self.observed.status.store(0, Ordering::Relaxed);
+            }
+            Ok(response) => {
+                self.observed
+                    .class
+                    .store(Class::Other.code(), Ordering::Relaxed);
+                self.observed
+                    .status
+                    .store(response.status().as_u16(), Ordering::Relaxed);
+            }
+            Err(error) => {
+                let status = error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    .map_or(0, |code| code.as_u16());
+                self.observed
+                    .class
+                    .store(Class::of(error.as_ref()).code(), Ordering::Relaxed);
+                self.observed.status.store(status, Ordering::Relaxed);
+            }
         }
         result
     }
@@ -169,50 +191,117 @@ impl HttpClient for ObservingClient {
 
 #[derive(Debug, Default)]
 struct Inner {
-    last_told: Option<Instant>,
+    last_told: Option<Duration>,
     failed: u32,
     working: bool,
     failing: bool,
 }
 
 /// What an export tells about its state, once per change.
-#[derive(Debug)]
 struct State {
-    signal: &'static str,
+    signal: Signal,
     observed: Arc<Observed>,
+    clock: Arc<dyn Elapsed>,
     inner: Mutex<Inner>,
 }
 
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("signal", &self.signal)
+            .field("observed", &self.observed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl State {
-    const fn new(signal: &'static str, observed: Arc<Observed>) -> Self {
+    fn new(signal: Signal, observed: Arc<Observed>, clock: Arc<dyn Elapsed>) -> Self {
         Self {
             signal,
             observed,
-            inner: Mutex::new(Inner {
-                last_told: None,
-                failed: 0,
-                working: false,
-                failing: false,
-            }),
+            clock,
+            inner: Mutex::new(Inner::default()),
         }
     }
 
-    fn note(&self, items: usize, failed: bool, observed: &Observed) {
+    fn log_success(&self, items: usize, recovered_from: Option<u32>) {
+        match (self.signal, recovered_from) {
+            (Signal::Traces, Some(failed)) => {
+                tracing::info!(
+                    failedBatches = failed,
+                    spans = items,
+                    "trace export recovered"
+                );
+            }
+            (Signal::Traces, None) => {
+                tracing::info!(spans = items, "trace export delivered its first batch");
+            }
+            (Signal::Metrics, Some(failed)) => {
+                tracing::info!(
+                    signal = "metrics",
+                    failedBatches = failed,
+                    items,
+                    "metric export recovered"
+                );
+            }
+            (Signal::Metrics, None) => {
+                tracing::info!(
+                    signal = "metrics",
+                    items,
+                    "metric export delivered its first batch"
+                );
+            }
+        }
+    }
+
+    fn log_failure(&self, class: Class, failed: u32, status: u16) {
+        match (self.signal, status) {
+            (Signal::Traces, 0) => {
+                tracing::warn!(
+                    error = class.name(),
+                    cause = class.cause(),
+                    failedBatches = failed,
+                    "trace export is failing: spans are dropped until it recovers"
+                );
+            }
+            (Signal::Traces, http_status) => {
+                tracing::warn!(
+                    error = class.name(),
+                    cause = class.cause(),
+                    failedBatches = failed,
+                    httpStatus = http_status,
+                    "trace export is failing: spans are dropped until it recovers"
+                );
+            }
+            (Signal::Metrics, 0) => {
+                tracing::warn!(
+                    signal = "metrics",
+                    error = class.name(),
+                    cause = class.cause(),
+                    failedBatches = failed,
+                    "metric export is failing: metrics are dropped until it recovers"
+                );
+            }
+            (Signal::Metrics, http_status) => {
+                tracing::warn!(
+                    signal = "metrics",
+                    error = class.name(),
+                    cause = class.cause(),
+                    failedBatches = failed,
+                    httpStatus = http_status,
+                    "metric export is failing: metrics are dropped until it recovers"
+                );
+            }
+        }
+    }
+
+    fn note(&self, items: usize, failed: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !failed {
             if inner.failing {
-                tracing::info!(
-                    signal = self.signal,
-                    failed_batches = inner.failed,
-                    items,
-                    "export recovered"
-                );
+                self.log_success(items, Some(inner.failed));
             } else if !inner.working {
-                tracing::info!(
-                    signal = self.signal,
-                    items,
-                    "export delivered its first batch"
-                );
+                self.log_success(items, None);
             }
             *inner = Inner {
                 working: true,
@@ -221,25 +310,19 @@ impl State {
             return;
         }
         inner.failed = inner.failed.saturating_add(1);
-        let now = Instant::now();
+        let now = self.clock.elapsed();
         if inner.failing
             && inner
                 .last_told
-                .is_some_and(|told| now.duration_since(told) < REMIND_EVERY)
+                .is_some_and(|told| now.saturating_sub(told) < REMIND_EVERY)
         {
             return;
         }
         inner.failing = true;
         inner.last_told = Some(now);
-        let class = Class::from_code(observed.class.load(Ordering::Relaxed));
-        tracing::warn!(
-            signal = self.signal,
-            error = class.name(),
-            cause = class.cause(),
-            failed_batches = inner.failed,
-            http_status = observed.status.load(Ordering::Relaxed),
-            "export is failing: telemetry is dropped until it recovers"
-        );
+        let class = Class::from_code(self.observed.class.load(Ordering::Relaxed));
+        let status = self.observed.status.load(Ordering::Relaxed);
+        self.log_failure(class, inner.failed, status);
     }
 }
 
@@ -252,12 +335,31 @@ pub struct StateSpanExporter<E> {
 }
 
 impl<E> StateSpanExporter<E> {
-    /// Wrap the exporter or the client; the state lines go to the log.
+    /// Wrap `inner` using the monotonic wall clock; the state lines go to the log.
     #[must_use]
-    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
+    pub fn new(inner: E, observed: Arc<Observed>) -> Self {
+        Self::with_clock(inner, observed, Arc::new(Monotonic::start()))
+    }
+
+    /// Wrap `inner` using an injected `clock` for reminder interval accounting.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_otel::export_state::{Observed, StateSpanExporter};
+    ///
+    /// let _exporter = StateSpanExporter::with_clock(
+    ///     InMemorySpanExporter::default(),
+    ///     Arc::new(Observed::default()),
+    ///     Arc::new(Monotonic::start()),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_clock(inner: E, observed: Arc<Observed>, clock: Arc<dyn Elapsed>) -> Self {
         Self {
             inner,
-            state: State::new("traces", observed),
+            state: State::new(Signal::Traces, observed, clock),
         }
     }
 }
@@ -266,8 +368,7 @@ impl<E: SpanExporter> SpanExporter for StateSpanExporter<E> {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
         let items = batch.len();
         let result = self.inner.export(batch).await;
-        self.state
-            .note(items, result.is_err(), &self.state.observed.clone());
+        self.state.note(items, result.is_err());
         Ok(())
     }
 
@@ -292,12 +393,31 @@ pub struct StateMetricExporter<E> {
 }
 
 impl<E> StateMetricExporter<E> {
-    /// Wrap the exporter or the client; the state lines go to the log.
+    /// Wrap `inner` using the monotonic wall clock; the state lines go to the log.
     #[must_use]
-    pub const fn new(inner: E, observed: Arc<Observed>) -> Self {
+    pub fn new(inner: E, observed: Arc<Observed>) -> Self {
+        Self::with_clock(inner, observed, Arc::new(Monotonic::start()))
+    }
+
+    /// Wrap `inner` using an injected `clock` for reminder interval accounting.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_otel::export_state::{Observed, StateMetricExporter};
+    ///
+    /// let _exporter = StateMetricExporter::with_clock(
+    ///     InMemoryMetricExporter::default(),
+    ///     Arc::new(Observed::default()),
+    ///     Arc::new(Monotonic::start()),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_clock(inner: E, observed: Arc<Observed>, clock: Arc<dyn Elapsed>) -> Self {
         Self {
             inner,
-            state: State::new("metrics", observed),
+            state: State::new(Signal::Metrics, observed, clock),
         }
     }
 }
@@ -305,8 +425,7 @@ impl<E> StateMetricExporter<E> {
 impl<E: PushMetricExporter> PushMetricExporter for StateMetricExporter<E> {
     async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
         let result = self.inner.export(metrics).await;
-        self.state
-            .note(1, result.is_err(), &self.state.observed.clone());
+        self.state.note(1, result.is_err());
         Ok(())
     }
 
