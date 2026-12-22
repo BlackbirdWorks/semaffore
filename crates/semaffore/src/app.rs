@@ -41,6 +41,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// Why the relay stopped with an error.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum RunError {
     /// The bootstrap file could not be read.
     #[error("reading the bootstrap file: {0}")]
@@ -1277,7 +1278,7 @@ impl Telemetry {
             });
         }
         let mut settings = OtelSettings::from_bootstrap(tracing, version, variables.clone());
-        settings.ca_pem = ca_pem().await?;
+        settings.ca_pem = ca_pem(variables).await?;
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();
         let built = tokio::task::spawn_blocking(move || {
@@ -1391,9 +1392,8 @@ fn seed() -> u64 {
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
-async fn ca_pem() -> Result<Option<Vec<u8>>, WireError> {
-    let Some(path) = std::env::var_os("OTEL_EXPORTER_OTLP_CERTIFICATE").filter(|p| !p.is_empty())
-    else {
+async fn ca_pem(variables: &Variables) -> Result<Option<Vec<u8>>, WireError> {
+    let Some(path) = variables.get("OTEL_EXPORTER_OTLP_CERTIFICATE") else {
         return Ok(None);
     };
     tokio::fs::read(path).await.map(Some).map_err(|_| {
