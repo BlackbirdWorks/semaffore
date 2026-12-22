@@ -1070,9 +1070,10 @@ async fn a_source_list_followed_around_the_stop() {
         let gate = rig.places.get(1).unwrap();
         let check = tokio::spawn(async move { gate.refresh().await });
         b.parked().await;
-        rig.schedule.tick();
-        rig.schedule.tick();
-        rig.schedule.tick();
+        // an asked pass wakes the lane of its place only; a tick of the schedule goes to whichever lane waits. Its
+        // answer is not waited for: the blocked thread below may hold the task that would get it
+        let gate = rig.places.get(2).unwrap();
+        tokio::spawn(async move { gate.refresh().await });
         c.parked().await;
 
         rig.sources.send_replace(vec![source_of(0)]);
