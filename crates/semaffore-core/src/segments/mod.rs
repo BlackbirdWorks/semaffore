@@ -24,7 +24,7 @@ use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
 use flight::{Flights, Lead, Part, Told};
-use lru::{DEFAULT_SHARDS, ShardedLru};
+use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
@@ -132,8 +132,7 @@ pub struct LookupSpec {
     pub negative_ttl: Duration,
     /// Entries of the cache (semaphore default 10000); 0 turns the cache off.
     pub max_entries: usize,
-    /// Locks of the cache and of the lookups in flight (`lru.shards`, semaphore default 16), never more than
-    /// `max_entries` for a cache that is on.
+    /// Locks of the cache (`lru.shards`, semaphore default 16), never more than `max_entries` nor 4096.
     pub shards: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
@@ -958,16 +957,12 @@ impl Segments {
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let cache = ShardedLru::new(spec.max_entries, spec.shards);
-        // a segment with no cache still coalesces its lookups
-        let flights = match spec.max_entries {
-            0 => spec.shards.min(DEFAULT_SHARDS),
-            entries => spec.shards.min(entries),
-        };
         self.lookups.insert(
             name.to_owned(),
             LookupSegment {
                 breaker: self.call.breaker().map(Breaker::new),
-                flights: Arc::new(Flights::new(flights)),
+                // a segment with no cache still coalesces its lookups
+                flights: Arc::default(),
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),

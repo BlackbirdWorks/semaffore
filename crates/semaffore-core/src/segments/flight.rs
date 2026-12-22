@@ -1,14 +1,13 @@
 //! Lookups of one `(segment, id)` that are in the store's hands: an evaluation that wants the same one waits for that
 //! call and starts none (semaphore `resolver/inflight.go`).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use semaffore_rules::SegmentState;
 use tokio::sync::watch;
 
-use super::lock;
-use super::lru::Sharded;
 use crate::poll;
 
 /// What the call of a flight told of one lookup, before the segment's `onError`.
@@ -36,8 +35,8 @@ pub(super) type Waiting = watch::Receiver<Option<Told>>;
 
 /// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
 /// progress.
-#[derive(Debug)]
-pub(super) struct Flights(Sharded<HashMap<String, (u64, Waiting)>>);
+#[derive(Debug, Default)]
+pub(super) struct Flights(DashMap<String, (u64, Waiting)>);
 
 /// The part of the evaluation that makes the call. Dropped with nothing published (its request went away), the
 /// waiters see the channel close and one of them makes the call.
@@ -54,22 +53,21 @@ pub(super) enum Part {
 }
 
 impl Flights {
-    pub(super) fn new(shards: usize) -> Self {
-        Self(Sharded::new(shards, |_| HashMap::new()))
-    }
-
     /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
     /// is older than the change.
     pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {
-        let mut flights = lock(self.0.of(id));
-        if let Some((started, waiting)) = flights.get(id)
-            && *started == epoch
-        {
-            return Part::Wait(waiting.clone());
-        }
         let (tx, rx) = watch::channel(None);
-        flights.insert(id.to_owned(), (epoch, rx));
-        drop(flights);
+        match self.0.entry(id.to_owned()) {
+            Entry::Occupied(flight) if flight.get().0 == epoch => {
+                return Part::Wait(flight.get().1.clone());
+            }
+            Entry::Occupied(mut flight) => {
+                flight.insert((epoch, rx));
+            }
+            Entry::Vacant(free) => {
+                free.insert((epoch, rx));
+            }
+        }
         Part::Lead(Lead {
             flights: Arc::clone(self),
             id: id.to_owned(),
@@ -80,14 +78,10 @@ impl Flights {
 
 impl Lead {
     fn leave(&self) {
-        let mut flights = lock(self.flights.0.of(&self.id));
         let own = self.tx.subscribe();
-        if flights
-            .get(&self.id)
-            .is_some_and(|(_, waiting)| waiting.same_channel(&own))
-        {
-            flights.remove(&self.id);
-        }
+        self.flights
+            .0
+            .remove_if(&self.id, |_, (_, waiting)| waiting.same_channel(&own));
     }
 
     /// Give the answer to every waiter and close the flight to new ones.

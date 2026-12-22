@@ -9,8 +9,12 @@ use semaffore_rules::SegmentState;
 
 use super::lock;
 
-/// Locks of a cache and of a flight table when `lru.shards` is not set (semaphore `DefaultShards`).
+/// Locks of a cache when `lru.shards` is not set (semaphore `DefaultShards`).
 pub(super) const DEFAULT_SHARDS: usize = 16;
+
+/// The most locks one cache has, whatever a document asks: they are allocated when the segment is built, and a
+/// failed allocation aborts the process. semaphore has no bound here.
+const MAX_SHARDS: usize = 4096;
 
 /// Independent small locks, one chosen by the hash of the key (semaphore `lrucache`): no lock is shared by all keys,
 /// and none is held across a wait.
@@ -48,14 +52,14 @@ impl<T> Sharded<T> {
     }
 }
 
-/// The cache of one lookup segment in shards. `max_entries` bounds the whole: there are at most that many shards, and
-/// the first ones take the remainder.
+/// The cache of one lookup segment in shards. `max_entries` bounds the whole: there are at most that many shards (and
+/// never more than 4096), and the first ones take the remainder. Entries are allocated as they are used.
 #[derive(Debug)]
 pub(super) struct ShardedLru(Sharded<Lru>);
 
 impl ShardedLru {
     pub(super) fn new(max_entries: usize, shards: usize) -> Self {
-        let count = shards.min(max_entries).max(1);
+        let count = shards.min(max_entries).clamp(1, MAX_SHARDS);
         let base = max_entries.checked_div(count).unwrap_or(0);
         let extra = max_entries.checked_rem(count).unwrap_or(0);
         Self(Sharded::new(count, |at| {
