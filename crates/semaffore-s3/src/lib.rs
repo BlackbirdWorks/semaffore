@@ -401,7 +401,12 @@ impl S3Source {
     }
 
     /// The pages of a listing; `paged` is set once a page of this call was answered.
-    async fn pages(&self, prefix: &str, paged: &mut bool) -> Result<Vec<ObjectInfo>, SourceError> {
+    async fn pages(
+        &self,
+        prefix: &str,
+        max_keys: usize,
+        paged: &mut bool,
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
         // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
         let (mut token, mut found) = self
             .partial
@@ -440,6 +445,9 @@ impl S3Source {
             })?;
             *paged = true;
             found.extend(page.contents().iter().filter_map(entry_of));
+            if found.len() > max_keys {
+                break;
+            }
             match page.next_continuation_token() {
                 Some(next) if token.as_deref() != Some(next) => token = Some(next.to_owned()),
                 _ => break,
@@ -540,7 +548,7 @@ impl Source for S3Source {
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        Box::pin(async move { self.pages(prefix, &mut false).await })
+        Box::pin(async move { self.pages(prefix, usize::MAX, &mut false).await })
     }
 
     fn list_paged<'a>(
@@ -549,7 +557,19 @@ impl Source for S3Source {
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
             let mut paged = false;
-            let found = self.pages(prefix, &mut paged).await;
+            let found = self.pages(prefix, usize::MAX, &mut paged).await;
+            (found, paged)
+        })
+    }
+
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            let mut paged = false;
+            let found = self.pages(prefix, max_keys, &mut paged).await;
             (found, paged)
         })
     }

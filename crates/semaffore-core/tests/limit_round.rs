@@ -31,6 +31,7 @@ struct Files {
     objects: Mutex<BTreeMap<String, (u32, String)>>,
     requests: AtomicU64,
     fail_next: AtomicBool,
+    bounds: Mutex<Vec<usize>>,
 }
 
 #[cfg(test)]
@@ -54,6 +55,15 @@ struct Shared(Arc<Files>);
 
 #[cfg(test)]
 impl Source for Shared {
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.0.bounds.lock().unwrap().push(max_keys);
+        self.list_paged(prefix)
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
@@ -602,7 +612,14 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             name: "too many keys",
             sets: 3,
             others: 25,
-            want: "28 keys, the limit is 20",
+            want: "more than 20 keys under the prefix",
+        },
+        // the listing stops at the key bound, so the keys are what is told (semaphore `ErrTooManyKeys`)
+        Case {
+            name: "too many of both",
+            sets: 11,
+            others: 25,
+            want: "more than 20 keys under the prefix",
         },
     ];
     for case in cases {
@@ -623,7 +640,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             }],
             default_set: None,
         };
-        let source: Arc<dyn Source> = Arc::new(Shared(files));
+        let source: Arc<dyn Source> = Arc::new(Shared(files.clone()));
         let mut loader = Loader::new(
             config,
             BTreeMap::from([("flags".to_owned(), source)]),
@@ -632,6 +649,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         )
         .with_max_objects(Some(10));
         loader.pass().await;
+        assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
         assert_eq!(
             log.lines_with(case.want),
             1,

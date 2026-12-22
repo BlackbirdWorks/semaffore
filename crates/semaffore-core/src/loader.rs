@@ -1647,6 +1647,11 @@ impl Loader {
         self
     }
 
+    /// semaphore `listFactor`: a place of flag set files holds at most twice as many keys as flag set files.
+    const fn max_keys(&self) -> usize {
+        self.max_objects.saturating_mul(2)
+    }
+
     /// semaphore `discover`: a place with more flag set files than the bound, or more than twice that many keys, is not
     /// listed: its flag sets stay as they are.
     fn over_budget(&mut self, index: usize, files: usize, keys: usize) -> bool {
@@ -1654,7 +1659,7 @@ impl Loader {
             let prefix = spec.prefix.as_deref()?;
             Some(format!("{}/{prefix}", spec.connection))
         });
-        let max_keys = self.max_objects.saturating_mul(2);
+        let max_keys = self.max_keys();
         let Some(source) = prefix.filter(|_| files > self.max_objects || keys > max_keys) else {
             return false;
         };
@@ -1663,16 +1668,16 @@ impl Loader {
         self.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
-            code: if files > self.max_objects {
-                "over-budget"
-            } else {
+            code: if keys > max_keys {
                 "unresolved"
+            } else {
+                "over-budget"
             },
         });
-        self.listing_failures.push(if files > self.max_objects {
-            format!("{files} flag set files, the limit is {}", self.max_objects)
+        self.listing_failures.push(if keys > max_keys {
+            format!("more than {max_keys} keys under the prefix")
         } else {
-            format!("{keys} keys, the limit is {max_keys}")
+            format!("{files} flag set files, the limit is {}", self.max_objects)
         });
         true
     }
@@ -1887,15 +1892,23 @@ impl Loader {
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
+        // a place of flag set files is read no further than its key bound
+        let place =
+            self.cfg.set_sources.iter().any(|spec| {
+                spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
+            });
+        let bound = if place { self.max_keys() } else { usize::MAX };
         let (outcome, paged) = if exact {
             source.head(prefix).await
         } else {
-            source.list_paged(prefix).await
+            source.list_bounded(prefix, bound).await
         };
         if paged {
             self.round.paid_part();
         }
         match &outcome {
+            // a listing that was stopped is not the listing of the prefix
+            Ok(found) if found.len() > bound => {}
             Ok(found) => self.round.keep(connection, prefix, exact, found),
             Err(error) => self.round.fail(connection, prefix, exact, error),
         }

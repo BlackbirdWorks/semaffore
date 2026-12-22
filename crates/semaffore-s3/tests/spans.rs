@@ -248,3 +248,27 @@ async fn two_passes_at_once_keep_their_own_calls() {
         (vec![a, a], vec![b])
     );
 }
+
+// semaphore `lane.list`: a listing that passes its key bound asks for no further page.
+#[tokio::test]
+async fn a_listing_stops_at_the_page_that_passes_its_key_bound() {
+    const FIRST: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/a</Key>\
+        <ETag>e</ETag></Contents><NextContinuationToken>1</NextContinuationToken></ListBucketResult>";
+    const SECOND: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>p/b</Key>\
+        <ETag>e</ETag></Contents><NextContinuationToken>2</NextContinuationToken></ListBucketResult>";
+    // any value: the scripted server checks no signature
+    let secret_file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-bound-credential");
+    std::fs::write(secret_file, "test").unwrap();
+    // the server answers two requests only: a third one would fail the listing
+    let store = source(
+        &server(vec![(200, FIRST), (200, SECOND)]).await,
+        secret_file,
+    )
+    .await;
+    let (found, paged) = store.list_bounded("p/", 1).await;
+    let keys: Vec<String> = found.unwrap().into_iter().map(|o| o.key).collect();
+    assert_eq!(
+        (keys, paged),
+        (vec!["p/a".to_owned(), "p/b".to_owned()], true)
+    );
+}

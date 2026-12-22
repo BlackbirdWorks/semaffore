@@ -131,6 +131,16 @@ pub trait Source: Send + Sync {
         Box::pin(async move { (self.list(prefix).await, false) })
     }
 
+    /// [`Source::list_paged`] that may stop once it holds more than `max_keys` objects (semaphore `lane.list`): the
+    /// caller refuses such a listing, so the rest is not asked for.
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        _max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.list_paged(prefix)
+    }
+
     /// Whether [`Source::list_folder`] works.
     fn lists_folders(&self) -> bool {
         false
