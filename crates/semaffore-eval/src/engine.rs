@@ -1,7 +1,5 @@
 //! Evaluation of a flag (port of `InternalFlag.Value`, `selectVariation` and `Rule.evaluateWith`).
 
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState};
@@ -604,16 +602,14 @@ pub fn evaluate(original: &Flag, flag_key: &str, ctx: &Context, inputs: EvalInpu
             )
         }
     };
-    let values: BTreeMap<&String, Option<Value>> = flag
-        .variations
-        .iter()
-        .flatten()
-        .map(|(name, value)| (name, serde_json::to_value(value).ok()))
-        .collect();
+    let value = flag
+        .variations()
+        .and_then(|all| all.get(&variation))
+        .and_then(|value| serde_json::to_value(value).ok());
     Outcome {
         rule_failures: tally.failures,
         segment_status: tally.status,
-        value: values.get(&variation).cloned().flatten(),
+        value,
         variation,
         reason,
         error_code: None,

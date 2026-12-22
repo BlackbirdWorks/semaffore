@@ -30,7 +30,7 @@ fn step(total: usize) -> usize {
 fn read(input: &str) -> Option<Value> {
     let text = format!("f:\n  variations:\n    a: {input}\n  defaultRule:\n    variation: a\n");
     let flags = Flags::from_yaml(&text).ok()?;
-    let value = flags.0.get("f")?.variations.as_ref()?.get("a")?.clone();
+    let value = flags.0.get("f")?.variations()?.get("a")?.clone();
     serde_json::to_value(value).ok()
 }
 
@@ -100,4 +100,58 @@ fn variation_rows_agree_with_the_go_relay() {
         unexpected.len(),
         unexpected.join("\n")
     );
+}
+
+#[test]
+fn variations_are_found_by_name_and_changed_by_name() -> Result<(), semaffore_config::ConfigError> {
+    struct Case {
+        name: &'static str,
+        held: &'static str,
+        changed: &'static str,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a new name is added in the order of the names",
+            held: "{c: 3, a: 1}",
+            changed: "{b: 2}",
+            want: "a=1 b=2 c=3",
+        },
+        Case {
+            name: "a held name takes the new value",
+            held: "{a: 1, b: 2}",
+            changed: "{a: 9}",
+            want: "a=9 b=2",
+        },
+        Case {
+            name: "a flag without variations takes them",
+            held: "",
+            changed: "{b: 2, a: 1}",
+            want: "a=1 b=2",
+        },
+    ];
+    for case in cases {
+        let held = match case.held {
+            "" => "f: {}".to_owned(),
+            map => format!("f: {{variations: {map}}}"),
+        };
+        let text = format!("{held}\ng: {{variations: {}}}\n", case.changed);
+        let mut flags = Flags::from_yaml(&text)?.0;
+        let changed = flags.remove("g").and_then(|g| g.variations().cloned());
+        let got = flags.remove("f").zip(changed).map(|(mut flag, changed)| {
+            flag.overlay_variations(&changed);
+            flag.variations()
+                .into_iter()
+                .flat_map(semaffore_config::Variations::iter)
+                .map(|(name, value)| {
+                    let found = flag.variations().and_then(|all| all.get(name));
+                    assert_eq!(found, Some(value), "{}", case.name);
+                    format!("{name}={}", value.as_i64().unwrap_or_default())
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        assert_eq!(got.as_deref(), Some(case.want), "{}", case.name);
+    }
+    Ok(())
 }
