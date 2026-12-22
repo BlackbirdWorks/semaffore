@@ -62,8 +62,17 @@ pub struct Object {
     pub body: Vec<u8>,
 }
 
+/// One page of the objects directly in a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderPage {
+    /// Sorted by key.
+    pub entries: Vec<ObjectInfo>,
+    /// Where the next page starts, none when the listing ended.
+    pub next: Option<String>,
+}
+
 /// Why a source could not answer. The text never holds the content of an object.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum SourceError {
     /// The object does not exist.
     #[error("object not found")]
@@ -118,6 +127,21 @@ pub trait Source: Send + Sync {
         prefix: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move { (self.list(prefix).await, false) })
+    }
+
+    /// Whether [`Source::list_folder`] works.
+    fn lists_folders(&self) -> bool {
+        false
+    }
+
+    /// One page of the objects directly in `folder` (empty, or ending in `/`), without those of folders below it
+    /// (semaphore `Lister.List` with the delimiter `/`).
+    fn list_folder<'a>(
+        &'a self,
+        _folder: &'a str,
+        _token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(async { Err(SourceError::Failed("unsupported".to_owned())) })
     }
 
     /// One object with the stamp of the bytes that were read.

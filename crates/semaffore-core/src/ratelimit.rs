@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use crate::source::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
 
 /// The text of the failure of a refused request.
 pub const REFUSED: &str = "request rate limit reached";
@@ -161,6 +161,21 @@ impl<S: Source> Source for Limited<S> {
                 return (Err(refused), false);
             }
             self.inner.head(key).await
+        })
+    }
+
+    fn lists_folders(&self) -> bool {
+        self.inner.lists_folders()
+    }
+
+    fn list_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(async move {
+            self.limit.take()?;
+            self.inner.list_folder(folder, token).await
         })
     }
 

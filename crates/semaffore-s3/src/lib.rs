@@ -31,7 +31,7 @@ use thiserror::Error;
 use semaffore_core::ratelimit::{Limit, REFUSED};
 use semaffore_core::secret::resolve_secret;
 use semaffore_core::source::{
-    BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+    BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
 use semaffore_core::trace::{Attr, Child, PassTrace, SpanKind};
 
@@ -439,21 +439,7 @@ impl S3Source {
                 }
             })?;
             *paged = true;
-            for content in page.contents() {
-                let (Some(key), etag) = (content.key(), content.e_tag()) else {
-                    continue;
-                };
-                found.push(ObjectInfo {
-                    key: key.to_owned(),
-                    version: etag_of(etag.unwrap_or_default()),
-                    size: content.size().and_then(|size| u64::try_from(size).ok()),
-                    modified: content.last_modified().and_then(|at| {
-                        // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
-                        let seconds = u64::try_from(at.secs()).ok()?;
-                        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
-                    }),
-                });
-            }
+            found.extend(page.contents().iter().filter_map(entry_of));
             match page.next_continuation_token() {
                 Some(next) if token.as_deref() != Some(next) => token = Some(next.to_owned()),
                 _ => break,
@@ -463,11 +449,60 @@ impl S3Source {
         Ok(found)
     }
 
+    async fn folder_page(
+        &self,
+        folder: &str,
+        token: Option<&str>,
+    ) -> Result<FolderPage, SourceError> {
+        self.take()?;
+        self.stats.lists.fetch_add(1, Ordering::AcqRel);
+        let span = self.span("S3.ListObjectsV2", "ListObjectsV2");
+        let sent = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .prefix(folder)
+            .delimiter("/")
+            .max_keys(i32::try_from(self.page_size).unwrap_or(1000))
+            .set_continuation_token(token.map(str::to_owned))
+            .send()
+            .await;
+        end(span, sent.is_ok());
+        let page = sent.map_err(|e| {
+            if status_of(&e) == Some(404) {
+                SourceError::Failed("bucket not found".to_owned())
+            } else {
+                kind(&e)
+            }
+        })?;
+        Ok(FolderPage {
+            entries: page.contents().iter().filter_map(entry_of).collect(),
+            next: page
+                .next_continuation_token()
+                .filter(|next| token != Some(*next))
+                .map(str::to_owned),
+        })
+    }
+
     /// The request counters.
     #[must_use]
     pub fn stats(&self) -> Arc<S3Stats> {
         Arc::clone(&self.stats)
     }
+}
+
+/// The entry of one object of a listing.
+fn entry_of(content: &aws_sdk_s3::types::Object) -> Option<ObjectInfo> {
+    Some(ObjectInfo {
+        key: content.key()?.to_owned(),
+        version: etag_of(content.e_tag().unwrap_or_default()),
+        size: content.size().and_then(|size| u64::try_from(size).ok()),
+        modified: content.last_modified().and_then(|at| {
+            // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
+            let seconds = u64::try_from(at.secs()).ok()?;
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+        }),
+    })
 }
 
 /// End the span of an operation; the status carries no description.
@@ -517,6 +552,18 @@ impl Source for S3Source {
             let found = self.pages(prefix, &mut paged).await;
             (found, paged)
         })
+    }
+
+    fn lists_folders(&self) -> bool {
+        true
+    }
+
+    fn list_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(self.folder_page(folder, token))
     }
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {

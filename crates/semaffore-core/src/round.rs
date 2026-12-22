@@ -26,6 +26,8 @@ pub struct Round {
     // the flag of the key tells the listing of one object from that of a prefix with the same text
     lists: BTreeMap<(String, String, bool), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
+    // the listings that failed in this pass
+    failed: BTreeMap<(String, String, bool), SourceError>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
     refused: usize,
@@ -55,6 +57,7 @@ impl Round {
         self.scope = scope;
         self.refused = 0;
         self.wanted.clear();
+        self.failed.clear();
         self.paid = false;
         self.hard = false;
     }
@@ -65,6 +68,40 @@ impl Round {
         self.lists
             .get(&(connection.to_owned(), prefix.to_owned(), exact))
             .cloned()
+    }
+
+    /// The entry of `key` when a listing of a prefix of the round covers it: empty when that listing does not hold it.
+    #[must_use]
+    pub fn covering(&self, connection: &str, key: &str) -> Option<Vec<ObjectInfo>> {
+        self.lists
+            .iter()
+            .filter(|((from, prefix, exact), _)| {
+                !exact && from == connection && key.starts_with(prefix.as_str())
+            })
+            .map(|(_, found)| {
+                found
+                    .iter()
+                    .filter(|o| o.key == key)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .max_by_key(Vec::len)
+    }
+
+    /// How this listing failed in this pass.
+    #[must_use]
+    pub fn failure(&self, connection: &str, prefix: &str, exact: bool) -> Option<SourceError> {
+        self.failed
+            .get(&(connection.to_owned(), prefix.to_owned(), exact))
+            .cloned()
+    }
+
+    /// Keep how a listing failed until the pass ends.
+    pub fn fail(&mut self, connection: &str, prefix: &str, exact: bool, error: &SourceError) {
+        self.failed.insert(
+            (connection.to_owned(), prefix.to_owned(), exact),
+            error.clone(),
+        );
     }
 
     /// The answer the round already has for an object that gave no content.

@@ -13,7 +13,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt as _};
 
 use semaffore_core::source::{
-    BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+    BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
 
 /// A directory as a source.
@@ -142,9 +142,17 @@ fn describe(dir: &Dir, path: &Path, key: String, meta: &Metadata) -> Option<Obje
     }
 }
 
+/// The entries of one page of a folder (the default page of a listing).
+const FOLDER_PAGE: usize = 1000;
+
 /// The files below the directory part of `prefix` whose key starts with it. A missing directory, or a file in its
 /// place, lists nothing; a root that cannot be opened and a directory that cannot be read are failures.
-fn list_files(root: &Path, start: &Path, prefix: &str) -> Result<Vec<ObjectInfo>, SourceError> {
+fn list_files(
+    root: &Path,
+    start: &Path,
+    prefix: &str,
+    below_too: bool,
+) -> Result<Vec<ObjectInfo>, SourceError> {
     let dir = open_root(root)?;
     let gone =
         |err: &std::io::Error| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
@@ -183,7 +191,9 @@ fn list_files(root: &Path, start: &Path, prefix: &str) -> Result<Vec<ObjectInfo>
                 Err(err) => return Err(failure(&err)),
             };
             if meta.is_dir() {
-                pending.push(path);
+                if below_too {
+                    pending.push(path);
+                }
                 continue;
             }
             let key = path
@@ -265,7 +275,7 @@ impl Source for FileSource {
             }
             let (root, start) = (self.root.clone(), PathBuf::from(dir_part));
             let prefix = prefix.to_owned();
-            blocking(move || list_files(&root, &start, &prefix)).await
+            blocking(move || list_files(&root, &start, &prefix, true)).await
         })
     }
 
@@ -279,6 +289,35 @@ impl Source for FileSource {
             }
             let (root, key) = (self.root.clone(), key.to_owned());
             (blocking(move || head_file(&root, &key)).await, false)
+        })
+    }
+
+    fn lists_folders(&self) -> bool {
+        true
+    }
+
+    fn list_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(async move {
+            let dir = folder.strip_suffix('/').unwrap_or_default();
+            if !dir.is_empty() {
+                Self::check_key(dir)?;
+            }
+            let (root, start) = (self.root.clone(), PathBuf::from(dir));
+            let folder = folder.to_owned();
+            let mut entries = blocking(move || list_files(&root, &start, &folder, false)).await?;
+            entries.retain(|o| token.is_none_or(|after| o.key.as_str() > after));
+            let next = (entries.len() > FOLDER_PAGE).then(|| {
+                entries.truncate(FOLDER_PAGE);
+                entries.last().map(|o| o.key.clone())
+            });
+            Ok(FolderPage {
+                entries,
+                next: next.flatten(),
+            })
         })
     }
 

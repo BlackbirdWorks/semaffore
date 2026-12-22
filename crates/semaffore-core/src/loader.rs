@@ -16,6 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 mod offload;
+mod prefetch;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 use offload::Offload;
@@ -826,6 +827,7 @@ pub struct Loader {
     refusals: HashMap<ObjectId, String>,
     // what a pass that the request limit cut keeps for the next one
     round: Round,
+    folders: prefetch::Folders,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<String>,
@@ -956,6 +958,7 @@ impl Loader {
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             round: Round::default(),
+            folders: prefetch::Folders::default(),
             incomplete: false,
             listing_failures: Vec::new(),
             unlisted: Vec::new(),
@@ -1862,6 +1865,24 @@ impl Loader {
         if let Some(found) = self.round.listing(connection, prefix, exact) {
             return Ok(found);
         }
+        if let Some(error) = self.round.failure(connection, prefix, exact) {
+            // asked for in this pass already: the same answer, with no request
+            let outcome = Err(error);
+            self.round.note(connection, prefix, &outcome);
+            return outcome;
+        }
+        let outcome = self.ask(connection, prefix, exact).await;
+        self.round.note(connection, prefix, &outcome);
+        outcome
+    }
+
+    /// One listing of the source, kept in the round.
+    async fn ask(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        exact: bool,
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
         let source = self
             .sources
             .get(connection)
@@ -1874,9 +1895,9 @@ impl Loader {
         if paged {
             self.round.paid_part();
         }
-        self.round.note(connection, prefix, &outcome);
-        if let Ok(found) = &outcome {
-            self.round.keep(connection, prefix, exact, found);
+        match &outcome {
+            Ok(found) => self.round.keep(connection, prefix, exact, found),
+            Err(error) => self.round.fail(connection, prefix, exact, error),
         }
         outcome
     }
@@ -3384,6 +3405,7 @@ impl Loader {
         if let Some(report) = self.keep_published(&defs, failures).await {
             return report;
         }
+        Box::pin(self.prefetch(&defs, only)).await;
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets = self.note_live(&defs);
