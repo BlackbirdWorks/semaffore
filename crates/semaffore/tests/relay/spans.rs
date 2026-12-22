@@ -458,23 +458,28 @@ async fn readyz(state: &AppState) -> (u16, String) {
 async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
     struct Case {
         name: &'static str,
-        wait: fn() -> StoreWait,
+        wait: fn(Arc<ManualTicker>) -> StoreWait,
+        /// Time that passes on the injected clock after the wait began.
+        passed: Duration,
         want: u16,
     }
     let cases = [
         Case {
             name: "waited for",
-            wait: || StoreWait::new(Duration::from_secs(3600)),
+            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
+            passed: Duration::from_secs(3599),
             want: 503,
         },
         Case {
             name: "waitForStores: false",
-            wait: StoreWait::off,
+            wait: |_| StoreWait::off(),
+            passed: Duration::ZERO,
             want: 200,
         },
         Case {
             name: "the start bound has passed",
-            wait: || StoreWait::new(Duration::ZERO),
+            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
+            passed: Duration::from_secs(3600),
             want: 200,
         },
     ];
@@ -501,10 +506,12 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
             max_id: 0,
         });
         prepared.loader.pass().await;
+        let clock = Arc::new(ManualTicker::default());
         prepared.state.settings = Arc::new(ServerSettings {
-            store_wait: Arc::new((case.wait)()),
+            store_wait: Arc::new((case.wait)(clock.clone())),
             ..ServerSettings::default()
         });
+        clock.advance(case.passed);
         let (status, body) = readyz(&prepared.state).await;
         assert_eq!(status, case.want, "{}: {body}", case.name);
         assert_eq!(

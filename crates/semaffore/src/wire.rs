@@ -417,6 +417,7 @@ fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
         bootstrap
             .start_timeout
             .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
+        Arc::new(Monotonic::start()),
     )
 }
 

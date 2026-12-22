@@ -27,6 +27,7 @@ use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -39,19 +40,27 @@ pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
 ///
 /// Only the stores that the served flag sets need are waited for. The wait ends for good once no store is waited for,
 /// or the bound of the start has passed.
-#[derive(Debug)]
 pub struct StoreWait {
-    until: tokio::time::Instant,
+    /// The clock and the time of it at which the wait ends; none when there is no wait.
+    until: Option<(Arc<dyn Elapsed>, Duration)>,
     over: AtomicBool,
 }
 
+impl std::fmt::Debug for StoreWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreWait")
+            .field("over", &self.over)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StoreWait {
-    /// A wait of at most `limit`, the start bound (`startTimeout`), from now.
+    /// A wait of at most `limit`, the start bound (`startTimeout`), from the present time of `clock`.
     #[must_use]
-    pub fn new(limit: Duration) -> Self {
-        let now = tokio::time::Instant::now();
+    pub fn new(limit: Duration, clock: Arc<dyn Elapsed>) -> Self {
+        let until = clock.elapsed().saturating_add(limit);
         Self {
-            until: now.checked_add(limit).unwrap_or(now),
+            until: Some((clock, until)),
             over: AtomicBool::new(false),
         }
     }
@@ -60,7 +69,7 @@ impl StoreWait {
     #[must_use]
     pub fn off() -> Self {
         Self {
-            until: tokio::time::Instant::now(),
+            until: None,
             over: AtomicBool::new(true),
         }
     }
@@ -70,7 +79,11 @@ impl StoreWait {
             return false;
         }
         let public = snapshot.public();
-        let waited = tokio::time::Instant::now() < self.until
+        let in_time = self
+            .until
+            .as_ref()
+            .is_some_and(|(clock, until)| clock.elapsed() < *until);
+        let waited = in_time
             && snapshot.sets().chain(public.iter()).any(|set| {
                 set.segments
                     .iter()
