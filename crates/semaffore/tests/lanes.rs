@@ -51,6 +51,10 @@ struct Double {
     dropping: watch::Sender<u64>,
     /// What every read of a flag file answers instead of the file.
     read_fails: Mutex<Option<fn() -> SourceError>>,
+    /// Files that cannot be read, by name.
+    unreadable: Mutex<Vec<&'static str>>,
+    /// What the listing of the flag set files answers instead of the files.
+    list_fails: Mutex<Option<fn() -> SourceError>>,
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -83,6 +87,8 @@ impl Double {
             hold_drop: AtomicBool::new(false),
             dropping: watch::channel(0).0,
             read_fails: Mutex::new(None),
+            unreadable: Mutex::new(Vec::new()),
+            list_fails: Mutex::new(None),
             files: Mutex::new(files),
             lists: watch::channel(0).0,
             hang: AtomicBool::new(false),
@@ -189,6 +195,13 @@ impl Source for Double {
             if prefix.starts_with("set") {
                 self.lists.send_modify(|n| *n = n.saturating_add(1));
                 self.steer().await?;
+                let fails = *self
+                    .list_fails
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(error) = fails {
+                    return Err(error());
+                }
             }
             let files = self.files();
             Ok(files
@@ -207,6 +220,14 @@ impl Source for Double {
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
                 return Err(error());
+            }
+            if self
+                .unreadable
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&key)
+            {
+                return Err(SourceError::Failed("down".to_owned()));
             }
             let text = self
                 .files()
@@ -1147,6 +1168,122 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
             .resolve(&decoded(case.asked))
             .map(|set| set.flags.len());
         assert_eq!(got, case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// Semaphore keeps the last good content of each file of a flag set, whichever place reads it: a flag set that a new
+/// place takes over stays whole until that place has read its flag set file, and then each file that cannot be read
+/// there keeps its last good content.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_keeps_the_last_good_content_of_each_file() {
+    struct Case {
+        name: &'static str,
+        /// The `flags` entries of the flag set `x`.
+        entries: &'static str,
+        /// What the listing of the flag set files answers in the first pass of the new place.
+        listing: Option<fn() -> SourceError>,
+        /// What cannot be read, and the prefix that cannot be listed, in that pass.
+        first: (&'static [&'static str], Option<&'static str>),
+        /// What cannot be read in the pass after it.
+        later: &'static [&'static str],
+        /// The first flag file changes while the sources change.
+        changed: bool,
+        /// The flags of `x` after the first and after the later pass.
+        want: (Option<usize>, Option<usize>),
+    }
+    const KEYS: &str = "  - key: p/f.yaml\n  - key: p/g.yaml\n";
+    let cases = [
+        Case {
+            name: "one set file of the first pass fails while another reads",
+            entries: KEYS,
+            listing: None,
+            first: (&["sets/x.yaml"], None),
+            later: &["p/f.yaml"],
+            changed: false,
+            want: (Some(2), Some(2)),
+        },
+        Case {
+            name: "the first listing fails",
+            entries: KEYS,
+            listing: Some(|| SourceError::Failed("down".to_owned())),
+            first: (&[], None),
+            later: &["p/f.yaml"],
+            changed: false,
+            want: (Some(2), Some(2)),
+        },
+        Case {
+            name: "the request limit refuses the first listing",
+            entries: KEYS,
+            listing: Some(|| SourceError::Failed(REFUSED.to_owned())),
+            first: (&[], None),
+            later: &["p/f.yaml"],
+            changed: false,
+            want: (Some(2), Some(2)),
+        },
+        Case {
+            name: "only some flag files fail at the new place",
+            entries: KEYS,
+            listing: None,
+            first: (&["p/g.yaml"], None),
+            later: &["p/g.yaml"],
+            changed: true,
+            want: (Some(3), Some(3)),
+        },
+        Case {
+            name: "the flag files cannot be listed at the new place",
+            entries: "  - prefix: p/\n",
+            listing: None,
+            first: (&[], Some("p/")),
+            later: &[],
+            changed: false,
+            want: (Some(2), Some(2)),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(&format!("name: x\nflags:\n{}", case.entries), ONE);
+        double.put(
+            "sets/y.yaml",
+            "name: y\napiKeys: [set-y]\nflags:\n  - key: f.yaml\n",
+        );
+        double.put("p/f.yaml", ONE);
+        double.put("p/g.yaml", &ONE.replace("one:", "g:"));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(2), "{}: served", case.name);
+        *double
+            .list_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.listing;
+        *double
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.first.0.to_vec();
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.first.1;
+        if case.changed {
+            double.put("p/f.yaml", TWO);
+        }
+        let before = rig.status.passes();
+        // another spelling of the prefix: a new place that covers the flag set file
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        // one report of the change itself, one of the new place
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), case.want.0, "{}: first", case.name);
+        *double
+            .list_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *double
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.later.to_vec();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(3)).await;
+        assert_eq!(rig.serves("x"), case.want.1, "{}: later", case.name);
         rig.stopped().await;
     }
 }

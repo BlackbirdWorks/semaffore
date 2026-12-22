@@ -12,6 +12,7 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
 use crate::cache::set_id;
+use crate::loader::FlagCopy;
 use crate::loader::{
     DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
 };
@@ -38,6 +39,8 @@ pub struct LaneEntry {
     pub unknown: Vec<UnknownFields>,
     /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
     pub objects: Vec<ServedObject>,
+    /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
+    pub files: Vec<FlagCopy>,
 }
 
 impl LaneEntry {
@@ -52,6 +55,7 @@ impl LaneEntry {
             yields: false,
             unknown: Vec::new(),
             objects: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -354,24 +358,26 @@ impl Gather {
             out.modified.clone_from(&before.modified);
         }
         if let Some(held) = slots.held.get_mut(index) {
-            if !out.incomplete && !out.unread {
-                // a pass that read everything says what the place holds now
-                held.clear();
-            } else if let Some(found) = &out.set_files {
-                // semaphore `Source.takenOver`: the new place listed its files, so a held set whose file is not there
-                // is gone, unless something that could not be listed covers it
-                held.retain(|(entry, _)| {
-                    entry.file.as_ref().is_none_or(|file| {
-                        let name = format!("{}/{}", file.0, file.1);
-                        found.contains(file)
-                            || out
-                                .report
-                                .incomplete
-                                .iter()
-                                .any(|part| name.starts_with(&part.source))
-                    })
-                });
-            }
+            held.retain(|(entry, _)| {
+                let Some(file) = &entry.file else {
+                    return false;
+                };
+                // the place read the flag set file: what it says of the flag set stands
+                if out.entries.iter().any(|e| e.file.as_ref() == Some(file)) {
+                    return false;
+                }
+                // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
+                // something that could not be listed covers it
+                out.set_files.as_ref().is_none_or(|found| {
+                    let name = format!("{}/{}", file.0, file.1);
+                    found.contains(file)
+                        || out
+                            .report
+                            .incomplete
+                            .iter()
+                            .any(|part| name.starts_with(&part.source))
+                })
+            });
         }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();

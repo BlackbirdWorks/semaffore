@@ -606,6 +606,13 @@ impl RebuiltSets {
     }
 }
 
+/// The last good content of one flag file, as a lane hands it to the place that takes its flag set over.
+#[derive(Debug, Clone)]
+pub struct FlagCopy {
+    id: ObjectId,
+    cached: CachedFlags,
+}
+
 #[derive(Debug, Clone)]
 struct CachedFlags {
     /// The stamp of the object the entry stands for.
@@ -807,6 +814,11 @@ pub struct Loader {
     set_read: SetRead,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
+    // the flag files that each served flag set was built from
+    served_files: HashMap<String, BTreeSet<ObjectId>>,
+    // the flag sets taken over from a removed place that this lane has not built cleanly yet, with their flag set file
+    // and the last good content of their flag files
+    taken: HashMap<String, (ObjectId, Vec<FlagCopy>)>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
     served_place: HashMap<String, (usize, Option<ObjectId>)>,
     /// The files what a flag set served last was built from, as `/info` lists them.
@@ -920,6 +932,8 @@ impl Loader {
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
             served: HashMap::new(),
+            served_files: HashMap::new(),
+            taken: HashMap::new(),
             served_place: HashMap::new(),
             served_objects: HashMap::new(),
             place_failures: Vec::new(),
@@ -1076,6 +1090,7 @@ impl Loader {
                 file: None,
                 unknown: Vec::new(),
                 objects: Vec::new(),
+                files: Vec::new(),
             };
             match &key {
                 LaneKey::Default(_) => {
@@ -1141,6 +1156,12 @@ impl Loader {
             if let Some(date) = date {
                 self.modified.insert(entry.name.clone(), date);
             }
+            let ids = entry.files.iter().map(|copy| copy.id.clone()).collect();
+            self.served_files.insert(entry.name.clone(), ids);
+            if let Some(file) = &entry.file {
+                self.taken
+                    .insert(entry.name.clone(), (file.clone(), entry.files));
+            }
             // the place number inside this lane, as `discover` gives it to the definitions
             self.served_place
                 .insert(entry.name.clone(), (0, entry.file));
@@ -1175,6 +1196,8 @@ impl Loader {
         });
         self.served_objects
             .insert(record.name.clone(), files.collect());
+        let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
+        self.served_files.insert(record.name.clone(), ids.collect());
         self.served.insert(record.name.clone(), state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
@@ -1191,9 +1214,44 @@ impl Loader {
             .get(id)
             .filter(|(cached, _)| cached == identity)
             .map_or_else(
-                || self.restored_objects(set, identity),
+                || {
+                    let restored = self.restored_objects(set, identity);
+                    if restored.is_empty() {
+                        self.taken_objects(set, identity)
+                    } else {
+                        restored
+                    }
+                },
                 |(_, objects)| objects.clone(),
             )
+    }
+
+    /// The files of a taken-over flag set that the entry names: they stand in while the new place cannot list them.
+    fn taken_objects(&self, set: &str, identity: &EntryIdentity) -> Vec<ObjectInfo> {
+        let (connection, key, prefix) = identity;
+        let Some((_, copies)) = self.taken.get(set) else {
+            return Vec::new();
+        };
+        copies
+            .iter()
+            .filter(|copy| {
+                let (of, name) = &copy.id;
+                of == connection
+                    && key.as_ref().map_or_else(
+                        || prefix.as_ref().is_some_and(|p| name.starts_with(p)),
+                        |key| key == name,
+                    )
+            })
+            .map(|copy| ObjectInfo {
+                key: copy.id.1.clone(),
+                version: copy.cached.version.clone(),
+                modified: copy.cached.modified.and_then(|at| {
+                    let since = u64::try_from(at.as_second()).ok()?;
+                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                }),
+                size: None,
+            })
+            .collect()
     }
 
     /// The restored files of a flag set that the entry of a flag set names: they stand in while the store cannot list
@@ -2168,6 +2226,9 @@ impl Loader {
                 .map(|info| (connection.to_owned(), info.key.clone()))
                 .collect(),
         );
+        self.taken.retain(|_, ((of, key), _)| {
+            of == connection && listed.iter().any(|info| info.key == *key)
+        });
         self.forget_restored(listed, connection);
     }
 
@@ -2242,12 +2303,14 @@ impl Loader {
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
                         if let Some(file) = file {
+                            let read = (spec.connection.clone(), info.key.clone());
+                            let named = file.name.clone().filter(|n| !n.is_empty());
+                            let named = named.unwrap_or_else(|| stem(&info.key));
+                            // the file defines another flag set now: what was taken over for it stands in for nothing
+                            self.taken
+                                .retain(|name, (of, _)| *of != read || *name == named);
                             found.push(SetDef {
-                                name: file
-                                    .name
-                                    .clone()
-                                    .filter(|n| !n.is_empty())
-                                    .unwrap_or_else(|| stem(&info.key)),
+                                name: named,
                                 connection: spec.connection.clone(),
                                 api_keys: file.api_keys.clone(),
                                 entries: file.flags.clone(),
@@ -2325,11 +2388,28 @@ impl Loader {
         previous
     }
 
+    /// The definition of the flag set file that a taken-over flag set came from starts with the last good content that
+    /// the removed place had of its flag files; no other definition gets it.
+    fn start_from_taken(&mut self, def: &SetDef) {
+        let Some((file, copies)) = self.taken.get(&def.name) else {
+            return;
+        };
+        if def.file.as_ref() != Some(file) {
+            return;
+        }
+        for copy in copies {
+            self.flag_files
+                .entry(copy.id.clone())
+                .or_insert_with(|| copy.cached.clone());
+        }
+    }
+
     async fn build(&mut self, def: &SetDef, failures: &mut usize) -> FlagSetState {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
         };
+        self.start_from_taken(def);
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut versions = vec![def.object_version.as_str().to_owned()];
         // the date of a flag set: the newest modification time among its flag set file and the files it names, none
@@ -2624,6 +2704,8 @@ impl Loader {
                         }
                         return Some(handle);
                     }
+                    // a taken-over flag set is not built without the segments that it was served with
+                    self.lacks.segments |= self.taken.contains_key(&def.name);
                     continue;
                 }
             };
@@ -2900,15 +2982,18 @@ impl Loader {
     /// A flag set that left is forgotten.
     fn forget_sets(&mut self, names: &[String]) {
         self.announced.retain(|name, _| names.contains(name));
-        self.modified.retain(|name, _| names.contains(name));
+        let taken = &self.taken;
+        self.modified
+            .retain(|name, _| names.contains(name) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
-        self.served
-            .retain(|name, _| names.contains(name) || restored.contains_key(name));
-        self.served_place
-            .retain(|name, _| names.contains(name) || restored.contains_key(name));
-        self.served_objects
-            .retain(|name, _| names.contains(name) || restored.contains_key(name));
+        let stays = |name: &String| {
+            names.contains(name) || restored.contains_key(name) || taken.contains_key(name)
+        };
+        self.served.retain(|name, _| stays(name));
+        self.served_place.retain(|name, _| stays(name));
+        self.served_objects.retain(|name, _| stays(name));
+        self.served_files.retain(|name, _| stays(name));
         self.segment_ids.retain(|name, _| names.contains(name));
     }
 
@@ -2957,6 +3042,12 @@ impl Loader {
                 .values()
                 .flat_map(|record| &record.objects)
                 .map(|o| (o.connection.clone(), o.key.clone())),
+        );
+        touched.extend(
+            self.taken
+                .values()
+                .flat_map(|(_, copies)| copies)
+                .map(|copy| copy.id.clone()),
         );
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
@@ -3081,6 +3172,7 @@ impl Loader {
                 serve_state(def, state, entries);
                 let built = self.built_objects(def, touched);
                 self.served_objects.insert(def.name.clone(), built);
+                self.served_files.insert(def.name.clone(), touched.clone());
                 return;
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
@@ -3099,12 +3191,33 @@ impl Loader {
         }
     }
 
+    /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
+    /// takes it over reads a file that differs from it.
+    fn copies_of(&self, set: &str) -> Vec<FlagCopy> {
+        self.served_files
+            .get(set)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                let cached = self.flag_files.get(id).filter(|c| c.good)?;
+                let mut cached = cached.clone();
+                cached.version = cached.content.clone();
+                cached.refused = None;
+                Some(FlagCopy {
+                    id: id.clone(),
+                    cached,
+                })
+            })
+            .collect()
+    }
+
     /// Give each entry that serves the files of what it serves.
     fn attach_objects(&self, entries: &mut [LaneEntry]) {
         for entry in entries.iter_mut().filter(|entry| entry.state.is_some()) {
             if let Some(objects) = self.served_objects.get(&entry.name) {
                 entry.objects.clone_from(objects);
             }
+            entry.files = self.copies_of(&entry.name);
         }
     }
 
@@ -3267,6 +3380,7 @@ impl Loader {
                 && def.standing == Standing::Current
             {
                 self.restored_records.remove(&def.name);
+                self.taken.remove(&def.name);
             }
             self.settle(def, state, (cut, had_problem), &files, &mut entries);
             // every way of settling a flag set pushes exactly one entry
@@ -3356,6 +3470,7 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
         file: def.file.clone(),
         unknown: Vec::new(),
         objects: Vec::new(),
+        files: Vec::new(),
     });
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
