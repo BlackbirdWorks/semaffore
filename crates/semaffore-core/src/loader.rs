@@ -2208,7 +2208,7 @@ impl Loader {
             if let Some(handle) = &state.segments {
                 let failed = handle.0.refresh().await;
                 if failed > 0 {
-                    tracing::warn!(flag_set = %state.name, failed, "segments could not be refreshed (snapshot sets, or the metadata of lookup segments), keeping the last good state");
+                    tracing::debug!(flag_set = %state.name, failed, "segments could not be refreshed (snapshot sets, or the metadata of lookup segments), keeping the last good state");
                 }
             }
         }
