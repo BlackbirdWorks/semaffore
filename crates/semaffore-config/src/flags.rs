@@ -50,6 +50,7 @@ pub struct ProgressiveRollout {
 /// A targeting rule or the default rule.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Rule {
     /// Name.
     pub name: Option<String>,
@@ -157,6 +158,7 @@ pub struct Flag {
 /// A flag file: flag key to flag, no header. Keys keep their source text (`on`, `123`, `2024-01-01`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(transparent)]
+#[non_exhaustive]
 pub struct Flags(pub BTreeMap<String, Flag>);
 
 impl Flags {

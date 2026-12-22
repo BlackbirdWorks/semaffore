@@ -595,6 +595,7 @@ pub enum Protocol {
 /// Self-signed certificate hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SelfSigned {
     /// Hosts.
     #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
@@ -643,6 +644,7 @@ pub struct Listener {
 /// Shutdown tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Shutdown {
     /// Delay before the hard stop (may be `0`).
     pub drain_delay: Option<DelayOrZero>,
