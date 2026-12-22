@@ -323,10 +323,8 @@ pub async fn shutdown_bounded(
         .name("telemetry-shutdown".to_owned())
         .spawn(move || {
             let outcome = shutdown_pair(
-                traces.map(|otel| move |left| otel.shutdown(left).map_err(ShutdownError::Provider)),
-                metrics.map(|provider| {
-                    move |left| provider.shutdown(left).map_err(ShutdownError::Provider)
-                }),
+                traces.map(|otel| move |left| otel.shutdown(left)),
+                metrics.map(|provider| move |left| provider.shutdown(left)),
                 bound,
                 clock.as_ref(),
             );
