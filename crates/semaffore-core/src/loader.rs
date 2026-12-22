@@ -606,11 +606,19 @@ impl RebuiltSets {
     }
 }
 
-/// The last good content of one flag file, as a lane hands it to the place that takes its flag set over.
+/// The last good content of one flag file or segments file, as a lane hands it to the place that takes its flag set
+/// over.
 #[derive(Debug, Clone)]
-pub struct FlagCopy {
+pub struct FileCopy {
     id: ObjectId,
-    cached: CachedFlags,
+    content: Copied,
+}
+
+#[derive(Debug, Clone)]
+enum Copied {
+    Flags(CachedFlags),
+    /// The version the document was read at, and its bytes for the cache directory (none without one).
+    Segments(Version, Arc<SegmentsDocument>, Option<DatedBody>),
 }
 
 #[derive(Debug, Clone)]
@@ -818,7 +826,7 @@ pub struct Loader {
     served_files: HashMap<String, BTreeSet<ObjectId>>,
     // the flag sets taken over from a removed place that this lane has not built cleanly yet, with their flag set file
     // and the last good content of their flag files
-    taken: HashMap<String, (ObjectId, Vec<FlagCopy>)>,
+    taken: HashMap<String, (ObjectId, Vec<FileCopy>)>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
     served_place: HashMap<String, (usize, Option<ObjectId>)>,
     /// The files what a flag set served last was built from, as `/info` lists them.
@@ -1137,6 +1145,7 @@ impl Loader {
                 incomplete: true,
                 listing: Listing::Failed,
                 set_files: None,
+                skipped: BTreeSet::new(),
                 report: PlaceReport::default(),
             });
         }
@@ -1234,18 +1243,21 @@ impl Loader {
         };
         copies
             .iter()
-            .filter(|copy| {
-                let (of, name) = &copy.id;
+            .filter_map(|copy| match &copy.content {
+                Copied::Flags(cached) => Some((&copy.id, cached)),
+                Copied::Segments(..) => None,
+            })
+            .filter(|((of, name), _)| {
                 of == connection
                     && key.as_ref().map_or_else(
                         || prefix.as_ref().is_some_and(|p| name.starts_with(p)),
                         |key| key == name,
                     )
             })
-            .map(|copy| ObjectInfo {
-                key: copy.id.1.clone(),
-                version: copy.cached.version.clone(),
-                modified: copy.cached.modified.and_then(|at| {
+            .map(|(id, cached)| ObjectInfo {
+                key: id.1.clone(),
+                version: cached.version.clone(),
+                modified: cached.modified.and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
                     std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
                 }),
@@ -2417,21 +2429,48 @@ impl Loader {
         previous
     }
 
+    /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
+    fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
+        let (file, copies) = self.taken.get(&def.name)?;
+        (def.file.as_ref() == Some(file)).then_some(copies.as_slice())
+    }
+
+    /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
+    /// names: what was taken over of any other file is dropped, also while the flag set has another problem.
+    fn drop_left_copies(&mut self, def: &SetDef, files: &BTreeSet<ObjectId>) {
+        if self.incomplete || def.standing != Standing::Current {
+            return;
+        }
+        if let Some((file, copies)) = self.taken.get_mut(&def.name)
+            && def.file.as_ref() == Some(file)
+        {
+            copies.retain(|copy| files.contains(&copy.id));
+        }
+    }
+
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
     /// the last good content that the removed place had of its flag files; no other definition gets it.
     fn begin_build(&mut self, def: &SetDef) {
         self.build_modified = def.modified;
         self.build_records.clear();
-        let Some((file, copies)) = self.taken.get(&def.name) else {
+        let Some(copies) = self.taken_of(def) else {
             return;
         };
-        if def.file.as_ref() != Some(file) {
-            return;
-        }
-        for copy in copies {
-            self.flag_files
-                .entry(copy.id.clone())
-                .or_insert_with(|| copy.cached.clone());
+        let copies = copies.to_vec();
+        for FileCopy { id, content } in copies {
+            match content {
+                Copied::Flags(cached) => {
+                    self.flag_files.entry(id).or_insert(cached);
+                }
+                Copied::Segments(version, doc, body) => {
+                    self.segment_files
+                        .entry(id.clone())
+                        .or_insert((version, doc));
+                    if let Some(body) = body {
+                        self.segment_bodies.entry(id).or_insert(body);
+                    }
+                }
+            }
         }
     }
 
@@ -2734,7 +2773,7 @@ impl Loader {
                         return Some(handle);
                     }
                     // a taken-over flag set is not built without the segments that it was served with
-                    self.lacks.segments |= self.taken.contains_key(&def.name);
+                    self.lacks.segments |= self.taken_of(def).is_some();
                     continue;
                 }
             };
@@ -3222,22 +3261,29 @@ impl Loader {
 
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
     /// takes it over reads a file that differs from it.
-    fn copies_of(&self, set: &str) -> Vec<FlagCopy> {
-        self.served_files
-            .get(set)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| {
-                let cached = self.flag_files.get(id).filter(|c| c.good)?;
-                let mut cached = cached.clone();
-                cached.version = cached.content.clone();
-                cached.refused = None;
-                Some(FlagCopy {
-                    id: id.clone(),
-                    cached,
-                })
+    fn copies_of(&self, set: &str) -> Vec<FileCopy> {
+        let served = self.served_files.get(set).into_iter().flatten();
+        let listed = self.segment_ids.get(set).into_iter().flatten();
+        let ids: BTreeSet<&ObjectId> = served.chain(listed).collect();
+        let flags = ids.iter().filter_map(|&id| {
+            let cached = self.flag_files.get(id).filter(|c| c.good)?;
+            let mut cached = cached.clone();
+            cached.version = cached.content.clone();
+            cached.refused = None;
+            Some(FileCopy {
+                id: id.clone(),
+                content: Copied::Flags(cached),
             })
-            .collect()
+        });
+        let segments = ids.iter().filter_map(|&id| {
+            let (version, doc) = self.segment_files.get(id)?;
+            let body = self.segment_bodies.get(id).cloned();
+            Some(FileCopy {
+                id: id.clone(),
+                content: Copied::Segments(version.clone(), Arc::clone(doc), body),
+            })
+        });
+        flags.chain(segments).collect()
     }
 
     /// Give each entry that serves the files of what it serves.
@@ -3261,6 +3307,7 @@ impl Loader {
     fn publish_lane(
         &mut self,
         entries: Vec<LaneEntry>,
+        skipped: BTreeSet<ObjectId>,
         live_sets: &BTreeSet<String>,
         failures: usize,
     ) {
@@ -3270,6 +3317,7 @@ impl Loader {
         let out = LaneOut {
             report,
             set_files: self.found_set_files.take(),
+            skipped,
             entries,
             modified: self.modified.clone(),
             unread,
@@ -3301,6 +3349,7 @@ impl Loader {
         out.incomplete = true;
         out.listing = Listing::Failed;
         out.set_files = None;
+        out.skipped.clear();
         out.report.incomplete.clone_from(&self.unlisted);
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
@@ -3351,6 +3400,37 @@ impl Loader {
         defs.iter().map(|d| d.label.clone()).collect()
     }
 
+    /// Build one flag set of a place that this pass reads and add its entry.
+    async fn load_set(&mut self, def: &SetDef, failures: &mut usize, entries: &mut Vec<LaneEntry>) {
+        let events = self.problem_events;
+        self.build_fresh = 0;
+        self.lacks = Lacks::default();
+        let failed_before = *failures;
+        let cut_before = self.round.refused();
+        let seen_before = std::mem::take(&mut self.touched);
+        let state = Box::pin(self.build(def, failures)).await;
+        let files = self.touched.clone();
+        let unknown = self.note_touched(seen_before);
+        if let Some(slot) = self.place_failures.get_mut(def.place) {
+            *slot = slot.saturating_add(failures.saturating_sub(failed_before));
+        }
+        let cut = self.round.refused() != cut_before;
+        let had_problem = self.problem_events != events;
+        if !cut {
+            self.drop_left_copies(def, &files);
+        }
+        // built from what the store holds now: the saved copy of the set stands in for nothing any more
+        if !cut && !had_problem && *failures == failed_before && def.standing == Standing::Current {
+            self.restored_records.remove(&def.name);
+            self.taken.remove(&def.name);
+        }
+        self.settle(def, state, (cut, had_problem), &files, entries);
+        // every way of settling a flag set pushes exactly one entry
+        if let Some(entry) = entries.last_mut() {
+            entry.unknown = unknown;
+        }
+    }
+
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
         let mut failures = 0_usize;
         self.refusal_failures = 0;
@@ -3371,8 +3451,13 @@ impl Loader {
         let live_sets = self.note_live(&defs);
         let mut names: Vec<String> = Vec::new();
         let mut entries: Vec<LaneEntry> = Vec::new();
+        let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
         for def in &defs {
             if names.contains(&def.name) {
+                // the file was read, or it stands in with what it said before
+                if def.standing == Standing::Current || def.standing == Standing::BadKeys {
+                    skipped.extend(def.file.clone());
+                }
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
@@ -3388,34 +3473,7 @@ impl Loader {
                 self.serve_cached(def, &mut entries);
                 continue;
             }
-            let events = self.problem_events;
-            self.build_fresh = 0;
-            self.lacks = Lacks::default();
-            let failed_before = failures;
-            let cut_before = self.round.refused();
-            let seen_before = std::mem::take(&mut self.touched);
-            let state = Box::pin(self.build(def, &mut failures)).await;
-            let files = self.touched.clone();
-            let unknown = self.note_touched(seen_before);
-            if let Some(slot) = self.place_failures.get_mut(def.place) {
-                *slot = slot.saturating_add(failures.saturating_sub(failed_before));
-            }
-            let cut = self.round.refused() != cut_before;
-            let had_problem = self.problem_events != events;
-            // built from what the store holds now: the saved copy of the set stands in for nothing any more
-            if !cut
-                && !had_problem
-                && failures == failed_before
-                && def.standing == Standing::Current
-            {
-                self.restored_records.remove(&def.name);
-                self.taken.remove(&def.name);
-            }
-            self.settle(def, state, (cut, had_problem), &files, &mut entries);
-            // every way of settling a flag set pushes exactly one entry
-            if let Some(entry) = entries.last_mut() {
-                entry.unknown = unknown;
-            }
+            Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
         }
         self.end_round();
         self.attach_objects(&mut entries);
@@ -3441,7 +3499,7 @@ impl Loader {
         let sets = states.len();
         let failed = self.failed(failures, unlisted);
         if self.lane.is_some() {
-            self.publish_lane(entries, &live_sets, failures);
+            self.publish_lane(entries, skipped, &live_sets, failures);
             return PassReport {
                 sets,
                 flags,

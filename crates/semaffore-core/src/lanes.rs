@@ -12,7 +12,7 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
 use crate::cache::set_id;
-use crate::loader::FlagCopy;
+use crate::loader::FileCopy;
 use crate::loader::{
     DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
 };
@@ -40,7 +40,7 @@ pub struct LaneEntry {
     /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
     pub objects: Vec<ServedObject>,
     /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
-    pub files: Vec<FlagCopy>,
+    pub files: Vec<FileCopy>,
 }
 
 impl LaneEntry {
@@ -90,6 +90,8 @@ pub struct LaneOut {
     pub listing: Listing,
     /// The flag set files the pass found, as connection and key; none when it did not list them.
     pub set_files: Option<BTreeSet<(String, String)>>,
+    /// The flag set files the pass read that have no entry: another file took the name they define.
+    pub skipped: BTreeSet<(String, String)>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
 }
@@ -363,7 +365,9 @@ impl Gather {
                     return false;
                 };
                 // the place read the flag set file: what it says of the flag set stands
-                if out.entries.iter().any(|e| e.file.as_ref() == Some(file)) {
+                if out.skipped.contains(file)
+                    || out.entries.iter().any(|e| e.file.as_ref() == Some(file))
+                {
                     return false;
                 }
                 // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless

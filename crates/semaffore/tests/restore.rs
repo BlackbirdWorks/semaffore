@@ -1468,7 +1468,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
             restore: false,
         },
         Case {
-            name: "the restore and the save panic",
+            name: "the restore panics",
             restore: true,
         },
     ];
@@ -1496,11 +1496,14 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
             None,
             None,
         ));
-        let mut tried = saves.subscribe();
-        let first = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
-        assert!(first, "{}: no save was tried", case.name);
+        // after a restore that panics nothing is saved
+        if !case.restore {
+            let mut tried = saves.subscribe();
+            let first = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(first, "{}: no save was tried", case.name);
+        }
         lock(&files.files).insert(
             "one/c.yaml".to_owned(),
             "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n".to_owned(),
@@ -1516,7 +1519,57 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         stop.send_replace(true);
         let joined = tokio::time::timeout(GUARD, task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
+        assert_eq!(*saves.borrow() == 0, case.restore, "{}: saves", case.name);
     }
+}
+
+/// A copy whose restore panics, over a copy that holds flag sets.
+struct PanicsOnRestore(Cache);
+
+impl SnapshotCache for PanicsOnRestore {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async {
+            assert!(self.0.0.is_poisoned(), "the double panics");
+            Vec::new()
+        })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        self.0.save(sets)
+    }
+}
+
+/// What the relay could not restore it does not know, so it does not write over the copy: the flag sets of a source
+/// that is down stay on disk.
+#[tokio::test]
+async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
+    let (files, cache) = source(true);
+    run(&files, &cache, "").await;
+    lock(&files.down).push("two/");
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, _) = loader(&files, &cache, "", &registry, &status);
+    let loader = loader.with_cache(Box::new(PanicsOnRestore(cache.clone())));
+    let (stop, stopped) = watch::channel(false);
+    let waiter = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
+    let task = tokio::spawn(run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        Spread::new(7),
+        stopped,
+        None,
+        None,
+    ));
+    let looked = tokio::time::timeout(GUARD, status.subscribe().wait_for(|n| *n >= 2))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "no pass");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the run ends");
+    let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+    assert_eq!(saved, ["a", "b"]);
 }
 
 /// Go keeps everything that a place published while the place cannot be listed, also when one of its flag sets is the
