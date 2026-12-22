@@ -410,14 +410,7 @@ pub struct Polling {
 /// # Errors
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
 pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
-    let Polling {
-        loader,
-        settings,
-        waiter,
-        spread,
-        stop,
-    } = polling;
-    run_after_connections_refreshable(gate, loader, settings, waiter, spread, stop, None).await
+    run_after_connections_refreshable(gate, polling, None).await
 }
 
 /// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
@@ -426,11 +419,7 @@ pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
 pub async fn run_after_connections_refreshable(
     gate: StartGate,
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
+    polling: Polling,
     places: Option<Arc<Places>>,
 ) -> Result<(), StartFailed> {
     let StartGate {
@@ -439,14 +428,9 @@ pub async fn run_after_connections_refreshable(
         status,
         tally,
     } = gate;
-    let polling = Polling {
-        loader,
-        settings,
-        waiter: Arc::clone(&waiter),
-        spread,
-        stop: stop.clone(),
-    };
-    let mut passes = std::pin::pin!(run_refreshable(polling, places.clone()));
+    let waiter = Arc::clone(&polling.waiter);
+    let stop = polling.stop.clone();
+    let mut passes = Box::pin(run_refreshable(polling, places.clone()));
     let mut connections = std::pin::pin!(wait_for_connections(
         &waits,
         limit,
@@ -675,7 +659,7 @@ impl Running {
     }
 }
 
-/// Configuration for [`run_meta_watch_traced`].
+/// Configuration for [`run_meta_watch`].
 pub struct MetaWatch {
     /// Bootstrap connection name watched by this loop.
     pub connection: String,
@@ -709,30 +693,9 @@ impl std::fmt::Debug for MetaWatch {
 /// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
 /// ends (for a test or a metric).
+///
+/// Each pass starts a segment background root span when `watch.tracer` is set.
 pub async fn run_meta_watch(
-    connection: &str,
-    registry: Arc<Registry>,
-    waiter: &dyn Waiter,
-    jitter: impl FnMut(Duration) -> Duration,
-    on_pass: Arc<dyn Fn(bool) + Send + Sync>,
-    stop: watch::Receiver<bool>,
-) {
-    run_meta_watch_traced(
-        MetaWatch {
-            connection: connection.to_owned(),
-            registry,
-            on_pass,
-            tracer: None,
-        },
-        waiter,
-        jitter,
-        stop,
-    )
-    .await;
-}
-
-/// Like [`run_meta_watch`], starting segment background root spans when `watch.tracer` is set.
-pub async fn run_meta_watch_traced(
     watch: MetaWatch,
     waiter: &dyn Waiter,
     mut jitter: impl FnMut(Duration) -> Duration,
@@ -961,18 +924,28 @@ pub async fn run_check(
     waiter: &dyn Waiter,
     stop: watch::Receiver<bool>,
 ) {
-    run_check_counted(name, store, bound, waiter, stop, &Tally::new(1)).await;
+    let checked = Checked { name, store, bound };
+    run_check_counted(checked, waiter, stop, &Tally::new(1)).await;
+}
+
+/// The connection one start check looks at.
+pub struct Checked<'a> {
+    /// The name of the connection.
+    pub name: &'a str,
+    /// Its store.
+    pub store: &'a dyn Awaited,
+    /// The bound of the check.
+    pub bound: Duration,
 }
 
 /// Like [`run_check`], recording the outcome in `tally` (the count of every connection of the start).
 pub async fn run_check_counted(
-    name: &str,
-    store: &dyn Awaited,
-    bound: Duration,
+    checked: Checked<'_>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
     tally: &Tally,
 ) {
+    let Checked { name, store, bound } = checked;
     let began = tokio::time::Instant::now();
     let verdict = tokio::select! {
         verdict = run_bounded(store, bound, false, waiter) => verdict,
