@@ -91,7 +91,8 @@ struct Checksum {
     value: String,
 }
 
-#[derive(Debug, Serialize)]
+// no `Debug`: it holds API keys
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetOut<'a> {
     api_version: &'a str,
@@ -99,7 +100,7 @@ struct SetOut<'a> {
     flag_sets: [SetBody<'a>; 1],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetBody<'a> {
     name: &'a str,
