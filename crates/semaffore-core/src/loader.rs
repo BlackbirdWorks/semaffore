@@ -1642,15 +1642,13 @@ impl Loader {
 
     /// semaphore `discover`: a place with more flag set files than the bound, or more than twice that many keys, is not
     /// listed: its flag sets stay as they are.
-    fn over_budget(&mut self, index: usize, objects: &[ObjectInfo]) -> bool {
-        let files = objects.iter().filter(|o| is_listed(&o.key)).count();
+    fn over_budget(&mut self, index: usize, files: usize, keys: usize) -> bool {
         let prefix = self.cfg.set_sources.get(index).and_then(|spec| {
             let prefix = spec.prefix.as_deref()?;
             Some(format!("{}/{prefix}", spec.connection))
         });
         let max_keys = self.max_objects.saturating_mul(2);
-        let Some(source) = prefix.filter(|_| files > self.max_objects || objects.len() > max_keys)
-        else {
+        let Some(source) = prefix.filter(|_| files > self.max_objects || keys > max_keys) else {
             return false;
         };
         self.listing = Listing::Failed;
@@ -1667,7 +1665,7 @@ impl Loader {
         self.listing_failures.push(if files > self.max_objects {
             format!("{files} flag set files, the limit is {}", self.max_objects)
         } else {
-            format!("{} keys, the limit is {max_keys}", objects.len())
+            format!("{keys} keys, the limit is {max_keys}")
         });
         true
     }
@@ -1885,25 +1883,27 @@ impl Loader {
         key: Option<&str>,
         prefix: Option<&str>,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
-        let mut found = self.list_all(connection, key, prefix).await?;
-        if key.is_none() {
-            found.retain(|o| is_listed(&o.key));
-        }
-        Ok(found)
+        let listed = self.list_counted(connection, key, prefix).await;
+        listed.map(|(objects, _)| objects)
     }
 
-    /// Every key of the place, the ones that no pass reads included.
-    async fn list_all(
+    /// The objects of [`Loader::list_entry`] and how many keys the listing held, the ones no pass reads included.
+    async fn list_counted(
         &mut self,
         connection: &str,
         key: Option<&str>,
         prefix: Option<&str>,
-    ) -> Result<Vec<ObjectInfo>, SourceError> {
-        match (key, prefix) {
-            (Some(key), _) => self.list(connection, key, true).await,
-            (None, Some(prefix)) => self.list(connection, prefix, false).await,
-            (None, None) => Ok(Vec::new()),
+    ) -> Result<(Vec<ObjectInfo>, usize), SourceError> {
+        let mut found = match (key, prefix) {
+            (Some(key), _) => self.list(connection, key, true).await?,
+            (None, Some(prefix)) => self.list(connection, prefix, false).await?,
+            (None, None) => Vec::new(),
+        };
+        let keys = found.len();
+        if key.is_none() {
+            found.retain(|o| is_listed(&o.key));
         }
+        Ok((found, keys))
     }
 
     /// One object through the request budget of the round.
@@ -2328,20 +2328,17 @@ impl Loader {
             }
             let before = *failures;
             match self
-                .list_all(
+                .list_counted(
                     &spec.connection,
                     spec.key.as_deref(),
                     spec.prefix.as_deref(),
                 )
                 .await
             {
-                Ok(objects) if self.over_budget(index, &objects) => {
+                Ok((objects, keys)) if self.over_budget(index, objects.len(), keys) => {
                     *failures = failures.saturating_add(1);
                 }
-                Ok(mut objects) => {
-                    if spec.key.is_none() {
-                        objects.retain(|o| is_listed(&o.key));
-                    }
+                Ok((objects, _)) => {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
