@@ -1418,7 +1418,6 @@ impl Loader {
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);
-                self.refusals.remove(&id);
                 self.set_files.insert(
                     id,
                     CachedSetFile {
