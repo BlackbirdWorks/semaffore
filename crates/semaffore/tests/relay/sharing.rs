@@ -204,3 +204,56 @@ async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_def
     assert!(Arc::ptr_eq(&one.flags["g"], &two.flags["g"]));
     rig.stop().await;
 }
+
+#[tokio::test]
+async fn a_flag_file_is_held_while_a_flag_set_names_it() {
+    struct Case {
+        name: &'static str,
+        one: &'static [&'static str],
+        two: &'static [&'static str],
+        parsed: usize,
+    }
+    // semaphore `flagdata/consumer.go`: one unit per file however many sets name it, pruned when none does
+    let cases = [
+        Case {
+            name: "one of two sets leaves the file",
+            one: &["a.yaml"],
+            two: &["b.yaml"],
+            parsed: 0,
+        },
+        Case {
+            name: "no set names the file",
+            one: &["a.yaml"],
+            two: &["a.yaml"],
+            parsed: 0,
+        },
+        Case {
+            name: "the file is named again and read again",
+            one: &["a.yaml", "b.yaml"],
+            two: &["a.yaml"],
+            parsed: 1,
+        },
+    ];
+    let files = [
+        (
+            "flagsets/one.yaml",
+            set_of_files(KEY_ONE, &["a.yaml", "b.yaml"]),
+        ),
+        ("flagsets/two.yaml", set_of_files(KEY_TWO, &["b.yaml"])),
+        ("a.yaml", file_of("f", "1")),
+        ("b.yaml", file_of("g", "2")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    assert_eq!(rig.loader.stats().queries_parsed, 2, "each file read once");
+    for case in cases {
+        let before = rig.loader.stats().queries_parsed;
+        for (set, key, names) in [("one", KEY_ONE, case.one), ("two", KEY_TWO, case.two)] {
+            let path = rig.dir.path().join(format!("flagsets/{set}.yaml"));
+            std::fs::write(path, set_of_files(key, names)).unwrap();
+        }
+        rig.loader.pass().await;
+        let got = rig.loader.stats().queries_parsed - before;
+        assert_eq!(got, case.parsed, "{}", case.name);
+    }
+    rig.stop().await;
+}
