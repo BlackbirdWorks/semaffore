@@ -10,7 +10,7 @@ use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_testhelpers::{LogCapture, capture_logs};
 
 const SETS: usize = 60;
@@ -94,6 +94,7 @@ struct Rig {
     clock: Arc<AtomicU64>,
     loader: Loader,
     registry: Arc<Registry>,
+    status: Arc<Status>,
 }
 
 #[cfg(test)]
@@ -130,17 +131,14 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
     };
     let shared: Arc<dyn Source> = Arc::new(source);
     let sources = BTreeMap::from([("flags".to_owned(), shared)]);
-    let loader = Loader::new(
-        config,
-        sources,
-        Arc::clone(&registry),
-        Arc::new(Status::new()),
-    );
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status));
     Rig {
         files,
         clock,
         loader,
         registry,
+        status,
     }
 }
 
@@ -485,5 +483,76 @@ async fn the_pages_of_a_listing_count_as_paid_passes() {
             loader.pass().await;
         }
         assert_eq!(long_rounds(&log), case.want, "{}", case.name);
+    }
+}
+
+/// The readiness after each pass, as `/readyz` says it, without the repeats.
+#[cfg(test)]
+async fn readiness_until_served(rig: &mut Rig, sets: usize, seen: &mut Vec<Readiness>) {
+    for _ in 0..100 {
+        let (served, _) = rig.pass().await;
+        let now = rig.status.readiness();
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        if served == sets {
+            return;
+        }
+    }
+}
+
+/// semaphore `Readiness.state`: a pass that only the request limit cut never says `degraded`.
+#[tokio::test]
+async fn a_round_under_the_request_limit_is_never_degraded() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+        // the first round, then a round that reads every flag set file again
+        want: (Vec<Readiness>, Vec<Readiness>),
+    }
+    let unread = Readiness::NotReady("flag-source-unread");
+    let empty = Readiness::Ready("empty");
+    let serving = Readiness::Ready("serving");
+    let cases = [
+        Case {
+            name: "the limit is spent by the listing: no flag set file is read yet",
+            limit: 1,
+            want: (vec![unread, empty, serving], vec![serving]),
+        },
+        Case {
+            name: "one flag set file is read by the first pass",
+            limit: 2,
+            want: (vec![empty, serving], vec![serving]),
+        },
+        Case {
+            name: "four flag set files are read by the first pass, not yet their flag file",
+            limit: 5,
+            want: (vec![empty, serving], vec![serving]),
+        },
+        Case {
+            name: "one pass reads everything",
+            limit: 100,
+            want: (vec![serving], vec![serving]),
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(case.limit, 8);
+        let mut first = Vec::new();
+        readiness_until_served(&mut rig, 8, &mut first).await;
+        for i in 0..8 {
+            rig.files.put(
+                &format!("flagsets/s{i:02}.yaml"),
+                &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n# v2\n"),
+            );
+        }
+        let mut later = Vec::new();
+        for _ in 0..30 {
+            rig.pass().await;
+            let now = rig.status.readiness();
+            if later.last() != Some(&now) {
+                later.push(now);
+            }
+        }
+        assert_eq!((first, later), case.want, "{}", case.name);
     }
 }

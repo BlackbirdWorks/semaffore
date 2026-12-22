@@ -2627,7 +2627,11 @@ impl Loader {
         // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
         // `serving`; only a source that could not be read or listed is `degraded`
         // the lane of the `flags` block has no source: semaphore never calls it degraded
-        let degraded = !self.cfg.set_sources.is_empty() && failures > self.refusal_failures;
+        // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
+        // refused read
+        let limit_only = self.round.refused() > 0 && !self.round.hard();
+        let degraded = !self.cfg.set_sources.is_empty()
+            && (self.listing == Listing::Failed || failures > self.refusal_failures && !limit_only);
         (unread, degraded)
     }
 
@@ -2637,7 +2641,7 @@ impl Loader {
         self.status.pass_done(
             unread,
             degraded,
-            sets == 0 && self.listing != Listing::Failed && self.round.refused() == 0,
+            sets == 0 && self.listing != Listing::Failed,
         );
     }
 

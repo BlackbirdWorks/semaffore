@@ -648,11 +648,11 @@ impl Gather {
             states.push(state.clone());
         }
         // semaphore, `Readiness.state`: only a source that cannot be listed is degraded before it is empty
-        // nor is it empty while the request limit has not let a place be read
-        let unread = slots
-            .outs
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.listing != Listing::Read));
+        // a place that the request limit cut is listed: one that was never read holds the readiness by itself
+        let unread = slots.outs.iter().any(|slot| {
+            slot.as_ref()
+                .is_none_or(|out| out.listing == Listing::Failed)
+        });
         let empty = states.is_empty() && !unread;
         (
             (Snapshot::new(states).with_modified(modified), empty),

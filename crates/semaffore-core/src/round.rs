@@ -142,6 +142,12 @@ impl Round {
         self.refused
     }
 
+    /// Whether a request of this pass failed for another reason than the limit.
+    #[must_use]
+    pub const fn hard(&self) -> bool {
+        self.hard
+    }
+
     /// The pass ends. Some when the round is now long and was not told yet.
     pub fn end(&mut self) -> Option<Long> {
         if self.hard || self.refused == 0 {
