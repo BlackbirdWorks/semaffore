@@ -135,6 +135,7 @@ fn settings(endpoint: String, ca_pem: Option<Vec<u8>>) -> Settings {
         trusted_caller: false,
         version: "test".to_owned(),
         ca_pem,
+        variables: semaffore_otel::Variables::default(),
     }
 }
 
@@ -208,7 +209,8 @@ fn https_collector_export_trusted_and_untrusted() {
         log.text()
     );
 
-    // a base endpoint with a query: the signal path goes on the path, before the query
+    // a base endpoint with a query: the signal path goes on the path and the query is not sent (the Go exporter builds
+    // the URL of a base from its scheme, host and path; the query can carry a credential)
     let ca = authority();
     let ca_pem = ca.pem.clone().into_bytes();
     let (address, requests) = collector(ca);
@@ -220,5 +222,5 @@ fn https_collector_export_trusted_and_untrusted() {
     one_span(&tracer);
     tracer.shutdown(Duration::from_secs(10)).unwrap();
     let line = requests.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(line, "POST /base/v1/traces?k=v HTTP/1.1");
+    assert_eq!(line, "POST /base/v1/traces HTTP/1.1");
 }

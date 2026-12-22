@@ -10,6 +10,7 @@ pub mod cors;
 pub mod gojson;
 pub mod listen;
 pub mod ofrep;
+pub mod otel_info;
 pub mod request;
 pub mod server;
 pub mod tls;

@@ -11,6 +11,22 @@ use serde_json::Value;
 const ROWS: &str = include_str!("fixtures/variation_rows.jsonl");
 const GAPS: &str = include_str!("fixtures/variation_gaps.jsonl");
 
+/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
+/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
+/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
+fn sample() -> Option<usize> {
+    let set = std::env::var("SEMAFFORE_SAMPLE")
+        .ok()
+        .and_then(|rows| rows.parse().ok());
+    set.or_else(|| cfg!(miri).then_some(300))
+        .filter(|rows| *rows > 0)
+}
+
+/// Every `step`th row, so that the sample spreads over the whole corpus.
+fn step(total: usize) -> usize {
+    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+}
+
 fn read(input: &str) -> Option<Value> {
     let text = format!("f:\n  variations:\n    a: {input}\n  defaultRule:\n    variation: a\n");
     let flags = Flags::from_yaml(&text).ok()?;
@@ -57,7 +73,8 @@ fn variation_rows_agree_with_the_go_relay() {
     let mut unexpected = Vec::new();
     let mut fixed = Vec::new();
     let mut count = 0usize;
-    for line in ROWS.lines() {
+    let rows: Vec<&str> = ROWS.lines().collect();
+    for line in rows.iter().step_by(step(rows.len())) {
         let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
@@ -72,7 +89,7 @@ fn variation_rows_agree_with_the_go_relay() {
             _ => {}
         }
     }
-    assert!(count > 2000, "rows: {count}");
+    assert!(sample().is_some() || count > 2000, "rows: {count}");
     assert!(
         fixed.is_empty(),
         "rows listed as gaps that agree now: {fixed:?}"

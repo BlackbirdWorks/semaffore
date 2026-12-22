@@ -108,6 +108,22 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
 /// this many rows; a refresh that loses more than a few rows fails here.
 const MIN_COMPARED: usize = 7_000;
 
+/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
+/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
+/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
+fn sample() -> Option<usize> {
+    let set = std::env::var("SEMAFFORE_SAMPLE")
+        .ok()
+        .and_then(|rows| rows.parse().ok());
+    set.or_else(|| cfg!(miri).then_some(300))
+        .filter(|rows| *rows > 0)
+}
+
+/// Every `step`th row, so that the sample spreads over the whole corpus.
+fn spread(total: usize) -> usize {
+    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+}
+
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 
 const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
@@ -123,7 +139,8 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
     let mut wrong = Vec::new();
     let mut wrong_paths = Vec::new();
     let mut compared = 0_usize;
-    for line in ROWS.lines() {
+    let rows: Vec<&str> = ROWS.lines().collect();
+    for line in rows.iter().step_by(spread(rows.len())) {
         let row: Value = serde_norway::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let go_accepts = row["go"].as_str() == Some("accept");
@@ -166,7 +183,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         }
     }
     assert!(
-        compared >= MIN_COMPARED,
+        sample().is_some() || compared >= MIN_COMPARED,
         "only {compared} rows compared, at least {MIN_COMPARED} expected: the corpus is truncated"
     );
     assert!(

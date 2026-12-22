@@ -61,7 +61,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = runtime.block_on(Box::pin(app::run_with(&config, &resolved.overrides)));
+    let result = runtime.block_on(Box::pin(app::run_with(
+        &config,
+        &resolved.overrides,
+        &resolved.telemetry,
+    )));
     let code = match &result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
