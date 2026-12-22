@@ -570,6 +570,15 @@ pub struct LoaderStats {
 
 type FlagFile = (Arc<BTreeMap<String, Flag>>, Arc<Queries>);
 
+/// What the flag set being built turned out not to have.
+#[derive(Debug, Default, Clone, Copy)]
+struct Lacks {
+    /// A segments file never loaded.
+    segments: bool,
+    /// No flag file is readable and none is held.
+    flag_file: bool,
+}
+
 /// Loads flag sets and publishes them.
 pub struct Loader {
     cfg: LoaderConfig,
@@ -616,7 +625,7 @@ pub struct Loader {
     telling: Box<Telling>,
     // what the flag set that is being built read fresh, and whether a segments file never loaded
     build_fresh: usize,
-    no_segments: bool,
+    lacks: Lacks,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
@@ -718,7 +727,7 @@ impl Loader {
             problem_events: 0,
             telling: Box::default(),
             build_fresh: 0,
-            no_segments: false,
+            lacks: Lacks::default(),
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             incomplete: false,
@@ -1214,7 +1223,7 @@ impl Loader {
             && let Some(reason) = self.refusals.get(&id).cloned()
         {
             self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
-            self.no_segments |= !kept;
+            self.lacks.segments |= !kept;
             return previous;
         }
         let source = self.sources.get(connection)?;
@@ -1224,20 +1233,20 @@ impl Loader {
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
                 self.note_child(owner, "segments", &id, problem, kept);
-                self.no_segments |= !kept;
+                self.lacks.segments |= !kept;
                 return previous;
             }
             Err(SourceError::Empty) => {
                 let problem = (ProblemKind::Empty, "the object is empty".to_owned());
                 self.note_child(owner, "segments", &id, problem, kept);
-                self.no_segments |= !kept;
+                self.lacks.segments |= !kept;
                 return previous;
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, "segments", &id, problem, kept);
-                self.no_segments |= !kept;
+                self.lacks.segments |= !kept;
                 return previous;
             }
         };
@@ -1272,7 +1281,7 @@ impl Loader {
                 self.segment_refused
                     .insert(id.clone(), info.version.clone());
                 self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
-                self.no_segments |= !kept;
+                self.lacks.segments |= !kept;
                 previous
             }
         }
@@ -1694,6 +1703,8 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         self.build_modified = def.modified;
         self.build_records.clear();
+        // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
+        let mut all_listed = true;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -1722,6 +1733,7 @@ impl Loader {
                     (last.unwrap_or_default(), false)
                 }
             };
+            all_listed &= listed;
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
@@ -1752,6 +1764,7 @@ impl Loader {
                 .get(..8)
                 .unwrap_or_default(),
         );
+        self.lacks.flag_file = parts.is_empty() && all_listed;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it)
@@ -1900,7 +1913,7 @@ impl Loader {
             .map(|(version, doc)| (Arc::clone(doc), version.clone()));
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, "segments", &id, problem, previous.is_some());
-        self.no_segments |= previous.is_none();
+        self.lacks.segments |= previous.is_none();
         previous
     }
 
@@ -2101,6 +2114,23 @@ impl Loader {
     /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
     /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
     /// first problem and drops the rest, `firstReason` words it).
+    /// Whether the flag set that was just built is not to be served, and the line that says so. Nothing to serve is one
+    /// reason: no flag file is readable now and none is held (`Consumer.finish`: a flag set needs at least one source,
+    /// a segments file does not count).
+    fn judge_whole(&mut self, def: &SetDef, had_problem: bool) -> bool {
+        let none_fresh = had_problem && self.build_fresh == 0;
+        // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
+        // set that keeps its last good version is not compared with semaphore yet
+        let never_served = !self.served.contains_key(&def.name);
+        if self.lacks.segments
+            || (none_fresh && never_served)
+            || (self.lacks.flag_file && (never_served || !had_problem))
+        {
+            self.fail_set_whole(def);
+        }
+        self.lacks.segments || self.lacks.flag_file || none_fresh
+    }
+
     fn fail_set_whole(&mut self, def: &SetDef) {
         let prefix = format!("{} / ", def.label);
         let first = self
@@ -2113,7 +2143,13 @@ impl Loader {
             });
         self.pass_problems
             .retain(|file, _| !file.starts_with(&prefix));
-        if let Some(reason) = first {
+        let reason = first.or_else(|| {
+            self.lacks.flag_file.then(|| {
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source"
+                    .to_owned()
+            })
+        });
+        if let Some(reason) = reason {
             let kept = self.served.contains_key(&def.name);
             self.note(
                 def.label.clone(),
@@ -2376,20 +2412,15 @@ impl Loader {
             }
             let events = self.problem_events;
             self.build_fresh = 0;
-            self.no_segments = false;
+            self.lacks = Lacks::default();
             let failed_before = failures;
             let mut state = Box::pin(self.build(def, &mut failures)).await;
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
             let had_problem = self.problem_events != events;
-            // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
-            // set that keeps its last good version is not compared with semaphore yet
-            let never_served = !self.served.contains_key(&def.name);
-            if self.no_segments || (had_problem && self.build_fresh == 0 && never_served) {
-                self.fail_set_whole(def);
-            }
-            if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
+            let unusable = self.judge_whole(def, had_problem);
+            if def.held || unusable {
                 // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
                 // valid now (or a segments file never loaded): it serves its last good version, else nothing
                 if let Some(held) = self.held_of(def) {

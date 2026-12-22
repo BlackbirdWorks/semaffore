@@ -19,6 +19,7 @@ use serde::de::value::StrDeserializer;
 use serde::de::{self, IntoDeserializer, Visitor};
 use serde_norway::{Number, Value};
 
+use crate::MEMBER;
 use crate::error::{ConfigError, ReadFault};
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -205,6 +206,8 @@ pub(super) struct Tree {
     decodes: Cell<usize>,
     aliased: Cell<usize>,
     notes: RefCell<Notes>,
+    /// A mapping or list tagged `!!null` is read as what it holds, not as a null.
+    tagged_null_collections_kept: bool,
 }
 
 /// One step of the path from the root to the node being read.
@@ -261,8 +264,9 @@ impl Tree {
     /// # Errors
     /// The reason the file is refused.
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
+        check_characters(text)?;
         let mut refused_at = None;
-        Self::build(text, &mut refused_at).map_err(|reason| {
+        let tree = Self::build(text, &mut refused_at).map_err(|reason| {
             // a syntax error keeps the line of the reader of the text, or the line the tree builder refused it at
             if reason == NOT_YAML {
                 if let Err(error) = serde_norway::from_str::<de::IgnoredAny>(text) {
@@ -273,7 +277,16 @@ impl Tree {
                 }
             }
             ConfigError::invalid("variations", reason)
-        })
+        })?;
+        // yaml.v3 takes no tab where a node could start: without a document such a line is a syntax error
+        if tree.root.is_none()
+            && text
+                .lines()
+                .any(|line| line.trim_start_matches([' ', '\u{feff}']).starts_with('\t'))
+        {
+            return Err(ConfigError::Read(ReadFault::Decode { line: None }));
+        }
+        Ok(tree)
     }
 
     fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, &'static str> {
@@ -383,6 +396,7 @@ impl Tree {
             decodes: Cell::new(0),
             aliased: Cell::new(0),
             notes: RefCell::default(),
+            tagged_null_collections_kept: false,
         }
     }
 
@@ -453,6 +467,20 @@ impl Tree {
             top: Values::Plain,
             aliased: false,
         })
+    }
+
+    pub(super) const fn keep_tagged_null_collections(&mut self) {
+        self.tagged_null_collections_kept = true;
+    }
+
+    /// The text of a scalar of the root mapping as written, merge keys expanded (`headerOf`).
+    pub(super) fn written_at_root(&self, key: &str) -> Option<String> {
+        let entries = self.entries(self.root?, false, 0, false).ok()?;
+        let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == key)?;
+        match self.nodes.get(self.target(value)) {
+            Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
+            _ => None,
+        }
     }
 
     fn line(&self, id: Id) -> usize {
@@ -588,7 +616,9 @@ impl Tree {
     fn is_null(&self, id: Id) -> bool {
         match self.nodes.get(id) {
             Some(Node::Scalar(scalar)) => matches!(scalar_value(scalar), Ok(Resolved::Null)),
-            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => tag == "!!null",
+            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => {
+                !self.tagged_null_collections_kept && tag == "!!null"
+            }
             _ => false,
         }
     }
@@ -605,6 +635,16 @@ const fn allowed_alias_ratio(decodes: usize) -> usize {
     let past = decodes.saturating_sub(ALIAS_RATIO_LOW);
     990_000_usize
         .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
+}
+
+/// The reader of `yaml.v3` refuses a character that YAML does not allow wherever it stands, comments included; the
+/// event parser here does not look. A JSON text is read by semaphore's JSON reader, which takes them in strings.
+fn check_characters(text: &str) -> Result<(), ConfigError> {
+    let allowed = |c: char| matches!(c, '\t' | '\n' | '\r' | ' '..='~' | '\u{85}' | '\u{a0}'..='\u{fffd}' | '\u{10000}'..);
+    if text.chars().all(allowed) || serde_json::from_str::<de::IgnoredAny>(text).is_ok() {
+        return Ok(());
+    }
+    Err(ConfigError::Read(ReadFault::Decode { line: None }))
 }
 
 /// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
@@ -764,6 +804,13 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
+        // `yaml.v3` decodes a list or a definition tagged `!!null`, but not the block of a pointer field
+        if matches!(name, "SegmentVersion" | "SegmentLru") {
+            let (_, node) = self.node()?;
+            if matches!(node, Node::Map(_, Some(tag)) if tag == "!!null") {
+                return Err(ReadError::Decode("a block tagged !!null".to_owned()));
+            }
+        }
         let values = match name {
             VARIATIONS => Values::Variation,
             METADATA => Values::Metadata,
@@ -812,10 +859,28 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
+        if name == MEMBER {
+            let (_, node) = self.node()?;
+            if !matches!(node, Node::Scalar(scalar) if node_tag(scalar) == "!!str") {
+                return Err(ReadError::Decode("expected a string".to_owned()));
+            }
+        }
         visitor.visit_newtype_struct(self)
+    }
+
+    /// An integer field takes a scalar that `yaml.v3` resolves to an integer: not `1.0` or `1e3`.
+    fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => match scalar_value(scalar) {
+                Ok(Resolved::Int(n)) => visitor.visit_i64(n),
+                _ => Err(ReadError::Decode("expected an integer".to_owned())),
+            },
+            _ => Err(ReadError::Decode("expected an integer".to_owned())),
+        }
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
@@ -831,7 +896,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     }
 
     serde::forward_to_deserialize_any! {
-        i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 char bytes byte_buf unit unit_struct
+        i8 i16 i32 i128 u8 u16 u32 u64 u128 char bytes byte_buf unit unit_struct
         tuple tuple_struct
     }
 }

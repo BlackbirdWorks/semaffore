@@ -40,3 +40,10 @@ fn segments_files_list_unknown_keys() {
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     assert_eq!(got, ["extra", "segments[0].onEror"]);
 }
+
+#[test]
+fn a_merge_key_of_a_segments_file_brings_its_unknown_keys() {
+    let yaml = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - <<: {qq: 1}\n    name: beta\n    members: [u]\n";
+    let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
+    assert_eq!(got, ["segments[0].qq"]);
+}

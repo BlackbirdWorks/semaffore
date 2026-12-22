@@ -18,7 +18,7 @@ pub struct Entry {
 }
 
 /// A flag set file as the relay reads it from a source: strict, one document.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SetFile {
     /// Name; defaults to the file name without its extension.
@@ -38,9 +38,18 @@ impl SetFile {
     /// Read a YAML flag set file.
     ///
     /// # Errors
-    /// A YAML error (unknown key, wrong type, empty, more than one document).
+    /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
+    /// a document.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Ok(serde_norway::from_str(text)?)
+        // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
+        // in it (it then has no source to serve)
+        if text.trim_start_matches('\u{feff}').lines().all(|line| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('#')
+        }) {
+            return Err(ConfigError::invalid("flag set file", "the file is empty"));
+        }
+        Ok(serde_norway::from_str::<Option<Self>>(text)?.unwrap_or_default())
     }
 }
 

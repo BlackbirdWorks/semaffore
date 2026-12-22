@@ -252,6 +252,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
     let status = Arc::new(Status::new());
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
+    let held = held_stores(&parts);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -328,6 +329,7 @@ pub async fn run_with(config: &Path, overrides: &Overrides) -> Result<(), RunErr
         watchers,
         checkers,
         flusher,
+        held,
     };
     finish(
         outcome,
@@ -381,6 +383,16 @@ fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
     {
         flusher.set_tracer(Arc::clone(tracer));
     }
+}
+
+/// The stores with a start-up check: the shutdown closes the tasks they own.
+fn held_stores(parts: &crate::wire::Parts) -> Vec<Arc<dyn Awaited>> {
+    parts
+        .waits
+        .iter()
+        .chain(&parts.checks)
+        .map(|(_, store)| Arc::clone(store))
+        .collect()
 }
 
 /// What the end of the run waits for.
@@ -571,6 +583,8 @@ struct Ended {
     watchers: Vec<JoinHandle<()>>,
     checkers: Vec<JoinHandle<()>>,
     flusher: Option<JoinHandle<()>>,
+    /// The stores whose own tasks end here (a Valkey connection's dial task).
+    held: Vec<Arc<dyn Awaited>>,
 }
 
 impl Ended {
@@ -587,6 +601,9 @@ impl Ended {
         if let Some(flusher) = self.flusher {
             // the last flush: the listener is down, so every answer is counted
             let _ = tokio::time::timeout(bound, flusher).await;
+        }
+        for store in self.held {
+            let _ = tokio::time::timeout(bound, store.close()).await;
         }
     }
 }
