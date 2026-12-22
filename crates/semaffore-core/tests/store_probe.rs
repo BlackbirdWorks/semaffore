@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::{run_holder, run_meta_watch};
+use semaffore_core::poll::{MetaWatch, run_holder, run_meta_watch};
 use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
@@ -344,11 +344,14 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
         let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
         async move {
             run_meta_watch(
-                "a",
-                registry,
+                MetaWatch {
+                    connection: "a".to_owned(),
+                    registry,
+                    on_pass: passes.hook(),
+                    tracer: None,
+                },
                 waiter.as_ref(),
                 |_| Duration::ZERO,
-                passes.hook(),
                 stopped,
             )
             .await;
@@ -405,11 +408,14 @@ impl Watched {
             let (waiter, passes) = (Arc::clone(&waiter), Arc::clone(&passes));
             async move {
                 run_meta_watch(
-                    "a",
-                    registry,
+                    MetaWatch {
+                        connection: "a".to_owned(),
+                        registry,
+                        on_pass: passes.hook(),
+                        tracer: None,
+                    },
                     waiter.as_ref(),
                     |_| Duration::ZERO,
-                    passes.hook(),
                     stopped,
                 )
                 .await;

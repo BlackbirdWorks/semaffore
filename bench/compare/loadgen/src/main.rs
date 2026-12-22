@@ -41,6 +41,16 @@ struct Tally {
     codes: BTreeMap<String, u64>,
 }
 
+/// What every task of a run shares.
+#[derive(Clone)]
+struct Run {
+    client: reqwest::Client,
+    url: Arc<str>,
+    plan: Arc<Vec<Item>>,
+    warm_until: Instant,
+    end: Instant,
+}
+
 /// The part of the plan one task sends: every `stride`th request from `first`, none at or past `requests`.
 #[derive(Clone, Copy)]
 struct Share {
@@ -49,14 +59,14 @@ struct Share {
     requests: usize,
 }
 
-async fn drive(
-    client: reqwest::Client,
-    url: Arc<str>,
-    plan: Arc<Vec<Item>>,
-    share: Share,
-    warm_until: Instant,
-    end: Instant,
-) -> Tally {
+async fn drive(run: Run, share: Share) -> Tally {
+    let Run {
+        client,
+        url,
+        plan,
+        warm_until,
+        end,
+    } = run;
     let mut tally = Tally::default();
     let mut at = share.first;
     while at < share.requests && Instant::now() < end {
@@ -137,20 +147,21 @@ async fn run() -> Result<(), Error> {
     let end = warm_until
         .checked_add(Duration::from_secs(seconds))
         .unwrap_or(warm_until);
+    let shared = Run {
+        client,
+        url,
+        plan,
+        warm_until,
+        end,
+    };
     let tasks: Vec<_> = (0..concurrency)
         .map(|first| {
-            tokio::spawn(drive(
-                client.clone(),
-                Arc::clone(&url),
-                Arc::clone(&plan),
-                Share {
-                    first,
-                    stride: concurrency,
-                    requests: requests.unwrap_or(usize::MAX),
-                },
-                warm_until,
-                end,
-            ))
+            let share = Share {
+                first,
+                stride: concurrency,
+                requests: requests.unwrap_or(usize::MAX),
+            };
+            tokio::spawn(drive(shared.clone(), share))
         })
         .collect();
     let mut micros: Vec<u32> = Vec::new();

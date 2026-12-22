@@ -156,10 +156,10 @@ fn flags_keep_source_text_keys_and_utc_dates() {
 #[test]
 fn quoted_strings_stay_strings() {
     let flags = Flags::from_yaml(fixture!("flags-quoted-strings.yaml")).unwrap();
-    let variations = flags.0.get("quoted").unwrap().variations.as_ref().unwrap();
+    let variations = flags.0.get("quoted").unwrap().variations().unwrap();
     let values: Vec<Option<&str>> = ["a", "b", "c", "d", "e", "f"]
         .iter()
-        .map(|k| variations.get(*k).and_then(yaml_serde::Value::as_str))
+        .map(|k| variations.get(k).and_then(yaml_serde::Value::as_str))
         .collect();
     assert_eq!(
         values,
