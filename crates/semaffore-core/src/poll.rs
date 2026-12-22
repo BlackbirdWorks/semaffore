@@ -71,6 +71,21 @@ impl PollSettings {
     ///
     /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
     /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::PollSettings;
+    ///
+    /// let settings = PollSettings {
+    ///     interval: Duration::from_secs(60),
+    ///     jitter: 0.1,
+    ///     backoff_max: Duration::from_secs(300),
+    /// };
+    /// assert_eq!(settings.delay(0, 0.5), Duration::from_secs(60));
+    /// assert_eq!(settings.delay(1, 1.0), Duration::from_secs(120));
+    /// ```
     #[must_use]
     pub fn delay(&self, failures: u32, unit: f64) -> Duration {
         let unit = unit.clamp(0.0, 1.0);
@@ -109,6 +124,15 @@ pub struct Spread(u64);
 
 impl Spread {
     /// A generator from a seed (zero is replaced).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::poll::Spread;
+    ///
+    /// let mut spread = Spread::new(1);
+    /// assert!((0.0..=1.0).contains(&spread.next_unit()));
+    /// ```
     #[must_use]
     pub const fn new(seed: u64) -> Self {
         Self(if seed == 0 {
@@ -597,9 +621,9 @@ struct Running {
 /// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
 /// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
 /// connection and there is at most one pass for each connection. A pass that runs for more than twice
-/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`Segments`] object (one flag set's segments); a
+/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
 /// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
-/// ([`Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
+/// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
 /// ends (for a test or a metric).
 pub async fn run_meta_watch(

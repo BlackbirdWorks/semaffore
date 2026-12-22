@@ -18,6 +18,15 @@ pub enum Component {
 
 impl Component {
     /// The attribute value and the first word of the span name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::Component;
+    ///
+    /// assert_eq!(Component::FlagSource.name(), "flagsource");
+    /// assert_eq!(Component::Exporter.name(), "exporter");
+    /// ```
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -132,6 +141,16 @@ impl std::fmt::Debug for Trace {
 
 impl Trace {
     /// The handle of no tracing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::{SpanKind, Trace};
+    ///
+    /// let trace = Trace::off();
+    /// assert!(!trace.is_on());
+    /// assert!(!trace.child("flagEvaluation", SpanKind::Internal).is_on());
+    /// ```
     #[must_use]
     pub const fn off() -> Self {
         Self(None)

@@ -800,16 +800,19 @@ async fn await_join<T: std::fmt::Debug>(
     name: &str,
     what: &str,
 ) -> Option<T> {
-    let joined = tokio::time::timeout(Duration::from_secs(5), &mut handle).await;
-    if joined.is_err() {
-        handle.abort();
-        let _ = handle.await;
-    }
+    let outcome = match tokio::time::timeout(Duration::from_secs(5), &mut handle).await {
+        Ok(res) => Ok(res),
+        Err(elapsed) => {
+            handle.abort();
+            let _ = handle.await;
+            Err(elapsed)
+        }
+    };
     assert!(
-        matches!(joined, Ok(Ok(_))),
-        "{name}: {what} did not finish cleanly: {joined:?}"
+        matches!(outcome, Ok(Ok(_))),
+        "{name}: {what} did not finish cleanly: {outcome:?}"
     );
-    joined.ok().and_then(Result::ok)
+    outcome.ok().and_then(Result::ok)
 }
 
 fn start_paused_loop(
