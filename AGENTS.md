@@ -156,7 +156,8 @@ meet the rule yet and new and changed code must.
   channel of the code under test, the bounded wait helpers of `semaffore-testhelpers` (poll the real condition up to a
   far ceiling), or the injected `ManualWaiter`/`ManualTicker`/clock. A short pause inside such a bounded poll of a real
   condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
-  to the code. A review finding a sleep replaces it; it is never made longer.
+  to the code. A review finding a sleep replaces it; it is never made longer. A delay that
+  is the input of the test (a slow server) is not a wait; assert only a lower bound on the time.
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
   `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value

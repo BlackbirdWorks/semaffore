@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
 
 /// A listener in front of a store (or in place of one). Dropping it closes the listener and every connection.
 ///
@@ -24,7 +23,6 @@ use tokio::sync::watch;
 pub struct DelayProxy {
     port: u16,
     accepted: Arc<AtomicU64>,
-    open: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -36,44 +34,17 @@ impl DelayProxy {
     /// # Errors
     /// When the listener cannot be bound.
     pub async fn start(target: Option<u16>, delay: Duration) -> std::io::Result<Self> {
-        Self::listen(target, delay, watch::Sender::new(true)).await
-    }
-
-    /// As [`DelayProxy::start`] with a `target`, but each connection is held until [`DelayProxy::release`]: a slow
-    /// connect that ends when the test says so, not after a time.
-    ///
-    /// # Errors
-    /// When the listener cannot be bound.
-    pub async fn gated(target: u16) -> std::io::Result<Self> {
-        Self::listen(Some(target), Duration::ZERO, watch::Sender::new(false)).await
-    }
-
-    /// Lets every held connection through, and the ones taken from now on.
-    pub fn release(&self) {
-        self.open.send_replace(true);
-    }
-
-    async fn listen(
-        target: Option<u16>,
-        delay: Duration,
-        open: watch::Sender<bool>,
-    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let accepted = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&accepted);
-        let gate = open.subscribe();
         let task = tokio::spawn(async move {
             let mut held = tokio::task::JoinSet::new();
             while let Ok((mut client, _)) = listener.accept().await {
                 seen.fetch_add(1, Ordering::Relaxed);
                 match target {
                     Some(target) => {
-                        let mut gate = gate.clone();
                         held.spawn(async move {
-                            if gate.wait_for(|open| *open).await.is_err() {
-                                return;
-                            }
                             // the latency of the stood-for link: an input of the test, not a wait of the test
                             tokio::time::sleep(delay).await;
                             if let Ok(mut server) = TcpStream::connect(("127.0.0.1", target)).await
@@ -98,7 +69,6 @@ impl DelayProxy {
         Ok(Self {
             port,
             accepted,
-            open,
             task,
         })
     }
