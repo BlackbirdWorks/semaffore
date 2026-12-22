@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener,
-    Protocol, Role, Secret, Startup, Tls,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
+    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
@@ -185,6 +185,27 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
     })
 }
 
+/// The source of a `file` connection, behind its request limit when it has one.
+fn file_source(
+    name: &str,
+    file: &FileConnection,
+    limits: &mut Vec<RequestLimit>,
+) -> Result<Arc<dyn Source>, WireError> {
+    let path = file
+        .path
+        .clone()
+        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
+    let source = FileSource::new(path);
+    Ok(match request_limit(name, file.max_requests_per_second) {
+        Some(limit) => {
+            let limited = Limited::behind(source, Arc::clone(&limit.limit));
+            limits.push(limit);
+            Arc::new(limited)
+        }
+        None => Arc::new(source),
+    })
+}
+
 /// Look at the root of every `file` connection, as the start of the relay does.
 ///
 /// # Errors
@@ -220,21 +241,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
-                let path = file
-                    .path
-                    .clone()
-                    .ok_or_else(|| WireError::NoPath(name.clone()))?;
-                let source = FileSource::new(path);
-                match request_limit(name, file.max_requests_per_second) {
-                    Some(limit) => {
-                        let limited = Limited::behind(source, Arc::clone(&limit.limit));
-                        sources.insert(name.clone(), Arc::new(limited));
-                        limits.push(limit);
-                    }
-                    None => {
-                        sources.insert(name.clone(), Arc::new(source));
-                    }
-                }
+                sources.insert(name.clone(), file_source(name, file, &mut limits)?);
             }
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3)
