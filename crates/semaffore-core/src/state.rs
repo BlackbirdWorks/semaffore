@@ -25,6 +25,10 @@ use tokio::sync::watch;
 /// name rule forbids the character. The usage counters are kept under it.
 pub const PUBLIC_NAME: &str = "@public";
 
+/// Flags by key. A flag is held once: the flag file, every flag set over that file and the public flag set hold
+/// pointers to it (semaphore `map[string]*InternalFlag`).
+pub type FlagMap = BTreeMap<String, Arc<Flag>>;
+
 /// One flag set as the requests see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagSetState {
@@ -33,7 +37,7 @@ pub struct FlagSetState {
     /// Plain string API keys; none means the flag set is public.
     pub api_keys: Vec<ApiKey>,
     /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
-    pub flags: Arc<BTreeMap<String, Flag>>,
+    pub flags: Arc<FlagMap>,
     /// The parsed queries of the flags, made at load: a request never parses.
     pub queries: Arc<Queries>,
     /// Version of the content: changes when any object of the flag set changes.
@@ -79,6 +83,10 @@ impl FlagSetState {
         counter: Arc<AtomicU64>,
     ) -> Self {
         let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        let flags: FlagMap = flags
+            .into_iter()
+            .map(|(key, flag)| (key, Arc::new(flag)))
+            .collect();
         Self::shared(
             name,
             api_keys,
@@ -94,7 +102,7 @@ impl FlagSetState {
     pub fn shared(
         name: String,
         api_keys: Vec<ApiKey>,
-        (flags, queries): (Arc<BTreeMap<String, Flag>>, Arc<Queries>),
+        (flags, queries): (Arc<FlagMap>, Arc<Queries>),
         version: String,
         failures: Arc<RuleFailureLog>,
     ) -> Self {
@@ -207,14 +215,17 @@ impl Snapshot {
             terms: Arc::clone(&set.terms),
             segments: None,
             flag_segments,
-            failures: Arc::new(RuleFailureLog::new(set.flags.iter(), counter)),
+            failures: Arc::new(RuleFailureLog::new(
+                set.flags.iter().map(|(key, flag)| (key, flag.as_ref())),
+                counter,
+            )),
             record: None,
         }
     }
 
     /// The public flag set of several keyless sets: the first definition of a flag key wins.
     fn public_of(sets: &[Arc<FlagSetState>], counter: Arc<AtomicU64>) -> FlagSetState {
-        let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
+        let mut flags = FlagMap::new();
         let mut queries = Queries::default();
         let mut version = String::new();
         let mut terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
@@ -224,7 +235,7 @@ impl Snapshot {
                 if flags.contains_key(key) {
                     continue;
                 }
-                flags.insert(key.clone(), flag.clone());
+                flags.insert(key.clone(), Arc::clone(flag));
                 if let Some(found) = set.terms.get(key) {
                     terms.insert(key.clone(), found.clone());
                     if let Some(handle) = &set.segments {
@@ -235,7 +246,10 @@ impl Snapshot {
             queries.merge(set.queries.as_ref());
             version.push_str(&set.version);
         }
-        let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        let failures = Arc::new(RuleFailureLog::new(
+            flags.iter().map(|(key, flag)| (key, flag.as_ref())),
+            counter,
+        ));
         FlagSetState {
             name: PUBLIC_NAME.to_owned(),
             api_keys: Vec::new(),

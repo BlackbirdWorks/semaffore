@@ -133,6 +133,74 @@ async fn the_public_set_of_one_keyless_set_shares_its_flags() {
         let keys: Vec<&str> = public.flags.keys().map(String::as_str).collect();
         assert_eq!(keys, case.want, "{}", case.name);
         assert_eq!(public.flags.get("f"), first.flags.get("f"), "{}", case.name);
+        assert!(
+            Arc::ptr_eq(&public.flags["f"], &first.flags["f"]),
+            "{}: the flag is not copied",
+            case.name
+        );
         rig.stop().await;
     }
+}
+
+/// A flag file with the flag `flag` that answers `value` by its default rule.
+fn file_of(flag: &str, value: &str) -> String {
+    flag_file(value).replacen("f:", &format!("{flag}:"), 1)
+}
+
+fn set_of_files(key: &str, files: &[&str]) -> String {
+    let entries: Vec<String> = files
+        .iter()
+        .map(|file| format!("  - key: {file}\n"))
+        .collect();
+    format!("apiKeys: [{}]\nflags:\n{}", decode(key), entries.concat())
+}
+
+#[tokio::test]
+async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_defines_it() {
+    struct Case {
+        name: &'static str,
+        key: &'static str,
+        want: &'static [(&'static str, u64)],
+    }
+    let files = [
+        (
+            "flagsets/one.yaml",
+            set_of_files(KEY_ONE, &["a.yaml", "b.yaml"]),
+        ),
+        (
+            "flagsets/two.yaml",
+            set_of_files(KEY_TWO, &["b.yaml", "a.yaml"]),
+        ),
+        ("a.yaml", file_of("f", "1") + &file_of("g", "3")),
+        ("b.yaml", file_of("f", "2")),
+    ];
+    let cases = [
+        Case {
+            name: "the second file wins",
+            key: KEY_ONE,
+            want: &[("f", 2), ("g", 3)],
+        },
+        Case {
+            name: "the other order",
+            key: KEY_TWO,
+            want: &[("f", 1), ("g", 3)],
+        },
+    ];
+    let rig = Rig::start(&files, "").await;
+    for case in cases {
+        let set = set_of(&rig, case.key);
+        let got: Vec<(&str, u64)> = set
+            .flags
+            .iter()
+            .map(|(key, flag)| {
+                let value = flag.variations().and_then(|all| all.get("a"));
+                (key.as_str(), serde_json::json!(value).as_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+    // a flag file named by two sets is held once: both point at the same flag
+    let (one, two) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    assert!(Arc::ptr_eq(&one.flags["g"], &two.flags["g"]));
+    rig.stop().await;
 }
