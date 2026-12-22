@@ -10,7 +10,7 @@ use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::sync::watch;
 
@@ -269,4 +269,107 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
             assert_eq!(saved, ["a", "default"], "{}: {restart}", case.name);
         }
     }
+}
+
+#[tokio::test]
+async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
+    let (files, _) = source(true);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let shared: Arc<dyn Source> = Arc::<Files>::clone(&files);
+    let cfg = LoaderConfig {
+        set_sources: ["one/", "two/"]
+            .into_iter()
+            .map(|prefix| SetSource {
+                connection: "c".to_owned(),
+                prefix: Some(prefix.to_owned()),
+                key: None,
+            })
+            .collect(),
+        default_set: None,
+    };
+    let loader = Loader::new(
+        cfg,
+        BTreeMap::from([("c".to_owned(), shared)]),
+        Arc::clone(&registry),
+        Arc::clone(&status),
+    );
+    let (stop, stopped) = watch::channel(false);
+    let waiter = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::<ManualWaiter>::clone(&waiter),
+        Arc::<ManualWaiter>::clone(&waiter),
+    );
+    let task = tokio::spawn(run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        Spread::new(7),
+        stopped,
+        None,
+        None,
+    ));
+    let mut seen = status.subscribe();
+
+    struct Step {
+        name: &'static str,
+        change: fn(&Files),
+        want: &'static [&'static str],
+        readiness: Readiness,
+    }
+    let steps = [
+        Step {
+            name: "both listed",
+            change: |_| {},
+            want: &["a:1", "b:1"],
+            readiness: Readiness::Ready("serving"),
+        },
+        Step {
+            name: "one source down, the shared flag file changed",
+            change: |files| {
+                lock(&files.down).push("one/");
+                let two = FLAG.to_owned() + &FLAG.replace("f:", "g:");
+                lock(&files.files).insert("f.yaml".to_owned(), two);
+            },
+            want: &["a:1", "b:2"],
+            readiness: Readiness::Ready("degraded"),
+        },
+        Step {
+            name: "its flag set file removed while it is down",
+            change: |files| {
+                lock(&files.files).remove("one/a.yaml");
+            },
+            want: &["a:1", "b:2"],
+            readiness: Readiness::Ready("degraded"),
+        },
+        Step {
+            name: "listed again",
+            change: |files| lock(&files.down).clear(),
+            want: &["b:2"],
+            readiness: Readiness::Ready("serving"),
+        },
+    ];
+    let mut passes = 0_u64;
+    for (number, step) in steps.iter().enumerate() {
+        (step.change)(&files);
+        if number > 0 {
+            waiter.tick();
+            waiter.tick();
+        }
+        passes = passes.saturating_add(2);
+        let looked = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= passes))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(looked, "{}: no pass", step.name);
+        let mut served: Vec<String> = registry
+            .load()
+            .sets()
+            .map(|set| format!("{}:{}", set.name, set.flags.len()))
+            .collect();
+        served.sort();
+        assert_eq!(served, step.want, "{}", step.name);
+        assert_eq!(status.readiness(), step.readiness, "{}", step.name);
+    }
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }

@@ -594,6 +594,8 @@ struct Lacks {
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
+    /// An entry could not be listed and nothing stands in for any file.
+    unlisted: bool,
 }
 
 /// Loads flag sets and publishes them.
@@ -617,6 +619,8 @@ pub struct Loader {
     tracer: Option<SharedTracer>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // what a lane published after its last good listing
+    published: Option<LaneOut>,
     // the cache directory, until the run takes it
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
@@ -738,6 +742,7 @@ impl Loader {
             tracer: None,
             segment_setup: None,
             segment_files: HashMap::new(),
+            published: None,
             cache: None,
             recording: false,
             build_records: Vec::new(),
@@ -1844,7 +1849,12 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    (self.last_objects(&def.name, &id, &identity), false)
+                    let held = self.last_objects(&def.name, &id, &identity);
+                    // semaphore: an entry whose last content stands in leaves the flag set `serving`
+                    if !held.is_empty() {
+                        self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    }
+                    (held, false)
                 }
             };
             all_listed &= listed;
@@ -1879,6 +1889,7 @@ impl Loader {
                 .unwrap_or_default(),
         );
         self.lacks.flag_file = parts.is_empty() && all_listed;
+        self.lacks.unlisted = parts.is_empty() && !all_listed;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it)
@@ -2112,6 +2123,16 @@ impl Loader {
         Some(handle)
     }
 
+    /// Tell of the listings that failed, when they changed.
+    fn tell_listing_failures(&mut self) {
+        if self.listing_failures != self.told_listing {
+            for text in &self.listing_failures {
+                tracing::warn!(error = %text, "a flag source could not be listed, its flag sets stay as they are");
+            }
+            self.told_listing.clone_from(&self.listing_failures);
+        }
+    }
+
     /// Tell what is wrong (semaphore: `noteInvalid`), once while it lasts and only after a complete read: a pass that
     /// was cut short (a listing that failed, the request limit) judges nobody, and nothing is told before every place
     /// was read. A problem that stays is not told again; one that changed its kind, or for invalid content its reason,
@@ -2120,12 +2141,7 @@ impl Loader {
     /// [`MAX_PROBLEMS`] files are named at any moment; a problem past that is not recorded as told, and one summary line
     /// says how many are not named, again only when that number changes.
     fn tell_problems(&mut self, live_sets: &BTreeSet<String>) {
-        if self.listing_failures != self.told_listing {
-            for text in &self.listing_failures {
-                tracing::warn!(error = %text, "a flag source could not be listed, its flag sets stay as they are");
-            }
-            self.told_listing.clone_from(&self.listing_failures);
-        }
+        self.tell_listing_failures();
         if self.incomplete || self.spec_read.iter().any(|read| !read) {
             return;
         }
@@ -2237,12 +2253,15 @@ impl Loader {
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = !self.served.contains_key(&def.name);
         if self.lacks.segments
-            || (none_fresh && never_served)
+            || ((none_fresh || self.lacks.unlisted) && never_served)
             || (self.lacks.flag_file && (never_served || !had_problem))
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments || self.lacks.flag_file || none_fresh
+        self.lacks.segments
+            || self.lacks.flag_file
+            || none_fresh
+            || (self.lacks.unlisted && never_served)
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
@@ -2302,15 +2321,19 @@ impl Loader {
         let unread = self.spec_read.iter().any(|read| !read);
         // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
         // `serving`; only a source that could not be read or listed is `degraded`
-        let degraded = failures > self.refusal_failures;
+        // the lane of the `flags` block has no source: semaphore never calls it degraded
+        let degraded = !self.cfg.set_sources.is_empty() && failures > self.refusal_failures;
         (unread, degraded)
     }
 
     fn report_status(&self, failures: usize, sets: usize) {
         let (unread, degraded) = self.health(failures);
         // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
-        self.status
-            .pass_done(unread, degraded, sets == 0 && !self.incomplete);
+        self.status.pass_done(
+            unread,
+            degraded,
+            sets == 0 && self.listing != Listing::Failed,
+        );
     }
 
     /// A flag set that left is forgotten.
@@ -2516,7 +2539,37 @@ impl Loader {
             incomplete: self.incomplete,
             listing: self.listing,
         };
+        if out.listing == Listing::Read {
+            self.published = Some(out.clone());
+        }
         self.outbox = Some(out);
+    }
+
+    /// A lane whose source cannot be listed keeps what it published after the last listing, and reads none of its
+    /// files (semaphore `polling`: the pass failed, the previous state stays). None when the pass goes on: the listing
+    /// worked, or there is nothing to keep yet.
+    async fn keep_published(&mut self, defs: &[SetDef], failures: usize) -> Option<PassReport> {
+        if self.lane.is_none() || self.listing != Listing::Failed || defs.iter().any(|d| d.cached) {
+            return None;
+        }
+        let mut out = self.published.clone()?;
+        self.tell_listing_failures();
+        let (unread, degraded) = self.health(failures);
+        out.unread = unread;
+        out.degraded = degraded;
+        out.incomplete = true;
+        out.listing = Listing::Failed;
+        out.report.incomplete.clone_from(&self.unlisted);
+        let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
+        // the segments do not come from the source that cannot be listed
+        Self::refresh_segments(states.clone()).await;
+        let report = PassReport {
+            sets: states.clone().count(),
+            flags: states.map(|state| state.flags.len()).sum(),
+            failures,
+        };
+        self.outbox = Some(out);
+        Some(report)
     }
 
     /// The files this place serves from and what is wrong with them.
@@ -2586,6 +2639,9 @@ impl Loader {
         self.listing = Listing::Read;
         self.incomplete = false;
         let defs = Box::pin(self.discover(&mut failures, only)).await;
+        if let Some(report) = self.keep_published(&defs, failures).await {
+            return report;
+        }
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets = self.note_live(&defs);

@@ -507,11 +507,12 @@ impl Gather {
             }
             states.push(state);
         }
-        let incomplete = slots
-            .outs
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.incomplete));
-        let empty = states.is_empty() && !incomplete;
+        // semaphore, `Readiness.state`: only a source that cannot be listed is degraded before it is empty
+        let unlisted = slots.outs.iter().any(|slot| {
+            slot.as_ref()
+                .is_none_or(|out| out.listing == Listing::Failed)
+        });
+        let empty = states.is_empty() && !unlisted;
         (
             (Snapshot::new(states).with_modified(modified), empty),
             where_is,

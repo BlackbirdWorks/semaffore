@@ -460,3 +460,237 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         (case.repair)(&site);
     }
 }
+
+/// Whether a directory of mode 000 can still be listed, as it can by root: the rows that need one are skipped then.
+fn modes_are_not_enforced() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    mode(dir.path(), 0o000);
+    let listed = std::fs::read_dir(dir.path()).is_ok();
+    mode(dir.path(), 0o700);
+    listed
+}
+
+/// The test keys of the flag sets `a` and `b` of the recorded directories.
+fn key_of(set: &str) -> String {
+    let encoded = if set == "a" {
+        "a2V5LWFhYQ=="
+    } else {
+        "a2V5LWJiYg=="
+    };
+    String::from_utf8(BASE64.decode(encoded).unwrap()).unwrap()
+}
+
+/// The site the directories of `cache-go-sets` were recorded on.
+fn two_sets() -> Site {
+    let site = Site::new();
+    std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+    for set in ["a", "b"] {
+        std::fs::write(
+            site.path(&format!("flagsets/{set}.yaml")),
+            format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", key_of(set)),
+        )
+        .unwrap();
+    }
+    site
+}
+
+fn recorded(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cache-go-sets")
+        .join(name)
+}
+
+/// The manifest of a snapshot file, without what differs between two runs.
+fn manifest(snapshot: &str, keep: &[&str]) -> Vec<String> {
+    let (_, rest) = snapshot.split_once("\"snapshot\":\"").unwrap();
+    let (encoded, _) = rest.split_once('"').unwrap();
+    String::from_utf8(BASE64.decode(encoded).unwrap())
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            keep.iter()
+                .any(|start| line.trim_start().starts_with(start))
+        })
+        .map(|line| line.trim().to_owned())
+        .collect()
+}
+
+/// With the source down: the state, and the status each key gets.
+fn served_while_down(site: &Site, state: &str) -> [String; 2] {
+    mode(&site.path("flagsets"), 0o000);
+    let relay = site.start();
+    assert!(relay.readyz_says(state), "{state}: {}", site.log());
+    let answers = ["a", "b"].map(|set| {
+        relay
+            .value_of(&key_of(set))
+            .chars()
+            .skip("HTTP/1.1 ".len())
+            .take(3)
+            .collect()
+    });
+    relay.stop();
+    mode(&site.path("flagsets"), 0o700);
+    answers
+}
+
+#[test]
+fn the_copy_of_either_relay_serves_the_same_after_a_removal() {
+    struct Case {
+        name: &'static str,
+        removed: &'static [&'static str],
+        state: &'static str,
+        want: [&'static str; 2],
+        /// The lines of the manifest both relays write alike.
+        alike: &'static [&'static str],
+    }
+    if modes_are_not_enforced() {
+        return;
+    }
+    let cases = [
+        Case {
+            name: "two",
+            removed: &[],
+            state: "degraded",
+            want: ["200", "200"],
+            alike: &["- name:", "kind:", "connection:"],
+        },
+        Case {
+            name: "removed",
+            removed: &["a"],
+            state: "degraded",
+            want: ["401", "200"],
+            alike: &["- name:", "kind:", "connection:"],
+        },
+        Case {
+            name: "empty",
+            removed: &["a", "b"],
+            state: "flag-source-unread",
+            want: ["401", "401"],
+            alike: &["apiVersion:", "kind:", "channel:", "objects:"],
+        },
+    ];
+    for case in cases {
+        // semaphore wrote, this relay reads
+        let site = two_sets();
+        let fixture = recorded(case.name);
+        std::fs::create_dir_all(site.path("cache/objects")).unwrap();
+        for file in ["VERSION", "snapshot.json"] {
+            std::fs::copy(fixture.join(file), site.path("cache").join(file)).unwrap();
+        }
+        if let Ok(objects) = std::fs::read_dir(fixture.join("objects")) {
+            for entry in objects {
+                let path = entry.unwrap().path();
+                let body = BASE64.decode(std::fs::read(&path).unwrap()).unwrap();
+                let name = path.file_stem().unwrap();
+                std::fs::write(site.path("cache/objects").join(name), body).unwrap();
+            }
+        }
+        let theirs = site.snapshot();
+        assert_eq!(
+            served_while_down(&site, case.state),
+            case.want,
+            "{}: written by semaphore",
+            case.name
+        );
+
+        // this relay writes: a removal while it runs
+        let mut site = two_sets();
+        site.more = "  pollInterval: 1s\n";
+        let relay = site.start();
+        assert!(relay.readyz_says("serving"), "{}", site.log());
+        for set in case.removed {
+            std::fs::remove_file(site.path(&format!("flagsets/{set}.yaml"))).unwrap();
+        }
+        for set in case.removed {
+            assert!(
+                until(|| relay.value_of(&key_of(set)).starts_with("HTTP/1.1 401")),
+                "{}: {}",
+                case.name,
+                site.log()
+            );
+        }
+        relay.stop();
+        assert_eq!(
+            manifest(&site.snapshot(), case.alike),
+            manifest(&theirs, case.alike),
+            "{}: written here",
+            case.name
+        );
+        assert_eq!(
+            served_while_down(&site, case.state),
+            case.want,
+            "{}: written here",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
+    struct Case {
+        name: &'static str,
+        /// More of the bootstrap file.
+        more: &'static str,
+        /// What the flag set file `flagsets/s.yaml` holds.
+        set: &'static str,
+        unreadable: &'static str,
+        state: &'static str,
+        status: &'static str,
+        asks_with_key: bool,
+    }
+    if modes_are_not_enforced() {
+        return;
+    }
+    let cases = [
+        Case {
+            name: "the file of the flags block",
+            more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
+            set: "flags:\n  - key: f.yaml\n",
+            unreadable: "d/g.yaml",
+            state: "serving",
+            status: "401",
+            asks_with_key: false,
+        },
+        Case {
+            name: "the prefix of the flags block",
+            more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
+            set: "flags:\n  - key: f.yaml\n",
+            unreadable: "d",
+            state: "serving",
+            status: "401",
+            asks_with_key: false,
+        },
+        Case {
+            name: "the prefix of a flag set",
+            more: "",
+            set: "flags:\n  - prefix: d/\n",
+            unreadable: "d",
+            state: "empty",
+            status: "401",
+            asks_with_key: true,
+        },
+    ];
+    for case in cases {
+        let mut site = Site::new();
+        site.more = case.more;
+        std::fs::create_dir(site.path("d")).unwrap();
+        std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
+        let key = key_of("a");
+        // the flag set `s` takes a key: without one, only the `flags` block could answer
+        let text = format!("apiKeys: [{key}]\n{}", case.set);
+        std::fs::write(site.path("flagsets/s.yaml"), text).unwrap();
+        let asked = if case.asks_with_key { &key } else { "" };
+        mode(&site.path(case.unreadable), 0o000);
+        let relay = site.start();
+        let state = relay.readyz_says(case.state);
+        let answer = relay.value_of(asked);
+        relay.stop();
+        mode(&site.path(case.unreadable), 0o700);
+        assert!(state, "{}: {}", case.name, site.log());
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {}", case.status)),
+            "{}: {answer}",
+            case.name
+        );
+    }
+}
