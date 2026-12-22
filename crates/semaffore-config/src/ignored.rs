@@ -149,6 +149,11 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 note(valkey.pipelining == Some(Pipelining::Always), "pipelining");
                 note(given(valkey.blocking_pipeline), "blockingPipeline");
                 note(!valkey.flag_files.is_empty(), "flagFiles");
+                // limits the flag source reads of the connection, and no flag source reads through valkey here
+                note(
+                    given(valkey.max_requests_per_second),
+                    "maxRequestsPerSecond",
+                );
                 (&valkey.client, &[])
             }
         };

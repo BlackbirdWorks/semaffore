@@ -50,7 +50,7 @@ async fn keys_that_ask_for_nothing_are_not_named() {
         case("evaluation keys are applied", "evaluation: {environment: prod, contextEnrichment: {a: 1}}\n", &[]),
         valkey(
             "the values that ask for nothing",
-            "pipelining: auto, blockingPipeline: 0, maxRequestsPerSecond: 5, retry: {backoff: 1s}",
+            "pipelining: auto, blockingPipeline: 0, maxRequestsPerSecond: 0, retry: {backoff: 1s}",
             "segments: {waitForStores: false, resolver: {default: {noBreaker: true}}}\n",
             &[],
         ),
@@ -73,12 +73,13 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     check(vec![
         valkey(
             "valkey client options",
-            "pipelining: always, blockingPipeline: 2, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
+            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
             "",
             &[
                 "connections.v.pipelining",
                 "connections.v.blockingPipeline",
                 "connections.v.flagFiles",
+                "connections.v.maxRequestsPerSecond",
                 "connections.v.client.clientName",
                 "connections.v.client.pipelining",
             ],
