@@ -3,6 +3,7 @@ name = "semaffore-config"
 description = "YAML document model and validation of semaffore"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

@@ -3,8 +3,8 @@
 use std::time::Duration as Std;
 
 use semaffore_config::{
-    ApiKey, Bootstrap, Connection, FlagSetDocument, Flags, SegmentsDocument, SetFile, UtcTime,
-    require_yaml,
+    ApiKey, Bootstrap, ConfigError, Connection, FlagSetDocument, Flags, ScalarError,
+    SegmentsDocument, SetFile, UtcTime, require_yaml,
 };
 
 macro_rules! fixture {
@@ -190,7 +190,10 @@ fn zone_less_times_are_utc() {
             "{text}"
         );
     }
-    assert!("yesterday".parse::<UtcTime>().is_err());
+    assert!(matches!(
+        "yesterday".parse::<UtcTime>(),
+        Err(ScalarError::Date)
+    ));
 }
 
 #[test]
@@ -299,7 +302,10 @@ fn flag_set_files() {
         set.segments.first().unwrap().key.as_deref(),
         Some("segments/audiences.yaml")
     );
-    assert!(SetFile::from_yaml("name: a\nbogus: 1\n").is_err());
+    assert!(matches!(
+        SetFile::from_yaml("name: a\nbogus: 1\n"),
+        Err(ConfigError::Yaml(_))
+    ));
 
     let doc = FlagSetDocument::from_yaml(fixture!("flagset-document.yaml")).unwrap();
     assert_eq!(doc.flag_sets.len(), 2);
@@ -312,7 +318,10 @@ fn only_yaml_is_read() {
     assert!(require_yaml("flags/a.YML").is_ok());
     let err = require_yaml("flags/a.json").unwrap_err();
     assert!(err.to_string().contains("not supported by semaffore"));
-    assert!(require_yaml("flags/a.toml").is_err());
+    assert!(matches!(
+        require_yaml("flags/a.toml"),
+        Err(ConfigError::NotSupported { key }) if key == "flags/a.toml (only YAML is read)"
+    ));
 }
 
 #[test]

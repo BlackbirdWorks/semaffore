@@ -40,6 +40,17 @@ impl SetFile {
     /// # Errors
     /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
     /// a document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let set = SetFile::from_yaml("name: checkout\nflags:\n  - key: flags/checkout.yaml\n")?;
+    /// assert_eq!(set.flags[0].key.as_deref(), Some("flags/checkout.yaml"));
+    /// assert!(set.segments.is_empty());
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         let file = serde_norway::from_str::<Option<Self>>(text)?;
         // `flagsource.DecodeSetFile`: no document at all is an empty file, a null document is a set file with nothing
@@ -85,6 +96,15 @@ impl FlagSetDocument {
     ///
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] for a wrong header or a duplicate name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{ConfigError, FlagSetDocument};
+    ///
+    /// let refused = FlagSetDocument::from_yaml("apiVersion: semaphore/v1\nkind: Segments\nflagSets: []\n");
+    /// assert!(matches!(refused, Err(ConfigError::Invalid { .. })));
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         let doc: Self = serde_norway::from_str(text)?;
         if doc

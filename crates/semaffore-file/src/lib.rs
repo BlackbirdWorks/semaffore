@@ -17,6 +17,21 @@ use semaffore_core::source::{
 };
 
 /// A directory as a source.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::source::{Source, SourceError};
+/// use semaffore_file::FileSource;
+///
+/// let source = FileSource::new(env!("CARGO_MANIFEST_DIR"));
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// let object = runtime.block_on(source.read("Cargo.toml"))?;
+/// assert_eq!(object.key, "Cargo.toml");
+/// let outside = runtime.block_on(source.read("../Cargo.toml"));
+/// assert!(matches!(outside, Err(SourceError::BadKey)));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone)]
 pub struct FileSource {
     root: PathBuf,
