@@ -1,0 +1,151 @@
+//! Reader of Go fuzz corpus files.
+//!
+//! A file is `go test fuzz v1` and one typed value per line: the seeds of `semaphore` under `testdata/fuzz/`.
+
+/// One value of a corpus entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Arg {
+    /// `string("...")` or `[]byte("...")`, unquoted.
+    Bytes(Vec<u8>),
+    /// `float64(...)`.
+    Float(f64),
+    /// Any other type (`byte`, `int`, `bool`, ...): the text between the parentheses.
+    Other(String),
+}
+
+/// The values of one corpus file; `None` when the header is not `go test fuzz v1`.
+#[must_use]
+pub fn parse(text: &str) -> Option<Vec<Arg>> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "go test fuzz v1" {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in lines.filter(|l| !l.trim().is_empty()) {
+        let open = line.find('(')?;
+        let inner = line.get(open.saturating_add(1)..)?.strip_suffix(')')?;
+        let kind = line.get(..open)?;
+        out.push(match kind {
+            "string" | "[]byte" => Arg::Bytes(unquote(inner)?),
+            "float64" | "float32" => Arg::Float(inner.parse().ok()?),
+            _ => Arg::Other(inner.to_owned()),
+        });
+    }
+    Some(out)
+}
+
+/// The text and byte values of one corpus file, in order.
+#[must_use]
+pub fn bytes(text: &str) -> Vec<Vec<u8>> {
+    parse(text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| match a {
+            Arg::Bytes(b) => Some(b),
+            Arg::Float(_) | Arg::Other(_) => None,
+        })
+        .collect()
+}
+
+/// A Go interpreted string literal (with its quotes) as bytes.
+#[must_use]
+pub fn unquote(literal: &str) -> Option<Vec<u8>> {
+    let body = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = Vec::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        let esc = chars.next()?;
+        let simple = match esc {
+            'a' => Some(7u8),
+            'b' => Some(8),
+            'f' => Some(12),
+            'n' => Some(10),
+            'r' => Some(13),
+            't' => Some(9),
+            'v' => Some(11),
+            '\\' => Some(b'\\'),
+            '"' => Some(b'"'),
+            '\'' => Some(b'\''),
+            _ => None,
+        };
+        if let Some(b) = simple {
+            out.push(b);
+            continue;
+        }
+        let (digits, radix) = match esc {
+            'x' => (2, 16),
+            'u' => (4, 16),
+            'U' => (8, 16),
+            '0'..='7' => (2, 8),
+            _ => return None,
+        };
+        let mut text = String::new();
+        if radix == 8 {
+            text.push(esc);
+        }
+        for _ in 0..digits {
+            text.push(chars.next()?);
+        }
+        let value = u32::from_str_radix(&text, radix).ok()?;
+        if esc == 'x' || radix == 8 {
+            out.push(u8::try_from(value).ok()?);
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(char::from_u32(value)?.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    Some(out)
+}
+
+/// Run `work` on a thread with the given stack and wait at most `limit` for it.
+///
+/// A hang fails the test with a message instead of stalling the run.
+///
+/// # Panics
+/// When `work` gives no answer within `limit` or no thread can be started; a panic of `work` is passed on to the caller.
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test helper reports a failure by panicking"
+)]
+pub fn bounded<T: Send + 'static>(
+    limit: std::time::Duration,
+    stack: usize,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .expect("spawn");
+    match rx.recv_timeout(limit) {
+        Ok(value) => {
+            handle.join().expect("worker");
+            value
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no answer within {limit:?}"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(handle.join().expect_err("worker ended without an answer"))
+        }
+    }
+}
+
+/// `text` with the `len` characters from character `at` (counted modulo its length) replaced by `piece`: the edit that
+/// the property tests apply to a valid document to make it nearly valid.
+#[must_use]
+pub fn damage(text: &str, at: usize, len: usize, piece: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let start = at.checked_rem(chars.len().saturating_add(1)).unwrap_or(0);
+    let end = start.saturating_add(len).min(chars.len());
+    let mut out: String = chars.iter().take(start).collect();
+    out.push_str(piece);
+    out.extend(chars.iter().skip(end));
+    out
+}
