@@ -210,7 +210,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             out.push(IgnoredKey::Setting(path));
         }
     };
-    note(file.cache_dir.is_some(), "cacheDir");
     note(
         file.flag_sets
             .as_ref()

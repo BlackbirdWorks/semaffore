@@ -23,7 +23,8 @@ enum Unusable {
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
 #[derive(Debug, Default)]
 pub struct Round {
-    lists: BTreeMap<(String, String), Vec<ObjectInfo>>,
+    // the flag of the key tells the listing of one object from that of a prefix with the same text
+    lists: BTreeMap<(String, String, bool), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
@@ -55,11 +56,11 @@ impl Round {
         self.hard = false;
     }
 
-    /// The listing of `prefix` that the round already has.
+    /// The listing of `prefix` that the round already has; `exact` for the one object of that key.
     #[must_use]
-    pub fn listing(&self, connection: &str, prefix: &str) -> Option<Vec<ObjectInfo>> {
+    pub fn listing(&self, connection: &str, prefix: &str, exact: bool) -> Option<Vec<ObjectInfo>> {
         self.lists
-            .get(&(connection.to_owned(), prefix.to_owned()))
+            .get(&(connection.to_owned(), prefix.to_owned(), exact))
             .cloned()
     }
 
@@ -82,7 +83,10 @@ impl Round {
             SourceError::NotFound => Unusable::Missing,
             SourceError::Empty => Unusable::Empty,
             SourceError::TooLarge => Unusable::TooLarge,
-            SourceError::BadKey | SourceError::Failed(_) => return,
+            SourceError::BadKey
+            | SourceError::RootUnavailable
+            | SourceError::Denied
+            | SourceError::Failed(_) => return,
         };
         self.answers
             .insert((connection.to_owned(), key.to_owned()), found);
@@ -94,9 +98,11 @@ impl Round {
     }
 
     /// Keep a listing that ended.
-    pub fn keep(&mut self, connection: &str, prefix: &str, found: &[ObjectInfo]) {
-        self.lists
-            .insert((connection.to_owned(), prefix.to_owned()), found.to_vec());
+    pub fn keep(&mut self, connection: &str, prefix: &str, exact: bool, found: &[ObjectInfo]) {
+        self.lists.insert(
+            (connection.to_owned(), prefix.to_owned(), exact),
+            found.to_vec(),
+        );
     }
 
     /// The outcome of one request: an answer of the store is progress, a refusal of the limit cuts the pass, any
@@ -109,13 +115,18 @@ impl Round {
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
             }
-            Err(SourceError::Failed(_) | SourceError::BadKey) => self.hard = true,
+            Err(
+                SourceError::Failed(_)
+                | SourceError::BadKey
+                | SourceError::RootUnavailable
+                | SourceError::Denied,
+            ) => self.hard = true,
         }
     }
 
     /// The object was read at `version`: a kept listing that says another one must not have it read again.
     pub fn read_at(&mut self, connection: &str, key: &str, version: &Version) {
-        for ((from, _), found) in &mut self.lists {
+        for ((from, ..), found) in &mut self.lists {
             if from != connection {
                 continue;
             }

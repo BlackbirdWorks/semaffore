@@ -1,0 +1,60 @@
+{
+  "flagSources": {
+    "lastPass": "2026-12-22T03:01:20.68343925Z",
+    "contentChecksum": "a4f5ab586ec1e0f07ccc1058a58c8119d060737ea2e9a1d228f6c5aa8c5fea1a",
+    "objects": [],
+    "invalid": [],
+    "generation": 4,
+    "passes": 28,
+    "failures": 0,
+    "passesSeen": 28,
+    "flagSets": 0,
+    "flags": 0
+  },
+  "reloads": {
+    "applied": 4,
+    "ignored": 1,
+    "rejected": 0
+  },
+  "staleness": {
+    "lastConfirmed": "2026-12-22T03:01:20.68343925Z",
+    "lastSuccessfulReload": "2026-12-22T03:01:17.680934055Z",
+    "ageSeconds": 0.339758554
+  },
+  "lastReload": {
+    "at": "2026-12-22T03:01:17.680934055Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 4
+  },
+  "lastApplied": {
+    "at": "2026-12-22T03:01:17.680934055Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 4
+  },
+  "flagSets": [],
+  "objects": [],
+  "withdrawn": [
+    {
+      "name": "s",
+      "generation": 4
+    }
+  ],
+  "pendingRestart": [],
+  "public": {
+    "sets": [],
+    "flags": 0,
+    "present": false
+  },
+  "state": {
+    "lastSaveError": "",
+    "saves": 0,
+    "saveErrors": 0,
+    "keptFlags": 0,
+    "enabled": false
+  },
+  "disabledAdminKeys": 0,
+  "generation": 4,
+  "snapshot": 4
+}

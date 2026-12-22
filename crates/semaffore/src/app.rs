@@ -10,10 +10,10 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, from_bootstrap};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
-use semaffore_core::loader::{Loader, LoaderConfig};
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
     run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
@@ -206,6 +206,7 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
 /// The registry and the probe facts that the tasks share.
 fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
+    status.set_request_limits(parts.request_limits.clone());
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
@@ -222,9 +223,17 @@ fn make_loader(
     interval: Duration,
     (registry, status): (&Arc<Registry>, &Arc<Status>),
     tracer: Option<&SharedTracer>,
-) -> (Loader, Arc<Places>, Arc<dyn Elapsed>) {
+) -> (
+    Loader,
+    Arc<Places>,
+    Arc<dyn Elapsed>,
+    watch::Sender<Vec<SetSource>>,
+) {
+    let (sender, changes) = watch::channel(config.set_sources.clone());
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
-        .with_segments(segments);
+        .with_clock(Arc::new(WallClock))
+        .with_segments(segments)
+        .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);
     let loader = loader.with_place_map(places.map());
@@ -232,7 +241,7 @@ fn make_loader(
         Some(tracer) => loader.with_tracer(Arc::clone(tracer)),
         None => loader,
     };
-    (loader, places, clock)
+    (loader, places, clock, sender)
 }
 
 /// Run until SIGTERM or SIGINT.
@@ -267,12 +276,14 @@ pub async fn run_with(
     logging(&bootstrap);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
+    // semaphore builds every file store at the start and refuses a root that is not a directory
+    check_roots(&bootstrap).await?;
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
-    let (loader, places, clock) = make_loader(
+    let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
         (&registry, &status),
@@ -307,7 +318,7 @@ pub async fn run_with(
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
-            loader,
+            loader: with_cache(loader, parts.cache_dir),
             poll: parts.poll,
             places,
         },
@@ -325,11 +336,8 @@ pub async fn run_with(
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let reload_task = spawn_reload(
-        hangup,
-        (config, overrides, bootstrap),
-        (&stop, &signals, &state),
-    );
+    let to = (sources, &stop, &signals, &state);
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), to);
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -616,13 +624,19 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running): (&Path, &Overrides, Bootstrap),
-    (stop, signals, state): (&watch::Sender<bool>, &Signals, &AppState),
+    (sources, stop, signals, state): (
+        watch::Sender<Vec<SetSource>>,
+        &watch::Sender<bool>,
+        &Signals,
+        &AppState,
+    ),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config: Arc<Path> = Arc::from(config);
     let overrides = Arc::new(overrides.clone());
     let running = Arc::new(running);
     let registry = Arc::clone(&state.registry);
+    let status = Arc::clone(&state.status);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
@@ -669,16 +683,27 @@ fn spawn_reload(
                     told_ignored = read.ignored;
                 }
                 registry.set_admin_keys(read.admin_keys);
+                // the lanes follow the list; one that did not change wakes nobody
+                let applied = sources.send_if_modified(|running| {
+                    let changed = *running != read.sources;
+                    *running = read.sources;
+                    changed
+                });
+                if applied {
+                    tracing::info!("reload: the flag sources changed and are applied");
+                }
                 read.outcome
             });
             match read {
                 Ok(reload::Outcome::Unchanged) => {
+                    status.set_pending_restart(Vec::new());
                     told.clear();
                     tracing::info!(
                         "reload: the bootstrap file was read again, nothing that needs a restart changed"
                     );
                 }
                 Ok(reload::Outcome::NeedsRestart(settings)) => {
+                    status.set_pending_restart(settings.clone());
                     // once for each change of the list, as semaphore does
                     if settings != told {
                         tracing::warn!(

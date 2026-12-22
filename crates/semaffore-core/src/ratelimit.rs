@@ -133,6 +133,11 @@ impl<S: Source> Limited<S> {
         }
     }
 
+    /// `inner` behind a limit that the caller keeps, to read its count while the source is in use.
+    pub const fn behind(inner: S, limit: Arc<Limit>) -> Self {
+        Self { inner, limit }
+    }
+
     /// Requests that were not made because the limit was reached.
     pub fn refused(&self) -> u64 {
         self.limit.refused()
@@ -144,6 +149,18 @@ impl<S: Source> Source for Limited<S> {
         Box::pin(async move {
             self.limit.take()?;
             self.inner.list(prefix).await
+        })
+    }
+
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.head(key).await
         })
     }
 
