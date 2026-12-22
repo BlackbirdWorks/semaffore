@@ -29,8 +29,8 @@ license = "MIT"
 [workspace.dependencies]
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
-serde_norway = "0.9"
-# the parser events of a flag file keep tag, style and text of each scalar, which serde_norway drops: variation values
+yaml_serde = "0.10"
+# the parser events of a flag file keep tag, style and text of each scalar, which yaml_serde drops: variation values
 # resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
 # too); it has the C API, so only `semaffore-yaml` uses it
 libyaml-rs = "=0.3.0"
@@ -69,3 +69,8 @@ arithmetic_side_effects = "deny"
 # Release binaries carry no debug symbols; build and registry paths are remapped by the release build (.goreleaser.yaml).
 [profile.release]
 strip = true
+
+# Pin libyaml-rs to our fork with the O(1)-amortized simple_keys scanner fix (closes #123; upstream yaml/yaml-serde#1).
+# Patching crates-io ensures both semaffore-yaml and yaml_serde share the single fixed libyaml-rs crate.
+[patch.crates-io]
+libyaml-rs = { git = "https://github.com/BlackbirdWorks/libyaml-rs", rev = "4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9" }

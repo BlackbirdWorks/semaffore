@@ -49,7 +49,7 @@ Public items are `pub` inside private modules where `unreachable_pub` and `clipp
 
 ## Rust rules
 
-Each rule: the rule, then how it is checked. Typed structs for known keys; `serde_norway::Value` or maps only for user
+Each rule: the rule, then how it is checked. Typed structs for known keys; `yaml_serde::Value` or maps only for user
 data (flag variations, metadata, evaluation context) and free-form `client` blocks.
 
 1. Make invalid states unrepresentable: enums with data, not flag fields or optional pairs; newtypes for identifiers
@@ -98,9 +98,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
     carry timeouts and panic catching. Check: review.
-21. Data shapes: typed structs for known keys, `serde_norway::Value` or maps only for user metadata and evaluation
-    context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; no git dependencies
-    (`unknown-git = "deny"`); a new crate must pass `cargo deny`. Check: `task deny`.
+21. Data shapes: typed structs for known keys, `yaml_serde::Value` or maps only for user metadata and evaluation
+    context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; unknown git dependencies
+    are denied (`unknown-git = "deny"`, only the pinned `libyaml-rs` fork is allowlisted in `deny.toml`); a new crate must pass `cargo deny`. Check: `task deny`.
 22. Time: UTC everywhere. Code that waits or compares time takes the injected clock (`Clock`, `Ticker`, `Elapsed`, `Waiter`), not
     `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The

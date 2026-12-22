@@ -6,18 +6,10 @@
 use std::collections::BTreeMap;
 
 pub(super) use semaffore_yaml::ScalarStyle;
-use semaffore_yaml::{
-    CollectionStyle, Error, Event as Parsed, Mark, Marked, Parser, Token, TokenKind, Tokens,
-};
+use semaffore_yaml::{CollectionStyle, Error, Mark, Marked, Parser, Token, TokenKind, Tokens};
 
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
-
-/// The most events times open flow levels of one text, a bound `yaml.v3` does not have. The scanner of libyaml walks
-/// the open flow levels for each token (`yaml.v3` keeps an index), so this product is its running time: without a
-/// bound a 16 MiB text takes minutes. Only a text both large and nested thousands of levels deep reaches it; one of
-/// 1 MiB can, at close to 10,000 levels.
-const MAX_FLOW_WORK: u64 = 10_000_000_000;
 
 /// What `yaml.v3` says about a `%YAML` directive other than `1.1`; libyaml also takes `1.2`.
 const INCOMPATIBLE: &str = "found incompatible YAML document";
@@ -63,35 +55,37 @@ impl Anchors {
 const SEQUENCE_PROBLEM: &str = "did not find expected ',' or ']'";
 const MAPPING_PROBLEM: &str = "did not find expected ',' or '}'";
 
-/// The open collections, a flow one with what is said about a fault in it.
+/// One open collection or implicit pair.
+enum Level {
+    /// A flow sequence or flow mapping (`[` or `{`), with the problem `yaml.v3` reports on a `?` in a plain scalar.
+    Flow(&'static str),
+    /// A block collection.
+    Block,
+    /// An implicit `key: value` mapping inside a flow sequence (`[k: v]`): `yaml.v3` pushes neither a flow level nor an indent.
+    Pair,
+}
+
+/// The open collections, tracking flow and block depths separately as `yaml.v3` does.
 #[derive(Default)]
 struct Levels {
-    open: Vec<Option<&'static str>>,
+    open: Vec<Level>,
     flow: usize,
     block: usize,
-    work: u64,
 }
 
 impl Levels {
-    fn open(&mut self, flow: Option<&'static str>) -> Result<(), Fault> {
-        self.open.push(flow);
-        let level = if flow.is_some() {
-            &mut self.flow
-        } else {
-            &mut self.block
+    fn open(&mut self, level: Level) -> Result<(), Fault> {
+        let count = match level {
+            Level::Flow(_) => &mut self.flow,
+            Level::Block => &mut self.block,
+            Level::Pair => {
+                self.open.push(level);
+                return Ok(());
+            }
         };
-        *level = level.saturating_add(1);
-        if *level > MAX_LEVEL {
-            return Err(Fault::TooDeep);
-        }
-        Ok(())
-    }
-
-    /// Count one event against [`MAX_FLOW_WORK`].
-    fn event(&mut self) -> Result<(), Fault> {
-        let flow = u64::try_from(self.flow).unwrap_or(u64::MAX);
-        self.work = self.work.saturating_add(flow);
-        if self.work > MAX_FLOW_WORK {
+        self.open.push(level);
+        *count = count.saturating_add(1);
+        if *count > MAX_LEVEL {
             return Err(Fault::TooDeep);
         }
         Ok(())
@@ -99,9 +93,9 @@ impl Levels {
 
     fn close(&mut self) {
         match self.open.pop() {
-            Some(Some(_)) => self.flow = self.flow.saturating_sub(1),
-            Some(None) => self.block = self.block.saturating_sub(1),
-            None => {}
+            Some(Level::Flow(_)) => self.flow = self.flow.saturating_sub(1),
+            Some(Level::Block) => self.block = self.block.saturating_sub(1),
+            Some(Level::Pair) | None => {}
         }
     }
 
@@ -111,7 +105,10 @@ impl Levels {
         if self.flow == 0 {
             return None;
         }
-        self.open.iter().rev().find_map(|flow| *flow)
+        self.open.iter().rev().find_map(|level| match level {
+            Level::Flow(problem) => Some(*problem),
+            Level::Block | Level::Pair => None,
+        })
     }
 }
 
@@ -155,23 +152,22 @@ impl<'a> Events<'a> {
         }) = parser.next_event().map_err(Fault::from)?
         {
             let at = place(start);
-            levels.event()?;
-            // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes no flow level
+            // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes neither a flow nor a block level
             let pair = start.index == end.index;
             let event = match parsed {
-                Parsed::StreamStart => Event::StreamStart,
-                Parsed::StreamEnd => Event::StreamEnd,
-                Parsed::DocumentStart { version } => {
+                semaffore_yaml::Event::StreamStart => Event::StreamStart,
+                semaffore_yaml::Event::StreamEnd => Event::StreamEnd,
+                semaffore_yaml::Event::DocumentStart { version } => {
                     if version.is_some_and(|version| version != (1, 1)) {
                         return Err(Fault::Syntax(INCOMPATIBLE, Some(at)).into());
                     }
                     Event::DocumentStart
                 }
-                Parsed::DocumentEnd => Event::DocumentEnd(start.index),
-                Parsed::Alias { anchor } => {
+                semaffore_yaml::Event::DocumentEnd => Event::DocumentEnd(start.index),
+                semaffore_yaml::Event::Alias { anchor } => {
                     Event::Alias(anchors.ids.get(&anchor).copied().unwrap_or(0))
                 }
-                Parsed::Scalar {
+                semaffore_yaml::Event::Scalar {
                     anchor,
                     tag,
                     value,
@@ -185,21 +181,29 @@ impl<'a> Events<'a> {
                     }
                     Event::Scalar(value, style, anchors.define(anchor), tag)
                 }
-                Parsed::SequenceStart { anchor, tag, style } => {
-                    levels.open((style == CollectionStyle::Flow).then_some(SEQUENCE_PROBLEM))?;
+                semaffore_yaml::Event::SequenceStart { anchor, tag, style } => {
+                    let level = if style == CollectionStyle::Flow {
+                        Level::Flow(SEQUENCE_PROBLEM)
+                    } else {
+                        Level::Block
+                    };
+                    levels.open(level)?;
                     Event::SequenceStart(anchors.define(anchor), tag)
                 }
-                Parsed::MappingStart { anchor, tag, style } => {
-                    levels.open(
-                        (style == CollectionStyle::Flow && !pair).then_some(MAPPING_PROBLEM),
-                    )?;
+                semaffore_yaml::Event::MappingStart { anchor, tag, style } => {
+                    let level = match style {
+                        CollectionStyle::Flow if pair => Level::Pair,
+                        CollectionStyle::Flow => Level::Flow(MAPPING_PROBLEM),
+                        CollectionStyle::Block => Level::Block,
+                    };
+                    levels.open(level)?;
                     Event::MappingStart(anchors.define(anchor), tag)
                 }
-                Parsed::SequenceEnd => {
+                semaffore_yaml::Event::SequenceEnd => {
                     levels.close();
                     Event::SequenceEnd
                 }
-                Parsed::MappingEnd => {
+                semaffore_yaml::Event::MappingEnd => {
                     levels.close();
                     Event::MappingEnd
                 }

@@ -148,37 +148,100 @@ fn a_long_run_of_openers_is_refused_early() {
     }
 }
 
-/// A difference from semaphore, which reads both: the time of the library's scanner grows with the events times the
-/// open flow levels, so their product is bounded. The texts are a list at the root, which the scanner reads fast, and
-/// no flag file: the one under the bound is refused for its shape.
+/// With the fixed `simple_keys` scanner in `libyaml-rs`, inputs that are both deep and large parse in linear time
+/// without any work cap, matching `yaml.v3`.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
-fn a_text_both_deep_and_large_is_refused() {
+fn a_text_both_deep_and_large_is_read_fast() {
     struct Case {
         name: &'static str,
-        input: usize,
-        want: bool,
+        in_flag_file: bool,
+        want_ok: bool,
     }
-    let case = |name, input, want| Case { name, input, want };
     let cases = [
-        case("900,000 items at 9,999 levels", 900_000, false),
-        case("1,100,000 items at 9,999 levels", 1_100_000, true),
+        Case {
+            name: "root list, 1,100,000 items at 9,999 levels",
+            in_flag_file: false,
+            want_ok: false,
+        },
+        Case {
+            name: "flag file, 1,100,000 items at 9,999 levels under an unknown key",
+            in_flag_file: true,
+            want_ok: true,
+        },
     ];
-    for Case { name, input, want } in cases {
-        let text = format!(
-            "{}{}{}",
-            "[".repeat(9_999),
-            "0,".repeat(input),
-            "]".repeat(9_999)
-        );
-        let error = Flags::from_yaml(&text).expect_err(name);
-        assert_eq!(
-            error.to_string().contains(TOO_DEEP),
-            want,
-            "{name}: {error}"
-        );
+    let payload = format!(
+        "{}{}{}",
+        "[".repeat(9_999),
+        "0,".repeat(1_100_000),
+        "]".repeat(9_999)
+    );
+    for Case {
+        name,
+        in_flag_file,
+        want_ok,
+    } in cases
+    {
+        let text = if in_flag_file {
+            Reader::Flags.with_unknown(&payload)
+        } else {
+            payload.clone()
+        };
+        let start = Instant::now();
+        let read = Flags::from_yaml(&text);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(10), "{name}: took {took:?}");
+        if want_ok {
+            assert!(read.is_ok(), "{name}: {read:?}");
+        } else {
+            let error = read.expect_err(name);
+            assert!(!error.to_string().contains(TOO_DEEP), "{name}: {error}");
+        }
+    }
+}
+
+/// An implicit `key: value` pair inside a flow sequence pushes neither a flow level nor a block indent in `yaml.v3`,
+/// so 9,999 nested pairs inside a flag file are accepted while 10,001 are refused for flow depth.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
+fn implicit_pairs_in_flow_sequences_do_not_count_as_block_levels() {
+    struct Case {
+        name: &'static str,
+        levels: usize,
+        want_ok: bool,
+    }
+    let cases = [
+        Case {
+            name: "9,999 nested flow pairs",
+            levels: 9_999,
+            want_ok: true,
+        },
+        Case {
+            name: "10,001 nested flow pairs",
+            levels: 10_001,
+            want_ok: false,
+        },
+    ];
+    for Case {
+        name,
+        levels,
+        want_ok,
+    } in cases
+    {
+        let payload = format!("{}0{}", "[k: ".repeat(levels), "]".repeat(levels));
+        let text = Reader::Flags.with_unknown(&payload);
+        let read = Flags::from_yaml(&text);
+        if want_ok {
+            assert!(read.is_ok(), "{name}: {read:?}");
+        } else {
+            let error = read.expect_err(name);
+            assert!(error.to_string().contains(TOO_DEEP), "{name}: {error}");
+        }
     }
 }
