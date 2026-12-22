@@ -4,13 +4,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use opentelemetry::propagation::{Extractor, TextMapPropagator};
+use opentelemetry::propagation::{Extractor, TextMapCompositePropagator, TextMapPropagator};
 use opentelemetry::trace::{
     Link, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
 };
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{
     BatchSpanProcessor, Sampler as SdkSampler, SdkTracer, SdkTracerProvider, Span as SdkSpan,
     SpanExporter,
@@ -21,8 +20,11 @@ use semaffore_core::trace::{
 };
 
 use crate::export_state::StateSpanExporter;
+use crate::propagator::build_propagator;
 use crate::sampler::SamplerChoice;
-use crate::{BUILD_FAILED, OtelError, Variables, http_client, resource, timeout_of};
+use crate::{
+    BUILD_FAILED, OtelError, Variables, export_headers, http_client, resource, timeout_of,
+};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
@@ -144,6 +146,8 @@ impl SkipPaths {
 pub struct OtelTracer {
     provider: SdkTracerProvider,
     tracer: SdkTracer,
+    propagator: TextMapCompositePropagator,
+    export_timeout: Duration,
     trusted: bool,
     skip: SkipPaths,
 }
@@ -183,10 +187,16 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
-        let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout_of("TRACES"))?;
+        let timeout = timeout_of("TRACES", &settings.variables);
+        let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout)?;
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
+            .with_timeout(timeout)
             .with_http_client(client);
+        let headers = export_headers("TRACES", &settings.variables);
+        if !headers.is_empty() {
+            builder = builder.with_headers(headers.into_iter().collect());
+        }
         if let Some(endpoint) = crate::signal_endpoint(
             settings.endpoint.as_deref(),
             ("TRACES", "v1/traces"),
@@ -197,10 +207,9 @@ impl OtelTracer {
         let exporter = builder
             .build()
             .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
-        Ok(Self::with_exporter(
-            settings,
-            StateSpanExporter::new(exporter, observed),
-        ))
+        let mut tracer = Self::with_exporter(settings, StateSpanExporter::new(exporter, observed));
+        tracer.export_timeout = timeout;
+        Ok(tracer)
     }
 
     /// The tracer on an exporter of the caller's choice (a test uses an in-memory one).
@@ -243,9 +252,65 @@ impl OtelTracer {
         Self {
             tracer: provider.tracer(SCOPE),
             provider,
+            propagator: build_propagator(settings.variables.get("OTEL_PROPAGATORS")),
+            export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
             trusted: settings.trusted_caller,
             skip: SkipPaths::new(&settings.skip_paths),
         }
+    }
+
+    /// The export timeout configured on the tracer's OTLP client and exporter.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
+    /// assert_eq!(tracer.export_timeout(), DEFAULT_EXPORT_TIMEOUT);
+    /// ```
+    #[must_use]
+    pub const fn export_timeout(&self) -> Duration {
+        self.export_timeout
+    }
+
+    /// The sorted, deduplicated header field names of the configured propagator.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
+    /// assert_eq!(
+    ///     tracer.propagator_fields(),
+    ///     vec!["baggage", "traceparent", "tracestate"]
+    /// );
+    /// ```
+    #[must_use]
+    pub fn propagator_fields(&self) -> Vec<String> {
+        let mut fields: Vec<String> = self.propagator.fields().map(str::to_owned).collect();
+        fields.sort();
+        fields.dedup();
+        fields
     }
 
     /// Flush the spans that are queued and stop the exporter, within `bound`. Blocking: call it off the runtime, on a
@@ -484,7 +549,7 @@ impl Tracer for OtelTracer {
             traceparent: start.traceparent,
             tracestate: start.tracestate,
         };
-        let remote = TraceContextPropagator::new().extract(&carrier);
+        let remote = self.propagator.extract(&carrier);
         let remote_context: SpanContext = remote.span().span_context().clone();
         let mut builder: SpanBuilder = self
             .tracer

@@ -6,16 +6,21 @@
 
 pub mod export_state;
 mod metrics;
+mod propagator;
+mod resource;
 mod sampler;
 mod tracer;
 mod variables;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled};
+pub use propagator::{build_propagator, propagator_fields};
+pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;
 pub use tracer::{OtelTracer, Settings, enabled, signal_on};
 pub use variables::{NAMES, Variables};
 
-use opentelemetry::KeyValue;
+use std::collections::BTreeMap;
+
 use opentelemetry_sdk::Resource;
 use thiserror::Error;
 
@@ -35,11 +40,7 @@ pub enum OtelError {
 pub(crate) const BUILD_FAILED: &str =
     "the endpoint is not usable (check the endpoint and its variables; the value is not shown)";
 
-const DEFAULT_SERVICE: &str = "semaffore";
-
-pub(crate) fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
+pub(crate) const DEFAULT_SERVICE: &str = "semaffore";
 
 /// How long an export may take when no variable says: ten seconds (OpenTelemetry specification).
 pub const DEFAULT_EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -58,37 +59,69 @@ pub fn export_timeout(signal: Option<&str>, general: Option<&str>) -> std::time:
         .map_or(DEFAULT_EXPORT_TIMEOUT, std::time::Duration::from_millis)
 }
 
-/// The timeout of the exports of one signal (`TRACES`, `METRICS`) from the environment.
-pub(crate) fn timeout_of(signal: &str) -> std::time::Duration {
+/// The timeout of the exports of one signal (`TRACES`, `METRICS`) from `variables`.
+pub(crate) fn timeout_of(signal: &str, variables: &Variables) -> std::time::Duration {
     export_timeout(
-        env(&format!("OTEL_EXPORTER_OTLP_{signal}_TIMEOUT")).as_deref(),
-        env("OTEL_EXPORTER_OTLP_TIMEOUT").as_deref(),
+        variables.get(&format!("OTEL_EXPORTER_OTLP_{signal}_TIMEOUT")),
+        variables.get("OTEL_EXPORTER_OTLP_TIMEOUT"),
     )
 }
 
-/// The resource of the relay: the service name (file, then `OTEL_SERVICE_NAME`, then the default) and version.
+/// Parse `OTEL_EXPORTER_OTLP_*HEADERS` (`key=value,key2=value2`) into a sorted map.
+///
+/// Entries without `=` or with an empty key are skipped; later entries for the same key win.
+///
+/// ```
+/// let headers = semaffore_otel::parse_headers("x-team=core, x-mode=fast");
+/// assert_eq!(headers.get("x-team").map(String::as_str), Some("core"));
+/// assert_eq!(headers.get("x-mode").map(String::as_str), Some("fast"));
+/// ```
+#[must_use]
+pub fn parse_headers(raw: &str) -> BTreeMap<String, String> {
+    raw.split(',')
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            let key = key.trim();
+            (!key.is_empty()).then(|| (key.to_owned(), value.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// The exporter headers for one signal (`TRACES`, `METRICS`) from `variables`.
+///
+/// The signal-specific variable wins over `OTEL_EXPORTER_OTLP_HEADERS`, matching Go exporters.
+pub(crate) fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<String, String> {
+    variables
+        .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
+        .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
+        .map_or_default(parse_headers)
+}
+
+/// Return the sorted, deduplicated header names configured for trace exports (never values).
+///
+/// Matches Go `headerNames`: reads `OTEL_EXPORTER_OTLP_TRACES_HEADERS` if set, otherwise
+/// `OTEL_EXPORTER_OTLP_HEADERS`.
+///
+/// ```
+/// use semaffore_otel::{Variables, header_names};
+///
+/// let vars = Variables::read(|name| {
+///     (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "x-team=core,x-env=dev".to_owned())
+/// });
+/// assert_eq!(header_names(&vars), vec!["x-env", "x-team"]);
+/// ```
+#[must_use]
+pub fn header_names(variables: &Variables) -> Vec<String> {
+    export_headers("TRACES", variables).into_keys().collect()
+}
+
+/// The resource of the relay, built without reading process environment globals.
 pub(crate) fn resource(
     service_name: Option<&str>,
     version: &str,
     variables: &Variables,
 ) -> Resource {
-    let name = service_name
-        .map(str::to_owned)
-        .or_else(|| variables.get("OTEL_SERVICE_NAME").map(str::to_owned))
-        .or_else(|| {
-            variables.get("OTEL_RESOURCE_ATTRIBUTES").and_then(|attrs| {
-                attrs.split(',').find_map(|pair| {
-                    let (key, value) = pair.split_once('=')?;
-                    (key.trim() == "service.name" && !value.trim().is_empty())
-                        .then(|| value.trim().to_owned())
-                })
-            })
-        })
-        .unwrap_or_else(|| DEFAULT_SERVICE.to_owned());
-    Resource::builder()
-        .with_service_name(name)
-        .with_attribute(KeyValue::new("service.version", version.to_owned()))
-        .build()
+    resource::build_resource(service_name, version, variables)
 }
 
 /// The endpoint of the file when the HTTP exporter can use it. semaphore accepts `host:port` at load but its default
