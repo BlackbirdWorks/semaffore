@@ -465,3 +465,30 @@ async fn a_cut_folder_scan_goes_on_from_its_page() {
         assert_eq!(served.len(), SETS, "limit {limit}");
     }
 }
+
+// semaphore `TestSource_Poll_PrefixFailures` "a prefix with too many keys" (`resolvePrefix`): the cap counts every key
+// of the listing, and it is the problem of the flag set file, which keeps what it served
+#[tokio::test]
+async fn a_prefix_of_a_flag_set_file_holds_1000_keys_at_most() {
+    let store = Store::paged(1000);
+    store.flag_files("flags/", 999);
+    store.put("flags/notes.txt", "not a flag file");
+    store.put(
+        "sets/a.yaml",
+        "apiKeys: [key-a]\nflags:\n  - {prefix: flags/}\n",
+    );
+    let mut rig = Rig::new(&store, None);
+
+    rig.pass().await;
+    assert_eq!(rig.flags(), 999, "1000 keys");
+
+    // one more key, and one flag less in a file that would show a rebuild
+    store.put("flags/more.txt", "not a flag file");
+    store.put("flags/f-000.yaml", "");
+    let (_, _, reads) = rig.pass().await;
+    assert_eq!((rig.flags(), reads), (999, 0), "1001 keys");
+
+    let mut fresh = Rig::new(&store, None);
+    let (_, _, reads) = fresh.pass().await;
+    assert_eq!((fresh.flags(), reads), (0, 1), "never served");
+}

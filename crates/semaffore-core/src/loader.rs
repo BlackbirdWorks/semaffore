@@ -746,7 +746,12 @@ struct Lacks {
     flag_file: bool,
     /// An entry could not be listed and nothing stands in for any file.
     unlisted: bool,
+    /// A prefix of the flag set file holds more keys than it may.
+    over_cap: bool,
 }
+
+/// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
+const MAX_PREFIX_KEYS: usize = 1000;
 
 /// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
 const DEFAULT_MAX_OBJECTS: usize = 20_000;
@@ -1897,7 +1902,12 @@ impl Loader {
             self.cfg.set_sources.iter().any(|spec| {
                 spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
             });
-        let bound = if place { self.max_keys() } else { usize::MAX };
+        // and a prefix of a flag set file no further than its own
+        let bound = if place {
+            self.max_keys()
+        } else {
+            MAX_PREFIX_KEYS
+        };
         let (outcome, paged) = if exact {
             source.head(prefix).await
         } else {
@@ -2482,7 +2492,11 @@ impl Loader {
         self.build_records.clear();
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
-        for (index, entry) in def.entries.iter().enumerate() {
+        // nothing of a flag set whose file has such a problem is read (semaphore `fileWants`)
+        let over_cap = self.note_over_cap(def, &owner).await;
+        self.lacks.over_cap = over_cap;
+        let entries = if over_cap { &[][..] } else { &def.entries };
+        for (index, entry) in entries.iter().enumerate() {
             let connection = entry
                 .connection
                 .clone()
@@ -2571,13 +2585,49 @@ impl Loader {
             ((flags, queries), Arc::new(terms), log)
         };
         self.refuse_entries(def, &owner);
-        let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
+        let segments = if over_cap {
+            None
+        } else {
+            Box::pin(self.build_segments(def, &owner, failures)).await
+        };
         self.warn_undefined(def, segments.as_ref(), &terms);
         let mut state =
             FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
                 .with_segments(terms, segments);
         self.record_set(def, &mut state);
         state
+    }
+
+    /// Is there a prefix in the flag set file with more keys than it may hold (semaphore `resolvePrefix`)? It is told
+    /// as a problem of the flag set file. A listing that fails is judged where the entry is read.
+    async fn note_over_cap(&mut self, def: &SetDef, owner: &Owner<'_>) -> bool {
+        let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
+        let flags = def.entries.iter().map(|entry| ("flags", entry));
+        let segments = segments.into_iter().flatten().map(|e| ("segments", e));
+        for (kind, entry) in flags.chain(segments) {
+            let (None, Some(prefix)) = (&entry.key, &entry.prefix) else {
+                continue;
+            };
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            if !self.sources.contains_key(connection) {
+                continue;
+            }
+            let listed = self.list_counted(connection, None, Some(prefix)).await;
+            if listed.is_ok_and(|(_, keys)| keys > MAX_PREFIX_KEYS) {
+                let id = (connection.clone(), prefix.clone());
+                let problem = Problem {
+                    kind: ProblemKind::Invalid,
+                    reason: format!("{kind}: a prefix holds more than {MAX_PREFIX_KEYS} keys"),
+                    child: false,
+                    kept: self.served.contains_key(&def.name),
+                    flag_set: Some(owner.set_name.to_owned()),
+                    owner: Some(owner.set_label.to_owned()),
+                };
+                self.note(child_label(owner, kind, &id), problem);
+                return true;
+            }
+        }
+        false
     }
 
     /// Give the state that was just built what it was built from, when there is a cache directory.
@@ -2953,6 +3003,10 @@ impl Loader {
     /// reason: no flag file is readable now and none is held (`Consumer.finish`: a flag set needs at least one source,
     /// a segments file does not count).
     fn judge_whole(&mut self, def: &SetDef, had_problem: bool) -> bool {
+        // a problem of the flag set file itself: it serves what it served
+        if self.lacks.over_cap {
+            return true;
+        }
         let none_fresh = had_problem && self.build_fresh == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
