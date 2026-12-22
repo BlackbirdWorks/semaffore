@@ -10,7 +10,8 @@ use semaffore_rules::jsonlogic::{
     MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
 };
 use semaffore_rules::{
-    EvalContext, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentLookup, SegmentState,
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentLookup,
+    SegmentState,
 };
 use serde_json::{Map, Value, json};
 
@@ -130,7 +131,13 @@ fn hostile_documents_do_not_blow_the_stack() {
         Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
     ));
     let long = format!("{{\"and\":[{}]}}", vec!["true"; 200_000].join(","));
-    assert!(Query::parse(&long).is_err());
+    assert!(
+        matches!(
+            Query::parse(&long),
+            Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
+        ),
+        "long document must hit limit"
+    );
 }
 
 #[test]
@@ -594,7 +601,12 @@ fn many(item: &str, count: usize) -> String {
 fn a_trailing_var_operand_is_evaluated_before_the_lookup() {
     // the library parses every value of a var before the lookup (`getVar`: `parseValues`): the cat of `true` fails
     let attrs = json!({"x": 1});
-    assert!(run(r#"{"var":["x",{"cat":[true]},0]}"#, &attrs, "k").is_err());
+    let map = attributes(&attrs);
+    let query = Query::parse(r#"{"var":["x",{"cat":[true]},0]}"#).unwrap();
+    assert_eq!(
+        query.matches(&EvalContext::new(&map, "k", false)),
+        Err(EvalError::JsonLogic)
+    );
     assert_eq!(run(r#"{"var":["x",null,0]}"#, &attrs, "k"), Ok(true));
 }
 
