@@ -111,7 +111,7 @@ type ObjectId = (String, String);
 /// The object and the version of its content that a parse reads.
 type ParseOf = (ObjectId, Version);
 /// The parse of one kind of document: the object it read, given back with the result.
-type Parsing<T> = Offload<ParseOf, (Object, Result<T, String>)>;
+type Parsing<T> = Offload<ParseOf, (Object, Result<T, Refusal>)>;
 /// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
 type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
@@ -325,6 +325,10 @@ fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
     format!("{}{tail}", named.join(", "))
 }
 
+const fn invalid(reason: String) -> (ProblemKind, String) {
+    (ProblemKind::Invalid, reason)
+}
+
 /// A file that a flag set file names: what it holds, for its label, and the object.
 struct Child<'a> {
     of: &'a str,
@@ -361,7 +365,28 @@ struct Built<'a> {
     touched: &'a BTreeSet<ObjectId>,
 }
 
-type SetParsed = (Result<SetFile, String>, Option<Arc<SetFile>>);
+type SetParsed = (Result<SetFile, Refusal>, Option<Arc<SetFile>>);
+
+/// Why a document that was read is refused. The text is what the log and the status say: it names no value.
+#[derive(Debug, thiserror::Error)]
+enum Refusal {
+    #[error("{}", NOT_UTF8)]
+    NotUtf8,
+    /// The redacted text of the reader.
+    #[error("{0}")]
+    Document(String),
+    #[error("the object is not valid: {count} problems, first problem: {first}, in flags {flags}")]
+    Structure {
+        count: usize,
+        first: &'static str,
+        flags: String,
+    },
+    #[error("the object is not valid: {count} flags do not pass the flag check: {flags}")]
+    FlagCheck { count: usize, flags: String },
+    /// The name or the API keys of a flag set file.
+    #[error("{0}")]
+    SetFile(String),
+}
 
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
     let parsed = read_set_file(&object.body, key);
@@ -381,18 +406,18 @@ fn parse_flags(
     object: Object,
     key: &str,
     refused: &[String],
-) -> (Object, Result<FlagsParsed, String>) {
+) -> (Object, Result<FlagsParsed, Refusal>) {
     let parsed = require_yaml(key)
-        .map_err(|e| redact(&e))
+        .map_err(|e| Refusal::Document(redact(&e)))
         .and_then(|()| read_flags(&object.body, refused));
     (object, parsed)
 }
 
 /// The flags of a flag file, as the source gave it or as the cache directory kept it.
-fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
+fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, Refusal> {
     crate::text::document(body)
-        .ok_or_else(|| NOT_UTF8.to_owned())
-        .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| redact(&e)))
+        .ok_or(Refusal::NotUtf8)
+        .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| Refusal::Document(redact(&e))))
         .and_then(|(mut flags, unknown)| {
             check_flags(&flags)?;
             // semaphore refuses these in its engine, not in the file check: the flag is left out, the rest is served
@@ -413,29 +438,31 @@ fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
 
 type SegmentsParsed = (SegmentsDocument, UnknownKeys);
 
-fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, String>) {
+fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, Refusal>) {
     let parsed = require_yaml(key)
-        .map_err(|e| redact(&e))
-        .and_then(|()| crate::text::document(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
-        .and_then(|text| SegmentsDocument::from_yaml_noting(&text).map_err(|e| redact(&e)));
+        .map_err(|e| Refusal::Document(redact(&e)))
+        .and_then(|()| crate::text::document(&object.body).ok_or(Refusal::NotUtf8))
+        .and_then(|text| {
+            SegmentsDocument::from_yaml_noting(&text).map_err(|e| Refusal::Document(redact(&e)))
+        });
     (object, parsed)
 }
 
 /// Semaphore refuses a flag file as a whole when one flag does not pass its checks (`flagspec.ValidateFlags`, then
 /// `flagcheck.Error`; `redact`): the structural rules say how many problems there are and the code of the first one,
 /// the flag check says how many flags fail; the first few keys of the flags follow, each on one line and cut.
-fn check_flags(flags: &Flags) -> Result<(), String> {
+fn check_flags(flags: &Flags) -> Result<(), Refusal> {
     let findings = validate_flag_file(flags);
     let structural: Vec<(&FlagFinding, &str)> = findings
         .iter()
         .filter_map(|finding| flagspec_code(&finding.kind).map(|code| (finding, code)))
         .collect();
     if let Some((_, first)) = structural.first() {
-        return Err(format!(
-            "the object is not valid: {} problems, first problem: {first}, in flags {}",
-            structural.len(),
-            named_flags(structural.iter().map(|(finding, _)| finding.flag.as_str()))
-        ));
+        return Err(Refusal::Structure {
+            count: structural.len(),
+            first,
+            flags: named_flags(structural.iter().map(|(finding, _)| finding.flag.as_str())),
+        });
     }
     let mut bad: Vec<&str> = Vec::new();
     for finding in &findings {
@@ -446,11 +473,10 @@ fn check_flags(flags: &Flags) -> Result<(), String> {
     if bad.is_empty() {
         return Ok(());
     }
-    Err(format!(
-        "the object is not valid: {} flags do not pass the flag check: {}",
-        bad.len(),
-        named_flags(bad.iter().copied())
-    ))
+    Err(Refusal::FlagCheck {
+        count: bad.len(),
+        flags: named_flags(bad.iter().copied()),
+    })
 }
 
 /// What `claimsOf` and `flagspec.validateAPIKeys` refuse in a flag set file: a name that is not a valid flag set name
@@ -1980,7 +2006,7 @@ impl Loader {
             .segments_parsing
             .run(parse_of, move || parse_segments(object, &key))
             .await;
-        match parsed {
+        match parsed.map_err(|reason| reason.to_string()) {
             Ok((doc, unknown)) => {
                 self.unknown_fields.insert(
                     id.clone(),
@@ -2288,7 +2314,7 @@ impl Loader {
                     id,
                     listed: &info.version,
                     read: object.version,
-                    reason,
+                    reason: reason.to_string(),
                     previous,
                     claims_only,
                 },
@@ -2397,7 +2423,7 @@ impl Loader {
             .flags_parsing
             .run(parse_of, move || parse_flags(object, &key, &refused))
             .await;
-        match parsed {
+        match parsed.map_err(|reason| reason.to_string()) {
             Ok((flags, unknown, queries, rejected)) => {
                 self.unknown_fields.insert(
                     id.clone(),
@@ -3695,7 +3721,7 @@ impl Loader {
             incomplete: self.incomplete,
             listing: match self.listing {
                 Listing::Read if self.round.refused() > 0 => Listing::Cut,
-                listed => listed,
+                listed @ (Listing::Read | Listing::Cut | Listing::Failed) => listed,
             },
         };
         if out.listing != Listing::Failed {
@@ -3940,10 +3966,10 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
-fn read_set_file(body: &[u8], key: &str) -> (Result<SetFile, String>, Option<Arc<SetFile>>) {
+fn read_set_file(body: &[u8], key: &str) -> SetParsed {
     let decoded = crate::text::document(body)
-        .ok_or_else(|| NOT_UTF8.to_owned())
-        .and_then(|text| SetFile::from_yaml(&text).map_err(|e| redact(&e)));
+        .ok_or(Refusal::NotUtf8)
+        .and_then(|text| SetFile::from_yaml(&text).map_err(|e| Refusal::Document(redact(&e))));
     let file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),
@@ -3951,8 +3977,8 @@ fn read_set_file(body: &[u8], key: &str) -> (Result<SetFile, String>, Option<Arc
     // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
     match check_set_file(&file, key) {
         Ok(()) => (Ok(file), None),
-        Err(SetFault::Name(reason)) => (Err(reason), None),
-        Err(SetFault::Keys(reason)) => (Err(reason), Some(Arc::new(file))),
+        Err(SetFault::Name(reason)) => (Err(Refusal::SetFile(reason)), None),
+        Err(SetFault::Keys(reason)) => (Err(Refusal::SetFile(reason)), Some(Arc::new(file))),
     }
 }
 
