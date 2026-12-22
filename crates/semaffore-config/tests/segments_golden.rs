@@ -58,6 +58,11 @@ fn the_segments_reader_answers_as_the_go_reader() {
     let mut wrong = Vec::new();
     let mut rows = 0_usize;
     for line in include_str!("golden/segments_reader.jsonl").lines() {
+        rows += 1;
+        // Miri reads YAML thousands of times slower: a spread sample of the rows
+        if cfg!(miri) && rows % 100 != 1 {
+            continue;
+        }
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let doc = row["doc"].as_str().unwrap();
@@ -68,7 +73,6 @@ fn the_segments_reader_answers_as_the_go_reader() {
             .as_bool()
             .unwrap()
             .then(|| row["segments"].as_array().cloned().unwrap_or_default());
-        rows += 1;
         // a listed row that starts to agree fails too
         if (read != want) != known.contains_key(name) {
             wrong.push(format!("{name}: {doc:?} go {want:?} rust {read:?}"));

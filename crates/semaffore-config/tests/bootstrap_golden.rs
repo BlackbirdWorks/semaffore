@@ -119,32 +119,12 @@ fn sample() -> Option<usize> {
         .filter(|rows| *rows > 0)
 }
 
-/// Every row, or about `sample()` rows spread over the whole corpus by position. A sample cuts out only the lines it
-/// reads: under Miri, cutting every line of a file of megabytes alone takes longer than the job may run.
+/// Every row, or about `sample()` rows spread over the whole corpus.
 fn corpus_rows(text: &'static str) -> Vec<&'static str> {
-    let Some(rows) = sample() else {
-        return text.lines().collect();
-    };
-    let gap = text.len().div_ceil(rows).max(1);
-    (0..text.len())
-        .step_by(gap)
-        .filter_map(|at| {
-            let start = match at {
-                0 => 0,
-                _ => text
-                    .as_bytes()
-                    .iter()
-                    .skip(at)
-                    .position(|b| *b == b'\n')?
-                    .checked_add(at)?
-                    .checked_add(1)?,
-            };
-            text.get(start..)?
-                .split('\n')
-                .next()
-                .filter(|line| !line.is_empty())
-        })
-        .collect()
+    sample().map_or_else(
+        || text.lines().collect(),
+        |rows| semaffore_testhelpers::spread_lines(text, rows),
+    )
 }
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");

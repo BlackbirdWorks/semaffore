@@ -26,6 +26,10 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
             row["go"].as_str().unwrap_or_default(),
         );
         count += 1;
+        // Miri reads YAML thousands of times slower: a spread sample of the rows
+        if cfg!(miri) && count % 8 != 1 {
+            continue;
+        }
         match Flags::from_yaml(input) {
             Err(ConfigError::Read(fault)) if told(&fault) == want => {}
             // a syntax error carries the line of the reader of the text

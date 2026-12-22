@@ -63,7 +63,7 @@ jobs:
       - name: Install nightly with the standard library source
         run: rustup toolchain install nightly --profile minimal --component rust-src
       - name: Test under AddressSanitizer
-        run: cargo +nightly test --locked --workspace -Zbuild-std --target x86_64-unknown-linux-gnu
+        run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
 
   # ThreadSanitizer, the data race detector, over the whole workspace. Nothing is excluded: the tests of every crate
   # build with the instrumented standard library.
@@ -88,7 +88,7 @@ jobs:
       - name: Install nightly with the standard library source
         run: rustup toolchain install nightly --profile minimal --component rust-src
       - name: Test under ThreadSanitizer
-        run: cargo +nightly test --locked --workspace -Zbuild-std --target x86_64-unknown-linux-gnu
+        run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
 
   # One issue, "Nightly checks failed", is opened or updated when a job above fails. Only this job may write issues.
   notify:
