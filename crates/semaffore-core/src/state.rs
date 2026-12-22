@@ -8,14 +8,15 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
-use semaffore_config::{ApiKey, Flag, constant_time_eq};
+use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
@@ -380,11 +381,57 @@ struct Writer {
     told: (BTreeSet<String>, usize),
 }
 
+/// The result of parsing one flag file: what it holds, or why it is refused.
+pub(crate) type Parse = Result<Parsed, String>;
+
+/// What a flag file holds.
+#[derive(Debug)]
+pub(crate) struct Parsed {
+    pub(crate) flags: Arc<FlagMap>,
+    pub(crate) queries: Arc<Queries>,
+    pub(crate) unknown: UnknownKeys,
+}
+
+/// The parses of flag files by the checksum of their bytes, those that some object still refers to (semaphore
+/// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
+/// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
+#[derive(Debug, Default)]
+pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+
+impl Parses {
+    /// The parse of this content, when an object refers to one.
+    pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(digest).and_then(Weak::upgrade)
+    }
+
+    /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
+    /// first for this content is the one that stays.
+    pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|_, parse| parse.strong_count() > 0);
+        if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
+            return first;
+        }
+        let parse = Arc::new(parse);
+        held.insert(digest, Arc::downgrade(&parse));
+        parse
+    }
+
+    /// How many parses some object refers to.
+    pub(crate) fn len(&self) -> usize {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.values().filter(|p| p.strong_count() > 0).count()
+    }
+}
+
 /// The current snapshot, swapped atomically.
 #[derive(Debug)]
 pub struct Registry {
     current: ArcSwap<Snapshot>,
     rule_failures: Arc<RuleFailureLog>,
+    /// The parses of flag files that the loaders of this registry share.
+    parses: Parses,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
     status: Option<Arc<Status>>,
@@ -397,6 +444,7 @@ impl Default for Registry {
         Self {
             current: ArcSwap::default(),
             rule_failures: Arc::default(),
+            parses: Parses::default(),
             published: watch::channel(0).0,
             status: None,
             writer: Mutex::default(),
@@ -435,6 +483,10 @@ impl Registry {
         let running = Snapshot::clone(&self.load());
         self.publish(&mut writer, running);
         drop(writer);
+    }
+
+    pub(crate) const fn parses(&self) -> &Parses {
+        &self.parses
     }
 
     /// The log of the rules that failed to evaluate (it counts and budgets across loads); give it to each flag set
