@@ -390,19 +390,30 @@ impl Flusher {
 
     /// One flush: the lost answers of before, then the counts owed and the ledger, in chunks of one flag set.
     pub async fn flush(&self, waiter: &dyn Waiter) {
-        trace::traced(
+        let mut span = trace::BackgroundSpan::start(
             self.tracer.get(),
             Component::Exporter,
             "flush",
-            self.flush_once(waiter),
-            |failed| *failed,
-        )
-        .await;
+            "flush failed",
+        );
+        if span.is_recording() {
+            span.set(
+                "semaphore.exporter.name",
+                trace::Attr::Str(self.name.clone()),
+            );
+            span.set(
+                "semaphore.exporter.kind",
+                trace::Attr::Str(self.sink.kind().to_owned()),
+            );
+            span.set("semaphore.exporter.events", trace::Attr::Int(0));
+        }
+        let failed = self.flush_once(waiter, &mut span).await;
+        span.finish(failed);
     }
 
     /// Whether the flush failed: a store that cannot take more, a chunk parked, or counts dropped (Go `flushSpan.end`:
     /// a failed flush is an error status).
-    async fn flush_once(&self, waiter: &dyn Waiter) -> bool {
+    async fn flush_once(&self, waiter: &dyn Waiter, span: &mut trace::BackgroundSpan) -> bool {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
         let mut blocked = self.settle_parked().await;
@@ -410,7 +421,12 @@ impl Flusher {
         // when no new count of that set is owed
         let mut failed = !blocked.is_empty();
         // the ledger is drained on every flush, whatever is parked
-        let chunks = cut(self.take_owed());
+        let owed = self.take_owed();
+        let event_count = i64::try_from(owed.len()).unwrap_or(i64::MAX);
+        span.set_with("semaphore.exporter.events", || {
+            trace::Attr::Int(event_count)
+        });
+        let chunks = cut(owed);
         let mut stopped_at = chunks.len();
         self.in_flight.store(
             chunks

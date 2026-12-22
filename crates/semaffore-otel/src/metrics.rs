@@ -287,6 +287,39 @@ impl RuntimeMetrics {
         self.export_timeout
     }
 
+    /// Return a clone of the underlying [`SdkMeterProvider`] so request metrics can share the pipeline.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     rt.handle(),
+    /// )
+    /// .unwrap();
+    /// let _provider = metrics.meter_provider();
+    /// ```
+    #[must_use]
+    pub fn meter_provider(&self) -> SdkMeterProvider {
+        self.provider.clone()
+    }
+
     /// Export what is queued and stop, within `bound`. Blocking: call it off the runtime.
     ///
     /// # Errors

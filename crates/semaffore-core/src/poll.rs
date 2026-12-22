@@ -71,6 +71,21 @@ impl PollSettings {
     ///
     /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
     /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::PollSettings;
+    ///
+    /// let settings = PollSettings {
+    ///     interval: Duration::from_secs(60),
+    ///     jitter: 0.1,
+    ///     backoff_max: Duration::from_secs(300),
+    /// };
+    /// assert_eq!(settings.delay(0, 0.5), Duration::from_secs(60));
+    /// assert_eq!(settings.delay(1, 1.0), Duration::from_secs(120));
+    /// ```
     #[must_use]
     pub fn delay(&self, failures: u32, unit: f64) -> Duration {
         let unit = unit.clamp(0.0, 1.0);
@@ -109,6 +124,15 @@ pub struct Spread(u64);
 
 impl Spread {
     /// A generator from a seed (zero is replaced).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::poll::Spread;
+    ///
+    /// let mut spread = Spread::new(1);
+    /// assert!((0.0..=1.0).contains(&spread.next_unit()));
+    /// ```
     #[must_use]
     pub const fn new(seed: u64) -> Self {
         Self(if seed == 0 {
@@ -539,17 +563,23 @@ pub const HOLD_STEP: Duration = Duration::from_millis(100);
 /// Read again the held sets of lookup segments until `stop` turns true.
 ///
 /// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
-pub async fn run_holder(
+pub async fn run_holder(registry: Arc<Registry>, waiter: &dyn Waiter, stop: watch::Receiver<bool>) {
+    run_holder_traced(registry, waiter, stop, None).await;
+}
+
+/// Like [`run_holder`], starting a `segments hold refresh` root span per connection with due held sets when `tracer` is set.
+pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
+    tracer: Option<crate::trace::SharedTracer>,
 ) {
     loop {
         let snapshot = registry.load();
         let mut failed = 0_usize;
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                failed = failed.saturating_add(handle.0.refresh_held().await);
+                failed = failed.saturating_add(handle.0.refresh_held_traced(tracer.as_ref()).await);
             }
         }
         if failed > 0 {
@@ -589,6 +619,27 @@ struct Running {
     warned: bool,
 }
 
+/// Configuration for [`run_meta_watch_traced`].
+pub struct MetaWatch {
+    /// Bootstrap connection name watched by this loop.
+    pub connection: String,
+    /// Active flag-set registry containing segment bindings.
+    pub registry: Arc<Registry>,
+    /// Hook invoked with `true` when a pass starts and `false` when it finishes.
+    pub on_pass: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Optional tracer used to start segment background root spans.
+    pub tracer: Option<crate::trace::SharedTracer>,
+}
+
+impl std::fmt::Debug for MetaWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetaWatch")
+            .field("connection", &self.connection)
+            .field("has_tracer", &self.tracer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
 /// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
@@ -597,19 +648,46 @@ struct Running {
 /// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
 /// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
 /// connection and there is at most one pass for each connection. A pass that runs for more than twice
-/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`Segments`] object (one flag set's segments); a
+/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
 /// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
-/// ([`Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
+/// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
 /// ends (for a test or a metric).
 pub async fn run_meta_watch(
     connection: &str,
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
-    mut jitter: impl FnMut(Duration) -> Duration,
+    jitter: impl FnMut(Duration) -> Duration,
     on_pass: Arc<dyn Fn(bool) + Send + Sync>,
+    stop: watch::Receiver<bool>,
+) {
+    run_meta_watch_traced(
+        MetaWatch {
+            connection: connection.to_owned(),
+            registry,
+            on_pass,
+            tracer: None,
+        },
+        waiter,
+        jitter,
+        stop,
+    )
+    .await;
+}
+
+/// Like [`run_meta_watch`], starting segment background root spans when `watch.tracer` is set.
+pub async fn run_meta_watch_traced(
+    watch: MetaWatch,
+    waiter: &dyn Waiter,
+    mut jitter: impl FnMut(Duration) -> Duration,
     mut stop: watch::Receiver<bool>,
 ) {
+    let MetaWatch {
+        connection,
+        registry,
+        on_pass,
+        tracer,
+    } = watch;
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
     let mut tick = waiter.wait(META_TICK);
@@ -639,7 +717,7 @@ pub async fn run_meta_watch(
         let snapshot = registry.load();
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                handle.0.watch_overdue(connection, now);
+                handle.0.watch_overdue(&connection, now);
             }
         }
         if running.is_none() {
@@ -648,20 +726,25 @@ pub async fn run_meta_watch(
                 let Some(handle) = &state.segments else {
                     continue;
                 };
-                let due = handle.0.watch_due(connection, now, &mut jitter);
+                let due = handle.0.watch_due(&connection, now, &mut jitter);
                 if due.snapshots || due.lookups {
                     work.push((Arc::clone(&handle.0), due));
                 }
             }
             if !work.is_empty() {
                 on_pass(true);
-                let (name, done) = (connection.to_owned(), Arc::clone(&on_pass));
+                let (name, done, pass_tracer) =
+                    (connection.clone(), Arc::clone(&on_pass), tracer.clone());
                 let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let alive = Arc::clone(&progress);
                 running = Some(Running {
                     work: Box::pin(async move {
                         for (segments, due) in work {
-                            let read = AssertUnwindSafe(segments.watch_pass(&name, due));
+                            let read = AssertUnwindSafe(segments.watch_pass_traced(
+                                &name,
+                                due,
+                                pass_tracer.as_ref(),
+                            ));
                             if read.catch_unwind().await.is_err() {
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }

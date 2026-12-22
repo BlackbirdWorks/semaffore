@@ -10,6 +10,27 @@ use semaffore_rules::{Query, SegmentTerm};
 ///
 /// A request looks a query up here; it never parses one. A query that does not
 /// parse is not in the map and never matches (as semaphore treats a rule it cannot compile).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::Queries;
+///
+/// let yaml = r#"
+/// flag-a:
+///   variations: {off: false, on: true}
+///   targeting:
+///     - query: 'key eq "user-1"'
+///       variation: on
+///   defaultRule: {variation: off}
+/// "#;
+/// let flags = Flags::from_yaml(yaml)?;
+/// let queries = Queries::for_flags(flags.0.values());
+/// assert!(queries.get(r#"key eq "user-1""#).is_some());
+/// assert_eq!(queries.parses(), 1);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Queries {
     parsed: HashMap<String, Arc<Query>>,
