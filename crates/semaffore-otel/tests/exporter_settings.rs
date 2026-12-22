@@ -244,6 +244,11 @@ fn instrumentation_scope_name_is_semaphore() {
             component: Component::Exporter,
             work: "flush",
         },
+        Case {
+            name: "segments background span uses semaphore scope",
+            component: Component::Segments,
+            work: "snapshot refresh",
+        },
     ];
     for case in cases {
         let exporter = InMemorySpanExporter::default();
