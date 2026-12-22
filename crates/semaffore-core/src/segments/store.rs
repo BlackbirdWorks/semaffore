@@ -104,6 +104,10 @@ pub enum StoreError {
     /// The store could not be reached or timed out.
     #[error("the segment store is unavailable")]
     Unavailable,
+    /// No connection to the store is made (semaphore `ErrNotConnected`): the class says why, never the text of the
+    /// error.
+    #[error("the segment store is not connected")]
+    Unreached(Class),
     /// The call ran into its bound before the store answered (semaphore `ErrTimeout`).
     #[error("the segment store did not answer in time")]
     Timeout,
@@ -120,12 +124,13 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    /// The class told on the span of the evaluation (semaphore `connectcheck.ClassOf` of a lookup error): a lookup
-    /// error keeps no cause, so only a passed bound is told apart.
+    /// The class told on the span of the evaluation (semaphore `connectcheck.ClassOf` of a lookup error): a call of a
+    /// made connection keeps no cause, so only a passed bound is told apart.
     #[must_use]
     pub const fn class(&self) -> Class {
         match self {
             Self::Timeout => Class::Timeout,
+            Self::Unreached(class) => *class,
             Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
         }
     }

@@ -36,7 +36,7 @@ use semaffore_core::segments::{
     Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Child, Trace};
+use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 use thiserror::Error;
 
 mod connector;
@@ -408,6 +408,30 @@ impl Drop for ClientCall {
         if !self.ended {
             self.failed(TIMED_OUT, "the call timed out");
         }
+    }
+}
+
+/// [`ValkeyStore::failed_class`], also for the task that dials.
+async fn class_of(dial: Option<&dial::Dial>, err: &GlideError) -> Class {
+    match classify_check(err) {
+        // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
+        Class::Timeout => match dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
+            None => Class::Timeout,
+        },
+        // a connect failure of a cause the client words in no known way: the dial names it if it can, else it
+        // stays `other` (never `timeout`: nothing says a deadline passed)
+        Class::Other if names_address(err) => match dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Other),
+            None => Class::Other,
+        },
+        class @ (Class::Refused
+        | Class::Dns
+        | Class::Tls
+        | Class::Auth
+        | Class::Permission
+        | Class::Other
+        | Class::NotUsed) => class,
     }
 }
 
@@ -1382,23 +1406,7 @@ impl ValkeyStore {
     /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
     /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
     async fn failed_class(&self, err: &GlideError) -> Class {
-        match classify_check(err) {
-            // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
-            Class::Timeout => self.unreached().await,
-            // a connect failure of a cause the client words in no known way: the dial names it if it can, else it
-            // stays `other` (never `timeout`: nothing says a deadline passed)
-            Class::Other if names_address(err) => match &self.dial {
-                Some(dial) => dial.class().await.unwrap_or(Class::Other),
-                None => Class::Other,
-            },
-            class @ (Class::Refused
-            | Class::Dns
-            | Class::Tls
-            | Class::Auth
-            | Class::Permission
-            | Class::Other
-            | Class::NotUsed) => class,
-        }
+        class_of(self.dial.as_ref(), err).await
     }
 
     /// A try that was not answered: why the connection cannot be made, else a timeout.
@@ -1800,7 +1808,10 @@ impl ValkeyStore {
                     self.note(true);
                     return Ok(values);
                 }
-                Err(Failure::Batch(err @ (StoreError::Unavailable | StoreError::Timeout))) => {
+                Err(Failure::Batch(
+                    err
+                    @ (StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout),
+                )) => {
                     self.note(false);
                     // a primary that does not answer may have been replaced
                     self.endpoint.shards.doubt();
@@ -1841,8 +1852,10 @@ impl ValkeyStore {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
-        // which client serves the call is known once the connection is made; a failure to make it is told by the send
-        let _ = self.phases.ready().await;
+        // which client serves the call is known once the connection is made
+        if self.phases.ready().await.is_err() {
+            return Err(self.not_connected(trace));
+        }
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
@@ -1868,6 +1881,19 @@ impl ValkeyStore {
         );
         answers.extend(rest);
         merge_groups(commands.len(), answers)
+    }
+
+    /// The failure of a lookup that found no connection, with the client span a call of a made connection has
+    /// (semaphore `traceUnreached`): one for each call, named after the kind, with the class and nothing of the
+    /// address, the user or the password.
+    fn not_connected(&self, trace: &Trace) -> StoreError {
+        self.note(false);
+        let class = self.phases.class();
+        let mut span = trace.child("valkey lookup", SpanKind::Client);
+        span.set("db.system.name", Attr::Str("valkey".to_owned()));
+        span.set("error.type", Attr::Str(class.word().to_owned()));
+        span.fail(class.word());
+        StoreError::Unreached(class)
     }
 
     /// One batch of a cluster call, with the places of its commands.

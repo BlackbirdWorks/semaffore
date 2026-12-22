@@ -44,6 +44,8 @@ pub(super) struct Phases {
     wait: Duration,
     /// Why the last dial failed, for the class of a request that is refused (semaphore `check.lastDial`).
     last: arc_swap::ArcSwapOption<GlideError>,
+    /// The class of that failure, for the lookups that are refused (semaphore `unreachedClass`).
+    class: arc_swap::ArcSwapOption<Class>,
 }
 
 impl Phases {
@@ -54,6 +56,7 @@ impl Phases {
             began: OnceLock::new(),
             wait,
             last: arc_swap::ArcSwapOption::empty(),
+            class: arc_swap::ArcSwapOption::empty(),
         }
     }
 
@@ -63,6 +66,19 @@ impl Phases {
             || GlideError::Timeout("not connected".to_owned()),
             |e| (*e).clone(),
         )
+    }
+
+    /// Why a lookup finds no connection: the class of the last failed dial, a timeout while none is known.
+    pub(super) fn class(&self) -> Class {
+        self.class
+            .load()
+            .as_deref()
+            .copied()
+            .unwrap_or(Class::Timeout)
+    }
+
+    fn classed(&self, class: Option<Class>) {
+        self.class.store(class.map(Arc::new));
     }
 
     fn fail(&self, err: GlideError) {
@@ -156,10 +172,12 @@ impl Dial {
     /// seed nodes, then the nodes of the topology, each within the connect timeout, so three).
     async fn attempt(&self) -> Result<Result<Client, GlideError>, tokio::time::error::Elapsed> {
         if let Some(probe) = &self.probe
-            && matches!(probe.class().await, Some(Class::Refused | Class::Dns))
+            && let Some(class @ (Class::Refused | Class::Dns)) = probe.class().await
         {
+            self.phases.classed(Some(class));
             return Ok(Err(GlideError::Timeout("connection refused".to_owned())));
         }
+        self.phases.classed(None);
         // the question for the slots and, on a cluster, the seeds and then the nodes of the topology: each within the
         // connect timeout
         let bound = match self.topology {
@@ -206,6 +224,15 @@ impl Dial {
         true
     }
 
+    /// The class of a failed dial that the quick look did not tell, set after the failure is published: the look may
+    /// take a connect timeout.
+    async fn class_the_failure(&self, err: &GlideError) {
+        if self.phases.class.load().is_none() {
+            let class = crate::class_of(self.probe.as_ref(), err).await;
+            self.phases.classed(Some(class));
+        }
+    }
+
     /// One try and, after a failure, the wait for the next; true when the connection is made.
     async fn step(&self) -> bool {
         let made = self.attempt().await;
@@ -239,7 +266,8 @@ impl Dial {
             self.phases.set(Phase::Up);
             return true;
         }
-        self.phases.fail(err);
+        self.phases.fail(err.clone());
+        self.class_the_failure(&err).await;
         self.waiter.wait(self.retry).await;
         false
     }

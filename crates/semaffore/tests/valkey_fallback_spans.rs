@@ -10,6 +10,7 @@ use std::time::Duration;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store};
 use semaffore_core::trace::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
@@ -181,10 +182,49 @@ async fn an_error_reply_in_the_answer_fails_the_client_span() {
     drop(tracer);
 }
 
+// semaphore `traceUnreached`: a lookup that finds no connection has the client span of a call, named after the kind,
+// with the class of the failure, and the evaluation is told the same class
+#[tokio::test]
+async fn a_lookup_on_a_store_that_never_connected_has_a_span_with_its_class() {
+    let (store, exporter, tracer) = connect_port(free_port()).await;
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let trace = root.trace();
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["a".to_owned()],
+    }];
+    let answered = store.round_trip_traced(&commands, &trace).await;
+    assert_eq!(answered.unwrap_err().class(), Class::Refused);
+    drop(root);
+    let spans = exporter.get_finished_spans().unwrap();
+    let clients: Vec<_> = spans
+        .iter()
+        .filter(|span| span.span_kind == SpanKind::Client)
+        .collect();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].name, "valkey lookup");
+    assert_eq!(
+        clients[0].status,
+        opentelemetry::trace::Status::error("refused")
+    );
+    let attributes: Vec<String> = clients[0]
+        .attributes
+        .iter()
+        .map(|kv| format!("{}={}", kv.key, kv.value))
+        .collect();
+    for want in ["db.system.name=valkey", "error.type=refused"] {
+        assert!(attributes.iter().any(|a| a == want), "{attributes:?}");
+    }
+    drop(tracer);
+}
+
 async fn connect(server: &Server) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
+    connect_port(server.port).await
+}
+
+async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
-        server.port
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
