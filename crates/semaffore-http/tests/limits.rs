@@ -236,6 +236,7 @@ mod rows {
             .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n")
             .await
             .expect("write");
+        // the paused clock: the sleep moves the time of the server, it waits for nothing
         tokio::time::sleep(slow).await;
         client.write_all(b"\r\nabc").await.expect("write");
         // the 30 seconds count from the first byte of the request: 21 seconds are left, not 30
@@ -260,6 +261,7 @@ mod rows {
             .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .expect("write");
+        // the paused clock: this moves past the write limit, it waits for nothing
         tokio::time::sleep(WRITE_TIMEOUT + Duration::from_secs(1)).await;
         let got = tokio::time::timeout(Duration::from_secs(5), drain(&mut client))
             .await
@@ -277,6 +279,7 @@ mod rows {
             .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .expect("write");
+        // the paused clock: the reader starts inside the write limit, nothing is waited for
         tokio::time::sleep(WRITE_TIMEOUT.saturating_sub(Duration::from_secs(10))).await;
         let got = tokio::time::timeout(Duration::from_secs(5), body_len(&mut client))
             .await

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::process::Command as Process;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 
@@ -55,11 +55,13 @@ impl Server {
         ]);
         assert!(!id.is_empty(), "docker run gave no container id");
         let server = Self { id, port };
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        while server.cli(&["PING"]) != "PONG" {
-            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let ready = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || server.cli(&["PING"]) == "PONG",
+        )
+        .await;
+        assert!(ready, "valkey not ready in 60 s");
         // the default user, so the connection needs no credentials
         server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
         server

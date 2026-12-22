@@ -160,6 +160,16 @@ impl Flags {
     ///
     /// # Errors
     /// A YAML error when the text does not fit the model.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let flags = Flags::from_yaml("f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n")?;
+    /// assert!(flags.0.contains_key("f"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         Self::from_yaml_noting(text).map(|(flags, _)| flags)
     }

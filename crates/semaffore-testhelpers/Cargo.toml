@@ -3,6 +3,7 @@ name = "semaffore-testhelpers"
 description = "Test doubles of the ports of semaffore-core (dev-dependency only): store, ticker, clock, source"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
