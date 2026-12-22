@@ -142,13 +142,11 @@ impl Loader {
                 Ok(page) => {
                     self.round.paid_part();
                     scan.seen.extend(page.entries);
-                    match page.next {
-                        Some(next) => scan.token = Some(next),
-                        None => {
-                            complete = true;
-                            break;
-                        }
+                    complete = page.next.is_none();
+                    if complete {
+                        break;
                     }
+                    scan.token = page.next;
                 }
                 Err(error) => {
                     if !refused(&error) {

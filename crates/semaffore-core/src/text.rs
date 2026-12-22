@@ -19,9 +19,10 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The text of a document as semaphore's YAML reader takes it: UTF-16 behind its byte order mark, else UTF-8. The mark
-/// stays in the text, as the mark of a UTF-8 file does, so the readers count a second one. `None` for a body that is
-/// neither.
+/// The text of a document as semaphore's YAML reader takes it.
+///
+/// UTF-16 behind its byte order mark, else UTF-8. The mark stays in the text, as the mark of a UTF-8 file does, so the
+/// readers count a second one. `None` for a body that is neither.
 ///
 /// ```
 /// assert_eq!(semaffore_core::text::document(b"a").as_deref(), Some("a"));
