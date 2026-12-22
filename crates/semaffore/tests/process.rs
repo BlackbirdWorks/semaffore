@@ -1598,3 +1598,51 @@ fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
         assert!(relay.child.try_wait().unwrap().is_none(), "{}", case.name);
     }
 }
+
+/// A flag set with no flag file to serve is not served by the running relay, however good its segments file is
+/// (semaphore answers 401 for its key and `empty`).
+#[test]
+fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
+    struct Case {
+        name: &'static str,
+        flags: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "does not parse",
+            flags: "f: [",
+        },
+        Case {
+            name: "does not pass the flag check",
+            flags: "f: {variations: {a: 1}}\n",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let root = site.dir.path();
+        for (file, text) in [
+            (
+                "flagsets/s.yaml",
+                "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            ),
+            ("f.yaml", case.flags),
+            (
+                "segs.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
+            ),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let config = site.config();
+        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let state = body(port, "/readyz");
+        assert!(
+            state.contains("\"empty\""),
+            "{}: {state} {}",
+            case.name,
+            relay.output()
+        );
+    }
+}
