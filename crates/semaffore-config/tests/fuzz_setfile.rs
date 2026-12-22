@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::{ApiKey, Entry, FlagSetDocument, SetFile};
+use semaffore_config::{ApiKey, ConfigError, Entry, FlagSetDocument, SetFile};
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -155,7 +155,8 @@ proptest! {
     #[test]
     fn a_set_file_with_an_unknown_key_is_refused(file in set_file(), extra in "x-[a-z]{0,6}") {
         let text = format!("{}{extra}: 1\n", written(&file));
-        prop_assert!(SetFile::from_yaml(&text).is_err(), "{text:?} was read");
+        let read = SetFile::from_yaml(&text);
+        prop_assert!(matches!(read, Err(ConfigError::Yaml(_))), "{text:?}: {read:?}");
     }
 
     #[test]
@@ -168,9 +169,17 @@ proptest! {
         let text = format!("apiVersion: {version}\nkind: {kind}\nflagSets: [{}]\n", sets.join(", "));
         let unique = names.iter().collect::<BTreeSet<_>>().len() == names.len();
         let read = FlagSetDocument::from_yaml(&text)
-            .ok()
-            .map(|doc| doc.flag_sets.into_iter().map(|set| set.name).collect::<Vec<_>>());
-        let want = (version == "semaphore/v1" && kind == "FlagSet" && unique).then_some(names);
+            .map(|doc| doc.flag_sets.into_iter().map(|set| set.name).collect::<Vec<_>>())
+            .map_err(|error| match error {
+                ConfigError::Invalid { path, .. } => path,
+                other => format!("{other:?}"),
+            });
+        let want = match (version, kind, unique) {
+            ("semaphore/v1", "FlagSet", true) => Ok(names),
+            ("semaphore/v1", "FlagSet", false) => Err("flagSets".to_owned()),
+            ("semaphore/v1", _, _) => Err("kind".to_owned()),
+            _ => Err("apiVersion".to_owned()),
+        };
         prop_assert_eq!(read, want);
     }
 }

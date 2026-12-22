@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::Flags;
+use semaffore_config::{ConfigError, Flags};
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -135,11 +135,15 @@ fn an_alias_explosion_is_expanded_up_to_a_bound() {
         accepted,
     } in cases
     {
-        assert_eq!(
-            read(explosive(levels, fan)),
-            accepted,
-            "{levels} levels of {fan}"
-        );
+        let text = explosive(levels, fan);
+        assert_eq!(read(text.clone()), accepted, "{levels} levels of {fan}");
+        if !accepted {
+            let refusal = Flags::from_yaml(&text);
+            assert!(
+                matches!(&refusal, Err(ConfigError::Invalid { reason, .. }) if reason == "the document is too deep or too large"),
+                "{levels} levels of {fan}: {refusal:?}"
+            );
+        }
     }
 }
 
