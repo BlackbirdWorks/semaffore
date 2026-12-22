@@ -13,10 +13,10 @@ use serde::de::{Deserializer, Error, Visitor};
 /// ```
 /// use semaffore_config::ApiKey;
 ///
-/// let key: ApiKey = serde_norway::from_str("example")?;
+/// let key: ApiKey = yaml_serde::from_str("example")?;
 /// assert_eq!(key.expose(), "example");
 /// assert!(!format!("{key:?}").contains("example"));
-/// # Ok::<(), serde_norway::Error>(())
+/// # Ok::<(), yaml_serde::Error>(())
 /// ```
 #[derive(Clone)]
 pub struct ApiKey(String);

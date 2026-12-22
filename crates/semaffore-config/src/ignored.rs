@@ -4,7 +4,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
-use serde_norway::Value;
+use yaml_serde::Value;
 
 use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining, SegmentResolver};
 
