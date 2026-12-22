@@ -105,9 +105,7 @@ fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
         },
     ];
     for case in cases {
-        let keys = (0..case.input)
-            .map(|n| format!("k{n}: 1, "))
-            .collect::<String>();
+        let keys = (0..case.input).fold(String::new(), |keys, n| format!("{keys}k{n}: 1, "));
         let text = format!(
             "apiVersion: semaphore/v1\nkind: Segments\nx: &a {{{keys}}}\n<<: *a\nsegments: []\n"
         );
