@@ -235,6 +235,10 @@ enum Inm {
     Fresh,
     Star,
     Wrong,
+    /// The fresh tag between two texts.
+    Around(&'static str, &'static str),
+    /// A value that names no tag, sent as written.
+    Text(&'static str),
 }
 
 struct Case {
@@ -632,6 +636,30 @@ fn corpus() -> Vec<Case> {
             .key(&k)
             .json(r#"{"context":{"targetingKey":"alice"}}"#)
             .inm(Inm::Wrong),
+        case("bulk/if-none-match-tag-inside-quotes", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"x,", ",y\"")),
+        case("bulk/if-none-match-star-inside-quotes", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Text("\"a,*,b\"")),
+        case("bulk/if-none-match-tag-after-open-quote", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"open, ", "")),
+        case("bulk/if-none-match-star-after-open-quote", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Text("\"open, *")),
+        case("bulk/if-none-match-after-non-ascii", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"é\", ", "")),
+        case("bulk/if-none-match-before-non-ascii", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("", ", \"é\"")),
         case("bulk/etag-differs-by-context", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"zed","tier":"basic"}}"#),
@@ -774,7 +802,9 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
         req = req.header(k, v);
     }
     if let Some(tag) = inm {
-        req = req.header("If-None-Match", tag);
+        // from the bytes: the text conversion of the client refuses a value that is not ASCII
+        let value = reqwest::header::HeaderValue::from_bytes(tag.as_bytes()).unwrap();
+        req = req.header("If-None-Match", value);
     }
     if let Some(body) = &c.body {
         req = req.body(body.clone());
@@ -804,16 +834,22 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
     }
 }
 
+async fn fresh_tag(http: &reqwest::Client, base: &str, c: &Case) -> String {
+    let first = send(http, base, c, None).await;
+    first.headers.get("etag").cloned().unwrap_or_default()
+}
+
 /// One relay's answer to a case, with the tag it gave for the same request when the case sends `If-None-Match`.
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
     let tag = match c.inm {
         Inm::No => None,
         Inm::Star => Some("*".to_owned()),
         Inm::Wrong => Some("\"not-the-tag\"".to_owned()),
-        Inm::Fresh => {
-            let first = send(http, base, c, None).await;
-            Some(first.headers.get("etag").cloned().unwrap_or_default())
+        Inm::Fresh => Some(fresh_tag(http, base, c).await),
+        Inm::Around(before, after) => {
+            Some(format!("{before}{}{after}", fresh_tag(http, base, c).await))
         }
+        Inm::Text(text) => Some(text.to_owned()),
     };
     send(http, base, c, tag.as_deref()).await
 }
