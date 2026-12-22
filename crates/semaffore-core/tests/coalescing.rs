@@ -65,12 +65,16 @@ impl Store for Gated {
     }
 }
 
-fn gated() -> (Arc<Gated>, Segments) {
-    let store = Arc::new(Gated {
+fn store() -> Arc<Gated> {
+    Arc::new(Gated {
         gate: Semaphore::new(0),
         down: AtomicBool::new(false),
         calls: AtomicUsize::new(0),
-    });
+    })
+}
+
+fn gated() -> (Arc<Gated>, Segments) {
+    let store = store();
     let dynamic: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
@@ -261,5 +265,57 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         (got.tally().failed, got.tally().store_calls),
         (false, 1),
         "the answered segment is still asked"
+    );
+}
+
+/// One evaluation asks its connections at the same time (semaphore `Resolver.Begin` on each, then `Wait`): another
+/// that joins the call to a healthy store does not wait for a store that hangs.
+#[tokio::test]
+async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
+    let (hung, healthy) = (store(), store());
+    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { store.clone() };
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([
+            ("hung".to_owned(), dynamic(&hung)),
+            ("healthy".to_owned(), dynamic(&healthy)),
+        ]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::new(None, Arc::new(TimerWaiter)),
+    };
+    let yaml = "segments:\n  - {name: a, connection: hung, mode: lookup, lru: {hold: false}}\n  - {name: b, connection: healthy, mode: lookup, lru: {hold: false}}\n";
+    let definitions =
+        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+    let segments = setup.build(&definitions);
+    let ids = [("a", "alice"), ("b", "alice")];
+    let healthy_ids = [("b", "alice")];
+    let mut first = pin!(segments.prefetch(&ids));
+    let mut second = pin!(segments.prefetch(&healthy_ids));
+    start(first.as_mut()).await;
+    start(second.as_mut()).await;
+    let calls = |store: &Gated| store.calls.load(Ordering::SeqCst);
+    assert_eq!((calls(&hung), calls(&healthy)), (1, 1), "both are asked");
+
+    healthy.gate.add_permits(1);
+    start(first.as_mut()).await;
+    let got = second.await;
+    let id = serde_json::json!("alice");
+    assert_eq!(
+        (got.state("b", Some(&id)), got.tally().coalesced),
+        (Member, 1)
+    );
+
+    hung.gate.add_permits(1);
+    let got = first.await;
+    assert_eq!(
+        (
+            got.state("a", Some(&id)),
+            got.state("b", Some(&id)),
+            got.tally().store_calls
+        ),
+        (Member, Member, 2)
     );
 }

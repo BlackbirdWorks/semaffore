@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
@@ -654,10 +655,11 @@ fn resolve(on_error: OnError, state: SegmentState) -> SegmentState {
     }
 }
 
-/// The misses of one connection, to be asked in one round trip.
+/// The misses of one connection that its breakers let through, to be asked in one round trip.
 struct Fetch<'a> {
     connection: &'a str,
     misses: Vec<Miss>,
+    permits: Vec<Permit<'a>>,
     now: Duration,
     trace: &'a Trace,
 }
@@ -1259,8 +1261,8 @@ impl Segments {
         out
     }
 
-    /// Ask the store about the misses that no call is out for, one call for each connection, then wait for the calls
-    /// of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
+    /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
+    /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
     /// lookups that nobody answered.
     async fn round(
         &self,
@@ -1296,14 +1298,20 @@ impl Segments {
                 }
             }
         }
+        let mut calls = Vec::new();
         for (connection, misses) in by_connection {
-            let lookup = Fetch {
+            let (misses, permits) = self.admit(misses, now, out);
+            calls.push(self.fetch(Fetch {
                 connection,
                 misses,
+                permits,
                 now,
                 trace,
-            };
-            self.fetch(lookup, out).await;
+            }));
+        }
+        for got in join_all(calls).await {
+            out.tally.add(got.tally);
+            out.answers.extend(got.answers);
         }
         let mut left = Vec::new();
         for (miss, mut waiting) in joined {
@@ -1530,12 +1538,12 @@ impl Segments {
         Fetch {
             connection,
             misses,
+            mut permits,
             now,
             trace,
         }: Fetch<'_>,
-        out: &mut Prefetched,
-    ) {
-        let (misses, mut permits) = self.admit(misses, now, out);
+    ) -> Prefetched {
+        let mut out = Prefetched::default();
         let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
         let mut call = Tally::default();
@@ -1634,6 +1642,7 @@ impl Segments {
                 },
             );
         }
+        out
     }
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
