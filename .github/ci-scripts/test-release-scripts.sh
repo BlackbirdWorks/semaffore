@@ -467,5 +467,39 @@ else
   bad "pgo adopt ($(tail -n 1 "$work/pgo/out"))"
 fi
 
+# pgo-train.sh optimize: the profile has to apply. A fake cargo builds a file and warns about $FAKE_MISSING workspace
+# functions without a record, in the words of the compiler; aarch64 is not this host, so nothing is run.
+mkdir -p "$work/gate/bin" "$work/gate/pre/aarch64-unknown-linux-gnu"
+cat > "$work/gate/bin/rustc" <<'FAKE'
+#!/usr/bin/env bash
+echo 'host: x86_64-unknown-linux-gnu'
+FAKE
+cat > "$work/gate/bin/cargo" <<'FAKE'
+#!/usr/bin/env bash
+mkdir -p "$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/release"
+echo fast > "$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/release/semaffore"
+for ((i = 0; i < FAKE_MISSING; i++)); do
+  echo "warning: semaffore.1-cgu.0: no profile data available for function _RNvC9semaffore4f$i Hash = 1 up to 0 count discarded" >&2
+done
+FAKE
+chmod +x "$work/gate/bin/rustc" "$work/gate/bin/cargo"
+echo data > "$work/gate/p.profdata"
+gate_case() { # name, missing functions, what ships
+  local opt="$work/gate/opt-$2" pre="$work/gate/pre"
+  echo plain > "$pre/aarch64-unknown-linux-gnu/semaffore"
+  PATH="$work/gate/bin:$PATH" FAKE_MISSING=$2 CARGO_TARGET_DIR="$work/gate/target" GITHUB_STEP_SUMMARY="$work/gate/summary" \
+    "$here/pgo-train.sh" optimize aarch64-unknown-linux-gnu.2.36 "$work/gate/p.profdata" "$opt/aarch64-unknown-linux-gnu/semaffore" > "$work/gate/out" 2>&1 || true
+  GITHUB_STEP_SUMMARY="$work/gate/summary" "$here/pgo-train.sh" adopt "$opt" "$pre" >> "$work/gate/out" 2>&1 || true
+  local got
+  got=$(cat "$pre/aarch64-unknown-linux-gnu/semaffore")
+  if [[ "$got" == "$3" ]] && { [[ "$3" == fast ]] || grep -q '::warning .*the PLAIN build ships' "$work/gate/out"; }; then
+    ok "pgo gate: $1"
+  else
+    bad "pgo gate: $1 (shipped '$got': $(tail -n 1 "$work/gate/out"))"
+  fi
+}
+gate_case "a profile that matches ships optimised" 0 fast
+gate_case "a profile that does not match ships plain, with a warning" 5000 plain
+
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]

@@ -203,12 +203,51 @@ jobs:
           fi
           .github/ci-scripts/create-tag.sh
 
-  # The arm64 profile: a profile is gathered by running the binary, so it needs an arm64 runner. It is only the profile;
-  # the arm64 binary that ships is cross-built with it in `build`. A failure here never stops the release (the arm64
-  # binary is then the plain one, said in `build`).
+  # The arm64 profile takes two jobs: a profile is gathered by running the binary, so the training needs an arm64
+  # runner, but the instrumented binary has to be built on the same architecture as the optimised one (x86_64), or the
+  # symbol names differ and the profile matches nothing. The arm64 binary that ships is cross-built in `build`. A
+  # failure in either job never stops the release (the arm64 binary is then the plain one, said in `build`).
+  pgo-arm64-instrument:
+    name: arm64 instrumented build
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Cross-build the instrumented binary
+        id: instrument
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          .github/ci-scripts/install-release-tools.sh build
+          PGO_CARGO=zigbuild .github/ci-scripts/pgo-train.sh instrument aarch64-unknown-linux-gnu.2.36 "$RUNNER_TEMP/semaffore-instrumented"
+      - name: Upload the instrumented binary
+        if: steps.instrument.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-instrumented-arm64
+          path: ${{ runner.temp }}/semaffore-instrumented
+          retention-days: 3
+          if-no-files-found: error
+
   pgo-arm64:
     name: arm64 profile
-    needs: [plan]
+    needs: [plan, pgo-arm64-instrument]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     permissions:
@@ -224,23 +263,26 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Download the instrumented binary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-instrumented-arm64
+          path: ${{ runner.temp }}/pgo-instrumented
       - name: Gather the profile
         id: profile
         continue-on-error: true
         timeout-minutes: 30
-        env:
-          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           rustup toolchain install
-          rustup component add llvm-tools-preview
-          .github/ci-scripts/pgo-train.sh profile "$RUNNER_TEMP/arm64.profdata"
+          .github/ci-scripts/pgo-train.sh train "$RUNNER_TEMP/pgo-instrumented/semaffore-instrumented" "$RUNNER_TEMP/arm64-raw"
       - name: Upload the profile
         if: steps.profile.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pgo-profile-arm64
-          path: ${{ runner.temp }}/arm64.profdata
+          path: ${{ runner.temp }}/arm64-raw
           retention-days: 3
           if-no-files-found: error
 
@@ -296,7 +338,7 @@ jobs:
         run: |
           .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
           rustup component add llvm-tools-preview
-          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64/arm64.profdata" "$RUNNER_TEMP/dry-prebuilt"
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt"
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
         run: |
@@ -370,7 +412,7 @@ jobs:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           rustup component add llvm-tools-preview
-          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64/arm64.profdata" prebuilt
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" prebuilt
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
         run: |
