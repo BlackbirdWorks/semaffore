@@ -863,6 +863,8 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
 async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
     struct Case {
         name: &'static str,
+        /// The `apiKeys` line of the flag set `x`: none makes it the only public flag set.
+        keys: &'static str,
         /// The prefix that the flag set `z` names and that cannot be listed.
         denied: &'static str,
         delete: bool,
@@ -872,25 +874,42 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
     let cases = [
         Case {
             name: "the file is deleted",
+            keys: "apiKeys: [set-x]\n",
             denied: "bad/",
             delete: true,
             want: None,
         },
         Case {
             name: "the file is there",
+            keys: "apiKeys: [set-x]\n",
             denied: "bad/",
             delete: false,
             want: Some(1),
         },
         Case {
             name: "what cannot be listed covers the deleted file",
+            keys: "apiKeys: [set-x]\n",
             denied: "sets/x",
             delete: true,
             want: Some(1),
         },
+        Case {
+            name: "the only keyless file is deleted",
+            keys: "",
+            denied: "bad/",
+            delete: true,
+            want: None,
+        },
+        Case {
+            name: "the only keyless file is there",
+            keys: "",
+            denied: "bad/",
+            delete: false,
+            want: Some(1),
+        },
     ];
     for case in cases {
-        let double = Double::new(&format!("{SET}apiKeys: [set-x]\n"), ONE);
+        let double = Double::new(&format!("{SET}{}", case.keys), ONE);
         double.put(
             "sets/z.yaml",
             &format!(
@@ -913,6 +932,9 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
         // one report of the change itself, one of the new place
         rig.passes(3).await;
         assert_eq!(rig.serves("x"), case.want, "{}", case.name);
+        let public = rig.registry.load().public().map(|set| set.flags.len());
+        let want_public = case.want.filter(|_| case.keys.is_empty());
+        assert_eq!(public, want_public, "{}: public", case.name);
         rig.stopped().await;
     }
 }
