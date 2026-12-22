@@ -83,6 +83,37 @@ fn the_segments_reader_answers_as_the_go_reader() {
     );
 }
 
+/// The header is read by a walk of the nodes (`headerOf`), which the alias ratio of `yaml.v3` does not count, so it
+/// refuses nothing that the decode took. Go accepts and refuses these sizes.
+#[test]
+fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
+    struct Case {
+        name: &'static str,
+        input: usize,
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "900 merged keys",
+            input: 900,
+            want: true,
+        },
+        Case {
+            name: "2000 merged keys",
+            input: 2000,
+            want: false,
+        },
+    ];
+    for case in cases {
+        let keys = (0..case.input).fold(String::new(), |keys, n| format!("{keys}k{n}: 1, "));
+        let text = format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nx: &a {{{keys}}}\n<<: *a\nsegments: []\n"
+        );
+        let got = SegmentsDocument::from_yaml_noting(&text);
+        assert_eq!(got.is_ok(), case.want, "{}", case.name);
+    }
+}
+
 /// The members of one static segment are bounded by their bytes too (`MaxSegmentMemberBytes`, 4 MiB); the document is
 /// too large for the fixture.
 #[test]
