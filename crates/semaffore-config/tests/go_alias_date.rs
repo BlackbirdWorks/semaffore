@@ -209,6 +209,36 @@ fn a_key_of_a_free_form_map_is_taken_as_in_semaphore() {
     }
 }
 
+#[test]
+fn a_date_in_the_enrichment_is_refused_as_in_semaphore() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+        want: Option<&'static str>,
+    }
+    let case = |name, input, want| Case { name, input, want };
+    let cases = [
+        case("a date", "{since: 2024-01-01}", None),
+        case("a date and time", "{since: 2024-01-01T10:00:00Z}", None),
+        case("a tagged date", "{since: !!timestamp 2024-01-01}", None),
+        case("a date in a list", "{m: [2024-01-01]}", None),
+        case("a date in a map", "{m: {d: 2024-01-01}}", None),
+        case(
+            "a quoted date",
+            "{since: \"2024-01-01\"}",
+            Some("since=2024-01-01"),
+        ),
+        case(
+            "a date tagged as text",
+            "{since: !!str 2024-01-01}",
+            Some("since=2024-01-01"),
+        ),
+    ];
+    for Case { name, input, want } in cases {
+        assert_eq!(enrichment(input).as_deref(), want, "{name}");
+    }
+}
+
 /// The first look at the file, which only picks out keys, takes what the typed reading takes.
 #[test]
 fn a_key_that_is_not_text_does_not_stop_the_first_look() {
