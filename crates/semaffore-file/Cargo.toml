@@ -22,10 +22,6 @@ cap-std = "3"
 # constants only (open flags and error numbers), no unsafe: std and cap-std expose neither, and std itself is built on this crate
 libc = "0.2.192"
 
-[dev-dependencies]
-# the doc example runs a source on a runtime of its own
-tokio = { version = "1", features = ["rt"] }
-
 [lints]
 workspace = true
 
