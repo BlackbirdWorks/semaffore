@@ -628,7 +628,11 @@ async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
 
         sink.hangs.store(true, Ordering::SeqCst);
         let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
-        assert!(cut.is_err(), "{}: the settlement never ends", case.name);
+        assert!(
+            matches!(cut, Err(tokio::time::error::Elapsed { .. })),
+            "{}: the settlement never ends: {cut:?}",
+            case.name
+        );
         let after_the_cut = flusher.owed_count();
 
         sink.hangs.store(false, Ordering::SeqCst);
