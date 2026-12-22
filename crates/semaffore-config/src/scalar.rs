@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// Why a scalar text is refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScalarError {
     /// Not a duration such as `30s`.
     #[error("expected a positive duration such as \"30s\"")]

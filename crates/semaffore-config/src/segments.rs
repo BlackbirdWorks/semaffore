@@ -61,6 +61,7 @@ pub enum OnError {
 /// How the version of a dynamic segment is learned.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentVersion {
     /// A version the document carries.
     #[serde(default, deserialize_with = "unless_empty_text")]
@@ -76,6 +77,7 @@ pub struct SegmentVersion {
 /// The cache of one lookup segment. Unlike the rest of the file this block is strict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentLru {
     /// Cached answers.
     pub max_entries: Option<i64>,
@@ -94,6 +96,7 @@ pub struct SegmentLru {
 /// One segment, static (`members`) or dynamic (`connection`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentDefinition {
     /// Name used by `segment("name")`.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
@@ -128,6 +131,7 @@ pub struct SegmentDefinition {
 /// A segments file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentsDocument {
     /// `semaphore/v1` (empty means current).
     pub api_version: Option<String>,

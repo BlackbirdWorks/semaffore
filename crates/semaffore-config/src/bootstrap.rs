@@ -100,6 +100,7 @@ pub enum AdminKey {
 /// The `auth` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Auth {
     /// Admin keys.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
@@ -109,6 +110,7 @@ pub struct Auth {
 /// The `evaluation` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Evaluation {
     /// Merged into the context of every evaluation (user data by nature).
     #[serde(default, deserialize_with = "enrichment")]
@@ -135,6 +137,7 @@ pub enum Startup {
 /// AWS credentials of a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Credentials {
     /// Provider: `chain` (default), `static`, `assumeRole`, `webIdentity`.
     #[serde(rename = "type")]
@@ -173,6 +176,7 @@ pub enum CredentialsKind {
 /// Connect and request timeouts of an S3 connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Timeouts {
     /// Connect timeout.
     pub connect: Option<Duration>,
@@ -183,6 +187,7 @@ pub struct Timeouts {
 /// Retry of an AWS client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Retry {
     /// Attempts, 1 to 20 (default 3).
     pub max_attempts: Option<i64>,
@@ -204,6 +209,7 @@ pub enum ChecksumMode {
 /// An `s3` connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct S3Connection {
     /// Credentials.
     pub credentials: Option<Credentials>,
@@ -239,6 +245,7 @@ pub struct S3Connection {
 /// TLS settings of a store connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct StoreTls {
     /// Server name.
     pub server_name: Option<String>,
@@ -252,6 +259,7 @@ pub struct StoreTls {
 /// Valkey timeouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ValkeyTimeouts {
     /// Connect timeout.
     pub connect: Option<Duration>,
@@ -289,6 +297,7 @@ fn topology_key(key: &str) -> bool {
 /// (`atomic: false`), because a `MULTI`/`EXEC` batch is never sent again. Neither key sets a count or a pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct StoreRetry {
     /// 0 to 10, refused outside it. `0` turns the network retry off; any other value, or no value, turns it on. The
     /// number itself is not used: the `lookupTimeout` bounds the tries.
@@ -300,6 +309,7 @@ pub struct StoreRetry {
 /// Sentinel settings.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct StoreSentinel {
     /// Sentinel addresses `host:port`.
     pub addresses: Vec<String>,
@@ -325,6 +335,7 @@ pub enum Pipelining {
 /// One flag file held in a Valkey key.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RedisFlagFile {
     /// Key.
     pub key: String,
@@ -335,6 +346,7 @@ pub struct RedisFlagFile {
 /// A `valkey` connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ValkeyConnection {
     /// Requests per second limit.
     pub max_requests_per_second: Option<i64>,
@@ -381,6 +393,7 @@ pub struct ValkeyConnection {
 /// A `file` connection: a directory that holds the flag set objects (semaphore `FileConnection`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FileConnection {
     /// Requests per second limit.
     pub max_requests_per_second: Option<i64>,
@@ -424,6 +437,7 @@ pub enum Connection {
 /// A flag or segments entry of the default flag set.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagEntry {
     /// Connection name.
     pub connection: String,
@@ -437,6 +451,7 @@ pub struct FlagEntry {
 /// The `flags` block: the flag set named `default`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct DefaultFlagSet {
     /// Flag files.
     pub sources: Vec<FlagEntry>,
@@ -451,6 +466,7 @@ pub struct DefaultFlagSet {
 /// A place that holds flag set files.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSetSource {
     /// Connection name.
     pub connection: String,
@@ -464,6 +480,7 @@ pub struct FlagSetSource {
 /// The `flagSets` block.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSets {
     /// Time between two looks at the sources.
     pub poll_interval: Option<Duration>,
@@ -482,6 +499,7 @@ pub struct FlagSets {
 /// LRU settings of lookup segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct LruSettings {
     /// Cached answers, 1 or more.
     pub max_entries: Option<i64>,
@@ -507,6 +525,7 @@ pub enum Normalize {
 /// Circuit breaker tuning of the segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentTuning {
     /// Cooldown.
     pub breaker_cooldown: Option<Duration>,
@@ -522,6 +541,7 @@ pub struct SegmentTuning {
 /// The segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SegmentResolver {
     /// Timeout of one call.
     pub call_timeout: Option<Duration>,
@@ -538,6 +558,7 @@ pub struct SegmentResolver {
 /// The `segments` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Segments {
     /// Wait for the stores at start.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
@@ -574,6 +595,7 @@ pub enum Protocol {
 /// Self-signed certificate hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SelfSigned {
     /// Hosts.
     #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
@@ -603,6 +625,7 @@ pub struct Tls {
 /// One listener.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Listener {
     /// TLS.
     pub tls: Option<Tls>,
@@ -621,6 +644,7 @@ pub struct Listener {
 /// Shutdown tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Shutdown {
     /// Delay before the hard stop (may be `0`).
     pub drain_delay: Option<DelayOrZero>,
@@ -631,6 +655,7 @@ pub struct Shutdown {
 /// pprof settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Pprof {
     /// On the ops listener.
     #[serde(default)]
@@ -640,6 +665,7 @@ pub struct Pprof {
 /// Ops listener tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Ops {
     /// pprof.
     pub pprof: Option<Pprof>,
@@ -648,6 +674,7 @@ pub struct Ops {
 /// Body limit of the evaluation endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct EvaluationEndpoints {
     /// Largest body.
     #[serde(default, deserialize_with = "crate::rules::strict_size")]
@@ -657,6 +684,7 @@ pub struct EvaluationEndpoints {
 /// Config sync limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ConfigSync {
     /// Shortest time between two syncs asked by clients.
     pub min_interval: Option<Duration>,
@@ -665,6 +693,7 @@ pub struct ConfigSync {
 /// The `server` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Server {
     /// Ignored: no such endpoint here.
     #[serde(default)]
@@ -734,6 +763,7 @@ pub enum LogFormat {
 /// The `logging` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Logging {
     /// Level.
     pub level: Option<LogLevel>,
@@ -744,6 +774,7 @@ pub struct Logging {
 /// The `metrics` block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Metrics {
     /// On (default true).
     pub enabled: Option<bool>,
@@ -764,6 +795,7 @@ pub struct Metrics {
 /// Span attribute lists.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SpanAttributes {
     /// Request headers to record.
     #[serde(default)]
@@ -798,6 +830,7 @@ pub enum Sampler {
 /// The `tracing` block.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Tracing {
     /// OTLP endpoint.
     pub otlp_endpoint: Option<String>,
@@ -894,6 +927,7 @@ fn valid_otlp_url(endpoint: &str) -> bool {
 /// The `observability` block.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Observability {
     /// Logging.
     pub logging: Option<Logging>,
@@ -938,6 +972,7 @@ pub enum OnExhausted {
 /// Retry of an exporter flush.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ExporterRetry {
     /// Attempts, 1 to 20 (default 5).
     pub max_attempts: Option<i64>,
@@ -954,6 +989,7 @@ pub struct ExporterRetry {
 /// An exporter of the `valkey` kind.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Exporter {
     /// Kind.
     pub kind: ExporterKind,
@@ -1004,6 +1040,7 @@ pub struct Exporter {
 /// The bootstrap file.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Bootstrap {
     /// Connections by name.
     #[serde(default)]
@@ -1362,7 +1399,7 @@ impl Bootstrap {
                         }
                     }
                 }
-                _ => {}
+                Some(Connection::S3(_) | Connection::File(_) | Connection::Unsupported) | None => {}
             }
             if let Some(prefix) = prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
