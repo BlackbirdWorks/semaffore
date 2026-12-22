@@ -77,6 +77,10 @@ fn flag_file_rows_agree_with_the_go_relay() {
     for line in ROWS.lines() {
         let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
+        // Miri reads about a kilobyte of YAML in a minute or more: a spread sample of the short rows
+        if cfg!(miri) && (count % 10 != 1 || line.len() > 1_000) {
+            continue;
+        }
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
         let got = read(&input);
         let differs = differs(&row["want"], got.as_ref());

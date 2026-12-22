@@ -30,11 +30,18 @@ fn read(text: String) -> bool {
 
 /// The documents of the golden rows and the complete fixtures: valid or nearly valid bootstrap files.
 fn seeds() -> Vec<String> {
-    let mut out = vec![
-        include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned(),
-        include_str!("fixtures/bootstrap-full-ignored.yaml").to_owned(),
-    ];
-    for line in include_str!("golden/bootstrap_rows.jsonl").lines() {
+    let mut out = vec![include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned()];
+    // Miri reads about a kilobyte of YAML in a minute: the fixture of 4 KB is left to normal CI
+    if !cfg!(miri) {
+        out.push(include_str!("fixtures/bootstrap-full-ignored.yaml").to_owned());
+    }
+    // Under Miri, cutting the lines of this file of megabytes alone takes minutes, and `bootstrap_golden` samples it
+    let rows = if cfg!(miri) {
+        ""
+    } else {
+        include_str!("golden/bootstrap_rows.jsonl")
+    };
+    for line in rows.lines() {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -90,15 +97,15 @@ fn damaged() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 
     #[test]
-    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
+    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..if cfg!(miri) { 40 } else { 300 })) {
         if let Ok(text) = String::from_utf8(bytes) {
             read(text);
         }
@@ -112,7 +119,7 @@ proptest! {
     #[test]
     // depths up to 1500: the scanner of the YAML parser is quadratic in unclosed flow nesting (40000 openers take 8 s to
     // 19 s in a debug build); the bound of the test is the one that keeps the run short, the finding is in the pull request
-    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..1500, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
+    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..if cfg!(miri) { 64 } else { 1500 }, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
         read(format!("version: 2\nserver: {}", open.repeat(depth)));
     }
 }
@@ -129,7 +136,7 @@ fn the_seeds_and_the_regressions_never_panic() {
     );
     let accepted = texts.into_iter().filter(|text| read(text.clone())).count();
     assert!(
-        accepted >= 2,
+        accepted >= if cfg!(miri) { 1 } else { 2 },
         "the complete fixtures are valid: {accepted} accepted"
     );
 }

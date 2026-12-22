@@ -33,11 +33,6 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
     ("connection", "hop by hop"),
     ("keep-alive", "hop by hop"),
     ("server", "names the server software"),
-    ("x-semaphore-version", "the build version differs by design"),
-    (
-        "x-gofeatureflag-version",
-        "the build version differs by design",
-    ),
     ("x-request-id", "random per request"),
     ("traceparent", "trace id, random per request"),
 ];
@@ -45,58 +40,11 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// Known differences: (case name prefixes, the categories that differ, note). The first entry that has a prefix of the
 /// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
-const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
-    (
-        &[
-            "body/malformed-json",
-            "body/array",
-            "body/repeated-context-kind",
-            "bulk/malformed",
-            "bulk/array",
-        ],
-        &["headers", "body"],
-        "matches Go main, differs from the pinned v1.11.0: errorDetails of a body that cannot be read is `code=400, message=Bad Request` on Go main unless the debug level exposes the decoder text (`helper.ErrorText`); the pinned release appends the parser text; plus the header skew below",
-    ),
-    (
-        &["body/too-large"],
-        &["status", "headers", "body"],
-        "matches Go main, differs from the pinned v1.11.0: a 70 KB body is over the 64 KiB `server.evaluation.maxBodySize` default; Go main answers 400 INVALID_CONTEXT (`ofrep.bindOFREPRequest`), the pinned release does not enforce the limit and answers 200",
-    ),
-    (
-        &["scope/goff-allflags"],
-        &["status", "headers", "body"],
-        "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
-    ),
-    (
-        &[
-            "bool/",
-            "string/",
-            "int/",
-            "float/",
-            "object/",
-            "metadata/",
-            "disabled/",
-            "nested/",
-            "context/",
-            "segment/",
-            "missing/",
-            "body/",
-            "auth/",
-            "bulk/",
-            "route/",
-            "method/get-",
-            "method/put-",
-            "method/options-",
-            "cors/",
-            "scope/info",
-            "scope/metrics",
-            "rollout/",
-            "refused-file/",
-        ],
-        &["headers"],
-        "version skew: semaffore follows the Go relay of main (`Cache-Control: private, no-store` and `Vary: Authorization, X-API-Key, Origin` on every non-probe answer); the pinned release v1.11.0 sends `Vary: Origin` only and no Cache-Control. Goes away when the pin moves to a release that has them",
-    ),
-];
+const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[(
+    &["scope/goff-allflags"],
+    &["status", "body"],
+    "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
+)];
 
 fn decode(b64: &str) -> String {
     String::from_utf8(
@@ -272,9 +220,11 @@ fn single_file_key(index: usize) -> String {
     format!("{}-single-{index}", decode(TENANT_B64))
 }
 
+// The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
+// them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 

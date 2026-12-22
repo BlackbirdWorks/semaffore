@@ -139,6 +139,17 @@ fn is_lookup(words: &[String]) -> bool {
     )
 }
 
+/// The connection is made in the background: the rows start once the server has answered.
+async fn connected(store: Arc<ValkeyStore>) -> Arc<ValkeyStore> {
+    assert!(
+        store
+            .wait_up(semaffore_testhelpers::scaled(Duration::from_secs(60)))
+            .await,
+        "the fake server never answered"
+    );
+    store
+}
+
 /// `CLUSTER SLOTS` of a cluster of one node that owns all the slots.
 fn slots_of(port: u16) -> String {
     format!(
@@ -240,6 +251,14 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     }
 }
 
+/// The lookup, connect and request timeouts of every store here: far above what a loaded machine needs, so the outcome
+/// of a lookup comes from the reply of the server, never from a clock. A minute is the largest `io` accepted.
+const TIMEOUTS: &str = "lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
+
+/// For the rows with a node that never answers, where the lookup timeout is what ends the wait: still far above what a
+/// loaded machine needs to answer the other node, and below `io`, so the client library waits longer than the lookup.
+const SILENT_TIMEOUTS: &str = "lookupTimeout: 10s, timeouts: {connect: 1m, io: 1m}";
+
 async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
     store_at(&[port], extra).await
 }
@@ -251,7 +270,7 @@ async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
         .collect::<Vec<_>>()
         .join(", ");
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -265,8 +284,12 @@ async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
 }
 
 async fn store_in_cluster(port: u16, extra: &str) -> Arc<ValkeyStore> {
+    store_in_cluster_with(port, TIMEOUTS, extra).await
+}
+
+async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -369,7 +392,7 @@ async fn an_error_reply_is_never_an_answer() {
             ("EXEC", ", atomic: true"),
         ] {
             let fake = Fake::start().await;
-            let segments = segments(store(fake.port, extra).await);
+            let segments = segments(connected(store(fake.port, extra).await).await);
             let raw = raw.to_owned();
             fake.set(match place {
                 "command alone" => Script {
@@ -443,7 +466,7 @@ async fn a_reply_of_the_wrong_shape_fails_the_whole_call() {
     for row in rows {
         for extra in [", atomic: false", ", atomic: true"] {
             let fake = Fake::start().await;
-            let segments = segments(store(fake.port, extra).await);
+            let segments = segments(connected(store(fake.port, extra).await).await);
             fake.set(Script {
                 element: Some(row.element.to_owned()),
                 ..Script::default()
@@ -480,7 +503,7 @@ async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call() {
     let wanted = [("beta", "alice"), ("gamma", "alice")];
     for extra in [", atomic: false", ", atomic: true"] {
         let fake = Fake::start_as(true).await;
-        let segments = segments(store_in_cluster(fake.port, extra).await);
+        let segments = segments(connected(store_in_cluster(fake.port, extra).await).await);
         fake.set(Script {
             element: Some("+OK\r\n".to_owned()),
             only_key: Some("beta"),
@@ -548,8 +571,8 @@ async fn a_silent_group_does_not_keep_the_later_groups_from_being_sent() {
         .flat_map(|key| [Command::Exists { key: key.clone() }, members(key)])
         .collect();
     commands.push(members(&plain));
-    // the client library waits longer than the lookup: the silent group lasts the whole lookupTimeout
-    let store = store_in_cluster(answering.port, ", timeouts: {io: 30s}").await;
+    // the silent group lasts the whole lookupTimeout
+    let store = connected(store_in_cluster_with(answering.port, SILENT_TIMEOUTS, "").await).await;
     let got = store.round_trip(&commands).await.unwrap();
     let answered: Vec<bool> = got.iter().map(Result::is_ok).collect();
     let want: Vec<bool> = (0..commands.len()).map(|index| index >= 2).collect();
@@ -584,8 +607,8 @@ async fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered() {
             slots,
             ..Script::default()
         });
-        let extra = format!("{atomic}, timeouts: {{io: 30s}}");
-        let store = store_in_cluster(answering.port, &extra).await;
+        let store =
+            connected(store_in_cluster_with(answering.port, SILENT_TIMEOUTS, atomic).await).await;
         let got = store.round_trip(&commands).await.unwrap();
         let unanswered: Vec<bool> = got.iter().map(Result::is_err).collect();
         assert_eq!(unanswered, on_silent, "{atomic}: {got:?}");
@@ -628,13 +651,16 @@ async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
 
     fake.set(answering(slots_of(fake.port)));
     seed.set(answering(slots_of(fake.port)));
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while notes.load(Ordering::SeqCst) == 0 {
-            // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
-            let _ = sink.export(&records, 0).await;
-            tokio::task::yield_now().await;
-        }
-    })
+    tokio::time::timeout(
+        semaffore_testhelpers::scaled(Duration::from_secs(60)),
+        async {
+            while notes.load(Ordering::SeqCst) == 0 {
+                // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
+                let _ = sink.export(&records, 0).await;
+                tokio::task::yield_now().await;
+            }
+        },
+    )
     .await
     .unwrap();
     let _ = sink.export(&records, 0).await;

@@ -62,9 +62,12 @@ fn sample() -> Option<usize> {
         .filter(|rows| *rows > 0)
 }
 
-/// Every `step`th row, so that the sample spreads over the whole corpus (the rows are grouped by flag or by case).
-fn step(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+/// Every row, or a sample spread over the whole corpus (the rows are grouped by flag or by case).
+fn rows() -> Vec<&'static str> {
+    sample().map_or_else(
+        || EVALS.lines().collect(),
+        |rows| semaffore_testhelpers::spread_lines(EVALS, rows),
+    )
 }
 
 /// The line number of a context is its id.
@@ -101,8 +104,7 @@ fn golden_agrees_with_semaphore() {
     let mut bad: BTreeMap<&str, usize> = BTreeMap::new();
     let mut samples: Vec<String> = Vec::new();
     let mut total = 0_usize;
-    let evals: Vec<&str> = EVALS.lines().collect();
-    for line in evals.iter().step_by(step(evals.len())) {
+    for line in rows() {
         total += 1;
         let want: Value = serde_json::from_str(line).unwrap();
         let name = text(&want, "flag");
