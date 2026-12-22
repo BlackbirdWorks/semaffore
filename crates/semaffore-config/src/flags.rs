@@ -101,6 +101,8 @@ pub struct ScheduledStep {
     pub bucketing_key: Option<String>,
     /// Default rule.
     pub default_rule: Option<Rule>,
+    /// A step cannot change the span attributes of a flag: one that has the block is refused.
+    pub span_attributes: Option<FlagSpanAttributes>,
     /// Experimentation.
     pub experimentation: Option<Experimentation>,
     /// Metadata (user data by nature).

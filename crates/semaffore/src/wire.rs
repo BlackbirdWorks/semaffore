@@ -104,6 +104,8 @@ pub struct Parts {
     pub poll: PollSettings,
     /// `flagSets.maxObjects`; none when unset.
     pub max_objects: Option<usize>,
+    /// `observability.tracing.spanAttributes.refusedHeaders`.
+    pub refused_span_headers: Vec<String>,
     /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
     pub config_sync_interval: Duration,
     /// The settings of the server.
@@ -297,6 +299,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         sources,
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        refused_span_headers: span_entries(bootstrap).refused_headers,
         max_objects: bootstrap
             .flag_sets
             .as_ref()

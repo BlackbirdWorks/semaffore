@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, UnknownKeys, require_yaml, valid_name,
+    SetFile, UnknownKeys, check_span_header, require_yaml, valid_name,
 };
 use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -279,6 +279,9 @@ const fn flagspec_code(kind: &FindingKind) -> Option<&'static str> {
         | FindingKind::ProgressiveEndVariationUnknown(_)
         | FindingKind::ProgressiveInitialVariationUnknown(_)
         | FindingKind::DuplicatedRuleName(_)
+        | FindingKind::SpanHeader(_)
+        | FindingKind::SpanMetadataKey
+        | FindingKind::StepSpanAttributes
         | FindingKind::IncompleteMergedRollout => None,
     }
 }
@@ -328,13 +331,26 @@ fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
     (object, parsed)
 }
 
-fn parse_flags(object: Object, key: &str) -> (Object, Result<FlagsParsed, String>) {
+fn parse_flags(
+    object: Object,
+    key: &str,
+    refused: &[String],
+) -> (Object, Result<FlagsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
         .and_then(|()| text::of(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
         .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| redact(&e)))
-        .and_then(|(flags, unknown)| {
+        .and_then(|(mut flags, unknown)| {
             check_flags(&flags)?;
+            // semaphore refuses these in its engine, not in the file check: the flag is left out, the rest is served
+            flags.0.retain(|_, flag| {
+                flag.span_attributes.as_ref().is_none_or(|lists| {
+                    lists
+                        .request_headers
+                        .iter()
+                        .all(|name| check_span_header(name, refused).is_ok())
+                })
+            });
             let queries = Queries::for_flags(flags.0.values());
             Ok((flags, unknown, queries))
         });
@@ -744,6 +760,7 @@ pub struct Loader {
     cfg: LoaderConfig,
     // the most flag set files a pass takes from one place
     max_objects: usize,
+    refused_span_headers: Arc<[String]>,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -907,6 +924,7 @@ impl Loader {
             segments_parsing: Offload::new(),
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
+            refused_span_headers: Arc::from([]),
             segment_files: HashMap::new(),
             segment_digests: HashMap::new(),
             published: None,
@@ -1013,6 +1031,7 @@ impl Loader {
         );
         lane.tracer.clone_from(&self.tracer);
         lane.max_objects = self.max_objects;
+        lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.lane = Some(LaneLink::new(key, place));
@@ -1606,6 +1625,14 @@ impl Loader {
             .collect()
     }
 
+    /// Leave out a flag whose `spanAttributes` names one of these request headers
+    /// (`observability.tracing.spanAttributes.refusedHeaders`).
+    #[must_use]
+    pub fn with_refused_span_headers(mut self, names: &[String]) -> Self {
+        self.refused_span_headers = names.into();
+        self
+    }
+
     /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.
     #[must_use]
     pub fn with_max_objects(mut self, max: Option<usize>) -> Self {
@@ -2132,9 +2159,10 @@ impl Loader {
         };
         let parse_of = (id.clone(), object.version.clone());
         let key = info.key.clone();
+        let refused = Arc::clone(&self.refused_span_headers);
         let (object, parsed) = self
             .flags_parsing
-            .run(parse_of, move || parse_flags(object, &key))
+            .run(parse_of, move || parse_flags(object, &key, &refused))
             .await;
         match parsed {
             Ok((flags, unknown, queries)) => {

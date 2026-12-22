@@ -37,6 +37,8 @@ const fn go_fragment(kind: &FindingKind) -> &'static str {
             "invalid progressive rollout, initial variation"
         }
         FindingKind::InvalidVariation(_) => "invalid variation:",
+        FindingKind::SpanHeader(_) | FindingKind::SpanMetadataKey => "spanAttributes:",
+        FindingKind::StepSpanAttributes => "a scheduled step cannot set spanAttributes",
         FindingKind::DuplicatedRuleName(_) => "duplicated rule name",
         FindingKind::IncompleteMergedRollout => "incomplete once the steps are applied",
     }

@@ -9,7 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_config::{Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule};
+use semaffore_config::{
+    Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule, SpanHeaderError,
+    check_span_header,
+};
 use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query};
 use serde_json::Map;
 use serde_norway::Value;
@@ -90,6 +93,15 @@ pub enum FindingKind {
     /// Two rules have one name.
     #[error("duplicated rule name: {0}")]
     DuplicatedRuleName(String),
+    /// A request header of `spanAttributes` that can never go on a span.
+    #[error("spanAttributes: {0}")]
+    SpanHeader(SpanHeaderError),
+    /// An empty metadata key in `spanAttributes`.
+    #[error("spanAttributes: a metadata key can not be empty")]
+    SpanMetadataKey,
+    /// A scheduled step with a `spanAttributes` block.
+    #[error("a scheduled step cannot set spanAttributes")]
+    StepSpanAttributes,
     /// A scheduled step leaves a progressive rollout that cannot be evaluated.
     #[error("the progressive rollout is incomplete once the steps are applied")]
     IncompleteMergedRollout,
@@ -640,6 +652,29 @@ fn check_partial_progressive(
     }
 }
 
+/// The names the operator refuses are not here: semaphore leaves such a flag out later, the file is not refused.
+fn check_span_attributes(flag: &Flag, found: &mut Found) {
+    if let Some(lists) = &flag.span_attributes {
+        let path = || "spanAttributes".to_owned();
+        for name in &lists.request_headers {
+            if let Err(err) = check_span_header(name, &[]) {
+                found.push((path(), FindingKind::SpanHeader(err)));
+            }
+        }
+        if lists.flag_metadata.iter().any(String::is_empty) {
+            found.push((path(), FindingKind::SpanMetadataKey));
+        }
+    }
+    for (i, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
+        if step.span_attributes.is_some() {
+            found.push((
+                format!("scheduledRollout[{i}]"),
+                FindingKind::StepSpanAttributes,
+            ));
+        }
+    }
+}
+
 fn validate_flag(flag: &Flag) -> Found {
     let mut found = Found::new();
     let empty = BTreeMap::new();
@@ -660,6 +695,10 @@ fn validate_flag(flag: &Flag) -> Found {
         found.push(("defaultRule".to_owned(), FindingKind::MissingDefaultRule));
         return found;
     };
+    check_span_attributes(flag, &mut found);
+    if !found.is_empty() {
+        return found;
+    }
     check_rule(default, true, variations, "defaultRule", &mut found);
     let mut names: Vec<&str> = Vec::new();
     for (i, rule) in flag.targeting.iter().flatten().enumerate() {

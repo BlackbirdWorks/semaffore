@@ -2302,3 +2302,81 @@ async fn documents_in_utf_16_are_read_as_semaphore_reads_them() {
         assert_eq!(defines_beta(&rig), want, "{name}: segment");
     }
 }
+
+/// The `spanAttributes` block of a flag (`InternalFlag.IsValid`): a bad one refuses the flag file, as a scheduled step
+/// that has one does; a header the operator refuses leaves out that flag only (each row run on semaphore).
+#[tokio::test]
+async fn the_span_attributes_block_of_a_flag_is_checked_as_semaphore_checks_it() {
+    struct Case {
+        name: &'static str,
+        block: &'static str,
+        want: (Option<i64>, Option<i64>),
+    }
+    let case = |name, block, want| Case { name, block, want };
+    let both = (Some(1), Some(2));
+    let none = (None, None);
+    let cases = [
+        case(
+            "allowed names",
+            "  spanAttributes: {requestHeaders: [x-tenant], flagMetadata: [owner]}\n",
+            both,
+        ),
+        case("an empty block", "  spanAttributes: {}\n", both),
+        case(
+            "a credential header",
+            "  spanAttributes: {requestHeaders: [Cookie]}\n",
+            none,
+        ),
+        case(
+            "a wildcard",
+            "  spanAttributes: {requestHeaders: ['x-*']}\n",
+            none,
+        ),
+        case(
+            "an empty header name",
+            "  spanAttributes: {requestHeaders: ['']}\n",
+            none,
+        ),
+        case(
+            "an empty metadata key",
+            "  spanAttributes: {flagMetadata: ['']}\n",
+            none,
+        ),
+        case(
+            "a header the operator refuses",
+            "  spanAttributes: {requestHeaders: [X-Internal]}\n",
+            (None, Some(2)),
+        ),
+        case(
+            "a step with a null block",
+            "  scheduledRollout: [{date: 2020-01-01T00:00:00Z, spanAttributes: null}]\n",
+            both,
+        ),
+        case(
+            "a step with a block",
+            "  scheduledRollout: [{date: 2020-01-01T00:00:00Z, spanAttributes: {}}]\n",
+            none,
+        ),
+    ];
+    for Case { name, block, want } in cases {
+        let mem = Arc::new(Mem::default());
+        mem.put(
+            "sets/s.yaml",
+            "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n",
+        );
+        mem.put(
+            "f.yaml",
+            &format!(
+                "{}{block}g:\n  variations: {{a: 2}}\n  defaultRule: {{variation: a}}\n",
+                flag_file(1)
+            ),
+        );
+        let mut rig = rig_over(&mem);
+        rig.loader = rig
+            .loader
+            .with_refused_span_headers(&["x-internal".to_owned()]);
+        rig.loader.pass().await;
+        let got = (value(&rig, "f").await, value(&rig, "g").await);
+        assert_eq!(got, want, "{name}");
+    }
+}
