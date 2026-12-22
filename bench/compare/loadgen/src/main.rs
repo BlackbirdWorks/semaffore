@@ -1,9 +1,10 @@
-//! Fixed-concurrency, fixed-duration load generator for the relay comparison. It drives either relay the same way:
+//! Fixed-concurrency load generator for the relay comparison. It drives either relay the same way:
 //! keep-alive connections, a pre-generated plan of requests rotated over every task, and a latency histogram.
 //!
-//! `loadgen URL PLAN CONCURRENCY WARMUP_SECS RUN_SECS` where PLAN is a JSON-lines file of
+//! `loadgen URL PLAN CONCURRENCY WARMUP_SECS RUN_SECS [REQUESTS]` where PLAN is a JSON-lines file of
 //! `{"key": "...", "body": "...", "etag": "..."}` (`etag` optional, sent as `If-None-Match`). It prints one JSON line:
-//! requests per second, p50 and p99 in milliseconds, and the count of each status code.
+//! requests per second, p50 and p99 in milliseconds, and the count of each status code. With `REQUESTS` the run sends
+//! exactly that many (`RUN_SECS` is then only the upper bound), so that a profile training run is the same every time.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -14,7 +15,7 @@ use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
-    #[error("usage: loadgen URL PLAN CONCURRENCY WARMUP_SECS RUN_SECS")]
+    #[error("usage: loadgen URL PLAN CONCURRENCY WARMUP_SECS RUN_SECS [REQUESTS]")]
     Usage,
     #[error("the plan could not be read: {0}")]
     Plan(String),
@@ -40,22 +41,29 @@ struct Tally {
     codes: BTreeMap<String, u64>,
 }
 
+/// The part of the plan one task sends: every `stride`th request from `first`, none at or past `requests`.
+#[derive(Clone, Copy)]
+struct Share {
+    first: usize,
+    stride: usize,
+    requests: usize,
+}
+
 async fn drive(
     client: reqwest::Client,
     url: Arc<str>,
     plan: Arc<Vec<Item>>,
-    first: usize,
-    stride: usize,
+    share: Share,
     warm_until: Instant,
     end: Instant,
 ) -> Tally {
     let mut tally = Tally::default();
-    let mut at = first;
-    while Instant::now() < end {
+    let mut at = share.first;
+    while at < share.requests && Instant::now() < end {
         let Some(item) = plan.get(at.checked_rem(plan.len()).unwrap_or(0)) else {
             break;
         };
-        at = at.saturating_add(stride);
+        at = at.saturating_add(share.stride);
         let mut request = client
             .post(url.as_ref())
             .header("X-API-Key", item.key.as_str())
@@ -95,12 +103,17 @@ fn percentile(sorted: &[u32], per_mille: usize) -> f64 {
 
 async fn run() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [url, plan_path, concurrency, warmup, seconds] = args.as_slice() else {
+    let [url, plan_path, concurrency, warmup, seconds, count @ ..] = args.as_slice() else {
         return Err(Error::Usage);
     };
     let concurrency: usize = concurrency.parse().map_err(|_| Error::Usage)?;
     let warmup: u64 = warmup.parse().map_err(|_| Error::Usage)?;
     let seconds: u64 = seconds.parse().map_err(|_| Error::Usage)?;
+    let requests: Option<usize> = match count {
+        [] => None,
+        [n] => Some(n.parse().map_err(|_| Error::Usage)?),
+        _ => return Err(Error::Usage),
+    };
     let text = std::fs::read_to_string(plan_path).map_err(|e| Error::Plan(e.to_string()))?;
     let plan: Vec<Item> = text
         .lines()
@@ -130,8 +143,11 @@ async fn run() -> Result<(), Error> {
                 client.clone(),
                 Arc::clone(&url),
                 Arc::clone(&plan),
-                first,
-                concurrency,
+                Share {
+                    first,
+                    stride: concurrency,
+                    requests: requests.unwrap_or(usize::MAX),
+                },
                 warm_until,
                 end,
             ))
@@ -147,10 +163,11 @@ async fn run() -> Result<(), Error> {
             *slot = slot.saturating_add(count);
         }
     }
+    let elapsed = requests.map(|_| warm_until.elapsed().as_secs_f64());
     micros.sort_unstable();
     let total = u64::try_from(micros.len()).unwrap_or(u64::MAX);
     let rps = f64::from(u32::try_from(total).unwrap_or(u32::MAX))
-        / f64::from(u32::try_from(seconds).unwrap_or(1));
+        / elapsed.unwrap_or_else(|| f64::from(u32::try_from(seconds).unwrap_or(1)));
     let result = serde_json::json!({
         "requests": total,
         "rps": rps,

@@ -13,6 +13,13 @@ tasks:
     desc: Release build of the binary (CI job build)
     cmds:
       - cargo build --locked --release -p semaffore
+  pgo:
+    desc: Release binary optimised with a fresh profile into target/pgo (needs Docker, aws CLI, llvm-tools-preview)
+    cmds:
+      - .github/ci-scripts/pgo-train.sh profile "{{.CARGO_TARGET_DIR}}/pgo/semaffore.profdata"
+      - |
+        host=$(rustc -vV | sed -n 's/^host: //p')
+        .github/ci-scripts/pgo-train.sh optimize "$host" "{{.CARGO_TARGET_DIR}}/pgo/semaffore.profdata" "{{.CARGO_TARGET_DIR}}/pgo/semaffore"
   fmt-check:
     desc: Format check (CI job fmt)
     cmds:
