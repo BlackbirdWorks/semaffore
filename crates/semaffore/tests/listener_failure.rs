@@ -1,10 +1,11 @@
 //! A listener that ends with an error stops the relay: the other one is drained, the error names the failed listener,
 //! and a second error is logged, not dropped.
 
-use std::io::{self, Write};
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use semaffore::app::{RunError, join_listeners};
+use semaffore_testhelpers::capture_logs;
 use tokio::sync::watch;
 
 fn failure(role: &'static str) -> RunError {
@@ -25,22 +26,6 @@ async fn serves(
         *flag = true;
     }
     Ok(())
-}
-
-#[derive(Clone)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Ok(mut all) = self.0.lock() {
-            all.extend_from_slice(bytes);
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[tokio::test]
@@ -65,13 +50,8 @@ async fn a_failing_listener_drains_the_other_and_names_itself() {
 
 #[tokio::test]
 async fn a_second_failure_is_logged_and_the_first_is_returned() {
-    let logged = Arc::new(Mutex::new(Vec::new()));
-    let writer = Sink(Arc::clone(&logged));
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    // not a subscriber of this thread only: another test can then leave the line of the failure disabled
+    let logged = capture_logs();
     let (halt, _halted) = watch::channel(false);
     let result = join_listeners(
         async { Err(failure("main")) },
@@ -84,9 +64,7 @@ async fn a_second_failure_is_logged_and_the_first_is_returned() {
     .await;
     let text = result.map_or_else(|e| e.to_string(), |()| String::new());
     assert!(text.starts_with("main listener"), "{text}");
-    let log = logged
-        .lock()
-        .map_or_default(|all| String::from_utf8_lossy(&all).into_owned());
+    let log = logged.text();
     assert!(log.contains("ERROR"), "{log}");
     assert!(log.contains("ops listener 127.0.0.1:1"), "{log}");
 }

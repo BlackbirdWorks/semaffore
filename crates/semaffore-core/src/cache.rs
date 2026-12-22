@@ -3,8 +3,10 @@
 //! The flag sets the relay serves are saved after they changed and
 //! restored before the first pass, so a restart serves the last content while a source is down.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use futures_util::FutureExt as _;
 use semaffore_config::ApiKey;
 /// The clock that dates a saved generation.
 pub use semaffore_eval::Clock;
@@ -65,6 +67,34 @@ pub fn set_id(file: Option<(&str, &str)>) -> String {
 
 /// The place where the served flag sets are kept between runs. One writer owns it. Failures are the adapter's to log:
 /// they never stop the relay.
+///
+/// # Examples
+///
+/// A copy that is kept in memory:
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::cache::{SetRecord, SnapshotCache};
+/// use semaffore_core::source::BoxFuture;
+///
+/// #[derive(Default)]
+/// struct Memory(Vec<Arc<SetRecord>>);
+///
+/// impl SnapshotCache for Memory {
+///     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+///         Box::pin(async move { self.0.clone() })
+///     }
+///
+///     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+///         Box::pin(async move {
+///             self.0 = sets.to_vec();
+///             true
+///         })
+///     }
+/// }
+///
+/// assert!(!Memory::default().refused());
+/// ```
 pub trait SnapshotCache: Send + Sync {
     /// The flag sets saved by an earlier run; empty when there is nothing usable.
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
@@ -109,7 +139,14 @@ pub(crate) async fn run_writer(
             .filter_map(|set| set.record.clone())
             .collect();
         if now != saved {
-            let worked = cache.save(&now).await;
+            // as every background task: a panic is told and the writer goes on (the next try may work)
+            let worked = AssertUnwindSafe(async { cache.save(&now).await })
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::error!("the save of the cache directory panicked");
+                    false
+                });
             status.saved(worked);
             // a failed save is tried again after the next pass, and at the stop
             if worked {

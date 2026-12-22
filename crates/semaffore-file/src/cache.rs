@@ -91,7 +91,8 @@ struct Checksum {
     value: String,
 }
 
-#[derive(Debug, Serialize)]
+// no `Debug`: it holds API keys
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetOut<'a> {
     api_version: &'a str,
@@ -99,7 +100,7 @@ struct SetOut<'a> {
     flag_sets: [SetBody<'a>; 1],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetBody<'a> {
     name: &'a str,
@@ -111,6 +112,29 @@ struct SetBody<'a> {
 }
 
 /// A cache directory. An unusable one is logged once and then ignored: it never stops the relay.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::cache::{Clock, SnapshotCache};
+/// use semaffore_file::StateDir;
+///
+/// struct Epoch;
+///
+/// impl Clock for Epoch {
+///     fn now(&self) -> jiff::Timestamp {
+///         jiff::Timestamp::UNIX_EPOCH
+///     }
+/// }
+///
+/// let dir = tempfile::tempdir()?;
+/// let mut copy = StateDir::new(dir.path().join("cache"), Arc::new(Epoch));
+/// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+/// assert!(runtime.block_on(copy.restore()).is_empty());
+/// assert!(runtime.block_on(copy.save(&[])));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct StateDir {
     dir: PathBuf,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -221,60 +245,100 @@ impl StateDir {
     }
 
     async fn store(&mut self, dir: &Path, sets: &[Arc<SetRecord>]) -> io::Result<()> {
-        let mut objects: BTreeMap<String, DocObject> = BTreeMap::new();
-        let mut bodies: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
-        for set in sets {
-            add_set(set, &mut objects, &mut bodies)?;
-        }
-        let mut content = Sha256::new();
-        for object in objects.values() {
-            content.update(object.name.as_bytes());
-            content.update(object.checksum.value.as_bytes());
-        }
-        let content = hex(&content.finalize());
-        if content != self.content {
-            self.generation = self.generation.saturating_add(1);
-            self.created = Some(self.clock.now());
-            self.content = content;
-        }
-        let document = Document {
-            api_version: "semaphore/v1".to_owned(),
-            kind: "Manifest".to_owned(),
-            channel: "computed".to_owned(),
-            generation: self.generation,
-            created_at: self.created,
-            objects: objects.into_values().collect(),
+        let sets = sets.to_vec();
+        let before = Generation {
+            number: self.generation,
+            content: self.content.clone(),
+            created: self.created,
         };
-        let snapshot = yaml_serde::to_string(&document).map_err(io::Error::other)?;
-        let refs: Vec<ObjectRef> = bodies
-            .iter()
-            .filter_map(|(sum, body)| {
-                Some(ObjectRef {
-                    sum: sum.clone(),
-                    size: u64::try_from(body.len()).ok()?,
-                })
-            })
-            .collect();
-        let etag = format!("\"{}\"", self.content);
-        let snapshot_len = snapshot.len();
-        let envelope = Envelope {
-            digest: digest(&etag, snapshot.as_bytes(), &refs, &[]),
-            etag,
-            objects: refs,
-            stale: Vec::new(),
-            snapshot: STANDARD.encode(snapshot),
-            version: 1,
-        };
+        let clock = Arc::clone(&self.clock);
+        // hashing and serialising every flag set is work for the CPU: not on a thread of the runtime
+        let sealed = tokio::task::spawn_blocking(move || seal(&sets, before, clock.as_ref()))
+            .await
+            .map_err(io::Error::other)??;
+        self.generation = sealed.generation.number;
+        self.content = sealed.generation.content;
+        self.created = sealed.generation.created;
         // what could not be restored does not replace a copy that can (the bounds of `verify`)
         let over = |len: usize, limit: u64| u64::try_from(len).map_or(true, |len| len > limit);
-        if over(snapshot_len, MAX_SNAPSHOT)
-            || envelope.objects.len() > MAX_OBJECTS
-            || envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
+        if over(sealed.snapshot_len, MAX_SNAPSHOT)
+            || sealed.envelope.objects.len() > MAX_OBJECTS
+            || sealed.envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
         {
             return Err(ErrorKind::FileTooLarge.into());
         }
-        write(dir, &envelope, &bodies).await
+        write(dir, &sealed.envelope, &sealed.bodies).await
     }
+}
+
+/// The generation that the last save stood for.
+struct Generation {
+    number: u64,
+    content: String,
+    created: Option<jiff::Timestamp>,
+}
+
+/// What a save writes, and the generation it stands for.
+struct Sealed {
+    envelope: Envelope,
+    bodies: BTreeMap<String, Arc<[u8]>>,
+    generation: Generation,
+    snapshot_len: usize,
+}
+
+/// The snapshot of `sets` that follows the generation `last`.
+fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Result<Sealed> {
+    let mut objects: BTreeMap<String, DocObject> = BTreeMap::new();
+    let mut bodies: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+    for set in sets {
+        add_set(set, &mut objects, &mut bodies)?;
+    }
+    let mut content = Sha256::new();
+    for object in objects.values() {
+        content.update(object.name.as_bytes());
+        content.update(object.checksum.value.as_bytes());
+    }
+    let content = hex(&content.finalize());
+    let mut generation = last;
+    if content != generation.content {
+        generation.number = generation.number.saturating_add(1);
+        generation.created = Some(clock.now());
+        generation.content = content;
+    }
+    let document = Document {
+        api_version: "semaphore/v1".to_owned(),
+        kind: "Manifest".to_owned(),
+        channel: "computed".to_owned(),
+        generation: generation.number,
+        created_at: generation.created,
+        objects: objects.into_values().collect(),
+    };
+    let snapshot = yaml_serde::to_string(&document).map_err(io::Error::other)?;
+    let refs: Vec<ObjectRef> = bodies
+        .iter()
+        .filter_map(|(sum, body)| {
+            Some(ObjectRef {
+                sum: sum.clone(),
+                size: u64::try_from(body.len()).ok()?,
+            })
+        })
+        .collect();
+    let etag = format!("\"{}\"", generation.content);
+    let snapshot_len = snapshot.len();
+    let envelope = Envelope {
+        digest: digest(&etag, snapshot.as_bytes(), &refs, &[]),
+        etag,
+        objects: refs,
+        stale: Vec::new(),
+        snapshot: STANDARD.encode(snapshot),
+        version: 1,
+    };
+    Ok(Sealed {
+        envelope,
+        bodies,
+        generation,
+        snapshot_len,
+    })
 }
 
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it

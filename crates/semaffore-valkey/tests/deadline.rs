@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection};
+use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store, StoreError};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
 use tokio::io::AsyncReadExt;
@@ -73,7 +74,10 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
         let start = tokio::time::Instant::now();
         let got = store.round_trip(&commands).await;
         let took = start.elapsed();
-        assert!(matches!(got, Err(StoreError::Timeout)), "{name}: {got:?}");
+        assert!(
+            matches!(got, Err(StoreError::Unreached(Class::Timeout))),
+            "{name}: {got:?}"
+        );
         assert_eq!(took, Duration::from_millis(100), "{name}");
         server.abort();
     }
@@ -116,13 +120,16 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
         let start = tokio::time::Instant::now();
         let got = store.round_trip(&commands).await;
         let took = start.elapsed();
-        assert!(matches!(got, Err(StoreError::Timeout)), "{name}: {got:?}");
+        assert!(
+            matches!(got, Err(StoreError::Unreached(_))),
+            "{name}: {got:?}"
+        );
         assert!(took <= Duration::from_millis(100), "{name}: took {took:?}");
     }
 }
 
 /// A store that never made its connection is refused at once, whatever the retry block and `atomic` say: the read
-/// retries are for a connection that was made (the row of an established connection that is lost is in the emulator
+/// retries are for a connection that was made, and nothing is sent (the row of an established connection that is lost is in the emulator
 /// rows, `a_lost_connection_is_read_again_until_the_deadline`). Rows: `retry` block present or absent, `atomic`
 /// on (the default) or off; the sends are counted by the store, the time is the paused clock.
 #[tokio::test]
@@ -130,43 +137,35 @@ async fn a_store_that_never_connected_is_refused_without_a_retry() {
     struct Row {
         name: &'static str,
         extra: &'static str,
-        again: bool,
     }
     let rows = [
         Row {
             name: "no retry block, default atomic",
             extra: "",
-            again: false,
         },
         Row {
             name: "no retry block, atomic true",
             extra: ", atomic: true",
-            again: false,
         },
         Row {
             name: "no retry block, atomic false",
             extra: ", atomic: false",
-            again: false,
         },
         Row {
             name: "retry block, default atomic",
             extra: ", retry: {attempts: 3}",
-            again: false,
         },
         Row {
             name: "retry block, atomic true",
             extra: ", atomic: true, retry: {attempts: 3}",
-            again: false,
         },
         Row {
             name: "retry block, atomic false",
             extra: ", atomic: false, retry: {attempts: 3}",
-            again: false,
         },
         Row {
             name: "retry block with attempts 0, atomic false",
             extra: ", atomic: false, retry: {attempts: 0}",
-            again: false,
         },
     ];
     for row in rows {
@@ -182,16 +181,11 @@ async fn a_store_that_never_connected_is_refused_without_a_retry() {
         let got = store.round_trip(&commands).await;
         server.abort();
         assert!(
-            matches!(got, Err(StoreError::Unavailable)),
+            matches!(got, Err(StoreError::Unreached(_))),
             "{}: {got:?}",
             row.name
         );
-        let sends = store.lookup_sends() - sent;
-        if row.again {
-            assert!(sends > 1, "{}: one send only", row.name);
-        } else {
-            assert_eq!(sends, 1, "{}", row.name);
-        }
+        assert_eq!(store.lookup_sends(), sent, "{}: sent", row.name);
     }
 }
 

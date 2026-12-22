@@ -1524,7 +1524,8 @@ impl Segments {
         };
         if let Some(error) = errors {
             tally.note_class(error.class());
-            tally.timed_out |= *error == StoreError::Timeout;
+            // a lookup that waited its bound for the first dial ran over it, as a call does
+            tally.timed_out |= error.class() == poll::Class::Timeout;
         }
         reply.ok()
     }

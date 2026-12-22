@@ -12,6 +12,7 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
 use crate::cache::set_id;
+use crate::loader::FileCopy;
 use crate::loader::{
     DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
 };
@@ -38,6 +39,8 @@ pub struct LaneEntry {
     pub unknown: Vec<UnknownFields>,
     /// The files `state` was built from: `/info` lists those of the flag sets in the answer, and no other.
     pub objects: Vec<ServedObject>,
+    /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
+    pub files: Vec<FileCopy>,
 }
 
 impl LaneEntry {
@@ -52,6 +55,7 @@ impl LaneEntry {
             yields: false,
             unknown: Vec::new(),
             objects: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -86,6 +90,8 @@ pub struct LaneOut {
     pub listing: Listing,
     /// The flag set files the pass found, as connection and key; none when it did not list them.
     pub set_files: Option<BTreeSet<(String, String)>>,
+    /// The flag set files the pass read that have no entry: another file took the name they define.
+    pub skipped: BTreeSet<(String, String)>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
 }
@@ -354,24 +360,37 @@ impl Gather {
             out.modified.clone_from(&before.modified);
         }
         if let Some(held) = slots.held.get_mut(index) {
-            if !out.incomplete && !out.unread {
-                // a pass that read everything says what the place holds now
-                held.clear();
-            } else if let Some(found) = &out.set_files {
-                // semaphore `Source.takenOver`: the new place listed its files, so a held set whose file is not there
-                // is gone, unless something that could not be listed covers it
-                held.retain(|(entry, _)| {
-                    entry.file.as_ref().is_none_or(|file| {
-                        let name = format!("{}/{}", file.0, file.1);
-                        found.contains(file)
-                            || out
-                                .report
-                                .incomplete
-                                .iter()
-                                .any(|part| name.starts_with(&part.source))
-                    })
+            held.retain_mut(|(entry, _)| {
+                let Some(file) = &entry.file else {
+                    return false;
+                };
+                // the place read the flag set file: what it says of the flag set stands
+                if out.skipped.contains(file)
+                    || out.entries.iter().any(|e| e.file.as_ref() == Some(file))
+                {
+                    return false;
+                }
+                // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
+                // something that could not be listed covers it
+                let kept = out.set_files.as_ref().is_none_or(|found| {
+                    let name = format!("{}/{}", file.0, file.1);
+                    found.contains(file)
+                        || out
+                            .report
+                            .incomplete
+                            .iter()
+                            .any(|part| name.starts_with(&part.source))
                 });
-            }
+                // semaphore `assignClaims`, phase two: a listed file that gave the pass no flag set is not readable
+                // now, so what is held for it yields to a readable one. A pass that the request limit cut may not
+                // have read it at all
+                entry.yields |= out.listing == Listing::Read
+                    && out
+                        .set_files
+                        .as_ref()
+                        .is_some_and(|found| found.contains(file));
+                kept
+            });
         }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
@@ -584,11 +603,13 @@ impl Gather {
     /// an object that two flag sets name counts once.
     fn tell_unknown(slots: &mut Slots) {
         let mut names: BTreeSet<&str> = BTreeSet::new();
+        // what is held is served, so its fields are still there
         let objects = slots
             .outs
             .iter()
             .flatten()
             .flat_map(|out| &out.entries)
+            .chain(slots.held.iter().flatten().map(|(entry, _)| entry))
             .filter(|entry| names.insert(entry.name.as_str()))
             .flat_map(|entry| &entry.unknown)
             .map(|object| (object.name(), object))

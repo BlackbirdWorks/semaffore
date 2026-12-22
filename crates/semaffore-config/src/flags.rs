@@ -92,8 +92,8 @@ pub struct ScheduledStep {
     /// Version.
     pub version: Option<String>,
     /// Variations (flag values, free by nature).
-    #[serde(default, deserialize_with = "variation_values")]
-    pub variations: Option<BTreeMap<String, Value>>,
+    #[serde(default, deserialize_with = "variations")]
+    pub variations: Option<Variations>,
     /// Targeting.
     #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
@@ -137,8 +137,8 @@ pub struct Flag {
     /// Converter.
     pub converter: Option<String>,
     /// Variation values by name (flag values, free by nature).
-    #[serde(default, deserialize_with = "variation_values")]
-    pub variations: Option<BTreeMap<String, Value>>,
+    #[serde(default, deserialize_with = "variations")]
+    variations: Option<Variations>,
     /// Targeting rules.
     #[serde(default, deserialize_with = "rules")]
     pub targeting: Option<Vec<Rule>>,
@@ -155,6 +155,110 @@ pub struct Flag {
     pub metadata: Option<BTreeMap<String, Value>>,
     /// Span attributes.
     pub span_attributes: Option<FlagSpanAttributes>,
+}
+
+impl Flag {
+    /// The variation values by name; `None` for a flag that writes none.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let flags = Flags::from_yaml("f: {variations: {a: 1}}")?;
+    /// let variations = flags.0.get("f").and_then(|flag| flag.variations());
+    /// assert!(variations.is_some_and(|all| all.contains_key("a")));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub const fn variations(&self) -> Option<&Variations> {
+        self.variations.as_ref()
+    }
+
+    /// Set the variations that `changed` names; the other ones stay (a step of a scheduled rollout).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let flags = Flags::from_yaml("f: {variations: {a: 1}}\ng: {variations: {b: 2}}")?;
+    /// let mut flag = flags.0["f"].clone();
+    /// if let Some(changed) = flags.0["g"].variations() {
+    ///     flag.overlay_variations(changed);
+    /// }
+    /// assert_eq!(flag.variations().map(|all| all.len()), Some(2));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn overlay_variations(&mut self, changed: &Variations) {
+        let held = self.variations.take().unwrap_or_default();
+        let mut merged: BTreeMap<String, Value> = held.0.into_iter().collect();
+        merged.extend(changed.0.iter().cloned());
+        self.variations = Some(merged.into());
+    }
+}
+
+/// The variations of a flag or a step: variation values by name, in the order of the names. Held as one list of the
+/// size of its entries: a map takes room for eleven of them in each flag.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use semaffore_config::Variations;
+///
+/// let variations = Variations::from(BTreeMap::from([("on".to_owned(), true.into())]));
+/// assert_eq!(variations.get("on").and_then(|value| value.as_bool()), Some(true));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Variations(Box<[(String, Value)]>);
+
+impl Variations {
+    /// The value of a variation.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        let at = self
+            .0
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+            .ok()?;
+        self.0.get(at).map(|(_, value)| value)
+    }
+
+    /// Whether a variation has this name.
+    #[must_use]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// Names and values, in the order of the names.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().map(|(name, value)| (name.as_str(), value))
+    }
+
+    /// The values, in the order of the names.
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
+    /// How many variations there are.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there is none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<BTreeMap<String, Value>> for Variations {
+    fn from(map: BTreeMap<String, Value>) -> Self {
+        // the order and the unique names of the map are what `get` searches by
+        Self(map.into_iter().collect())
+    }
 }
 
 /// A flag file: flag key to flag, no header. Keys keep their source text (`on`, `123`, `2024-01-01`).
@@ -263,10 +367,10 @@ fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec
 }
 
 /// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).
-fn variation_values<'de, D: serde::Deserializer<'de>>(
+fn variations<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    named_values::<D, false>(deserializer)
+) -> Result<Option<Variations>, D::Error> {
+    Ok(named_values::<D, false>(deserializer)?.map(Variations::from))
 }
 
 /// The metadata of a flag or a step: the deserializer reads each value as metadata (a timestamp is no string).
@@ -279,24 +383,24 @@ fn metadata_values<'de, D: serde::Deserializer<'de>>(
 fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<String, Value>>, D::Error> {
-    struct Variations<const METADATA: bool>(BTreeMap<String, Value>);
-    impl<'de, const METADATA: bool> Deserialize<'de> for Variations<METADATA> {
+    struct Named<const METADATA: bool>(BTreeMap<String, Value>);
+    impl<'de, const METADATA: bool> Deserialize<'de> for Named<METADATA> {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct VariationsVisitor<const METADATA: bool>;
-            impl<'de, const METADATA: bool> serde::de::Visitor<'de> for VariationsVisitor<METADATA> {
-                type Value = Variations<METADATA>;
+            struct NamedVisitor<const METADATA: bool>;
+            impl<'de, const METADATA: bool> serde::de::Visitor<'de> for NamedVisitor<METADATA> {
+                type Value = Named<METADATA>;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                     f.write_str("a map")
                 }
                 fn visit_map<A: serde::de::MapAccess<'de>>(
                     self,
                     mut map: A,
-                ) -> Result<Variations<METADATA>, A::Error> {
+                ) -> Result<Named<METADATA>, A::Error> {
                     let mut out = BTreeMap::new();
                     while let Some((name, value)) = map.next_entry::<String, Value>()? {
                         out.insert(name, value);
                     }
-                    Ok(Variations(out))
+                    Ok(Named(out))
                 }
             }
             let name = if METADATA {
@@ -304,8 +408,8 @@ fn named_values<'de, D: serde::Deserializer<'de>, const METADATA: bool>(
             } else {
                 yamltree::VARIATIONS
             };
-            deserializer.deserialize_struct(name, &[], VariationsVisitor::<METADATA>)
+            deserializer.deserialize_struct(name, &[], NamedVisitor::<METADATA>)
         }
     }
-    Ok(Option::<Variations<METADATA>>::deserialize(deserializer)?.map(|v| v.0))
+    Ok(Option::<Named<METADATA>>::deserialize(deserializer)?.map(|v| v.0))
 }

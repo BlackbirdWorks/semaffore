@@ -22,8 +22,8 @@ fn read(text: &str) -> Option<BTreeMap<String, Value>> {
     let flags = Flags::from_yaml(text).ok()?;
     let mut served = BTreeMap::new();
     for (key, flag) in flags.0 {
-        let name = flag.default_rule?.variation?;
-        let value = flag.variations?.get(&name)?.clone();
+        let name = flag.default_rule.clone()?.variation?;
+        let value = flag.variations()?.get(&name)?.clone();
         // a null variation is refused when the file is checked, as the variation rows say
         if value.is_null() {
             return None;

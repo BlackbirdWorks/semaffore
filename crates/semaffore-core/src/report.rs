@@ -2,6 +2,63 @@
 //!
 //! The gather of the lanes counts and publishes a whole [`LoadReport`] after each pass; a reader takes it with one
 //! atomic load. No report holds an API key, anything computed from one, or the content of a file.
+//!
+//! # Examples
+//!
+//! ```
+//! use semaffore_core::report::{
+//!     IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject,
+//!     SetReport, Tally,
+//! };
+//! use semaffore_core::state::Status;
+//!
+//! let status = Status::new();
+//! assert_eq!(*status.report(), LoadReport::default());
+//! status.publish_report(LoadReport {
+//!     tally: Tally { passes: 1, generation: 1, ..Tally::default() },
+//!     sets: vec![SetReport { name: "shop".to_owned(), flags: 1, api_keys: 0 }],
+//!     place: PlaceReport {
+//!         objects: vec![ServedObject {
+//!             name: "f-0123".to_owned(),
+//!             kind: ObjectKind::Flags,
+//!             connection: "control".to_owned(),
+//!             key: "shop.yaml".to_owned(),
+//!             checksum: "4567".to_owned(),
+//!             size: 12,
+//!             flags: 1,
+//!         }],
+//!         invalid: vec![InvalidFile {
+//!             file: "control/flagsets/new.yaml".to_owned(),
+//!             reason: "the object is empty".to_owned(),
+//!             kept_previous: false,
+//!         }],
+//!         incomplete: vec![IncompleteSource {
+//!             source: "other/flagsets/".to_owned(),
+//!             code: "unavailable",
+//!         }],
+//!     },
+//!     ..LoadReport::default()
+//! });
+//! let report = status.report();
+//! assert_eq!(report.tally.passes, 1);
+//! assert_eq!(report.place.objects.first().map(|o| o.kind.word()), Some("flags"));
+//! ```
+//!
+//! A request limit that `/info` shows beside it:
+//!
+//! ```
+//! use std::sync::Arc;
+//! use semaffore_core::ratelimit::{Limit, Monotonic};
+//! use semaffore_core::report::RequestLimit;
+//! use semaffore_core::state::Status;
+//!
+//! let limit = Arc::new(Limit::new(5, Arc::new(Monotonic::start())));
+//! Status::new().set_request_limits(vec![RequestLimit {
+//!     connection: "control".to_owned(),
+//!     max_per_second: 5,
+//!     limit,
+//! }]);
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

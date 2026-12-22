@@ -11,7 +11,7 @@
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -128,6 +128,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             incomplete: true,
             listing: Listing::Failed,
             set_files: None,
+            skipped: BTreeSet::new(),
             report: PlaceReport::default(),
         },
         |last| LaneOut {
@@ -493,8 +494,21 @@ pub async fn run_lanes(
     let restored = match cache.as_mut() {
         Some(cache) => {
             let (give_up, waiting) = watch::channel(false);
-            let mut restore =
-                std::pin::pin!(restore_places(cache.as_mut(), &gather, &mut lanes, waiting));
+            // a panic of the copy is told and the relay starts without it: the lanes must still run. What could not be
+            // restored is not known, so nothing is written over the copy.
+            let caught =
+                AssertUnwindSafe(restore_places(cache.as_mut(), &gather, &mut lanes, waiting))
+                    .catch_unwind()
+                    .map(|restored| {
+                        restored
+                            .map_err(|_| {
+                                tracing::error!(
+                                    "the restore from the cache directory panicked, nothing is saved until a restart"
+                                );
+                            })
+                            .ok()
+                    });
+            let mut restore = std::pin::pin!(caught);
             tokio::select! {
                 restored = &mut restore => restored,
                 // nothing restored is dropped: what is left is built without waiting for its segment store
@@ -509,10 +523,11 @@ pub async fn run_lanes(
                 }
             }
         }
-        None => Vec::new(),
+        None => Some(Vec::new()),
     };
     // a refused directory is not in use: there is nothing to write and `/info` does not say there is
-    let cache = cache.filter(|cache| !cache.refused());
+    let cache = cache.filter(|cache| !cache.refused() && restored.is_some());
+    let restored = restored.unwrap_or_default();
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {

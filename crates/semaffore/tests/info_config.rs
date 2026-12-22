@@ -4,8 +4,8 @@
 #![cfg(test)]
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -22,6 +22,7 @@ use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::server::{AppState, Settings, ops_router, router, serve};
 use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::read_json;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -627,30 +628,10 @@ async fn info_checksums_take_nothing_from_the_api_keys() {
     }
 }
 
-#[derive(Clone, Default)]
-struct Logged(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
-    let logged = Logged::default();
-    let writer = logged.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    // not a subscriber of this thread only: another test can then leave the line of the problem disabled
+    let logged = capture_logs();
     let relay = Relay::start(Setup {
         two: false,
         limit: None,
@@ -670,7 +651,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     let config = relay.config().await;
     relay.stop().await;
     let info = config.to_string();
-    let log = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    let log = logged.text();
     assert_eq!(
         config["flagSources"]["invalid"][0]["reason"],
         "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: duplicate of \

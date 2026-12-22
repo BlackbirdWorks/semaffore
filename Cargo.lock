@@ -3214,6 +3214,7 @@ dependencies = [
  "cap-std",
  "jiff",
  "libc",
+ "proptest",
  "semaffore-config",
  "semaffore-core",
  "serde",
