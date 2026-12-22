@@ -157,6 +157,7 @@ fn loader(
             }],
         }
     });
+    let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&files.store);
     let apart = files.apart.load(Ordering::Relaxed);
     let unreachable = Arc::new(Bucket::default());
     lock(&unreachable.down).push("two/");
@@ -183,7 +184,7 @@ fn loader(
     .with_cache(Box::new(cache.clone()))
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
-        stores: BTreeMap::from([("v".to_owned(), Arc::clone(&files.store) as Arc<dyn Store>)]),
+        stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,

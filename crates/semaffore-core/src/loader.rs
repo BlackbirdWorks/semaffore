@@ -534,15 +534,14 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
 }
 
+/// The bytes of a file and when it changed.
+type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
+
 /// A saved flag set as built, with the files it was built from.
 struct Rebuilt {
     state: FlagSetState,
     flag_files: Vec<(ObjectId, CachedFlags)>,
-    segment_files: Vec<(
-        ObjectId,
-        (Arc<[u8]>, Option<jiff::Timestamp>),
-        Arc<SegmentsDocument>,
-    )>,
+    segment_files: Vec<(ObjectId, DatedBody, Arc<SegmentsDocument>)>,
     segment_keys: String,
     segment_ids: BTreeSet<ObjectId>,
 }
@@ -2010,6 +2009,17 @@ impl Loader {
         Some(def)
     }
 
+    /// The flag set files a listing of the place found.
+    fn note_set_files(&mut self, listed: &[ObjectInfo], connection: &str) {
+        self.found_set_files = Some(
+            listed
+                .iter()
+                .map(|info| (connection.to_owned(), info.key.clone()))
+                .collect(),
+        );
+        self.forget_restored(listed, connection);
+    }
+
     /// A listing of the place says which restored flag set files are still there.
     fn forget_restored(&mut self, listed: &[ObjectInfo], connection: &str) {
         let ids: BTreeSet<String> = listed
@@ -2100,18 +2110,11 @@ impl Loader {
                     {
                         *read = true;
                     }
-                    self.found_set_files = Some(
-                        objects
-                            .iter()
-                            .map(|info| (spec.connection.clone(), info.key.clone()))
-                            .collect(),
-                    );
-                    self.forget_restored(&objects, &spec.connection);
+                    self.note_set_files(&objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
-                    self.found_set_files = Some(BTreeSet::new());
-                    self.forget_restored(&[], &spec.connection);
+                    self.note_set_files(&[], &spec.connection);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
                     }
