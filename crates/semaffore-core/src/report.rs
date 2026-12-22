@@ -16,7 +16,13 @@
 //! assert_eq!(*status.report(), LoadReport::default());
 //! status.publish_report(LoadReport {
 //!     tally: Tally { passes: 1, generation: 1, ..Tally::default() },
-//!     sets: vec![SetReport { name: "shop".to_owned(), flags: 1, api_keys: 0 }],
+//!     sets: vec![SetReport {
+//!         name: "shop".to_owned(),
+//!         flags: 1,
+//!         rejected: 0,
+//!         api_keys: 0,
+//!         segments: None,
+//!     }],
 //!     place: PlaceReport {
 //!         objects: vec![ServedObject {
 //!             name: "f-0123".to_owned(),
@@ -26,6 +32,7 @@
 //!             checksum: "4567".to_owned(),
 //!             size: 12,
 //!             flags: 1,
+//!             rejected: 0,
 //!         }],
 //!         invalid: vec![InvalidFile {
 //!             file: "control/flagsets/new.yaml".to_owned(),
