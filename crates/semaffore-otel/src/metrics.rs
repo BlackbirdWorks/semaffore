@@ -33,6 +33,7 @@ pub fn metrics_enabled(tracing: Option<&Tracing>, variables: &Variables) -> bool
 #[derive(Debug)]
 pub struct RuntimeMetrics {
     provider: SdkMeterProvider,
+    export_timeout: Duration,
 }
 
 fn proc_status_kib(field: &str) -> Option<u64> {
@@ -127,11 +128,16 @@ impl RuntimeMetrics {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built, [`OtelError::Metrics`] for an instrument.
     pub fn otlp(settings: &Settings, runtime: &tokio::runtime::Handle) -> Result<Self, OtelError> {
-        let (client, observed) =
-            crate::http_client(settings.ca_pem.as_deref(), crate::timeout_of("METRICS"))?;
+        let timeout = crate::timeout_of("METRICS", &settings.variables);
+        let (client, observed) = crate::http_client(settings.ca_pem.as_deref(), timeout)?;
         let mut builder = MetricExporter::builder()
             .with_http()
+            .with_timeout(timeout)
             .with_http_client(client);
+        let headers = crate::export_headers("METRICS", &settings.variables);
+        if !headers.is_empty() {
+            builder = builder.with_headers(headers.into_iter().collect());
+        }
         if let Some(endpoint) = crate::signal_endpoint(
             settings.endpoint.as_deref(),
             ("METRICS", "v1/metrics"),
@@ -142,12 +148,14 @@ impl RuntimeMetrics {
         let exporter = builder
             .build()
             .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
-        Self::with_exporter(
+        let mut metrics = Self::with_exporter(
             settings,
             StateMetricExporter::new(exporter, observed),
             None,
             runtime,
-        )
+        )?;
+        metrics.export_timeout = timeout;
+        Ok(metrics)
     }
 
     /// Export through `exporter`, every `interval` when given.
@@ -211,7 +219,41 @@ impl RuntimeMetrics {
                 );
             })
             .build();
-        Ok(Self { provider })
+        Ok(Self {
+            provider,
+            export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
+        })
+    }
+
+    /// The export timeout configured on the metrics OTLP client and exporter.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, RuntimeMetrics, Settings, Variables};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     rt.handle(),
+    /// )
+    /// .unwrap();
+    /// assert_eq!(metrics.export_timeout(), DEFAULT_EXPORT_TIMEOUT);
+    /// ```
+    #[must_use]
+    pub const fn export_timeout(&self) -> Duration {
+        self.export_timeout
     }
 
     /// Export what is queued and stop, within `bound`. Blocking: call it off the runtime.
