@@ -13,7 +13,7 @@ libyaml-safer.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 serde_json.workspace = true

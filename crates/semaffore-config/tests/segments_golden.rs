@@ -7,15 +7,8 @@ use semaffore_config::{Duration, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
 
 /// Rows where the YAML event parser reads another text than `yaml.v3` does; open, only a parser can close them.
-const PARSER_LEVEL: &[(&str, &str)] = &[
-    ("bom before segments", "a byte order mark inside the text"),
-    ("json escaped pair", "a JSON surrogate pair, read as YAML"),
-    ("json lone surrogate", "a JSON lone surrogate, read as YAML"),
-    (
-        "json huge number",
-        "a JSON number out of range, read as YAML",
-    ),
-];
+const PARSER_LEVEL: &[(&str, &str)] =
+    &[("bom before segments", "a byte order mark inside the text")];
 
 fn definition(seg: &SegmentDefinition) -> Value {
     let version = seg

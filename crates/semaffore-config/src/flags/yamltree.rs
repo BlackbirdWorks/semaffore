@@ -18,9 +18,12 @@ use serde::de::value::StrDeserializer;
 use serde::de::{self, IntoDeserializer, Visitor};
 use serde_norway::{Number, Value};
 
+mod json;
+
 use super::events::{Event, Events, Fault, ScalarStyle};
 use crate::MEMBER;
 use crate::error::{ConfigError, ReadFault};
+pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
 /// expansion; from the upper bound on, 10%. Plain nodes need no budget: the size of the input bounds them.
@@ -153,6 +156,8 @@ impl From<ReadError> for ConfigError {
             path,
             flag,
         } = error.marked();
+        // a node of a JSON text has no line (`jsonTree` gives it none)
+        let line = line.filter(|line| *line > 0);
         match error {
             ReadError::Reason(TOO_BIG) => Self::invalid("variations", TOO_BIG),
             ReadError::Reason(UNSIGNED | TIMESTAMP) => Self::Read(ReadFault::Value { flag }),
@@ -272,7 +277,6 @@ impl Tree {
     /// # Errors
     /// The reason the file is refused.
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
-        check_characters(text)?;
         let mut refused_at = None;
         let tree = Self::build(text, &mut refused_at).map_err(|stop| {
             let Stop::Refused(reason) = stop;
@@ -633,16 +637,6 @@ const fn allowed_alias_ratio(decodes: usize) -> usize {
     let past = decodes.saturating_sub(ALIAS_RATIO_LOW);
     990_000_usize
         .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
-}
-
-/// The reader of `yaml.v3` refuses a character that YAML does not allow wherever it stands, comments included; the
-/// event parser here does not look. A JSON text is read by semaphore's JSON reader, which takes them in strings.
-fn check_characters(text: &str) -> Result<(), ConfigError> {
-    let allowed = |c: char| matches!(c, '\t' | '\n' | '\r' | ' '..='~' | '\u{85}' | '\u{a0}'..='\u{fffd}' | '\u{10000}'..);
-    if text.chars().all(allowed) || serde_json::from_str::<de::IgnoredAny>(text).is_ok() {
-        return Ok(());
-    }
-    Err(ConfigError::Read(ReadFault::Decode { line: None }))
 }
 
 /// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
