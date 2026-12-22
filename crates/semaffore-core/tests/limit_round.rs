@@ -1,0 +1,489 @@
+//! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
+//! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::secret::decode_base64;
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::state::{Registry, Status};
+use semaffore_testhelpers::{LogCapture, capture_logs};
+
+const SETS: usize = 60;
+const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
+
+struct TestClock(Arc<AtomicU64>);
+
+#[cfg(test)]
+impl Elapsed for TestClock {
+    fn elapsed(&self) -> Duration {
+        Duration::from_secs(self.0.load(Ordering::SeqCst))
+    }
+}
+
+/// Files in memory, with a count of the requests that reach them and a switch that fails the next one.
+#[derive(Default)]
+struct Files {
+    objects: Mutex<BTreeMap<String, (u32, String)>>,
+    requests: AtomicU64,
+    fail_next: AtomicBool,
+}
+
+#[cfg(test)]
+impl Files {
+    fn put(&self, key: &str, body: &str) {
+        let mut objects = self.objects.lock().unwrap();
+        let version = objects.get(key).map_or(1, |(v, _)| v.saturating_add(1));
+        objects.insert(key.to_owned(), (version, body.to_owned()));
+    }
+
+    fn request(&self) -> Result<(), SourceError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(SourceError::Failed("service".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+struct Shared(Arc<Files>);
+
+#[cfg(test)]
+impl Source for Shared {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            self.0.request()?;
+            Ok(self
+                .0
+                .objects
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, (version, body))| ObjectInfo {
+                    key: key.clone(),
+                    version: Version::new(version.to_string()),
+                    size: u64::try_from(body.len()).ok(),
+                    modified: None,
+                })
+                .collect())
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            self.0.request()?;
+            let found = self.0.objects.lock().unwrap().get(key).cloned();
+            let (version, body) = found.ok_or(SourceError::NotFound)?;
+            Ok(Object {
+                key: key.to_owned(),
+                version: Version::new(version.to_string()),
+                body: body.into_bytes(),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+struct Rig {
+    files: Arc<Files>,
+    clock: Arc<AtomicU64>,
+    loader: Loader,
+    registry: Arc<Registry>,
+}
+
+#[cfg(test)]
+fn rig(limit: u32) -> Rig {
+    rig_of(limit, SETS)
+}
+
+#[cfg(test)]
+fn rig_of(limit: u32, sets: usize) -> Rig {
+    let files = Arc::new(Files::default());
+    files.put("f.yaml", FLAGS);
+    for i in 0..sets {
+        files.put(
+            &format!("flagsets/s{i:02}.yaml"),
+            // a key of its own: public sets may not share a flag key
+            &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n"),
+        );
+    }
+    let clock = Arc::new(AtomicU64::new(0));
+    let source = Limited::new(
+        Shared(Arc::clone(&files)),
+        limit,
+        TestClock(Arc::clone(&clock)),
+    );
+    let registry = Arc::new(Registry::new());
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: Some("flagsets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(source);
+    let sources = BTreeMap::from([("flags".to_owned(), shared)]);
+    let loader = Loader::new(
+        config,
+        sources,
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    );
+    Rig {
+        files,
+        clock,
+        loader,
+        registry,
+    }
+}
+
+#[cfg(test)]
+impl Rig {
+    /// One pass a second after the last one: the flag sets it serves and the requests it made.
+    async fn pass(&mut self) -> (usize, u64) {
+        let before = self.files.requests.load(Ordering::SeqCst);
+        let report = self.loader.pass().await;
+        self.clock.fetch_add(1, Ordering::SeqCst);
+        let made = self
+            .files
+            .requests
+            .load(Ordering::SeqCst)
+            .saturating_sub(before);
+        (report.sets, made)
+    }
+
+    /// Passes until every flag set is served, and the most requests of one pass.
+    async fn until_served(&mut self) -> (u32, u64) {
+        let mut most = 0;
+        for passes in 1..=200 {
+            let (sets, made) = self.pass().await;
+            most = most.max(made);
+            if sets == SETS {
+                return (passes, most);
+            }
+        }
+        (0, most)
+    }
+}
+
+#[tokio::test]
+async fn a_round_of_r_requests_ends_in_r_over_limit_passes() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+        want: (u32, u64),
+    }
+    // R = 63: the listing of the prefix, the listing of f.yaml, f.yaml and 60 flag set files
+    let cases = [
+        Case {
+            name: "one a second",
+            limit: 1,
+            want: (63, 1),
+        },
+        Case {
+            name: "semaphore measures 13",
+            limit: 5,
+            want: (13, 5),
+        },
+        Case {
+            name: "one pass",
+            limit: 100,
+            want: (1, 63),
+        },
+    ];
+    for case in cases {
+        let got = rig(case.limit).until_served().await;
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_cut_pass_is_not_a_failed_one_unless_nothing_could_be_listed() {
+    let mut rig = rig(5);
+    let mut failures = Vec::new();
+    for _ in 0..2 {
+        failures.push(rig.loader.pass().await.failures);
+        rig.clock.fetch_add(1, Ordering::SeqCst);
+    }
+    assert_eq!(failures, [0, 0], "cut while reading");
+    let mut empty = self::rig(1);
+    empty.files.fail_next.store(true, Ordering::SeqCst);
+    assert_eq!(empty.loader.pass().await.failures, 1, "the listing failed");
+}
+
+#[tokio::test]
+async fn a_round_ends_at_the_first_pass_the_limit_does_not_cut() {
+    let mut rig = rig(5);
+    rig.until_served().await;
+    // the pass after the round lists fresh and sees the change
+    rig.files.put("f.yaml", FLAGS);
+    let requests: Vec<u64> = [rig.pass().await, rig.pass().await]
+        .iter()
+        .map(|(_, made)| *made)
+        .collect();
+    // the listing of the prefix, the listing of f.yaml and the changed file; then the two listings
+    assert_eq!(requests, [3, 2]);
+}
+
+#[tokio::test]
+async fn a_failure_of_the_store_drops_the_round() {
+    let mut rig = rig(5);
+    rig.pass().await;
+    rig.pass().await;
+    rig.files.fail_next.store(true, Ordering::SeqCst);
+    rig.pass().await;
+    let listed_again = rig.files.requests.load(Ordering::SeqCst);
+    // what was read stays in the caches of the loader: the listings again, and only the files not read yet
+    let (passes, _) = rig.until_served().await;
+    let made = rig
+        .files
+        .requests
+        .load(Ordering::SeqCst)
+        .saturating_sub(listed_again);
+    assert_eq!((passes, made), (10, 50));
+}
+
+#[tokio::test]
+async fn a_set_of_several_files_is_served_only_whole() {
+    let mut rig = rig(1);
+    for i in 1..SETS {
+        let key = format!("flagsets/s{i:02}.yaml");
+        rig.files.objects.lock().unwrap().remove(&key);
+    }
+    rig.files.put("g.yaml", FLAGS);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    let mut served = Vec::new();
+    for _ in 0..6 {
+        served.push(rig.pass().await.0);
+    }
+    // the listings of the prefix, f.yaml and g.yaml, the set file, then the two flag files
+    assert_eq!(served, [0, 0, 0, 0, 0, 1]);
+}
+
+#[tokio::test]
+async fn a_file_with_no_content_is_asked_once_in_a_round() {
+    struct Case {
+        name: &'static str,
+        // what the two files listed before the good one hold, none for a file that is deleted after the listing
+        before: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "empty files",
+            before: Some(""),
+        },
+        Case {
+            name: "files deleted after the listing",
+            before: None,
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(2, 1);
+        rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
+        rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
+        rig.files.put("d/c.yaml", FLAGS);
+        rig.files
+            .put("flagsets/s00.yaml", "name: s00\nflags:\n  - prefix: d/\n");
+        // the listing of the sets and the set file, then the listing of the folder
+        rig.pass().await;
+        rig.pass().await;
+        if case.before.is_none() {
+            let mut objects = rig.files.objects.lock().unwrap();
+            objects.remove("d/a.yaml");
+            objects.remove("d/b.yaml");
+        }
+        let mut served = 0;
+        let mut requests = 0;
+        for _ in 0..4 {
+            let (sets, made) = rig.pass().await;
+            requests = u64::saturating_add(requests, made);
+            served = sets;
+            if sets == 1 {
+                break;
+            }
+        }
+        // a.yaml was asked before the cut: then b.yaml once and c.yaml once
+        assert_eq!((served, requests), (1, 2), "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_set_with_keys_that_are_not_valid_serves_nothing_from_a_cut_pass() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+    }
+    let cases = [
+        Case {
+            name: "the pass is cut",
+            limit: 2,
+        },
+        Case {
+            name: "the pass is not cut",
+            limit: 100,
+        },
+    ];
+    // two keys, decoded so that no secret text is in the source
+    let old = decode_base64("b2xkLWtleQ==").unwrap();
+    let new = decode_base64("bmV3LWtleQ==").unwrap();
+    for case in cases {
+        let mut rig = rig_of(case.limit, 1);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            &format!("name: s00\napiKeys: [{old}]\nflags:\n  - key: f.yaml\n"),
+        );
+        while rig.pass().await.0 != 1 {}
+        rig.clock.fetch_add(100, Ordering::SeqCst);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            &format!("name: s00\napiKeys: [{new}, {new}]\nflags:\n  - key: f.yaml\n"),
+        );
+        rig.pass().await;
+        let snapshot = rig.registry.load();
+        assert!(snapshot.resolve(&new).is_none(), "{}", case.name);
+        assert!(snapshot.resolve(&old).is_none(), "{}", case.name);
+    }
+}
+
+#[cfg(test)]
+fn long_rounds(log: &LogCapture) -> usize {
+    log.text()
+        .lines()
+        .filter(|line| line.contains("a round of reads needs many polls"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_round_is_warned_of_after_its_third_cut_pass_that_has_more_to_do() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+        // requests are the sets plus three: two listings and the flag file
+        sets: usize,
+        want: (u32, usize),
+    }
+    let cases = [
+        Case {
+            name: "16 requests at 5: three cut passes, the fourth ends the round (semaphore `carry`)",
+            limit: 5,
+            sets: 13,
+            want: (4, 0),
+        },
+        Case {
+            name: "21 requests at 5: four cut passes",
+            limit: 5,
+            sets: 18,
+            want: (5, 1),
+        },
+        Case {
+            name: "16 requests at 16: one pass",
+            limit: 16,
+            sets: 13,
+            want: (1, 0),
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let mut rig = rig_of(case.limit, case.sets);
+        let mut passes = 1;
+        while rig.pass().await.0 != case.sets {
+            passes = u32::saturating_add(passes, 1);
+        }
+        assert_eq!((passes, long_rounds(&log)), case.want, "{}", case.name);
+    }
+}
+
+/// A listing of several pages, one of which the limit allows in each call.
+struct Paged {
+    pages: u32,
+    answered: AtomicU64,
+}
+
+#[cfg(test)]
+impl Source for Paged {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move { self.list_paged(prefix).await.0 })
+    }
+
+    fn list_paged<'a>(
+        &'a self,
+        _prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            let page = self
+                .answered
+                .fetch_add(1, Ordering::SeqCst)
+                .saturating_add(1);
+            if page < u64::from(self.pages) {
+                (Err(SourceError::Failed(REFUSED.to_owned())), true)
+            } else {
+                (Ok(Vec::new()), true)
+            }
+        })
+    }
+
+    fn read<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move { Err(SourceError::NotFound) })
+    }
+
+    fn request_limit(&self) -> Option<u32> {
+        Some(1)
+    }
+}
+
+#[tokio::test]
+async fn the_pages_of_a_listing_count_as_paid_passes() {
+    struct Case {
+        name: &'static str,
+        pages: u32,
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "three cut passes",
+            pages: 4,
+            want: 0,
+        },
+        Case {
+            name: "four cut passes",
+            pages: 5,
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let source: Arc<dyn Source> = Arc::new(Paged {
+            pages: case.pages,
+            answered: AtomicU64::new(0),
+        });
+        let config = LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![SetSource {
+                connection: "flags".to_owned(),
+                prefix: Some("flagsets/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        };
+        let mut loader = Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::new(Registry::new()),
+            Arc::new(Status::new()),
+        );
+        for _ in 0..case.pages {
+            loader.pass().await;
+        }
+        assert_eq!(long_rounds(&log), case.want, "{}", case.name);
+    }
+}

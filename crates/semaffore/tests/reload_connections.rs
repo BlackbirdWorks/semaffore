@@ -47,7 +47,10 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
         assert_eq!(refused, case.want_refused, "{}: {got:?}", case.name);
         if !case.want_refused {
             assert!(
-                matches!(got, Ok(Outcome::Unchanged | Outcome::NeedsRestart(_))),
+                matches!(
+                    got.as_ref().map(|read| &read.outcome),
+                    Ok(Outcome::Unchanged | Outcome::NeedsRestart(_))
+                ),
                 "{}: {got:?}",
                 case.name
             );

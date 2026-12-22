@@ -5,13 +5,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
-use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_valkey::{GlideOptions, ValkeyStore};
+use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -28,6 +31,12 @@ struct Script {
     exec: Option<String>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
+    /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
+    slots: Option<String>,
+    /// The node never answers a lookup, nor anything that comes after it on that connection.
+    mute: bool,
+    /// How many times the usage retentions note was written.
+    notes: Arc<AtomicUsize>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -160,6 +169,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
     let mut aborted = false;
+    let mut silent = false;
     let mut chunk = [0_u8; 4096];
     loop {
         let Ok(n) = socket.read(&mut chunk).await else {
@@ -178,8 +188,17 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             let name = words
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
+            if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
+                script.notes.fetch_add(1, Ordering::SeqCst);
+            }
+            silent |= script.mute && (name == "MULTI" || is_lookup(&words));
+            if silent {
+                continue;
+            }
             let reply = match name.as_str() {
-                "CLUSTER" if cluster.is_some() => cluster.map_or_else(String::new, slots_of),
+                "CLUSTER" if cluster.is_some() => script
+                    .slots
+                    .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
                 "HELLO" => {
                     let mode = if cluster.is_some() {
                         "$7\r\ncluster"
@@ -236,9 +255,22 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
 /// of a lookup comes from the reply of the server, never from a clock. A minute is the largest `io` accepted.
 const TIMEOUTS: &str = "lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
 
+/// For the rows with a node that never answers, where the lookup timeout is what ends the wait: still far above what a
+/// loaded machine needs to answer the other node, and below `io`, so the client library waits longer than the lookup.
+const SILENT_TIMEOUTS: &str = "lookupTimeout: 10s, timeouts: {connect: 1m, io: 1m}";
+
 async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
+    store_at(&[port], extra).await
+}
+
+async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
+    let addresses = ports
+        .iter()
+        .map(|port| format!("\"127.0.0.1:{port}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -252,8 +284,12 @@ async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
 }
 
 async fn store_in_cluster(port: u16, extra: &str) -> Arc<ValkeyStore> {
+    store_in_cluster_with(port, TIMEOUTS, extra).await
+}
+
+async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -485,4 +521,148 @@ async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call() {
         );
         assert!(!failed, "{extra}: healed tally");
     }
+}
+
+/// `CLUSTER SLOTS` of two nodes: the first owns the slots up to `end`, the second the rest.
+fn split_slots(first: u16, second: u16, end: u16) -> String {
+    let range = |from: u16, to: u16, port: u16, id: char| {
+        format!(
+            "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+            id.to_string().repeat(40)
+        )
+    };
+    format!(
+        "*2\r\n{}{}",
+        range(0, end, first, '0'),
+        range(end.saturating_add(1), 16383, second, '1')
+    )
+}
+
+/// A group that is never answered holds no other back: with more slot groups than may be in flight at once, every
+/// other group and the plain one are still sent and answered inside the one `lookupTimeout`.
+#[tokio::test]
+async fn a_silent_group_does_not_keep_the_later_groups_from_being_sent() {
+    let mut keys: Vec<String> = (0..20).map(|n| format!("checked-{n}")).collect();
+    keys.sort_by_key(|key| slot_of(key));
+    // the groups are sent in the order of their slots: the first one is alone on the node that never answers
+    let end = slot_of(&keys[0]);
+    assert!(slot_of(&keys[1]) > end, "the first slot holds one key");
+    let plain = (0..1000)
+        .map(|n| format!("plain-{n}"))
+        .find(|key| slot_of(key) > end)
+        .unwrap();
+    let (silent, answering) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, answering.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        mute: true,
+        ..Script::default()
+    });
+    answering.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let members = |key: &String| Command::Members {
+        key: key.clone(),
+        ids: vec!["alice".to_owned()],
+    };
+    let mut commands: Vec<Command> = keys
+        .iter()
+        .flat_map(|key| [Command::Exists { key: key.clone() }, members(key)])
+        .collect();
+    commands.push(members(&plain));
+    // the silent group lasts the whole lookupTimeout
+    let store = connected(store_in_cluster_with(answering.port, SILENT_TIMEOUTS, "").await).await;
+    let got = store.round_trip(&commands).await.unwrap();
+    let answered: Vec<bool> = got.iter().map(Result::is_ok).collect();
+    let want: Vec<bool> = (0..commands.len()).map(|index| index >= 2).collect();
+    assert_eq!(answered, want, "{got:?}");
+    assert!(matches!(got.last(), Some(Ok(Reply::Flags(_)))), "{got:?}");
+}
+
+/// The plain lookups of a node that never answers end with the lookup timeout; those of the other node are answered
+/// (semaphore `DoMulti`: a reply or an error for each command), whatever `atomic` says.
+#[tokio::test]
+async fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered() {
+    let keys: Vec<String> = (0..40).map(|n| format!("plain-{n}")).collect();
+    let end = 8191;
+    let on_silent: Vec<bool> = keys.iter().map(|key| slot_of(key) <= end).collect();
+    assert!(on_silent.contains(&true) && on_silent.contains(&false));
+    let commands: Vec<Command> = keys
+        .iter()
+        .map(|key| Command::Members {
+            key: key.clone(),
+            ids: vec!["alice".to_owned()],
+        })
+        .collect();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        let (silent, answering) = (Fake::start_as(true).await, Fake::start_as(true).await);
+        let slots = Some(split_slots(silent.port, answering.port, end));
+        silent.set(Script {
+            slots: slots.clone(),
+            mute: true,
+            ..Script::default()
+        });
+        answering.set(Script {
+            slots,
+            ..Script::default()
+        });
+        let store =
+            connected(store_in_cluster_with(answering.port, SILENT_TIMEOUTS, atomic).await).await;
+        let got = store.round_trip(&commands).await.unwrap();
+        let unanswered: Vec<bool> = got.iter().map(Result::is_err).collect();
+        assert_eq!(unanswered, on_silent, "{atomic}: {got:?}");
+    }
+}
+
+/// A dial refused with `NOPERM` is no refusal of a write: the counts stay owed and the retentions note stays due, and
+/// the flush after the connection is made writes it once (semaphore `announceOnce` runs after a dial that succeeded).
+#[tokio::test]
+async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
+    // two seeds: with one, a `NOPERM` that names CLUSTER says the server is no cluster and the dial goes on
+    let (fake, seed) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let notes = Arc::new(AtomicUsize::new(0));
+    let answering = |slots: String| Script {
+        slots: Some(slots),
+        notes: Arc::clone(&notes),
+        ..Script::default()
+    };
+    let refusal = "-NOPERM this user has no permissions to run 'cluster|slots'\r\n";
+    fake.set(answering(refusal.to_owned()));
+    seed.set(answering(refusal.to_owned()));
+    let store = store_at(&[fake.port, seed.port], "").await;
+    let store = Arc::try_unwrap(store).ok().unwrap();
+    let sink = ValkeyUsageSink::new(
+        store,
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| 4_102_444_799),
+        "row",
+    );
+    let records = [UsageRecord {
+        flag_set: "s".to_owned(),
+        flag: "a".to_owned(),
+        count: 1,
+        last_used: 4_102_444_799,
+    }];
+    let got = sink.export(&records, 0).await;
+    assert_eq!(got, Err(UsageError::Unavailable), "refused at the dial");
+    assert_eq!(notes.load(Ordering::SeqCst), 0, "refused at the dial");
+
+    fake.set(answering(slots_of(fake.port)));
+    seed.set(answering(slots_of(fake.port)));
+    tokio::time::timeout(
+        semaffore_testhelpers::scaled(Duration::from_secs(60)),
+        async {
+            while notes.load(Ordering::SeqCst) == 0 {
+                // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
+                let _ = sink.export(&records, 0).await;
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let _ = sink.export(&records, 0).await;
+    assert_eq!(notes.load(Ordering::SeqCst), 1, "once");
 }

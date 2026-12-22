@@ -33,7 +33,7 @@ fn seeds() -> Vec<String> {
     let mut out = vec![include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned()];
     // Miri reads about a kilobyte of YAML in a minute: the fixture of 4 KB is left to normal CI
     if !cfg!(miri) {
-        out.push(include_str!("fixtures/bootstrap-full-refused.yaml").to_owned());
+        out.push(include_str!("fixtures/bootstrap-full-ignored.yaml").to_owned());
     }
     // Under Miri, cutting the lines of this file of megabytes alone takes minutes, and `bootstrap_golden` samples it
     let rows = if cfg!(miri) {

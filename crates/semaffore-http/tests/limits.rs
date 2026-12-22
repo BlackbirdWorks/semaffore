@@ -603,4 +603,75 @@ mod rows {
         assert!(polls.load(Ordering::Relaxed) <= 200 * 3);
         assert_eq!(held.len(), 200, "the clients stay open until the end");
     }
+
+    /// `MaxHeaderBytes` of Go and its 4 KiB of slop: the largest request head `net/http` reads.
+    const HEAD_LIMIT: usize = (1 << 20) + 4096;
+
+    /// A request of `lines` header lines, `Host` and `Connection` included.
+    fn head_of_lines(lines: usize) -> String {
+        format!(
+            "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
+            "a: v\r\n".repeat(lines.saturating_sub(2))
+        )
+    }
+
+    /// A request whose head is exactly `bytes` long, one long header value in it.
+    fn head_of_bytes(bytes: usize) -> String {
+        let start = "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\nv: ";
+        format!(
+            "{start}{}\r\n\r\n",
+            "a".repeat(bytes.saturating_sub(start.len().saturating_add(4)))
+        )
+    }
+
+    /// A head of `bytes` with no end yet. The relay reads all of it before it refuses, so no unread byte can turn the
+    /// close into a reset that loses the answer.
+    fn unfinished_head(bytes: usize) -> String {
+        let start = "GET /ok HTTP/1.1\r\nv: ";
+        format!("{start}{}", "a".repeat(bytes.saturating_sub(start.len())))
+    }
+
+    /// The statuses are those semaphore answers to the same shapes (Go 1.27 `net/http`, its default limits).
+    #[tokio::test]
+    async fn the_header_limits_are_those_of_semaphore() {
+        struct Case {
+            name: &'static str,
+            request: String,
+            want: &'static str,
+        }
+        let ok = "HTTP/1.1 200 OK";
+        let refused = "HTTP/1.1 431 Request Header Fields Too Large";
+        let case = |name, request, want| Case {
+            name,
+            request,
+            want,
+        };
+        let cases = [
+            case("50 lines", head_of_lines(50), ok),
+            case("101 lines", head_of_lines(101), ok),
+            case("500 lines", head_of_lines(500), ok),
+            case("501 lines", head_of_lines(501), refused),
+            case("2000 lines", head_of_lines(2000), refused),
+            case("64 KiB head", head_of_bytes(64 << 10), ok),
+            case("head at the limit", head_of_bytes(HEAD_LIMIT), ok),
+            case(
+                "unfinished head at the limit",
+                unfinished_head(HEAD_LIMIT),
+                refused,
+            ),
+        ];
+        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        for case in cases {
+            let mut client = connect(server.address).await;
+            client
+                .write_all(case.request.as_bytes())
+                .await
+                .expect("write");
+            let seen = until_closed(&mut client).await;
+            let status = seen.split(|byte| *byte == b'\r').next().unwrap_or_default();
+            assert_eq!(String::from_utf8_lossy(status), case.want, "{}", case.name);
+        }
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
 }

@@ -17,6 +17,7 @@ use sha1::{Digest, Sha1};
 
 use crate::auth::{Refusal, authenticate};
 use crate::configsync;
+use crate::etag;
 use crate::server::AppState;
 use semaffore_core::evaluation;
 use semaffore_core::state::{FlagSetState, Snapshot};
@@ -466,15 +467,8 @@ fn tag_of(body: &[u8]) -> String {
 }
 
 fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(str::trim)
-        .any(|candidate| {
-            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == tag
-        })
+    let lines = headers.get_all(header::IF_NONE_MATCH);
+    etag::matches_any(lines.iter().map(HeaderValue::as_bytes), tag.as_bytes())
 }
 
 /// Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the relay

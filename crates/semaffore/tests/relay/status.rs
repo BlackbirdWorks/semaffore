@@ -454,9 +454,10 @@ async fn keyless_flag_sets_are_public() {
         .send()
         .await
         .unwrap();
-    assert!(
-        response.headers().get("cache-control").is_none(),
-        "public answers are cacheable"
+    assert_eq!(
+        response.headers()["cache-control"],
+        "private, no-store",
+        "a public answer of semaphore is private too: its authentication is always on"
     );
     rig.stop().await;
     // a keyed flag set next to a public one: no key gets the public flags, an unknown key is refused
