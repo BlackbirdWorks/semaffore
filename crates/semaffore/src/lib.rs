@@ -5,4 +5,27 @@ pub mod describe;
 pub mod environment;
 pub mod reload;
 pub mod unapplied;
+/// Making the parts of a relay from a bootstrap file.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore::wire::from_bootstrap;
+/// use semaffore_config::Bootstrap;
+///
+/// let bootstrap = Bootstrap::from_yaml(
+///     "
+/// version: 2
+/// connections:
+///   control: {type: file, path: flags}
+/// flagSets:
+///   sources:
+///     - {connection: control, prefix: flagsets/}
+/// ",
+/// )?;
+/// let runtime = tokio::runtime::Runtime::new()?;
+/// let parts = runtime.block_on(from_bootstrap(&bootstrap))?;
+/// assert!(parts.sources.contains_key("control"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub mod wire;
