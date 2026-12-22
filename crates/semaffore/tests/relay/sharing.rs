@@ -77,3 +77,62 @@ async fn the_flags_of_a_single_file_flag_set_are_the_flags_of_the_file() {
     assert_eq!(one.flags.len(), 1);
     rig.stop().await;
 }
+
+#[tokio::test]
+async fn the_public_set_of_one_keyless_set_shares_its_flags() {
+    struct Case {
+        name: &'static str,
+        keyless: &'static [&'static str],
+        shared: bool,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "one keyless set",
+            keyless: &["one"],
+            shared: true,
+            want: &["f"],
+        },
+        Case {
+            name: "two keyless sets are merged",
+            keyless: &["one", "other"],
+            shared: false,
+            want: &["f", "g"],
+        },
+    ];
+    for case in cases {
+        let sets: Vec<(String, String)> = case
+            .keyless
+            .iter()
+            .map(|set| {
+                (
+                    format!("flagsets/{set}.yaml"),
+                    format!("flags:\n  - key: {set}.yaml\n"),
+                )
+            })
+            .collect();
+        // two sets cannot both serve a public flag key, so the second file has a key of its own
+        let mut all = vec![
+            ("one.yaml", flag_file("1")),
+            ("other.yaml", flag_file("2").replacen("f:", "g:", 1)),
+        ];
+        all.extend(
+            sets.iter()
+                .map(|(path, text)| (path.as_str(), text.clone())),
+        );
+        let rig = Rig::start(&all, "").await;
+        let snapshot = rig.registry.load();
+        let public = snapshot.public().unwrap();
+        let first = snapshot.sets().next().unwrap();
+        assert_eq!(
+            Arc::ptr_eq(&public.flags, &first.flags),
+            case.shared,
+            "{}",
+            case.name
+        );
+        let keys: Vec<&str> = public.flags.keys().map(String::as_str).collect();
+        assert_eq!(keys, case.want, "{}", case.name);
+        assert_eq!(public.flags.get("f"), first.flags.get("f"), "{}", case.name);
+        rig.stop().await;
+    }
+}
