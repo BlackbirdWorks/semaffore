@@ -56,6 +56,18 @@ impl Query {
     ///
     /// # Errors
     /// [`ParseError`] as for [`Query::parse`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{EvalContext, Query};
+    /// use serde_json::Map;
+    ///
+    /// let query = Query::parse_rule("key eq\n  \"user-1\"")?;
+    /// let attrs = Map::new();
+    /// assert!(query.matches(&EvalContext::new(&attrs, "user-1", false))?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn parse_rule(text: &str) -> Result<Self, ParseError> {
         if crate::jsonlogic::is_json_logic(text) {
             return Self::parse(text);
@@ -67,6 +79,19 @@ impl Query {
     ///
     /// # Errors
     /// [`ParseError`] for text that does not follow the grammar or exceeds a limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{EvalContext, Query};
+    /// use serde_json::{Map, json};
+    ///
+    /// let query = Query::parse(r#"tier in ["pro", "enterprise"]"#)?;
+    /// let mut attrs = Map::new();
+    /// attrs.insert("tier".to_owned(), json!("pro"));
+    /// assert!(query.matches(&EvalContext::new(&attrs, "user-1", false))?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         if crate::jsonlogic::is_json_logic(text) {
             let (compiled, terms) = crate::jsonlogic::JsonLogic::compile(text)?;
@@ -496,7 +521,16 @@ impl Parser<'_> {
                         ints.push(n);
                     }
                     Literal::Float(f) => floats.push(f),
-                    _ => return Err(self.syntax("a list holds integers, decimals or strings")),
+                    Literal::Int(_)
+                    | Literal::Bool(_)
+                    | Literal::Null
+                    | Literal::Str { .. }
+                    | Literal::Version(_)
+                    | Literal::Ints(_)
+                    | Literal::Floats(_)
+                    | Literal::Strs(_) => {
+                        return Err(self.syntax("a list holds integers, decimals or strings"));
+                    }
                 }
                 self.advance(raw.len());
             }

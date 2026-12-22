@@ -90,6 +90,11 @@ pub trait UsageSink: Send + Sync {
     fn abandon(&self, attempt: AttemptId) {
         let _ = attempt;
     }
+
+    /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
 }
 
 #[derive(Debug, Default)]
@@ -101,6 +106,26 @@ struct Slot {
 type Table = HashMap<String, HashMap<String, Arc<Slot>>>;
 
 /// The counters of the flags of the relay.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::usage::{UsageLedger, UsageRecord};
+///
+/// let ledger = UsageLedger::new();
+/// ledger.count("default", "feature-a", 1_700_000_000);
+/// ledger.count("default", "feature-a", 1_700_000_005);
+/// assert_eq!(
+///     ledger.drain(),
+///     vec![UsageRecord {
+///         flag_set: "default".to_owned(),
+///         flag: "feature-a".to_owned(),
+///         count: 2,
+///         last_used: 1_700_000_005,
+///     }]
+/// );
+/// assert!(ledger.drain().is_empty());
+/// ```
 #[derive(Debug, Default)]
 pub struct UsageLedger {
     table: ArcSwap<Table>,

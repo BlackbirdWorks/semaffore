@@ -1,6 +1,7 @@
 //! Evaluation of one flag for one evaluation context, ported from semaphore `modules/core/flagdef`.
 //!
-//! Segment membership is answered by the caller (a `SegmentLookup`); JSON Logic queries are not ported yet.
+//! Segment membership is answered by the caller (a `SegmentLookup`); query compilation and evaluation live in
+//! `semaffore-rules`.
 
 pub mod bucket;
 pub mod engine;

@@ -12,6 +12,19 @@ struct Entry {
 }
 
 /// The cache of one lookup segment. Time is a monotonic offset given by the caller (an injected clock).
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use semaffore_core::segments::Lru;
+/// use semaffore_rules::SegmentState;
+///
+/// let mut cache = Lru::new(2);
+/// cache.put("user-1", SegmentState::Member, Duration::ZERO, Duration::from_secs(10));
+/// assert_eq!(cache.get("user-1", Duration::from_secs(5)), Some(SegmentState::Member));
+/// assert_eq!(cache.get("user-1", Duration::from_secs(10)), None);
+/// ```
 pub struct Lru {
     entries: HashMap<String, Entry>,
     order: BTreeMap<u64, String>,

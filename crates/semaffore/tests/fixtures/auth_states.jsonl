@@ -178,3 +178,51 @@
 {"state": "two-sets-public", "key": "   ", "route": "single", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: f\",\"key\":\"f\"}"}
 {"state": "two-sets-public", "key": "   ", "route": "singleg", "status": 200, "want": "key:g"}
 {"state": "two-sets-public", "key": "   ", "route": "bulk", "status": 200, "want": "flags:g"}
+{"state": "two-sets", "key": "utf8", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "latin1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets", "key": "b-utf8", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets", "key": "b-utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets", "key": "b-utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets", "key": "b-latin1", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets", "key": "b-latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets", "key": "b-latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "utf8", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "latin1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "two-sets-public", "key": "b-utf8", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "b-utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "b-utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "b-latin1", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "b-latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "two-sets-public", "key": "b-latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "utf8", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "latin1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "public-only", "key": "b-utf8", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "b-utf8", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "b-utf8", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "b-latin1", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "b-latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "public-only", "key": "b-latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "utf8-key", "key": "utf8", "route": "single", "status": 200, "want": "key:f"}
+{"state": "utf8-key", "key": "utf8", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "utf8-key", "key": "utf8", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "utf8-key", "key": "latin1", "route": "single", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "utf8-key", "key": "latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "utf8-key", "key": "latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"Unauthorized\"}"}
+{"state": "utf8-key", "key": "b-utf8", "route": "single", "status": 200, "want": "key:f"}
+{"state": "utf8-key", "key": "b-utf8", "route": "singleg", "status": 404, "want": "{\"errorCode\":\"FLAG_NOT_FOUND\",\"errorDetails\":\"Error while evaluating the flag: g\",\"key\":\"g\"}"}
+{"state": "utf8-key", "key": "b-utf8", "route": "bulk", "status": 200, "want": "flags:f"}
+{"state": "utf8-key", "key": "b-latin1", "route": "single", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "utf8-key", "key": "b-latin1", "route": "singleg", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}
+{"state": "utf8-key", "key": "b-latin1", "route": "bulk", "status": 401, "want": "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}"}

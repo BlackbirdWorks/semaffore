@@ -15,6 +15,7 @@ members = [
     "bench/compare/loadgen",
     "bench/criterion",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +32,9 @@ serde_norway = "0.9"
 saphyr-parser = "0.4"
 thiserror = "2"
 base64 = "0.23"
+# dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
+# features, so no fork or timeout support and no extra crates
+proptest = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [workspace.lints.rust]

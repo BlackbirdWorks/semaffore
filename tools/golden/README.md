@@ -62,3 +62,12 @@ state and way of sending a key). Usage, into `crates/semaffore/tests/fixtures`:
     python3 -I <semaffore>/tools/golden/http/http_parity.py <go-relay-binary> <work-dir> <fixtures-dir> [port]
 
 `cargo test -p semaffore --test relay http_parity` replays both files.
+
+## Segments reader
+
+`segments_reader/main.go` builds segments documents (every field in every written form: valid, wrong type, null, absent,
+duplicate, tagged, aliased, merged, and whole documents) and writes one row for each: its text, whether semaphore's
+reader and validation (`flagspec.UnmarshalSegments`, `ValidateSegments`) accept it, and for an accepted one its
+definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/golden/segments_reader.jsonl`.
+`cargo test -p semaffore-config --test segments_golden` asserts the same answers; the rows that differ because of the
+YAML event parser are listed by name in its `PARSER_LEVEL` table.
