@@ -253,90 +253,6 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
     }
 }
 
-/// Go `TestShutdownContextEndedDuringTheHTTPDrain`, through signals: the second one cuts the request that the drain
-/// waits for, with nothing answered, and the exit code is 1.
-#[test]
-fn a_second_signal_cuts_a_request_that_the_drain_waits_for() {
-    struct Case {
-        name: &'static str,
-        second: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "term then term",
-            second: "TERM",
-        },
-        Case {
-            name: "term then int",
-            second: "INT",
-        },
-    ];
-    for case in cases {
-        let port = free_port();
-        // a timeout far past the bound of every wait of the row: only the second signal can end the drain in time
-        let timeout = scaled(BOUND).as_secs() * 10;
-        let site = Site::new(
-            port,
-            &format!("  shutdown: {{drainDelay: 0s, timeout: {timeout}s}}\n"),
-        );
-        // a fake key that is only the name of the set
-        std::fs::write(
-            site.dir.path().join("flagsets").join("s.yaml"),
-            "name: s\napiKeys: [s]\nflags:\n  - key: f.yaml\n",
-        )
-        .unwrap();
-        std::fs::write(
-            site.dir.path().join("f.yaml"),
-            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-        )
-        .unwrap();
-        let config = site.config();
-        let mut relay = Relay::start(
-            site.dir.path(),
-            &[],
-            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
-        );
-        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-
-        // the body never comes: the interim answer says the handler is waiting for it, so the request is in flight
-        let mut held = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        held.set_read_timeout(Some(scaled(BOUND))).unwrap();
-        write!(
-            held,
-            "POST /ofrep/v1/evaluate/flags/f HTTP/1.1\r\nHost: x\r\nX-API-Key: s\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"
-        )
-        .unwrap();
-        let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
-        let mut got = vec![0; interim.len()];
-        held.read_exact(&mut got).unwrap();
-        assert_eq!(got, interim, "{}", case.name);
-
-        relay.signal("TERM");
-        assert!(
-            until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
-            "{}: the listener did not close",
-            case.name
-        );
-        assert!(
-            relay.child.try_wait().unwrap().is_none(),
-            "{}: ended with a request in flight on one signal",
-            case.name
-        );
-        relay.signal(case.second);
-        assert_eq!(relay.code(), Some(1), "{}", case.name);
-        let mut answer = Vec::new();
-        // the end may be a close or a reset
-        let _ = held.read_to_end(&mut answer);
-        assert_eq!(answer, Vec::<u8>::new(), "{}", case.name);
-        assert!(
-            relay.output().contains("stopped hard by a second signal"),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-    }
-}
-
 /// A request whose body never ends. The `100 Continue` answer proves that the relay is reading it.
 fn in_flight_request(port: u16) -> TcpStream {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -391,7 +307,7 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        let request = in_flight_request(port);
+        let mut request = in_flight_request(port);
         relay.signal("TERM");
         assert!(
             until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
@@ -413,7 +329,15 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             case.name,
             relay.output()
         );
-        drop(request);
+        let mut answer = Vec::new();
+        // the end may be a close or a reset
+        let _ = request.read_to_end(&mut answer);
+        assert_eq!(
+            answer,
+            Vec::<u8>::new(),
+            "{}: nothing is answered",
+            case.name
+        );
     }
 }
 
