@@ -15,7 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::trace::{self, Attr, BackgroundSpan, Component, SharedTracer};
+use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
