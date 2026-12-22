@@ -101,7 +101,7 @@ impl Phases {
                 let spent = self.began.get_or_init(Instant::now).elapsed();
                 self.settled(self.wait.saturating_sub(spent)).await
             }
-            other => other,
+            ended @ (Phase::Down | Phase::Up) => ended,
         };
         if phase == Phase::Up {
             Ok(())

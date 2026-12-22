@@ -1306,7 +1306,13 @@ impl ValkeyStore {
                 Some(dial) => dial.class().await.unwrap_or(Class::Other),
                 None => Class::Other,
             },
-            class => class,
+            class @ (Class::Refused
+            | Class::Dns
+            | Class::Tls
+            | Class::Auth
+            | Class::Permission
+            | Class::Other
+            | Class::NotUsed) => class,
         }
     }
 
@@ -1714,7 +1720,12 @@ impl ValkeyStore {
                     self.endpoint.shards.doubt();
                     last = Failure::Batch(StoreError::Unavailable);
                 }
-                Err(err) => return Err(err),
+                Err(
+                    err @ (Failure::Malformed
+                    | Failure::Batch(
+                        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType,
+                    )),
+                ) => return Err(err),
             }
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
