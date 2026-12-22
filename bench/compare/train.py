@@ -6,6 +6,7 @@ flag set, starts the relay as a child process, sends the request counts of `MIX`
 expected status, and stops the relay with SIGTERM so that the profile is written. Counts, not durations: the same mix
 gives the same profile on a slow and a fast machine. Needs docker and the aws CLI.
 """
+import collections
 import json
 import os
 import signal
@@ -84,6 +85,12 @@ def drive(run, loadgen):
         print(f"{label}: {count} x {status}", flush=True)
 
 
+def tail_log(path):
+    with open(path, errors="replace") as f:
+        lines = collections.deque(f, 50)
+    sys.stderr.write("--- last lines of relay.log ---\n" + "".join(lines))
+
+
 def main(run, binary, loadgen):
     compare.gen(run)
     add_public_set(run)
@@ -100,6 +107,7 @@ def main(run, binary, loadgen):
         env = dict(os.environ, SEMAPHORE_CONFIG=compare.p(cfg, "bootstrap.yaml"))
         with open(compare.p(run, "relay.log"), "w") as log:
             relay = subprocess.Popen([os.path.abspath(binary)], env=env, stdout=log, stderr=log)
+            trained = False
             try:
                 wait_ready(relay)
                 drive(run, loadgen)
@@ -107,10 +115,14 @@ def main(run, binary, loadgen):
                 relay.send_signal(signal.SIGTERM)
                 if relay.wait(timeout=90) != 0:
                     sys.exit(f"the relay ended with {relay.returncode}")
+                trained = True
             finally:
                 if relay.poll() is None:
                     relay.kill()
                     relay.wait()
+                if not trained:
+                    # the work directory is removed afterwards: without this the cause is lost
+                    tail_log(log.name)
     finally:
         compare.down(run)
 
