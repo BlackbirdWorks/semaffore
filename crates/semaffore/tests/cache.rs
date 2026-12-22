@@ -181,6 +181,7 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
+        // synchronous bounded poll for external child-process OS state (/readyz, exit, snapshot/log files)
         std::thread::sleep(Duration::from_millis(20));
     }
     false
