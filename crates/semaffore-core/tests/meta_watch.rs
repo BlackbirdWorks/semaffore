@@ -36,8 +36,8 @@ fn key_of(name: &str) -> String {
     semaffore_core::segments::meta_key("", name)
 }
 
-/// A store whose metadata read never answers.
-struct Hangs;
+/// A store whose metadata read never answers. Optionally signals when entered.
+struct Hangs(Option<Arc<tokio::sync::Notify>>);
 
 impl Store for Hangs {
     fn round_trip<'a>(
@@ -55,7 +55,12 @@ impl Store for Hangs {
     }
 
     fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            if let Some(entered) = &self.0 {
+                entered.notify_one();
+            }
+            std::future::pending().await
+        })
     }
 
     fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
@@ -223,7 +228,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let log = capture_logs();
     let fine = Arc::new(MemoryStore::new());
     fine.put_meta(&key_of("sb"), announced(7));
-    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs), fine.clone());
+    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs(None)), fine.clone());
     let setup = setup(&[("a", hung), ("b", fine_dyn)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE, ONE_B]);
     for handle in &handles {
@@ -353,7 +358,8 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
 /// that hangs: the connection is being read, and the watcher carries the metadata too.
 #[tokio::test]
 async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
-    let hung: Arc<dyn Store> = Arc::new(Hangs);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let hung: Arc<dyn Store> = Arc::new(Hangs(Some(Arc::clone(&entered))));
     let setup = setup(&[("a", hung)], ConnStates::default());
     let (_, handles) = registry(&setup, &[ONE, ONE]);
     let (watcher, builder) = (
@@ -365,7 +371,9 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
             .watch_pass("a", semaffore_core::segments::Due::ALL)
             .await
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the watcher must reach the store read");
     let unread = tokio::time::timeout(Duration::from_secs(5), builder.follow_meta())
         .await
         .expect("the build must not wait for the gate of a hanging read");
@@ -374,6 +382,7 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         "a connection that is being read is the watcher's"
     );
     read.abort();
+    let _ = read.await;
 }
 
 /// A store whose metadata read answers when the test lets it (one permit for each read).

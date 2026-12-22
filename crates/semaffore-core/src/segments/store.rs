@@ -48,6 +48,20 @@ pub struct SdkMeta {
 impl SdkMeta {
     /// The version token: the counter and the time of the change as one opaque string, so a hash that is deleted and
     /// written again with the same counter is still a change (semaphore `valkeysegment.metaVersion`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::segments::SdkMeta;
+    ///
+    /// let meta = SdkMeta {
+    ///     version: Some(3),
+    ///     updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+    ///     members: Some(42),
+    ///     pending: false,
+    /// };
+    /// assert_eq!(meta.token().as_deref(), Some("m:3:2026-12-20T10:00:00Z"));
+    /// ```
     #[must_use]
     pub fn token(&self) -> Option<String> {
         let version = self.version?;
