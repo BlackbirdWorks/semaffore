@@ -44,10 +44,7 @@ fn tracing_keys_table() {
             "    skipPaths: [\"/ok\", \"nope\"]\n",
             Some("observability.tracing.skipPaths[1]"),
         ),
-        (
-            "    spanAttributes: {requestHeaders: [x-tenant]}\n",
-            Some("observability.tracing.spanAttributes"),
-        ),
+        ("    spanAttributes: {requestHeaders: [x-tenant]}\n", None),
         ("    sampler: jaeger_remote\n", Some("yaml")),
     ];
     for (document, refused) in rows {

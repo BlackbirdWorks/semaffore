@@ -364,6 +364,30 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
 }
 
 #[test]
+fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
+    const MESSAGE: &str = "bootstrap keys not supported by this relay are ignored";
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config();
+    let first = format!("{}cacheDir: /c\n", site.bootstrap(port, ""));
+    site.write(&first);
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready");
+    let lines = |relay: &Relay| relay.output().matches(MESSAGE).count();
+    relay.signal("HUP");
+    assert!(relay.has_logged("nothing that needs a restart"));
+    assert_eq!(lines(&relay), 1, "{}", relay.output());
+    site.write(&format!("{first}notifiers: {{}}\n"));
+    relay.signal("HUP");
+    assert!(relay.has_logged("notifiers,cacheDir"), "{}", relay.output());
+    assert_eq!(lines(&relay), 2, "{}", relay.output());
+}
+
+#[test]
 fn a_sighup_after_the_stop_signal_is_not_read() {
     let port = free_port();
     let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");

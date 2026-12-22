@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener, OverflowPolicy,
-    Protocol, Role, Secret, Startup, Tls,
+    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener, Protocol, Role,
+    Secret, Startup, Tls,
 };
 use thiserror::Error;
 
@@ -49,7 +49,7 @@ pub enum WireError {
     /// An S3 connection that cannot be built.
     #[error(transparent)]
     S3(#[from] S3BuildError),
-    /// An exporter setting that is wrong or that this relay does not serve yet. The text never holds a value.
+    /// An exporter setting that is wrong. The text never holds a value.
     #[error("exporter {0:?}: {1}")]
     Exporter(String, &'static str),
     /// The OpenTelemetry exporter could not be built. The text names no endpoint.
@@ -144,8 +144,7 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
-    crate::unapplied::check(bootstrap)?;
-    crate::unapplied::warn(bootstrap);
+    crate::unapplied::warn(&bootstrap.ignored);
     let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
@@ -201,6 +200,8 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 }
                 stores.insert(name.clone(), store);
             }
+            // only segments can name it, and they are answered as when their store is down
+            Connection::Unsupported => {}
         }
     }
     let loader = loader_config(bootstrap);
@@ -338,37 +339,13 @@ fn instance_id() -> String {
 async fn usage_exporter(
     bootstrap: &Bootstrap,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
-    let mut entries = bootstrap.exporters.iter();
-    let Some((name, exporter)) = entries.next() else {
+    // one exporter is served, the first by name
+    let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
         return Ok(None);
     };
     let fail = |what: &'static str| WireError::Exporter(name.clone(), what);
-    if entries.next().is_some() {
-        return Err(fail(
-            "only one exporter is served: the counts of a flag are handed to one store",
-        ));
-    }
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
-    }
-    if exporter.read_connection.is_some() {
-        // the key types as in semaphore (it names the connection of the usage read route there): a bootstrap written
-        // for semaphore starts; semaffore has no such route, so the key has no effect
-        tracing::warn!(
-            exporter = %name,
-            "readConnection has no effect: semaffore has no usage read route"
-        );
-    }
-    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() {
-        return Err(fail("maxBytes and blockTimeout are not supported yet"));
-    }
-    if exporter
-        .overflow_policy
-        .is_some_and(|p| p != OverflowPolicy::DropNewest)
-    {
-        return Err(fail(
-            "overflowPolicy other than dropNewest is not supported yet",
-        ));
     }
     let defaults = Retention::default();
     let retention = Retention {

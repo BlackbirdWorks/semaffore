@@ -106,7 +106,7 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
 
 /// A truncated or empty corpus must fail, not pass with nothing compared. The checked-in corpus compares a little over
 /// this many rows; a refresh that loses more than a few rows fails here.
-const MIN_COMPARED: usize = 7_000;
+const MIN_COMPARED: usize = 9_500;
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
 

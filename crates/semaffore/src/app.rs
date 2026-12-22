@@ -494,6 +494,8 @@ fn spawn_reload(
             return;
         };
         let mut told: Vec<&'static str> = Vec::new();
+        // the start has logged these already
+        let mut told_ignored = running.ignored.clone();
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
@@ -526,6 +528,13 @@ fn spawn_reload(
                 }
                 Some(Err(_)) | None => return,
             };
+            let read = read.map(|read| {
+                if read.ignored != told_ignored {
+                    crate::unapplied::warn(&read.ignored);
+                    told_ignored = read.ignored;
+                }
+                read.outcome
+            });
             match read {
                 Ok(reload::Outcome::Unchanged) => {
                     told.clear();

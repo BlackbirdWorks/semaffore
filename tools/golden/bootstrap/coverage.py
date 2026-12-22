@@ -108,8 +108,11 @@ for extra in json.loads((root / "tools/golden/bootstrap/extra_rows.json").read_t
     present.add(prefix.lstrip("."))
 forms = {k for p in present for k in SECRET_FORMS if p.endswith("." + k)}
 free = {"connections.*.client", "evaluation.contextEnrichment"}
-# keys the reader refuses as NotSupported: they can not be in an accepted document
+# keys the reader refuses as NotSupported or ignores without reading them, and the list of the ignored ones, which is
+# no key of the file
 refused = (
+    "ignored[]", "notifiers", "flagSets.eventAccelerator", "server.streams", "server.ofrepEventStream",
+    "server.validateFlags", "server.collector",
     "connections.*.sentinel", "server.inProcessEvaluation", "server.ops", "observability.tracing.spanAttributes",
     "server.unixSocketPath", "server.unixSocketMode",
 )
