@@ -311,7 +311,12 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
     rig.registry
         .load()
         .resolve(&format!("{TENANT_KEY}-{i}"))
-        .map(|s| (*s.flags).clone())
+        .map(|s| {
+            s.flags
+                .iter()
+                .map(|(key, flag)| (key.clone(), semaffore_config::Flag::clone(flag)))
+                .collect()
+        })
 }
 
 /// The variation `a` of the flag `f`, the value that [`flags`] writes.

@@ -133,6 +133,189 @@ async fn the_public_set_of_one_keyless_set_shares_its_flags() {
         let keys: Vec<&str> = public.flags.keys().map(String::as_str).collect();
         assert_eq!(keys, case.want, "{}", case.name);
         assert_eq!(public.flags.get("f"), first.flags.get("f"), "{}", case.name);
+        assert!(
+            Arc::ptr_eq(&public.flags["f"], &first.flags["f"]),
+            "{}: the flag is not copied",
+            case.name
+        );
         rig.stop().await;
     }
+}
+
+/// A flag file with the flag `flag` that answers `value` by its default rule.
+fn file_of(flag: &str, value: &str) -> String {
+    flag_file(value).replacen("f:", &format!("{flag}:"), 1)
+}
+
+fn set_of_files(key: &str, files: &[&str]) -> String {
+    let entries: Vec<String> = files
+        .iter()
+        .map(|file| format!("  - key: {file}\n"))
+        .collect();
+    format!("apiKeys: [{}]\nflags:\n{}", decode(key), entries.concat())
+}
+
+#[tokio::test]
+async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_defines_it() {
+    struct Case {
+        name: &'static str,
+        key: &'static str,
+        want: &'static [(&'static str, u64)],
+    }
+    let files = [
+        (
+            "flagsets/one.yaml",
+            set_of_files(KEY_ONE, &["a.yaml", "b.yaml"]),
+        ),
+        (
+            "flagsets/two.yaml",
+            set_of_files(KEY_TWO, &["b.yaml", "a.yaml"]),
+        ),
+        ("a.yaml", file_of("f", "1") + &file_of("g", "3")),
+        ("b.yaml", file_of("f", "2")),
+    ];
+    let cases = [
+        Case {
+            name: "the second file wins",
+            key: KEY_ONE,
+            want: &[("f", 2), ("g", 3)],
+        },
+        Case {
+            name: "the other order",
+            key: KEY_TWO,
+            want: &[("f", 1), ("g", 3)],
+        },
+    ];
+    let rig = Rig::start(&files, "").await;
+    for case in cases {
+        let set = set_of(&rig, case.key);
+        let got: Vec<(&str, u64)> = set
+            .flags
+            .iter()
+            .map(|(key, flag)| {
+                let value = flag.variations().and_then(|all| all.get("a"));
+                (key.as_str(), serde_json::json!(value).as_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+    // a flag file named by two sets is held once: both point at the same flag
+    let (one, two) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
+    assert!(Arc::ptr_eq(&one.flags["g"], &two.flags["g"]));
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_flag_file_is_held_while_a_flag_set_names_it() {
+    struct Case {
+        name: &'static str,
+        one: &'static [&'static str],
+        two: &'static [&'static str],
+        parsed: usize,
+    }
+    // semaphore `flagdata/consumer.go`: one unit per file however many sets name it, pruned when none does
+    let cases = [
+        Case {
+            name: "one of two sets leaves the file",
+            one: &["a.yaml"],
+            two: &["b.yaml"],
+            parsed: 0,
+        },
+        Case {
+            name: "no set names the file",
+            one: &["a.yaml"],
+            two: &["a.yaml"],
+            parsed: 0,
+        },
+        Case {
+            name: "the file is named again and read again",
+            one: &["a.yaml", "b.yaml"],
+            two: &["a.yaml"],
+            parsed: 1,
+        },
+    ];
+    let files = [
+        (
+            "flagsets/one.yaml",
+            set_of_files(KEY_ONE, &["a.yaml", "b.yaml"]),
+        ),
+        ("flagsets/two.yaml", set_of_files(KEY_TWO, &["b.yaml"])),
+        ("a.yaml", file_of("f", "1")),
+        ("b.yaml", file_of("g", "2")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    assert_eq!(rig.loader.stats().queries_parsed, 2, "each file read once");
+    for case in cases {
+        let before = rig.loader.stats().queries_parsed;
+        for (set, key, names) in [("one", KEY_ONE, case.one), ("two", KEY_TWO, case.two)] {
+            let path = rig.dir.path().join(format!("flagsets/{set}.yaml"));
+            std::fs::write(path, set_of_files(key, names)).unwrap();
+        }
+        rig.loader.pass().await;
+        let got = rig.loader.stats().queries_parsed - before;
+        assert_eq!(got, case.parsed, "{}", case.name);
+    }
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        flag: &'static str,
+        kept: bool,
+        want: u64,
+    }
+    // semaphore `flagruntime/public.go` `buildPublic`: the same source sets, the same public view
+    let cases = [
+        Case {
+            name: "a keyed set changes",
+            file: "c.yaml",
+            flag: "h",
+            kept: true,
+            want: 1,
+        },
+        Case {
+            name: "a keyless set changes",
+            file: "a.yaml",
+            flag: "f",
+            kept: false,
+            want: 11,
+        },
+    ];
+    let files = [
+        ("flagsets/one.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        ("flagsets/two.yaml", "flags:\n  - key: b.yaml\n".to_owned()),
+        ("flagsets/keyed.yaml", set_of_files(KEY_ONE, &["c.yaml"])),
+        ("a.yaml", file_of("f", "1")),
+        ("b.yaml", file_of("g", "2")),
+        ("c.yaml", file_of("h", "3")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    for case in cases {
+        let before = rig.registry.load().public().unwrap();
+        std::fs::write(rig.dir.path().join(case.file), file_of(case.flag, "11")).unwrap();
+        rig.loader.pass().await;
+        let after = rig.registry.load().public().unwrap();
+        assert_eq!(
+            Arc::ptr_eq(&before.flags, &after.flags),
+            case.kept,
+            "{}",
+            case.name
+        );
+        assert_eq!(before.version == after.version, case.kept, "{}", case.name);
+        let keys: Vec<&str> = after.flags.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["f", "g"], "{}", case.name);
+        let value = after.flags["f"].variations().and_then(|all| all.get("a"));
+        let got = serde_json::json!(value).as_u64().unwrap();
+        assert_eq!(got, case.want, "{}", case.name);
+        // the failures told about are forgotten by every publication, as before
+        assert!(
+            !Arc::ptr_eq(&before.failures, &after.failures),
+            "{}",
+            case.name
+        );
+    }
+    rig.stop().await;
 }
