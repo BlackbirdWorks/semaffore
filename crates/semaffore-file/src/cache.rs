@@ -11,7 +11,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{ApiKey, FlagSetDocument};
-use semaffore_core::cache::{ObjectRecord, SetRecord, SnapshotCache};
+use semaffore_core::cache::{Clock, ObjectRecord, SetRecord, SnapshotCache};
 use semaffore_core::source::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -110,9 +110,9 @@ struct SetBody<'a> {
 }
 
 /// A cache directory. An unusable one is logged once and then ignored: it never stops the relay.
-#[derive(Debug)]
 pub struct StateDir {
     dir: PathBuf,
+    clock: Arc<dyn Clock + Send + Sync>,
     /// Held while the directory is ours; dropping it releases the lock.
     lock: Option<std::fs::File>,
     refused: bool,
@@ -122,12 +122,21 @@ pub struct StateDir {
     created: Option<jiff::Timestamp>,
 }
 
+impl std::fmt::Debug for StateDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateDir")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StateDir {
-    /// The cache directory at `dir`. It is opened, created and locked at the first use.
+    /// The cache directory at `dir`, its saves dated by `clock`. It is opened, created and locked at the first use.
     #[must_use]
-    pub fn new(dir: impl Into<PathBuf>) -> Self {
+    pub fn new(dir: impl Into<PathBuf>, clock: Arc<dyn Clock + Send + Sync>) -> Self {
         Self {
             dir: dir.into(),
+            clock,
             lock: None,
             refused: false,
             generation: 0,
@@ -218,7 +227,7 @@ impl StateDir {
         let content = hex(&content.finalize());
         if content != self.content {
             self.generation = self.generation.saturating_add(1);
-            self.created = Some(jiff::Timestamp::now());
+            self.created = Some(self.clock.now());
             self.content = content;
         }
         let document = Document {

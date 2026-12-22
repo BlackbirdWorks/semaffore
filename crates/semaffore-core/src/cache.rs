@@ -6,6 +6,8 @@
 use std::sync::Arc;
 
 use semaffore_config::ApiKey;
+/// The clock that dates a saved generation.
+pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 

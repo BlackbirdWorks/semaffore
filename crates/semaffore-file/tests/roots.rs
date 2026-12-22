@@ -6,9 +6,24 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
+use semaffore_core::cache::Clock;
 use semaffore_core::cache::SnapshotCache as _;
 use semaffore_core::source::{Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
+use std::sync::Arc;
+
+/// A clock that stands still.
+struct At;
+
+impl Clock for At {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::UNIX_EPOCH
+    }
+}
+
+fn state_dir(dir: &std::path::Path) -> StateDir {
+    StateDir::new(dir, Arc::new(At))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Want {
@@ -207,7 +222,7 @@ async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
     // the name of an object that no snapshot names: a save removes such a file from its own directory
     let other = "0".repeat(64);
     std::fs::write(outside.join(&other), "theirs").unwrap();
-    let mut state = StateDir::new(&cache);
+    let mut state = state_dir(&cache);
     assert!(state.save(&[]).await, "the first save");
     std::fs::remove_dir(cache.join("objects")).unwrap();
     symlink(&outside, cache.join("objects")).unwrap();
