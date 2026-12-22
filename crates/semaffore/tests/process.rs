@@ -1477,6 +1477,13 @@ fn info_config(ops: u16) -> serde_json::Value {
 
 #[test]
 fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
+    struct Case {
+        name: &'static str,
+        hangup: bool,
+        reloads: serde_json::Value,
+        outcome: &'static str,
+        code: &'static str,
+    }
     let (port, ops) = (free_port(), free_port());
     let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
     let site = Site::new(port, &listener);
@@ -1501,13 +1508,6 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
     assert!(ready(&mut relay, port), "{}", relay.output());
 
-    struct Case {
-        name: &'static str,
-        hangup: bool,
-        reloads: serde_json::Value,
-        outcome: &'static str,
-        code: &'static str,
-    }
     let cases = [
         Case {
             name: "after the start",
