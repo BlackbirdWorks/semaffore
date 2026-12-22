@@ -3,6 +3,7 @@
 ## Cut a release
 
 1. Make sure `ci-ok` is green on the commit of `main` you want to release.
+   The release build is checked by the release workflow's dry run, not by CI, so run a dry run before a release.
 2. Run the `Release` workflow (Actions, "Run workflow") with "Use workflow from" set to `main`:
    - `bump`: `patch`, `minor` or `major`, applied to the highest stable `vX.Y.Z` tag. No stable tag yet: `v0.1.0`.
    - `dry_run`: on by default. A dry run prints the planned tag, builds the archives and the image for both
