@@ -715,7 +715,7 @@ impl Segments {
                     snapshot: true,
                     version_key: match &snap.spec.version {
                         SnapshotVersion::Key(key) => Some(key.clone()),
-                        _ => None,
+                        SnapshotVersion::Fixed | SnapshotVersion::Always => None,
                     },
                     meta_key: snap.spec.meta_key.clone(),
                 });
@@ -1029,15 +1029,15 @@ impl Segments {
         if *lock(&snap.loaded) {
             return Ok(());
         }
-        let version = match (&snap.spec.version, &snap.spec.meta_key) {
-            (SnapshotVersion::Key(key), _) => {
+        let version = match &snap.spec.version {
+            SnapshotVersion::Key(key) => {
                 let Some(store) = self.stores.get(&snap.spec.connection) else {
                     return Err(StoreError::Unavailable);
                 };
                 store.version(key).await?
             }
-            (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
-            _ => None,
+            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.meta_version(name)?,
+            SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
         self.load_snapshot(snap, version).await
     }
@@ -1379,7 +1379,7 @@ impl Segments {
                         let key_exists = if *exists {
                             match cursor.next() {
                                 Some(Ok(Reply::Exists(found))) => Some(*found),
-                                _ => None,
+                                Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
                             }
                         } else {
                             Some(true)
