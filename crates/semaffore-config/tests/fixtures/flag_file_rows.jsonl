@@ -171,3 +171,11 @@
 {"yaml": "%YAML 1.2\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": "refuse"}
 {"yaml": "%YAML 1.1\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": {"flags": {"f": 1}}}
 {"yaml": "%FOO x\n---\nf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n", "class": "directive", "want": "refuse"}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: [x]#c\n", "class": "flow-comment", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: \"x\"#c\n", "class": "quoted-comment", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: [a,# c\n      b]\n", "class": "flow-comma-comment", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: [\"a\"# c\n      ]\n", "class": "flow-quoted-comment", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1} # c\u0085  defaultRule: {variation: a}\n", "class": "comment-nel", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1} # c\u2028  defaultRule: {variation: a}\n", "class": "comment-ls", "want": {"flags": {"f": 1}}}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: { \"k\"\n      :\"v\"}\n", "class": "colon-next-line", "want": "refuse"}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: |\n      x\u2028y\n", "class": "ls-in-block", "want": "refuse"}

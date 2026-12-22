@@ -1,14 +1,8 @@
 //! The segments reader replayed over the documents the Go relay's reader judged
 //! (`tools/golden/segments_reader`): the same ones accepted, with the same definitions.
 
-use std::collections::BTreeMap;
-
 use semaffore_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
-
-/// Rows where the YAML event parser reads another text than `yaml.v3` does; open, only a parser can close them.
-const PARSER_LEVEL: &[(&str, &str)] =
-    &[("bom before segments", "a byte order mark inside the text")];
 
 fn definition(seg: &SegmentDefinition) -> Value {
     let version = seg
@@ -42,7 +36,6 @@ fn definition(seg: &SegmentDefinition) -> Value {
 
 #[test]
 fn the_segments_reader_answers_as_the_go_reader() {
-    let known: BTreeMap<&str, &str> = PARSER_LEVEL.iter().copied().collect();
     let mut wrong = Vec::new();
     let text = include_str!("golden/segments_reader.jsonl");
     // Miri reads YAML thousands of times slower: a spread sample of the rows
@@ -63,8 +56,7 @@ fn the_segments_reader_answers_as_the_go_reader() {
             .as_bool()
             .unwrap()
             .then(|| row["segments"].as_array().cloned().unwrap_or_default());
-        // a listed row that starts to agree fails too
-        if (read != want) != known.contains_key(name) {
+        if read != want {
             wrong.push(format!("{name}: {doc:?} go {want:?} rust {read:?}"));
         }
     }

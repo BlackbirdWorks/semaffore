@@ -226,11 +226,19 @@ impl SegmentsDocument {
     pub(crate) fn read_document(
         text: &str,
     ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
-        let mut tree = if yamltree::is_json(text) {
-            yamltree::Tree::parse_json(text)?
+        let parsed = if yamltree::is_json(text) {
+            yamltree::Tree::parse_json(text)
         } else {
-            yamltree::Tree::parse(text)?
+            yamltree::Tree::parse(text)
         };
+        // `yaml.v3` reads a byte order mark in front of a later line as the start of its first word; `libyaml` skips it
+        // and then refuses the indentation. A private-use character stands for it, only where the text did not read.
+        let mut tree = parsed.or_else(|error| {
+            if !text.contains("\n\u{feff}") {
+                return Err(error);
+            }
+            yamltree::Tree::parse(&text.replace("\n\u{feff}", "\n\u{e000}")).map_err(|_| error)
+        })?;
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
         let doc = yamltree::read(&tree)?;

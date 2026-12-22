@@ -40,11 +40,15 @@ struct Mem {
 
 impl Mem {
     fn put(&self, key: &str, body: &str) {
+        self.put_bytes(key, body.as_bytes().to_vec());
+    }
+
+    fn put_bytes(&self, key: &str, body: Vec<u8>) {
         let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
         self.files
             .lock()
             .unwrap()
-            .insert(key.to_owned(), (stamp, body.as_bytes().to_vec()));
+            .insert(key.to_owned(), (stamp, body));
     }
 
     fn put_all(&self, files: &[(String, String)]) {
@@ -1510,6 +1514,10 @@ async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
             name: "a flag file that does not parse",
             input: "f: [",
         },
+        Case {
+            name: "a flag file that does not pass the flag check",
+            input: "f: {variations: {a: 1}}\n",
+        },
     ];
     for Case { name, input } in cases {
         let sink = capture();
@@ -2208,5 +2216,89 @@ async fn a_refusal_is_still_reported_after_a_dropped_pass() {
             sink.count("is valid again"),
         );
         assert_eq!(told, (before, 0, 0), "{name}: {}", sink.text());
+    }
+}
+
+/// `yaml.v3` reads a document in UTF-16 behind its byte order mark, so the relay does too, for each of the three kinds of
+/// document. Without the mark, cut in a unit, or with a second mark it is refused (each row run on semaphore).
+#[tokio::test]
+async fn documents_in_utf_16_are_read_as_semaphore_reads_them() {
+    #[derive(Clone, Copy)]
+    enum Form {
+        Little,
+        Big,
+        NoMark,
+        CutInAUnit,
+        TwoMarks,
+    }
+    struct Case {
+        name: &'static str,
+        object: &'static str,
+        form: Form,
+        want: bool,
+    }
+    let encoded = |form: Form, text: &str| -> Vec<u8> {
+        let marked = match form {
+            Form::Little | Form::Big | Form::CutInAUnit => format!("\u{feff}{text}"),
+            Form::NoMark => text.to_owned(),
+            Form::TwoMarks => format!("\u{feff}\u{feff}{text}"),
+        };
+        let mut bytes: Vec<u8> = marked
+            .encode_utf16()
+            .flat_map(|unit| match form {
+                Form::Big => unit.to_be_bytes(),
+                Form::Little | Form::NoMark | Form::CutInAUnit | Form::TwoMarks => {
+                    unit.to_le_bytes()
+                }
+            })
+            .collect();
+        if matches!(form, Form::CutInAUnit) {
+            bytes.push(b'x');
+        }
+        bytes
+    };
+    let case = |name, object, form, want| Case {
+        name,
+        object,
+        form,
+        want,
+    };
+    let cases = [
+        case("segments, little endian", "segs.yaml", Form::Little, true),
+        case("segments, big endian", "segs.yaml", Form::Big, true),
+        case("flag file", "f.yaml", Form::Little, true),
+        case("flag set file", "sets/s.yaml", Form::Big, true),
+        case("no byte order mark", "segs.yaml", Form::NoMark, false),
+        case("cut in a unit", "segs.yaml", Form::CutInAUnit, false),
+        case("two byte order marks", "segs.yaml", Form::TwoMarks, false),
+    ];
+    let flags = flag_file(1);
+    for Case {
+        name,
+        object,
+        form,
+        want,
+    } in cases
+    {
+        let mem = Arc::new(Mem::default());
+        for (key, text) in [
+            ("sets/s.yaml", SEGMENTS_SET),
+            ("f.yaml", flags.as_str()),
+            ("segs.yaml", STATIC_SEGMENTS),
+        ] {
+            if key == object {
+                mem.put_bytes(key, encoded(form, text));
+            } else {
+                mem.put(key, text);
+            }
+        }
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            rig.registry.load().resolve(KEY).is_some(),
+            want,
+            "{name}: served"
+        );
+        assert_eq!(defines_beta(&rig), want, "{name}: segment");
     }
 }

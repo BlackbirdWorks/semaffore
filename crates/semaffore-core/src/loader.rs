@@ -16,6 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 mod offload;
+mod text;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 use offload::Offload;
@@ -330,8 +331,8 @@ fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
 fn parse_flags(object: Object, key: &str) -> (Object, Result<FlagsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-        .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
+        .and_then(|()| text::of(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
+        .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| redact(&e)))
         .and_then(|(flags, unknown)| {
             check_flags(&flags)?;
             let queries = Queries::for_flags(flags.0.values());
@@ -345,8 +346,8 @@ type SegmentsParsed = (SegmentsDocument, UnknownKeys);
 fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-        .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
+        .and_then(|()| text::of(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
+        .and_then(|text| SegmentsDocument::from_yaml_noting(&text).map_err(|e| redact(&e)));
     (object, parsed)
 }
 
@@ -3475,9 +3476,9 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
 fn read_set_file(body: &[u8], key: &str) -> (Result<SetFile, String>, Option<Arc<SetFile>>) {
-    let decoded = std::str::from_utf8(body)
-        .map_err(|_| NOT_UTF8.to_owned())
-        .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)));
+    let decoded = text::of(body)
+        .ok_or_else(|| NOT_UTF8.to_owned())
+        .and_then(|text| SetFile::from_yaml(&text).map_err(|e| redact(&e)));
     let file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),
