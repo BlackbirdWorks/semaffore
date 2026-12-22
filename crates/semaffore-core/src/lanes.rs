@@ -12,7 +12,9 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
 use crate::cache::set_id;
-use crate::loader::{DefaultSet, SetSource, ToldUnknown, UnknownFields, tell_unknown};
+use crate::loader::{
+    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
+};
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
@@ -587,6 +589,9 @@ impl Gather {
                 .incomplete
                 .extend(out.report.incomplete.iter().cloned());
         }
+        // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
+        place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
+        place.invalid.truncate(MAX_PROBLEMS);
         // a flag set file is listed under the name of its document, not under its own key
         let set_names: BTreeSet<String> = unserved
             .iter()

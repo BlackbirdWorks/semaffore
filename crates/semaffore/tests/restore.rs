@@ -131,6 +131,7 @@ struct Looked {
     registry: Arc<Registry>,
     objects: Vec<String>,
     readiness: Readiness,
+    invalid: Vec<String>,
 }
 
 /// The loader of one run and the number of its places.
@@ -248,6 +249,13 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     saved.sort();
     Looked {
         readiness: status.readiness(),
+        invalid: status
+            .report()
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.file.clone())
+            .collect(),
         served,
         saved,
         generation: status.report().tally.generation,
@@ -1019,6 +1027,28 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
         lock(&files.fails).insert("seg/s.yaml", case.failure);
         let looked = look(&files, &cache, "").await;
         assert_eq!(looked.served, ["b:1"], "{}", case.name);
-        assert_eq!(looked.readiness, Readiness::Ready(case.want), "{}", case.name);
+        assert_eq!(
+            looked.readiness,
+            Readiness::Ready(case.want),
+            "{}",
+            case.name
+        );
     }
+}
+
+/// semaphore `Consumer.apply`: the status lists the first 20 unusable flag set files.
+#[tokio::test]
+async fn info_lists_the_first_twenty_unusable_flag_set_files() {
+    let (files, cache) = source(false);
+    for number in 10..25 {
+        for place in ["one", "two"] {
+            lock(&files.files).insert(format!("{place}/b{number}.yaml"), "flags: [".to_owned());
+        }
+    }
+    let looked = look(&files, &cache, "").await;
+    let want: Vec<String> = (10..25)
+        .map(|number| format!("c/one/b{number}.yaml"))
+        .chain((10..15).map(|number| format!("c/two/b{number}.yaml")))
+        .collect();
+    assert_eq!(looked.invalid, want);
 }
