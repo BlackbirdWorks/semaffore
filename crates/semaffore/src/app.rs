@@ -1290,36 +1290,33 @@ impl Telemetry {
 
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
     async fn shutdown(mut self, bound: Duration) {
-        let (otel, metrics) = (self.otel.take(), self.metrics.take());
-        // the SDK does not hold its own deadline (the batch worker can sit in a request): the end runs on a thread of its
-        // own and is given up at `bound`, so the process stops on time (the thread dies with it)
-        let (done, ended) = tokio::sync::oneshot::channel();
-        let spawned = std::thread::Builder::new()
-            .name("telemetry-shutdown".to_owned())
-            .spawn(move || {
-                // one bound for both: the metrics get the time the traces left
-                let started = std::time::Instant::now();
-                let traces = otel.map(|otel| otel.shutdown(bound));
-                let measures = metrics
-                    .map(|metrics| metrics.shutdown(bound.saturating_sub(started.elapsed())));
-                let _ = done.send((traces, measures));
-            });
-        if spawned.is_err() {
-            tracing::warn!("the exporters were not stopped: no thread for it");
-            return;
-        }
-        let Ok(ended) = tokio::time::timeout(bound, ended).await else {
-            tracing::warn!(
-                "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost"
-            );
-            return;
-        };
-        if let Ok((traces, measures)) = ended {
-            if let Some(Err(error)) = traces {
-                tracing::warn!(error = %error, "the last spans were not all exported");
+        match semaffore_otel::shutdown_bounded(
+            self.otel.take(),
+            self.metrics.take(),
+            bound,
+            Arc::new(Monotonic::start()),
+            &TimerWaiter,
+        )
+        .await
+        {
+            semaffore_otel::ShutdownOutcome::NoThread => {
+                tracing::warn!("the exporters were not stopped: no thread for it");
             }
-            if let Some(Err(error)) = measures {
-                tracing::warn!(error = %error, "the last runtime metrics were not all exported");
+            semaffore_otel::ShutdownOutcome::WorkerFailed => {
+                tracing::warn!("the exporters were not stopped: the shutdown worker failed");
+            }
+            semaffore_otel::ShutdownOutcome::TimedOut => {
+                tracing::warn!(
+                    "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost"
+                );
+            }
+            semaffore_otel::ShutdownOutcome::Completed { traces, metrics } => {
+                if let Some(Err(error)) = traces {
+                    tracing::warn!(error = %error, "the last spans were not all exported");
+                }
+                if let Some(Err(error)) = metrics {
+                    tracing::warn!(error = %error, "the last runtime metrics were not all exported");
+                }
             }
         }
     }

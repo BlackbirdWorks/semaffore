@@ -1,6 +1,5 @@
 //! `/info` `openTelemetry` against what the Go relay answered for the same settings (recorded from a real run of it):
-//! the same field names, types and omissions, and the same values. The one value that differs is `propagators`: this
-//! relay sends `traceparent` and `tracestate` and no baggage, and says so.
+//! the same field names, types, omissions, and values, including default propagators (`baggage`, `traceparent`, `tracestate`).
 #![cfg(test)]
 
 use semaffore::describe::describe;
@@ -70,11 +69,62 @@ fn open_telemetry_is_described_as_semaphore_describes_it() {
             semaffore_otel::metrics_enabled(tracing, &variables),
         );
         let got = serde_json::to_value(describe(tracing, on, &variables)).unwrap();
-        let mut want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        if let Some(propagators) = want.get_mut("propagators") {
-            *propagators = serde_json::json!(["traceparent", "tracestate"]);
-        }
+        let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
         assert_eq!(got, want, "{}", case.name);
+    }
+}
+
+/// Port of Go `TestOtelService_Environment_Propagators`.
+#[test]
+fn propagators_follow_otel_propagators() {
+    struct Case {
+        name: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "the default",
+            env: &[],
+            want: &["baggage", "traceparent", "tracestate"],
+        },
+        Case {
+            name: "b3",
+            env: &[("OTEL_PROPAGATORS", "b3")],
+            want: &["b3"],
+        },
+        Case {
+            name: "several",
+            env: &[("OTEL_PROPAGATORS", "tracecontext,baggage,b3multi")],
+            want: &[
+                "baggage",
+                "traceparent",
+                "tracestate",
+                "x-b3-flags",
+                "x-b3-sampled",
+                "x-b3-spanid",
+                "x-b3-traceid",
+            ],
+        },
+        Case {
+            name: "none",
+            env: &[("OTEL_PROPAGATORS", "none")],
+            want: &[],
+        },
+    ];
+    for case in cases {
+        let vars = variables(case.env);
+        let info = describe(None, (true, false), &vars);
+        let got = serde_json::to_value(&info).unwrap();
+        let want: serde_json::Value = serde_json::json!(case.want);
+        assert_eq!(
+            got.get("propagators")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+            want,
+            "{}",
+            case.name
+        );
     }
 }
 

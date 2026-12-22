@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::capture;
+use crate::{capture, decode};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
@@ -1260,7 +1260,9 @@ async fn the_version_follows_the_served_content_of_a_file() {
 
 const SEGMENTS_SET: &str =
     "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
-const STATIC_SEGMENTS: &str = "segments:\n  - name: beta\n    members: [alice]\n";
+const STATIC_BODY: &str = "segments:\n  - name: beta\n    members: [alice]\n";
+const STATIC_SEGMENTS: &str =
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    members: [alice]\n";
 
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
@@ -1326,6 +1328,245 @@ async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
             Readiness::Ready("serving"),
             "pass {pass}"
         );
+    }
+}
+
+/// `pass.go` (`strings.HasSuffix(item.Key, "/")`): a prefix listing skips a key that ends in `/` (the folder marker
+/// that S3 lists), for flag set files and for flag files. The file connection cannot hold such a key, so the bucket is in
+/// memory; the dot rule has its own row in `loader.rs`.
+#[tokio::test]
+async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
+    let (key, folder) = (decode("cmVsb2FkLWtleQ=="), decode("Zm9sZGVy"));
+    let mem = Arc::new(Mem::default());
+    mem.put(
+        "sets/s.yaml",
+        &format!("name: s\napiKeys: [{key}]\nflags:\n  - prefix: fl/\n"),
+    );
+    mem.put(
+        "sets/folder.yaml/",
+        &format!("name: folder\napiKeys: [{folder}]\nflags:\n  - key: fl/shown.yaml\n"),
+    );
+    mem.put("fl/shown.yaml", &flag_file(1));
+    mem.put(
+        "fl/folder.yaml/",
+        "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    );
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    let flags: Vec<String> = rig
+        .registry
+        .load()
+        .resolve(&key)
+        .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect());
+    assert_eq!(flags, ["f"], "the flag file with a slash is not read");
+    assert!(
+        rig.registry.load().resolve(&folder).is_none(),
+        "the flag set file with a slash is not read"
+    );
+}
+
+/// `flagspec.UnmarshalSegments`: a segments file names its `apiVersion` and its `kind`; without either the file is
+/// refused and, as nothing was ever read from it, the flag set is not served (Go answers 401 and `empty`, run on each
+/// of these files). A document built in memory may leave them empty; a file may not.
+#[tokio::test]
+async fn a_segments_file_without_its_header_is_refused() {
+    struct Case {
+        name: &'static str,
+        text: &'static str,
+        served: bool,
+    }
+    let cases = [
+        Case {
+            name: "both keys",
+            text: "apiVersion: semaphore/v1\nkind: Segments\n",
+            served: true,
+        },
+        Case {
+            name: "neither key",
+            text: "",
+            served: false,
+        },
+        Case {
+            name: "apiVersion only",
+            text: "apiVersion: semaphore/v1\n",
+            served: false,
+        },
+        Case {
+            name: "kind only",
+            text: "kind: Segments\n",
+            served: false,
+        },
+    ];
+    for case in cases {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("segs.yaml", &format!("{}{STATIC_BODY}", case.text));
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            rig.registry.load().resolve(KEY).is_some(),
+            case.served,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready(if case.served { "serving" } else { "empty" }),
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// Segments files as the Go relay read them (run on each): the header may come through a merge key, what no field asks
+/// for does not refuse the file, and a member or a name is a string and nothing else.
+#[tokio::test]
+async fn a_segments_file_is_read_as_the_go_relay_reads_it() {
+    struct Case {
+        name: &'static str,
+        input: String,
+        want: bool,
+    }
+    const HEADER: &str = "apiVersion: semaphore/v1\nkind: Segments\n";
+    let body = |extra: &str| format!("{HEADER}{STATIC_BODY}{extra}");
+    let definition = |text: &str| format!("{HEADER}segments:\n  - name: beta\n    {text}\n");
+    let merged = "<<: {apiVersion: semaphore/v1, kind: Segments}\n";
+    let nested = format!("extra: {}{}\n", "[".repeat(200), "]".repeat(200));
+    let aliases = (1..5).fold("x0: &a0 [1,1,1,1,1,1,1,1,1]\n".to_owned(), |text, n| {
+        let of = vec![format!("*a{}", n - 1); 9].join(",");
+        format!("{text}x{n}: &a{n} [{of}]\n")
+    });
+    let served = [
+        ("header by a merge key", format!("{merged}{STATIC_BODY}")),
+        (
+            "header by a merged alias",
+            format!("x: &h {{apiVersion: semaphore/v1, kind: Segments}}\n<<: *h\n{STATIC_BODY}"),
+        ),
+        ("unknown: a repeated key", body("extra: {a: 1, a: 2}\n")),
+        (
+            "unknown: a huge integer",
+            body("extra: 123456789012345678901234567890\n"),
+        ),
+        ("unknown: two nan keys", body("extra: {.nan: 1, .NaN: 2}\n")),
+        ("unknown: deep nesting", body(&nested)),
+        ("unknown: a bad int", body("extra: !!int abc\n")),
+        ("unknown: a bad bool", body("extra: !!bool maybe\n")),
+        ("unknown: many aliases", body(&aliases)),
+        ("a byte order mark", format!("\u{feff}{}", body(""))),
+        ("no segments key", HEADER.to_owned()),
+        (
+            "members by a merge key",
+            format!("{HEADER}x: &m {{members: [u]}}\nsegments:\n  - name: beta\n    <<: *m\n"),
+        ),
+    ];
+    let refused = [
+        (
+            "a YAML 1.2 directive",
+            format!("%YAML 1.2\n---\n{}", body("")),
+        ),
+        ("a null member", definition("members: [u, ~]")),
+        ("a number as member", definition("members: [u, 12]")),
+        ("a null name", body("  - name: null\n    members: [u]\n")),
+        ("a number as key", body("1: x\n")),
+        ("only a comment", "# nothing\n".to_owned()),
+    ];
+    let cases = served
+        .into_iter()
+        .map(|row| (row, true))
+        .chain(refused.into_iter().map(|row| (row, false)))
+        .map(|((name, input), want)| Case { name, input, want });
+    for case in cases {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("segs.yaml", &case.input);
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            rig.registry.load().resolve(KEY).is_some(),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// `Consumer.finish`: a flag set with no flag file to serve is not served, however good its segments file is (Go answers
+/// 401 and `empty` for each).
+#[tokio::test]
+async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "an empty flag file",
+            input: "",
+        },
+        Case {
+            name: "a flag file that does not parse",
+            input: "f: [",
+        },
+    ];
+    for Case { name, input } in cases {
+        let sink = capture();
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        mem.put("f.yaml", input);
+        mem.put(
+            "segs.yaml",
+            &format!("apiVersion: semaphore/v1\nkind: Segments\n{STATIC_BODY}"),
+        );
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
+        assert_eq!(rig.status.readiness(), Readiness::Ready("empty"), "{name}");
+        let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+        assert!(
+            all.contains("the flag set is not served until the file is fixed"),
+            "{name}: {all}"
+        );
+    }
+}
+
+/// `relaycore.unknownFields` for a segments file: the unknown keys are told once, with the kind `segments`, the count,
+/// and the paths under the name of the object, the keys of each mapping sorted. The line and the name are what the Go
+/// relay logged for this file; a pass that reads the same file again tells nothing.
+#[tokio::test]
+async fn unknown_keys_of_a_segments_file_are_told_once() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put(
+        "segs.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nextra: 1\nsegments:\n  - {name: beta, members: [alice], onEror: member}\n  - {name: two, members: [b], zed: 1, aa: 2}\n",
+    );
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
+    let lines: Vec<&str> = all
+        .lines()
+        .filter(|line| line.contains("unknown fields"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{all}");
+    for piece in [
+        "kind=\"segments\"".to_owned(),
+        "count=4".to_owned(),
+        format!(
+            "fields={:?}",
+            [
+                "extra",
+                "segments[0].onEror",
+                "segments[1].aa",
+                "segments[1].zed"
+            ]
+            .map(|path| format!("f-81015e1935ba-a2de205e/{path}"))
+        ),
+    ] {
+        assert!(lines[0].contains(&piece), "{piece}: {}", lines[0]);
     }
 }
 
@@ -1440,8 +1681,7 @@ async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
 }
 
 const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
-const SNAPSHOT: &str =
-    "segments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
+const SNAPSHOT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
 const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
 
 /// A store that a segment needs is down at the first pass, which still loads the flags; the store comes up, the next
@@ -1576,7 +1816,9 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     )
     .unwrap();
     let bodies = [
-        format!("segments:\n  - {{name: \"{value_text}!\", members: [x]}}\n"),
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: \"{value_text}!\", members: [x]}}\n"
+        ),
         "kind: Wrong\nsegments: []\n".to_owned(),
         "segments: [not a list".to_owned(),
     ];
@@ -1711,7 +1953,7 @@ async fn a_failing_file_of_a_held_flag_set_stays_failing_until_the_set_file_is_u
 }
 
 const DENIED_WARNING: &str = "may not read the metadata";
-const DYNAMIC_SEGMENTS: &str = "segments:\n  - {name: sa, connection: c, mode: snapshot}\n";
+const DYNAMIC_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: sa, connection: c, mode: snapshot}\n";
 
 /// A rig whose segments file names one snapshot segment on the connection `c`, whose store denies the metadata read.
 fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {

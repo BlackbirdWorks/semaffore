@@ -64,7 +64,9 @@ impl Round {
     /// other failure ends the round.
     pub fn note<T>(&mut self, outcome: &Result<T, SourceError>) {
         match outcome {
-            Ok(_) | Err(SourceError::NotFound | SourceError::TooLarge) => self.paid = true,
+            Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
+                self.paid = true;
+            }
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
             }

@@ -15,6 +15,10 @@ const GAPS: &str = include_str!("fixtures/flag_file_gaps.jsonl");
 
 /// What this reader serves for a file: the value of the default variation of each flag, or `None` when it refuses.
 fn read(text: &str) -> Option<BTreeMap<String, Value>> {
+    // the loader refuses a zero-byte object before it reads the text (the loader rows in the `semaffore` crate)
+    if text.is_empty() {
+        return None;
+    }
     let flags = Flags::from_yaml(text).ok()?;
     let mut served = BTreeMap::new();
     for (key, flag) in flags.0 {

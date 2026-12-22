@@ -74,6 +74,9 @@ pub enum SourceError {
     /// The object is larger than [`MAX_OBJECT_BYTES`].
     #[error("the object is over the limit")]
     TooLarge,
+    /// The object has no bytes: semaphore keeps what it had and tries again (`the object is empty`).
+    #[error("the object is empty")]
+    Empty,
     /// The store failed; the text is the kind of the failure.
     #[error("source failed: {0}")]
     Failed(String),

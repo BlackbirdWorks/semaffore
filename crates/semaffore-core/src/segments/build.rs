@@ -83,6 +83,8 @@ impl SegmentSetup {
             segments.add_static(&def.name, def.members.iter().flatten().cloned());
             return;
         };
+        // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
+        // `onError` says nothing; the loader warns of it
         if !self.stores.contains_key(connection) {
             segments.add_rejected(&def.name, connection);
             return;

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
 
-use crate::loader::{DefaultSet, SetSource};
+use crate::loader::{DefaultSet, SetSource, ToldUnknown, UnknownFields, tell_unknown};
 use crate::refresh::PlaceMap;
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
@@ -23,6 +23,8 @@ pub struct LaneEntry {
     pub claim: Vec<ApiKey>,
     /// What the flag set serves, none when it serves nothing yet.
     pub state: Option<FlagSetState>,
+    /// The unknown fields of the files of this flag set.
+    pub unknown: Vec<UnknownFields>,
 }
 
 impl LaneEntry {
@@ -33,6 +35,7 @@ impl LaneEntry {
             name: name.to_owned(),
             claim: keys.to_vec(),
             state: None,
+            unknown: Vec::new(),
         }
     }
 
@@ -80,6 +83,8 @@ struct Slots {
     /// The key and the place index of each lane.
     order: Vec<(LaneKey, usize)>,
     outs: Vec<Option<LaneOut>>,
+    /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).
+    told_unknown: ToldUnknown,
 }
 
 impl std::fmt::Debug for Gather {
@@ -129,7 +134,11 @@ impl Gather {
             registry,
             status,
             place_map,
-            inner: Mutex::new(Slots { order, outs }),
+            inner: Mutex::new(Slots {
+                order,
+                outs,
+                told_unknown: ToldUnknown::new(),
+            }),
         }
     }
 
@@ -154,6 +163,10 @@ impl Gather {
             .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
         let degraded = slots.outs.iter().flatten().any(|out| out.degraded);
         self.status.pass_done(unread, degraded, snapshot.1);
+        // against a read of every place only; a place that failed later keeps what it read last
+        if !unread {
+            Self::tell_unknown(&mut slots);
+        }
         drop(slots);
     }
 
@@ -171,6 +184,22 @@ impl Gather {
             .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
         self.status.pass_done(unread, false, snapshot.1);
         drop(slots);
+    }
+
+    /// One report over the flag sets that are merged: a flag set whose name an earlier place took is not counted, and
+    /// an object that two flag sets name counts once.
+    fn tell_unknown(slots: &mut Slots) {
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let objects = slots
+            .outs
+            .iter()
+            .flatten()
+            .flat_map(|out| &out.entries)
+            .filter(|entry| names.insert(entry.name.as_str()))
+            .flat_map(|entry| &entry.unknown)
+            .map(|object| (object.name(), object))
+            .collect();
+        tell_unknown(&objects, &mut slots.told_unknown);
     }
 
     /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.
