@@ -493,8 +493,17 @@ pub async fn run_lanes(
     let restored = match cache.as_mut() {
         Some(cache) => {
             let (give_up, waiting) = watch::channel(false);
-            let mut restore =
-                std::pin::pin!(restore_places(cache.as_mut(), &gather, &mut lanes, waiting));
+            // a panic of the copy is told and the relay starts without it: the lanes must still run
+            let caught =
+                AssertUnwindSafe(restore_places(cache.as_mut(), &gather, &mut lanes, waiting))
+                    .catch_unwind()
+                    .map(|restored| {
+                        restored.unwrap_or_else(|_| {
+                            tracing::error!("the restore from the cache directory panicked");
+                            Vec::new()
+                        })
+                    });
+            let mut restore = std::pin::pin!(caught);
             tokio::select! {
                 restored = &mut restore => restored,
                 // nothing restored is dropped: what is left is built without waiting for its segment store

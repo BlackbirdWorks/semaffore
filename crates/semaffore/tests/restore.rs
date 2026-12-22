@@ -1430,3 +1430,87 @@ async fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
         assert_eq!(told, case.want.1, "{}: told", case.name);
     }
 }
+
+/// A copy whose restore or save panics; it counts the saves that were tried.
+struct Panics {
+    restore: bool,
+    saves: Arc<watch::Sender<usize>>,
+}
+
+impl SnapshotCache for Panics {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async move {
+            assert!(!self.restore, "the double panics");
+            Vec::new()
+        })
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        self.saves
+            .send_modify(|saves| *saves = saves.saturating_add(1));
+        Box::pin(async { panic!("the double panics") })
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_panics_does_not_end_the_lanes() {
+    struct Case {
+        name: &'static str,
+        restore: bool,
+    }
+    let cases = [
+        Case {
+            name: "the save panics",
+            restore: false,
+        },
+        Case {
+            name: "the restore and the save panic",
+            restore: true,
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let saves = Arc::new(watch::Sender::new(0));
+        let loader = loader.with_cache(Box::new(Panics {
+            restore: case.restore,
+            saves: Arc::clone(&saves),
+        }));
+        let (stop, stopped) = watch::channel(false);
+        let schedule = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&schedule),
+            Arc::new(ManualWaiter::new()),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let mut tried = saves.subscribe();
+        let saved = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(saved, "{}: no save was tried", case.name);
+        lock(&files.files).insert(
+            "one/c.yaml".to_owned(),
+            "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        let served = tokio::time::timeout(GUARD, async {
+            while registry.load().sets().count() < 2 {
+                schedule.tick();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(served.is_ok(), "{}: the lanes go on", case.name);
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
+    }
+}

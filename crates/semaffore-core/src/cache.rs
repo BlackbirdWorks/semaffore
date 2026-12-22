@@ -3,8 +3,10 @@
 //! The flag sets the relay serves are saved after they changed and
 //! restored before the first pass, so a restart serves the last content while a source is down.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use futures_util::FutureExt as _;
 use semaffore_config::ApiKey;
 /// The clock that dates a saved generation.
 pub use semaffore_eval::Clock;
@@ -109,7 +111,14 @@ pub(crate) async fn run_writer(
             .filter_map(|set| set.record.clone())
             .collect();
         if now != saved {
-            let worked = cache.save(&now).await;
+            // as every background task: a panic is told and the writer goes on (the next try may work)
+            let worked = AssertUnwindSafe(cache.save(&now))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::error!("the save of the cache directory panicked");
+                    false
+                });
             status.saved(worked);
             // a failed save is tried again after the next pass, and at the stop
             if worked {
