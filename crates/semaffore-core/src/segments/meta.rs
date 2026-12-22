@@ -220,6 +220,34 @@ enum Refresh {
     Failed,
 }
 
+/// Outcome of the metadata part of a watcher pass, for [`Segments::tell`].
+enum MetaOutcome {
+    /// Metadata was not read on this pass.
+    Skipped,
+    /// Metadata was read without error.
+    Ok,
+    /// Metadata failed with this error text.
+    Failed(String),
+}
+
+/// Failure summary of one watcher pass, passed to [`Segments::tell`].
+struct TickReport<'a> {
+    connection: &'a str,
+    version_failure: Option<(usize, String)>,
+    meta: MetaOutcome,
+    outcomes: &'a [(String, Option<Class>)],
+}
+
+/// Inputs to [`Segments::apply_metas`] for one connection's metadata read.
+struct MetaApply<'a> {
+    wanted: &'a Keys,
+    reads: Option<Vec<MetaRead>>,
+    state: &'a ConnState,
+    now: Duration,
+    connection: &'a str,
+    settle: bool,
+}
+
 impl Segments {
     /// What the segments of a connection follow, and how often (see [`Plan`]). Every snapshot segment counts: with a
     /// declared key its interval, otherwise the default (`bindObject`).
@@ -386,7 +414,8 @@ impl Segments {
                     (SnapshotVersion::Always, Some(key)) => {
                         wants.meta.push((name.clone(), key.clone()));
                     }
-                    _ => {}
+                    (SnapshotVersion::Key(_) | SnapshotVersion::Fixed, _)
+                    | (SnapshotVersion::Always, None) => {}
                 }
             }
         }
@@ -442,6 +471,33 @@ impl Segments {
         }
     }
 
+    async fn watch_store(
+        &self,
+        connection: &str,
+        version_keys: &[String],
+        meta_keys: &[String],
+    ) -> Result<Option<WatchRead>, StoreError> {
+        if meta_keys.is_empty() && version_keys.is_empty() {
+            return Ok(None);
+        }
+        if !meta_keys.is_empty() {
+            bump(&self.stats.meta_reads, 1);
+        }
+        let Some(store) = self.stores.get(connection) else {
+            return Err(StoreError::Unavailable);
+        };
+        match store.watch(version_keys, meta_keys).await {
+            Ok(got)
+                if got.versions.len() == version_keys.len()
+                    && got.meta.len() == meta_keys.len() =>
+            {
+                Ok(Some(got))
+            }
+            Ok(_) => Err(StoreError::Protocol),
+            Err(err) => Err(err),
+        }
+    }
+
     async fn read(&self, connection: &str, due: Due, versions: bool) -> usize {
         let wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
@@ -463,44 +519,43 @@ impl Segments {
         let meta_wanted: Keys = wants.meta.iter().filter(|_| meta_on).cloned().collect();
         let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
         let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
-        let mut failure: Option<StoreError> = None;
-        let mut read: Option<WatchRead> = None;
-        if !meta_keys.is_empty() || !version_keys.is_empty() {
-            if !meta_keys.is_empty() {
-                bump(&self.stats.meta_reads, 1);
-            }
-            match self.stores.get(connection) {
-                Some(store) => match store.watch(&version_keys, &meta_keys).await {
-                    Ok(got)
-                        if got.versions.len() == version_keys.len()
-                            && got.meta.len() == meta_keys.len() =>
-                    {
-                        read = Some(got);
-                    }
-                    Ok(_) => failure = Some(StoreError::Protocol),
-                    Err(err) => failure = Some(err),
-                },
-                None => failure = Some(StoreError::Unavailable),
-            }
-        }
+        let mut watched = self
+            .watch_store(connection, &version_keys, &meta_keys)
+            .await;
         let mut unread = 0_usize;
-        let mut meta_text: Option<String> = None;
-        if !meta_keys.is_empty() {
-            let reads = read.as_ref().map(|got| got.meta.clone());
-            let (lookups_unread, any_failed) =
-                self.apply_metas(&meta_wanted, reads, &state, now, connection, due.lookups);
+        let meta = if meta_keys.is_empty() {
+            MetaOutcome::Skipped
+        } else {
+            let reads = match &mut watched {
+                Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
+                Ok(None) | Err(_) => None,
+            };
+            let (lookups_unread, any_failed) = self.apply_metas(MetaApply {
+                wanted: &meta_wanted,
+                reads,
+                state: &state,
+                now,
+                connection,
+                settle: due.lookups,
+            });
             unread = unread.saturating_add(lookups_unread);
-            if let Some(err) = &failure {
-                meta_text = Some(err.to_string());
+            if let Err(err) = &watched {
+                MetaOutcome::Failed(err.to_string())
             } else if any_failed {
-                meta_text = Some(StoreError::Unavailable.to_string());
+                MetaOutcome::Failed(StoreError::Unavailable.to_string())
+            } else {
+                MetaOutcome::Ok
             }
-        }
+        };
         let mut outcomes: Vec<(String, Option<Class>)> = Vec::new();
         let mut version_text: Option<String> = None;
         let mut version_failed = 0_usize;
         let mut results: HashMap<&str, Result<Option<String>, StoreError>> = HashMap::new();
-        let mut reads = read.map(|got| got.versions).into_iter().flatten();
+        let (failure, mut reads) = match watched {
+            Ok(Some(got)) => (None, got.versions.into_iter()),
+            Ok(None) => (None, Vec::new().into_iter()),
+            Err(err) => (Some(err), Vec::new().into_iter()),
+        };
         for (name, _) in &wants.versions {
             let result = match (&failure, reads.next()) {
                 (Some(err), _) => Err(err.clone()),
@@ -530,14 +585,12 @@ impl Segments {
                     .await,
             );
         }
-        self.tell(
+        self.tell(TickReport {
             connection,
-            version_failed,
-            version_text,
-            !meta_keys.is_empty(),
-            meta_text,
-            &outcomes,
-        );
+            version_failure: version_text.map(|text| (version_failed, text)),
+            meta,
+            outcomes: &outcomes,
+        });
         unread
     }
 
@@ -590,7 +643,7 @@ impl Segments {
         let token = match (&snap.spec.version, &snap.spec.meta_key) {
             (SnapshotVersion::Key(_), _) => match read {
                 Some(Ok(token)) => token,
-                _ => return Refresh::Failed,
+                Some(Err(_)) | None => return Refresh::Failed,
             },
             (SnapshotVersion::Always, Some(_)) => match self.meta_version(name) {
                 Ok(Some(token)) => Some(token),
@@ -598,7 +651,9 @@ impl Segments {
                 Err(_) => return Refresh::Failed,
             },
             // no version at all, or a fixed value: nothing tells a change, the set is pulled in full (`ErrNoVersion`)
-            _ => return Refresh::Pull(None),
+            (SnapshotVersion::Always, None) | (SnapshotVersion::Fixed, _) => {
+                return Refresh::Pull(None);
+            }
         };
         if *lock(&snap.loaded) && *lock(&snap.seen_version) == token {
             Refresh::Current
@@ -608,31 +663,28 @@ impl Segments {
     }
 
     /// Tell the failures of a tick, once as often as semaphore does.
-    fn tell(
-        &self,
-        connection: &str,
-        version_failed: usize,
-        version_text: Option<String>,
-        meta_read: bool,
-        meta_text: Option<String>,
-        outcomes: &[(String, Option<Class>)],
-    ) {
-        if let Some(text) = version_text {
+    fn tell(&self, report: TickReport<'_>) {
+        let TickReport {
+            connection,
+            version_failure,
+            meta,
+            outcomes,
+        } = report;
+        if let Some((failed, text)) = version_failure {
             // `RefreshVersions` has no filter: each tick that fails says so
-            tracing::warn!(connection = %connection, failed = version_failed, error = %text, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
+            tracing::warn!(connection = %connection, failed, error = %text, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
         }
         let mut watches = lock(&self.watch);
         let watch = watches.entry(connection.to_owned()).or_default();
-        if meta_read {
-            match meta_text {
-                // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
-                Some(text) => {
-                    if watch.meta_text.as_deref() != Some(text.as_str()) {
-                        tracing::warn!(connection = %connection, error = %text, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
-                        watch.meta_text = Some(text);
-                    }
+        match meta {
+            MetaOutcome::Skipped => {}
+            MetaOutcome::Ok => watch.meta_text = None,
+            // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
+            MetaOutcome::Failed(text) => {
+                if watch.meta_text.as_deref() != Some(text.as_str()) {
+                    tracing::warn!(connection = %connection, error = %text, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
+                    watch.meta_text = Some(text);
                 }
-                None => watch.meta_text = None,
             }
         }
         for (name, class) in outcomes {
@@ -652,15 +704,15 @@ impl Segments {
 
     /// Apply the metadata that one call read. Returns how many lookup segments could not be read, and whether a key
     /// failed.
-    fn apply_metas(
-        &self,
-        wanted: &Keys,
-        reads: Option<Vec<MetaRead>>,
-        state: &ConnState,
-        now: Duration,
-        connection: &str,
-        settle: bool,
-    ) -> (usize, bool) {
+    fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, bool) {
+        let MetaApply {
+            wanted,
+            reads,
+            state,
+            now,
+            connection,
+            settle,
+        } = apply;
         let mut cursor = reads.into_iter().flatten();
         let mut pass = MetaPass::default();
         for (name, _) in wanted {

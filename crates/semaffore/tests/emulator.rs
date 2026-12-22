@@ -298,6 +298,11 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
         .map(|s| (*s.flags).clone())
 }
 
+/// The variation `a` of the flag `f`, the value that [`flags`] writes.
+fn variation_a(flags: &BTreeMap<String, semaffore_config::Flag>) -> Option<i64> {
+    flags.get("f")?.variations.as_ref()?.get("a")?.as_i64()
+}
+
 fn served(rig: &Rig, i: usize) -> Option<String> {
     rig.registry
         .load()
@@ -381,8 +386,26 @@ async fn broken_yaml_keeps_the_last_good_state() {
     // the file is repaired: the new content is served again
     emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
     rig.loader.pass().await;
-    assert_ne!(served_flags(&rig, 0), Some(good));
+    let restored = served_flags(&rig, 0).unwrap();
+    assert_eq!(variation_a(&restored), Some(7));
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// A zero-byte object is "the object is empty" (`polling/load.go`): the last good content is served, no failure counts.
+#[tokio::test]
+async fn a_zero_byte_object_keeps_the_last_good_state() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("empty", 1)).await;
+    rig.loader.pass().await;
+    let good = served_flags(&rig, 0).unwrap();
+    emulator.put(&bucket, "flags/f0.yaml", Vec::new()).await;
+    let report = rig.loader.pass().await;
+    assert_eq!(report.failures, 0);
+    assert_eq!(served_flags(&rig, 0), Some(good.clone()));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
+    rig.loader.pass().await;
+    let restored = served_flags(&rig, 0).unwrap();
+    assert_eq!(variation_a(&restored), Some(7));
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ use crate::{Rig, TENANT, decode};
 
 const SET: &str =
     "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
-const SEGMENTS: &str = "segments:\n  - {name: beta, connection: mem, mode: lookup}\n";
+const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: mem, mode: lookup}\n";
 const FLAGS: &str = "
 gated:
   variations: {a: A, b: B}

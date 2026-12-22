@@ -12,6 +12,8 @@ use semaffore_core::state::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
+use semaffore::wire::from_bootstrap;
+use semaffore_config::Bootstrap;
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry
@@ -105,6 +107,321 @@ async fn an_unparsable_file_keeps_the_last_good_state() {
     rig.loader.pass().await;
     assert_eq!(flags_of(&rig, TENANT), vec!["only".to_owned()]);
     rig.stop().await;
+}
+
+/// `polling/load.go`: an object of zero bytes is the transient problem "the object is empty": the last good content
+/// stays, nothing counts as a store failure, and a set whose only object is empty is not served. The same holds for a
+/// flag set file. A file of blank lines is a file with no flags and is served.
+#[tokio::test]
+async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
+    struct First {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+    }
+    struct Case {
+        name: &'static str,
+        path: &'static str,
+        first: &'static str,
+        want_first: usize,
+        want_after_empty: usize,
+    }
+    let cases = [
+        Case {
+            name: "empty flag file after a good one",
+            path: "flags-a.yaml",
+            first: "",
+            want_first: 9,
+            want_after_empty: 9,
+        },
+        Case {
+            name: "empty flag set file after a good one",
+            path: "flagsets/tenant.yaml",
+            first: "",
+            want_first: 9,
+            want_after_empty: 9,
+        },
+        Case {
+            name: "blank lines are a file with no flags",
+            path: "flags-a.yaml",
+            first: "\n\n",
+            want_first: 9,
+            want_after_empty: 0,
+        },
+    ];
+    for case in cases {
+        let mut rig = Rig::start(&standard_files(), "").await;
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_first,
+            "{}",
+            case.name
+        );
+        std::fs::write(rig.dir.path().join(case.path), case.first).unwrap();
+        let report = rig.loader.pass().await;
+        assert_eq!(report.failures, 0, "{}: not a store failure", case.name);
+        assert_eq!(
+            flags_of(&rig, TENANT).len(),
+            case.want_after_empty,
+            "{}",
+            case.name
+        );
+        rig.stop().await;
+    }
+    for First { name, input } in [
+        First {
+            name: "empty flag file at the first pass",
+            input: vec![
+                ("flagsets/tenant.yaml", tenant_set()),
+                ("flags-a.yaml", String::new()),
+            ],
+        },
+        First {
+            name: "empty flag set file at the first pass",
+            input: vec![
+                ("flagsets/tenant.yaml", String::new()),
+                ("flags-a.yaml", FLAGS_A.to_owned()),
+            ],
+        },
+    ] {
+        let rig = Rig::start(&input, "").await;
+        assert!(flags_of(&rig, TENANT).is_empty(), "{name}");
+        rig.stop().await;
+    }
+}
+
+const UNKNOWN_SET: &str =
+    "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n  - key: a/flags2.yaml\n";
+const UNKNOWN_F1: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a, bogusDefault: 1}\n  bogusFlag: 1\n  targeting:\n    - {name: r, query: 'a eq 1', variation: a, bogusRule: 2}\n    - {name: r2, query: 'a eq 2', variation: a, zz: 1, aa: 2}\n  metadata: {free: 1}\n";
+const UNKNOWN_CLEAN: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+const UNKNOWN_F2: &str = "g:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  zzz: 1\n";
+const UNKNOWN_F1_NAME: &str = "f-2afce97f4663-58304645";
+
+/// The paths the Go relay logged for `UNKNOWN_F1`, with the name of its object.
+fn f1_paths() -> Vec<String> {
+    [
+        "f.bogusFlag",
+        "f.defaultRule.bogusDefault",
+        "f.targeting[0].bogusRule",
+        "f.targeting[1].aa",
+        "f.targeting[1].zz",
+    ]
+    .map(|path| format!("{UNKNOWN_F1_NAME}/{path}"))
+    .to_vec()
+}
+
+/// What a WARN line of the unknown fields holds: the kind, the count and the paths.
+fn warned(count: usize, paths: &[String]) -> Vec<String> {
+    vec![
+        "unknown fields in flag files and segments files".to_owned(),
+        "kind=\"flags\"".to_owned(),
+        format!("count={count}"),
+        format!("fields={paths:?}"),
+    ]
+}
+
+fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
+    sink.text()
+        .lines()
+        .filter(|line| line.contains("unknown fields"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `relaycore.unknownFields` (`TestCore_UnknownFields`, `logspam_test.go`): the unknown keys of the flag files are told
+/// once for a kind when the count or the paths change, in the order of the object names, ten paths at most, never a
+/// value; a kind that has none again tells that it is cleared; a pass that changes nothing tells nothing. The rows are
+/// what the Go relay logged for these files (the object names are hashes of the place and the content, so they are
+/// the same in both).
+#[tokio::test]
+async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
+    struct Case {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+        want: Vec<String>,
+    }
+    let key = decode("azE=");
+    let files = vec![
+        ("flagsets/s.yaml", UNKNOWN_SET.replace("KEY", &key)),
+        ("flags.yaml", UNKNOWN_F1.to_owned()),
+        ("a/flags2.yaml", UNKNOWN_F2.to_owned()),
+    ];
+    let sink = crate::capture();
+    let mut rig = Rig::start(&files, "").await;
+    let first = [f1_paths(), vec!["f-aace06e0943f-fee1e5a4/g.zzz".to_owned()]].concat();
+    let lines = unknown_lines(&sink);
+    assert_eq!(lines.len(), 1, "the first read: {lines:?}");
+    for piece in warned(6, &first) {
+        assert!(lines[0].contains(&piece), "the first read: {piece}");
+    }
+    let many_file = format!(
+        "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n{}",
+        (0..14).fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))
+    );
+    let capped = [
+        f1_paths(),
+        (0..5)
+            .map(|n| format!("f-aace06e0943f-efcb0e4a/g.x{n:02}"))
+            .collect(),
+    ]
+    .concat();
+    let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
+    // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
+    let steps = [
+        Case {
+            name: "the same content again",
+            input: vec![("flags.yaml", UNKNOWN_F1.to_owned())],
+            want: vec![],
+        },
+        Case {
+            name: "a path changes and the count stays",
+            input: vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
+            want: warned(6, &moved),
+        },
+        Case {
+            name: "the flag files are clean",
+            input: vec![
+                ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
+                ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
+            ],
+            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        },
+        Case {
+            name: "nineteen keys, ten paths",
+            input: vec![
+                ("a/flags2.yaml", many_file),
+                ("flags.yaml", UNKNOWN_F1.to_owned()),
+            ],
+            want: warned(19, &capped),
+        },
+    ];
+    let mut seen = 1;
+    for Case { name, input, want } in steps {
+        for (path, text) in input {
+            std::fs::write(rig.dir.path().join(path), text).unwrap();
+        }
+        rig.loader.pass().await;
+        let lines = unknown_lines(&sink);
+        let now = lines.get(seen..).unwrap_or_default();
+        assert_eq!(
+            now.len(),
+            usize::from(!want.is_empty()),
+            "{name}: {lines:?}"
+        );
+        for piece in &want {
+            assert!(
+                now[0].contains(piece.as_str()),
+                "{name}: {piece} in {}",
+                now[0]
+            );
+        }
+        seen = lines.len();
+    }
+    assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
+    rig.stop().await;
+}
+
+/// Two flag set sources tell one report for both, as the Go relay with these files: the counts summed, ten paths over
+/// all of them in the order of the object names, cleared only when no source has any, and nothing of a flag set file
+/// whose name an earlier source holds.
+#[tokio::test]
+async fn unknown_keys_of_two_sources_are_told_together() {
+    struct Case {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+        want: Vec<String>,
+    }
+    let flag = |key: &str, unknown: usize| {
+        (0..unknown).fold(
+            format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+            |text, n| format!("{text}  x{n:02}: 1\n"),
+        )
+    };
+    let set = |name: &str, file: &str| format!("name: {name}\nflags:\n  - key: {file}\n");
+    let logged = |object: &str, key: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|n| format!("{object}/{key}.x{n:02}"))
+            .collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let target = dir.path().join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    };
+    write("one/s.yaml", &set("s", "flags1.yaml"));
+    write("two/t.yaml", &set("t", "flags2.yaml"));
+    write("flags1.yaml", &flag("f", 7));
+    write("flags2.yaml", &flag("g", 8));
+    let yaml = format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: one/}}\n    - {{connection: control, prefix: two/}}\n",
+        dir.path().display()
+    );
+    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
+        .await
+        .unwrap();
+    let loader = Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    );
+    let sink = crate::capture();
+    let (gather, mut places) = loader.into_lanes();
+
+    let both = [
+        logged("f-329b7e76a061-9ff7195a", "g", 8),
+        logged("f-59bb97620fa8-a0417734", "f", 2),
+    ]
+    .concat();
+    let steps = [
+        Case {
+            name: "both sources have unknown keys",
+            input: vec![],
+            want: warned(15, &both),
+        },
+        Case {
+            name: "one source is fixed",
+            input: vec![("flags1.yaml", flag("f", 0))],
+            want: warned(8, &logged("f-329b7e76a061-9ff7195a", "g", 8)),
+        },
+        Case {
+            name: "both are fixed",
+            input: vec![("flags2.yaml", flag("g", 0))],
+            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        },
+        Case {
+            name: "the second takes the name of the first",
+            input: vec![
+                ("two/t.yaml", set("s", "flags2.yaml")),
+                ("flags2.yaml", flag("g", 3)),
+            ],
+            want: vec![],
+        },
+    ];
+    let mut seen = 0;
+    for Case { name, input, want } in steps {
+        for (path, text) in input {
+            write(path, &text);
+        }
+        for lane in &mut places {
+            lane.pass().await;
+            let key = lane.lane_key().cloned().unwrap();
+            gather.publish(&key, lane.take_out().unwrap());
+        }
+        let lines = unknown_lines(&sink);
+        if want.is_empty() {
+            assert_eq!(lines.len(), seen, "{name}: {lines:?}");
+            continue;
+        }
+        seen += 1;
+        assert_eq!(lines.len(), seen, "{name}: {lines:?}");
+        for piece in want {
+            assert!(
+                lines[seen - 1].contains(&piece),
+                "{name}: {piece}: {lines:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

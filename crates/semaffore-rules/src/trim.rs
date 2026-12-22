@@ -10,6 +10,14 @@ use std::borrow::Cow;
 /// (a space that already ends the line is reused). A query on one line only loses its leading spaces.
 ///
 /// Not for a JSON Logic query: that is read as written (see [`Query::parse_rule`](crate::Query::parse_rule)).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::str_trim;
+///
+/// assert_eq!(str_trim("key eq\n  \"a\""), r#"key eq "a""#);
+/// ```
 #[must_use]
 pub fn str_trim(query: &str) -> Cow<'_, str> {
     if !query.contains('\n') {
