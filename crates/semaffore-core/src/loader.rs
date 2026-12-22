@@ -1192,8 +1192,9 @@ impl Loader {
                 cached.flags.len(),
             ))
         });
+        let segments = self.segment_objects(&rebuilt.segment_ids);
         self.served_objects
-            .insert(record.name.clone(), files.collect());
+            .insert(record.name.clone(), files.chain(segments).collect());
         self.served.insert(record.name.clone(), state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
@@ -3115,7 +3116,23 @@ impl Loader {
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
     }
 
-    /// The files of a build of `def` that touched `touched`: its flag files and its flag set file.
+    /// The segments files of `ids`, as `/info` lists them.
+    fn segment_objects<'a>(
+        &'a self,
+        ids: impl IntoIterator<Item = &'a ObjectId>,
+    ) -> impl Iterator<Item = ServedObject> {
+        ids.into_iter().filter_map(|id| {
+            let (_, doc) = self.segment_files.get(id)?;
+            let digest = self.segment_digests.get(id)?;
+            Some(ServedObject::segments(
+                (&id.0, &id.1),
+                digest,
+                doc.segments.len(),
+            ))
+        })
+    }
+
+    /// The files of a build of `def` that touched `touched`: its flag files, its flag set file and its segments files.
     fn built_objects(&self, def: &SetDef, touched: &BTreeSet<ObjectId>) -> Vec<ServedObject> {
         let flags = touched.iter().filter_map(|id| {
             let cached = self.flag_files.get(id)?;
@@ -3131,7 +3148,8 @@ impl Loader {
             let digest = self.set_files.get(id)?.digest.as_ref()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
-        flags.chain(set).collect()
+        let segments = self.segment_objects(self.segment_ids.get(&def.name).into_iter().flatten());
+        flags.chain(set).chain(segments).collect()
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
