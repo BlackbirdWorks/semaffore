@@ -77,7 +77,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 10. Visibility as design: private by default, `pub(crate)` next, `pub` only for the real API, every public item
     documented. Check: `unreachable_pub`, `missing_docs`.
 11. Tests go through the public API, table style, time and I/O injected through traits, no sleeps.
-    Check: review; tests live in `crates/*/tests`.
+    Check: review (no sleeps: see Testing); tests live in `crates/*/tests`.
 12. Tools hold the line: rustfmt, clippy pedantic as errors, no blanket allow. Check: `task lint`.
 13. Doc comments on every public item, with `# Errors` where it returns `Result` (state which error and when).
     Check: `missing_docs = "deny"`; `# Errors` is expected in review (`clippy::missing_errors_doc` comes with pedantic).
@@ -150,11 +150,13 @@ meet the rule yet and new and changed code must.
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
   that reads it; `resolve_secret_with` and `slow_factor_from` take a lookup; today `crates/semaffore/src/wire.rs`,
-  `resolve_secret` and `slow_factor` still read the environment directly), and no fixed sleep in a test (every
-  remaining sleep — virtual-clock advances in `crates/semaffore-http/tests/limits.rs`,
-  `crates/semaffore-valkey/tests/shards.rs` and `crates/semaffore/tests/shutdown_join.rs`, and the synchronous
-  child-process polls in `crates/semaffore/tests/process.rs` and `crates/semaffore/tests/cache.rs` — says why in a
-  comment).
+  `resolve_secret` and `slow_factor` still read the environment directly). No sleeps: see the next bullet.
+- **No sleeps in tests, only waits on the resource.** A test never waits a fixed time for something to happen: machines
+  differ in speed, and a sleep tuned to one fails on another. Wait for the event itself: a readiness signal or watch
+  channel of the code under test, the bounded wait helpers of `semaffore-testhelpers` (poll the real condition up to a
+  far ceiling), or the injected `ManualWaiter`/`ManualTicker`/clock. A short pause inside such a bounded poll of a real
+  condition is fine; a virtual-clock advance is not a sleep. If the code gives a test nothing to wait on, add the signal
+  to the code. A review finding a sleep replaces it; it is never made longer.
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
   `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
