@@ -29,7 +29,7 @@ pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
-    ScheduledStep, UnknownKeys,
+    ScheduledStep, UnknownKeys, Variations,
 };
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};

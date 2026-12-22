@@ -121,10 +121,7 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
         }
     }
     if let Some(variations) = &step.variations {
-        let target = flag.variations.get_or_insert_with(Default::default);
-        for (name, value) in variations {
-            target.insert(name.clone(), value.clone());
-        }
+        flag.overlay_variations(variations);
     }
     if step.version.is_some() {
         flag.version.clone_from(&step.version);

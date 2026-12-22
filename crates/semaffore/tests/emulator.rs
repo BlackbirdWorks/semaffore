@@ -300,7 +300,7 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
 
 /// The variation `a` of the flag `f`, the value that [`flags`] writes.
 fn variation_a(flags: &BTreeMap<String, semaffore_config::Flag>) -> Option<i64> {
-    flags.get("f")?.variations.as_ref()?.get("a")?.as_i64()
+    flags.get("f")?.variations()?.get("a")?.as_i64()
 }
 
 fn served(rig: &Rig, i: usize) -> Option<String> {

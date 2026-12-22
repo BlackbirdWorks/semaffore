@@ -17,7 +17,7 @@ fn read(input: &str) -> Result<Value, ConfigError> {
     Ok(flags
         .0
         .get("f")
-        .and_then(|flag| flag.variations.as_ref())
+        .and_then(|flag| flag.variations())
         .and_then(|v| v.get("a"))
         .cloned()
         .unwrap_or(Value::Null))
@@ -103,7 +103,7 @@ fn nested_and_scheduled_variations_resolve_too() {
     let text = "f:\n  variations: {a: [1_000, \"010\"], b: {k: 010}}\n  defaultRule: {name: d, variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      variations: {a: 1_0}\n";
     let flags = Flags::from_yaml(text).expect("reads");
     let flag = flags.0.get("f").expect("flag");
-    let variations = flag.variations.as_ref().expect("variations");
+    let variations = flag.variations().expect("variations");
     assert_eq!(
         variations.get("a"),
         Some(&Value::Sequence(vec![

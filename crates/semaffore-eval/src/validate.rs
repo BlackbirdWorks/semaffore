@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_config::{Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule};
+use semaffore_config::{Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule, Variations};
 use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query};
 use serde_json::Map;
 use thiserror::Error;
@@ -161,7 +161,7 @@ pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
     let mut out = Vec::new();
     for (key, flag) in &flags.0 {
         let mut found = validate_flag(flag);
-        if let Some(variations) = flag.variations.as_ref().filter(|v| !v.is_empty()) {
+        if let Some(variations) = flag.variations().filter(|v| !v.is_empty()) {
             check_steps(flag, variations, &mut found);
         }
         for (path, kind) in found {
@@ -245,7 +245,7 @@ fn check_finite(flag: &Flag, found: &mut Found) {
                 found.push((path.clone(), kind));
             }
         }
-        for value in step.variations.iter().flat_map(BTreeMap::values) {
+        for value in step.variations.iter().flat_map(Variations::values) {
             if let Some(kind) = servable(value) {
                 found.push((path.clone(), kind));
             }
@@ -263,13 +263,13 @@ fn check_finite(flag: &Flag, found: &mut Found) {
     }
 }
 
-fn check_variations(variations: &BTreeMap<String, Value>, found: &mut Found) {
+fn check_variations(variations: &Variations, found: &mut Found) {
     let mut expected: Option<&'static str> = None;
-    for (name, value) in variations {
+    for (name, value) in variations.iter() {
         if matches!(value, Value::Null) {
             found.push((
                 "variations".to_owned(),
-                FindingKind::NilVariationValue(name.clone()),
+                FindingKind::NilVariationValue(name.to_owned()),
             ));
             return;
         }
@@ -289,12 +289,7 @@ fn check_variations(variations: &BTreeMap<String, Value>, found: &mut Found) {
     }
 }
 
-fn check_percentages(
-    rule: &Rule,
-    variations: &BTreeMap<String, Value>,
-    path: &str,
-    found: &mut Found,
-) {
+fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
     let Some(percentages) = &rule.percentage else {
         return;
     };
@@ -329,12 +324,7 @@ fn check_percentages(
     }
 }
 
-fn check_progressive(
-    rule: &Rule,
-    variations: &BTreeMap<String, Value>,
-    path: &str,
-    found: &mut Found,
-) {
+fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -445,7 +435,7 @@ fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> 
 fn check_rule(
     rule: &Rule,
     is_default: bool,
-    variations: &BTreeMap<String, Value>,
+    variations: &Variations,
     path: &str,
     found: &mut Found,
 ) {
@@ -467,7 +457,7 @@ fn check_rule(
     let unknown = rule
         .variation
         .as_ref()
-        .filter(|name| !variations.contains_key(*name));
+        .filter(|name| !variations.contains_key(name));
     if let (true, Some(name)) = (simple, unknown) {
         found.push((path.to_owned(), FindingKind::InvalidVariation(name.clone())));
     }
@@ -483,7 +473,7 @@ fn complete(rollout: &ProgressiveRollout) -> bool {
 
 /// A step may bring half a rollout and complete one that the flag or an earlier step started: the flag is judged as it
 /// is once the steps up to each date are merged. Only the rules the steps named are judged.
-fn check_scheduled(flag: &Flag, variations: &BTreeMap<String, Value>, found: &mut Found) {
+fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
     let Some(steps) = flag.scheduled_rollout.as_deref() else {
         return;
     };
@@ -546,12 +536,7 @@ fn check_scheduled(flag: &Flag, variations: &BTreeMap<String, Value>, found: &mu
     }
 }
 
-fn check_rollout_complete(
-    rule: &Rule,
-    variations: &BTreeMap<String, Value>,
-    path: &str,
-    found: &mut Found,
-) {
+fn check_rollout_complete(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -565,7 +550,7 @@ fn check_rollout_complete(
 /// `flagspec.ValidateFlags` on the steps of a flag: the variations of a step that has some of its own are checked like
 /// those of the flag, and its rules, which may leave out what the rule they update holds, are checked for what they
 /// set, against the variations of the step or else of the flag. A disabled targeting rule is not checked.
-fn check_steps(flag: &Flag, flag_variations: &BTreeMap<String, Value>, found: &mut Found) {
+fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found) {
     for (index, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
         let path = format!("scheduledRollout[{index}]");
         let own = step.variations.as_ref().filter(|v| !v.is_empty());
@@ -586,7 +571,7 @@ fn check_steps(flag: &Flag, flag_variations: &BTreeMap<String, Value>, found: &m
             let unknown = rule
                 .variation
                 .as_ref()
-                .filter(|name| !variations.contains_key(*name));
+                .filter(|name| !variations.contains_key(name));
             if let (None, None, Some(name)) = (&rule.percentage, &rule.progressive_rollout, unknown)
             {
                 found.push((path.clone(), FindingKind::InvalidVariation(name.clone())));
@@ -596,12 +581,7 @@ fn check_steps(flag: &Flag, flag_variations: &BTreeMap<String, Value>, found: &m
 }
 
 /// The progressive rollout of a rule of a step: each half it brings is judged, none is required.
-fn check_partial_progressive(
-    rule: &Rule,
-    variations: &BTreeMap<String, Value>,
-    path: &str,
-    found: &mut Found,
-) {
+fn check_partial_progressive(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -614,7 +594,7 @@ fn check_partial_progressive(
         if let Some(name) = half
             .variation
             .as_ref()
-            .filter(|n| !variations.contains_key(*n))
+            .filter(|n| !variations.contains_key(n))
         {
             let kind = if is_initial {
                 FindingKind::ProgressiveInitialVariationUnknown(name.clone())
@@ -642,8 +622,8 @@ fn check_partial_progressive(
 
 fn validate_flag(flag: &Flag) -> Found {
     let mut found = Found::new();
-    let empty = BTreeMap::new();
-    let variations = flag.variations.as_ref().unwrap_or(&empty);
+    let empty = Variations::default();
+    let variations = flag.variations().unwrap_or(&empty);
     if variations.is_empty() {
         found.push(("variations".to_owned(), FindingKind::NoVariations));
         return found;
