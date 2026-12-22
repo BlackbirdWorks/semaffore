@@ -35,6 +35,23 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # From the base branch, so a pull request cannot change the prompt that reviews it.
+      - name: Take the review prompt from the base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          prompt=".github/claude-review-prompt.md"
+          out="$RUNNER_TEMP/claude-review-prompt.md"
+          if git cat-file -e "origin/${BASE_REF}:${prompt}" 2>/dev/null; then
+            git show "origin/${BASE_REF}:${prompt}" > "$out"
+          else
+            # The base has no prompt yet.
+            cp "$prompt" "$out"
+          fi
       - name: Review the pull request
         id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -48,7 +65,7 @@ jobs:
           # `default` permission mode denies every tool call that no rule allows (reads inside the checkout need none).
           claude_args: |
             --model claude-sonnet-5-6
-            --append-system-prompt-file .github/claude-review-prompt.md
+            --append-system-prompt-file ${{ runner.temp }}/claude-review-prompt.md
             --permission-mode default
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*)"
             --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent"
