@@ -1,0 +1,146 @@
+{
+  "flagSources": {
+    "lastPass": "2026-12-22T03:01:25.158266618Z",
+    "contentChecksum": "bc545d4b7fb4127eb89bc30f335aa210fa25aafd7ca5e8ec4b64f806387df390",
+    "objects": [
+      {
+        "name": "f-9646d8b9dc59-efbff5a8",
+        "kind": "flags",
+        "connection": "control",
+        "key": "f.yaml",
+        "checksum": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+        "size": 68
+      },
+      {
+        "name": "f-d05f029e9c6c-965c4d15",
+        "kind": "flags",
+        "connection": "second",
+        "key": "g.yaml",
+        "checksum": "965c4d15e253ef1b7d1453219332258624dc9fa9ab62f5d3c6a960ae6fa5f94f",
+        "size": 64
+      },
+      {
+        "name": "s-1ee3cd6fad4f",
+        "kind": "flagSets",
+        "connection": "control",
+        "key": "flagsets/1ee3cd6fad4f.yaml",
+        "checksum": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+        "size": 135
+      },
+      {
+        "name": "s-92dd63763f9b",
+        "kind": "flagSets",
+        "connection": "second",
+        "key": "flagsets/92dd63763f9b.yaml",
+        "checksum": "389f9178cc7cc567dd5f70c7d7ff2982de4c5b4705a74199ec55d2c5b6e1c167",
+        "size": 135
+      }
+    ],
+    "invalid": [],
+    "generation": 2,
+    "passes": 2,
+    "failures": 0,
+    "passesSeen": 2,
+    "flagSets": 2,
+    "flags": 2
+  },
+  "reloads": {
+    "applied": 2,
+    "ignored": 1,
+    "rejected": 0
+  },
+  "staleness": {
+    "lastConfirmed": "2026-12-22T03:01:25.158266618Z",
+    "lastSuccessfulReload": "2026-12-22T03:01:25.159940255Z",
+    "ageSeconds": 0.581926489
+  },
+  "lastReload": {
+    "at": "2026-12-22T03:01:25.159940255Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 2
+  },
+  "lastApplied": {
+    "at": "2026-12-22T03:01:25.159940255Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 2
+  },
+  "flagSets": [
+    {
+      "name": "s",
+      "state": "ready",
+      "problems": [],
+      "flags": 1,
+      "apiKeys": 1,
+      "rejected": 0
+    },
+    {
+      "name": "t",
+      "state": "ready",
+      "problems": [],
+      "flags": 1,
+      "apiKeys": 1,
+      "rejected": 0
+    }
+  ],
+  "objects": [
+    {
+      "name": "f-9646d8b9dc59-efbff5a8",
+      "kind": "flags",
+      "state": "ok",
+      "checksumHeld": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+      "checksumListed": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    },
+    {
+      "name": "f-d05f029e9c6c-965c4d15",
+      "kind": "flags",
+      "state": "ok",
+      "checksumHeld": "965c4d15e253ef1b7d1453219332258624dc9fa9ab62f5d3c6a960ae6fa5f94f",
+      "checksumListed": "965c4d15e253ef1b7d1453219332258624dc9fa9ab62f5d3c6a960ae6fa5f94f",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    },
+    {
+      "name": "s-1ee3cd6fad4f",
+      "kind": "flagSets",
+      "state": "ok",
+      "checksumHeld": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+      "checksumListed": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    },
+    {
+      "name": "s-92dd63763f9b",
+      "kind": "flagSets",
+      "state": "ok",
+      "checksumHeld": "389f9178cc7cc567dd5f70c7d7ff2982de4c5b4705a74199ec55d2c5b6e1c167",
+      "checksumListed": "389f9178cc7cc567dd5f70c7d7ff2982de4c5b4705a74199ec55d2c5b6e1c167",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    }
+  ],
+  "withdrawn": [],
+  "pendingRestart": [],
+  "public": {
+    "sets": [],
+    "flags": 0,
+    "present": false
+  },
+  "state": {
+    "lastSaveError": "",
+    "saves": 0,
+    "saveErrors": 0,
+    "keptFlags": 0,
+    "enabled": false
+  },
+  "disabledAdminKeys": 0,
+  "generation": 2,
+  "snapshot": 2
+}

@@ -1,5 +1,6 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
+mod body;
 mod delay_proxy;
 pub mod gofuzz;
 mod logs;
@@ -10,6 +11,7 @@ mod slow;
 mod spread;
 mod wait;
 
+pub use body::read_json;
 pub use delay_proxy::DelayProxy;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
@@ -19,7 +21,7 @@ pub use spread::spread_lines;
 pub use wait::wait_until;
 
 /// One entry for the `connections:` section: a file connection that a flag source can name.
-pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: flags}\n";
+pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
@@ -56,11 +58,13 @@ pub struct MemoryStore {
     wrong_type: AtomicBool,
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
+    set_reads: AtomicU64,
     commands: Mutex<Vec<Command>>,
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
     has_check: AtomicBool,
     meta_denied: AtomicBool,
+    hangs: AtomicBool,
 }
 
 impl MemoryStore {
@@ -132,6 +136,11 @@ impl MemoryStore {
         lock(&self.watched).clone()
     }
 
+    /// Makes every following read of a whole set never answer.
+    pub fn hang(&self) {
+        self.hangs.store(true, Ordering::SeqCst);
+    }
+
     /// Makes every following call fail (or work again).
     pub fn set_down(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
@@ -151,6 +160,12 @@ impl MemoryStore {
     #[must_use]
     pub fn calls(&self) -> u64 {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The number of reads of a whole set, failed ones included.
+    #[must_use]
+    pub fn set_reads(&self) -> u64 {
+        self.set_reads.load(Ordering::SeqCst)
     }
 
     /// Every command received by lookup round trips, in order.
@@ -223,6 +238,10 @@ impl Store for MemoryStore {
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(async move {
+            self.set_reads.fetch_add(1, Ordering::SeqCst);
+            if self.hangs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
             }

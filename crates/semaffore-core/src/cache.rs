@@ -1,0 +1,128 @@
+//! The cache directory port (semaphore `cachestate`).
+//!
+//! The flag sets the relay serves are saved after they changed and
+//! restored before the first pass, so a restart serves the last content while a source is down.
+
+use std::sync::Arc;
+
+use semaffore_config::ApiKey;
+/// The clock that dates a saved generation.
+pub use semaffore_eval::Clock;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::watch;
+
+use crate::source::BoxFuture;
+use crate::state::{Registry, Status};
+
+/// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
+pub const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
+
+/// One flag file or segments file of a served flag set, with the exact stored bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRecord {
+    /// A segments file, else a flag file.
+    pub segments: bool,
+    /// Connection name.
+    pub connection: String,
+    /// Object key.
+    pub key: String,
+    /// The bytes as read.
+    pub body: Arc<[u8]>,
+    /// The modification time the store reported.
+    pub modified: Option<jiff::Timestamp>,
+}
+
+/// What a served flag set was built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetRecord {
+    /// Name of the flag set.
+    pub name: String,
+    /// Connection of the flag set file, [`BOOTSTRAP_CONNECTION`] for the flag set `default`.
+    pub connection: String,
+    /// Identifies the flag set file (see [`set_id`]).
+    pub id: String,
+    /// Plain API keys as the flag set file lists them.
+    pub api_keys: Vec<ApiKey>,
+    /// Flag files then segments files, in the order of the flag set.
+    pub objects: Vec<ObjectRecord>,
+    /// The modification time of the flag set file.
+    pub modified: Option<jiff::Timestamp>,
+}
+
+/// The identity of a flag set file (semaphore `setObjectName` of `Ref.String`).
+#[must_use]
+pub fn set_id(file: Option<(&str, &str)>) -> String {
+    let origin = file.map_or_else(
+        || "the flags section of the bootstrap file".to_owned(),
+        |(connection, key)| format!("{connection}/{key}"),
+    );
+    let digest = Sha256::digest(origin.as_bytes());
+    format!(
+        "s-{}",
+        crate::text::hex(digest.get(..6).unwrap_or_default())
+    )
+}
+
+/// The place where the served flag sets are kept between runs. One writer owns it. Failures are the adapter's to log:
+/// they never stop the relay.
+pub trait SnapshotCache: Send + Sync {
+    /// The flag sets saved by an earlier run; empty when there is nothing usable.
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>>;
+
+    /// True when the place is not used at all, as [`SnapshotCache::restore`] found it: nothing is saved then and
+    /// `/info` does not show it as in use.
+    fn refused(&self) -> bool {
+        false
+    }
+
+    /// Save the flag sets that are served now; false when that failed.
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool>;
+}
+
+/// Save what is served after each change until the stop; the last state is written before this returns. The channels
+/// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
+/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
+pub(crate) async fn run_writer(
+    mut cache: Box<dyn SnapshotCache>,
+    registry: Arc<Registry>,
+    status: Arc<Status>,
+    mut saved: Vec<Arc<SetRecord>>,
+    mut stop: watch::Receiver<bool>,
+) {
+    status.cache_in_use();
+    let mut published = registry.subscribe();
+    let mut passes = status.subscribe();
+    // a dropped sender is a stop too: without this the wait below returns at once on every turn
+    let mut abandoned = false;
+    loop {
+        let stopping = abandoned || *stop.borrow();
+        published.mark_unchanged();
+        passes.mark_unchanged();
+        // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
+        // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
+        // valid or without its claim leaves the copy although another source is unread. A source that is down takes
+        // nothing away, because its restored flag sets are served. Only a save that fails leaves an older copy, and it
+        // is tried again after each pass and at the stop. (semaphore waits for every source and keeps such keys.)
+        let now: Vec<Arc<SetRecord>> = registry
+            .load()
+            .sets()
+            .filter_map(|set| set.record.clone())
+            .collect();
+        if now != saved {
+            let worked = cache.save(&now).await;
+            status.saved(worked);
+            // a failed save is tried again after the next pass, and at the stop
+            if worked {
+                saved = now;
+            }
+        }
+        if stopping {
+            return;
+        }
+        tokio::select! {
+            changed = published.changed() => if changed.is_err() { return },
+            changed = passes.changed() => if changed.is_err() { return },
+            stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
+        }
+    }
+}

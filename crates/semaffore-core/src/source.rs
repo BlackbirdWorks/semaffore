@@ -77,6 +77,14 @@ pub enum SourceError {
     /// The object has no bytes: semaphore keeps what it had and tries again (`the object is empty`).
     #[error("the object is empty")]
     Empty,
+    /// The root of the source cannot be opened: missing, not mounted, not a directory or not readable. Never a removal
+    /// (semaphore `ErrRootUnavailable`): what was read from the source stands.
+    #[error("root directory unavailable")]
+    RootUnavailable,
+    /// The store refuses the object: permissions, a link that leaves the root, a link loop, not a regular file
+    /// (semaphore `ReasonDenied`).
+    #[error("the store refuses the object (denied)")]
+    Denied,
     /// The store failed; the text is the kind of the failure.
     #[error("source failed: {0}")]
     Failed(String),
@@ -86,6 +94,23 @@ pub enum SourceError {
 pub trait Source: Send + Sync {
     /// The objects whose key starts with `prefix`, sorted by key.
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
+
+    /// The entry that [`Source::list`] gives for exactly `key`, none when there is no such object (semaphore
+    /// `Lister.Head`): a source that has directories asks for the one file and walks nothing, so an unreadable
+    /// directory beside it says nothing about it. The second value is that of [`Source::list_paged`].
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            let (found, paged) = self.list_paged(key).await;
+            let found = found.map(|mut found| {
+                found.retain(|o| o.key == key);
+                found
+            });
+            (found, paged)
+        })
+    }
 
     /// [`Source::list`] that also tells whether the store answered a page of a listing that then failed.
     fn list_paged<'a>(
