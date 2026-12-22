@@ -197,9 +197,9 @@ fn tokens() {
             ),
         },
         Case {
-            name: "a fault of the scanner, where its token starts",
+            name: "a fault of the scanner: the token that may be a key is held back",
             input: "[] \"x",
-            want: (&[Other, Other, Other], "Some(Some(3))"),
+            want: (&[Other], "Some(Some(3))"),
         },
         Case {
             name: "a fault of the reader has no place",
