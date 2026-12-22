@@ -3,6 +3,7 @@
 //! semaphore applies `flagSets.sources` and `auth.adminKeys` in place. This relay has no admin API; the source list is
 //! handed to the lanes of the poll loop, everything else that differs waits for a restart.
 
+use semaffore_core::secret::Lookup;
 use std::path::Path;
 
 use semaffore_config::{Bootstrap, ConfigError, Connection, FlagSets, IgnoredKey, Overrides};
@@ -40,7 +41,7 @@ pub struct Reread {
 /// use semaffore_config::{Bootstrap, Overrides};
 ///
 /// # async fn check(running: &Bootstrap) {
-/// let outcome = read_again(std::path::Path::new("bootstrap.yaml"), &Overrides::default(), running).await;
+/// let outcome = read_again(std::path::Path::new("bootstrap.yaml"), &Overrides::default(), running, &|_| None).await;
 /// if let Ok(Outcome::NeedsRestart(settings)) = outcome.map(|read| read.outcome) {
 ///     assert!(!settings.is_empty());
 /// }
@@ -54,6 +55,7 @@ pub async fn read_again(
     config: &Path,
     overrides: &Overrides,
     running: &Bootstrap,
+    var: &Lookup,
 ) -> Result<Reread, RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     // the parse is CPU bound: off the runtime, so requests are served while it runs
@@ -86,7 +88,7 @@ pub async fn read_again(
     };
     Ok(Reread {
         sources: set_sources(&next),
-        admin_keys: crate::wire::admin_keys(&next).await?,
+        admin_keys: crate::wire::admin_keys(&next, var).await?,
         outcome,
         ignored: next.ignored,
     })

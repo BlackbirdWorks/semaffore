@@ -21,6 +21,7 @@ use semaffore_core::poll::{
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
+use semaffore_core::secret::Lookup;
 use semaffore_core::segments::SegmentSetup;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
@@ -203,11 +204,12 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
 ///
 /// # Errors
 /// As [`run_with`].
-pub async fn run(config: &Path) -> Result<(), RunError> {
+pub async fn run(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
     Box::pin(run_with(
         config,
         &Overrides::default(),
         &Variables::default(),
+        var,
     ))
     .await
 }
@@ -274,6 +276,7 @@ fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String
 ///     std::path::Path::new("bootstrap.yaml"),
 ///     &Overrides::default(),
 ///     &Variables::default(),
+///     std::sync::Arc::new(|_: &str| None),
 /// )
 /// .await
 /// # }
@@ -286,6 +289,7 @@ pub async fn run_with(
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
+    var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
@@ -294,7 +298,7 @@ pub async fn run_with(
     let hangup = signal(SignalKind::hangup());
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let parts = from_bootstrap(&bootstrap).await?;
+    let parts = from_bootstrap(&bootstrap, var.as_ref()).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
@@ -354,7 +358,7 @@ pub async fn run_with(
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
-    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), to);
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap, var), to);
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -640,7 +644,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 /// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
-    (config, overrides, running): (&Path, &Overrides, Bootstrap),
+    (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
         &watch::Sender<bool>,
@@ -673,12 +677,13 @@ fn spawn_reload(
             // the set owns it: a stop below or an abort of this task drops the set, which aborts the read
             let mut job = JoinSet::new();
             job.spawn({
-                let (config, overrides, running) = (
+                let (config, overrides, running, var) = (
                     Arc::clone(&config),
                     Arc::clone(&overrides),
                     Arc::clone(&running),
+                    Arc::clone(&var),
                 );
-                async move { reload::read_again(&config, &overrides, &running).await }
+                async move { reload::read_again(&config, &overrides, &running, var.as_ref()).await }
             });
             let ended = tokio::select! {
                 ended = job.join_next() => ended,

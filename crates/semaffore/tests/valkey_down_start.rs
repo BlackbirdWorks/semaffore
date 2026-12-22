@@ -45,9 +45,12 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
         dir.path().display(),
     );
     let began = Instant::now();
-    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
-        .await
-        .unwrap();
+    let parts = Box::pin(from_bootstrap(
+        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &|_| None,
+    ))
+    .await
+    .unwrap();
     assert!(
         began.elapsed() < BOUND,
         "the wiring took {:?}",

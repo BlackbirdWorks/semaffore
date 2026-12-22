@@ -285,9 +285,12 @@ impl Relay {
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {connection}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n{more}",
             dir.path().display()
         );
-        let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
-            .await
-            .unwrap();
+        let parts = Box::pin(from_bootstrap(
+            &Bootstrap::from_yaml(&yaml).unwrap(),
+            &|_| None,
+        ))
+        .await
+        .unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
         let mut loader = Loader::new(

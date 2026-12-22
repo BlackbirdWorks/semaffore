@@ -68,7 +68,11 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
         ),
     )
     .unwrap();
-    let relay = tokio::spawn(async move { run(&config).await.map_err(|e| e.to_string()) });
+    let relay = tokio::spawn(async move {
+        run(&config, std::sync::Arc::new(|_: &str| None))
+            .await
+            .map_err(|e| e.to_string())
+    });
     // the exporter sends a batch on its own schedule: wait for the exports that name the listing span, and the
     // attributes of the pass span with the configured place
     let missing = tokio::task::spawn_blocking(move || {

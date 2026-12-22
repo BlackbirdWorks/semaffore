@@ -32,6 +32,7 @@ use glide::{
 };
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
+use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
@@ -905,8 +906,18 @@ impl ValkeyStore {
     ///
     /// # Errors
     /// [`ValkeyBuildError`] for settings that cannot be used.
-    pub async fn connect(name: &str, conn: &ValkeyConnection) -> Result<Self, ValkeyBuildError> {
-        Box::pin(Self::connect_with(name, conn, &GlideOptions::default())).await
+    pub async fn connect(
+        name: &str,
+        conn: &ValkeyConnection,
+        var: &Lookup,
+    ) -> Result<Self, ValkeyBuildError> {
+        Box::pin(Self::connect_with(
+            name,
+            conn,
+            &GlideOptions::default(),
+            var,
+        ))
+        .await
     }
 
     /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
@@ -960,6 +971,7 @@ impl ValkeyStore {
         name: &str,
         conn: &ValkeyConnection,
         options: &GlideOptions,
+        var: &Lookup,
     ) -> Result<(Link, Option<dial::Dial>), ValkeyBuildError> {
         let addresses = conn
             .addresses
@@ -972,7 +984,7 @@ impl ValkeyStore {
             .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
         let tls = conn.tls.as_ref().filter(|t| t.enable);
         let roots = Self::roots(name, tls, options).await?;
-        let credentials = Self::credentials(name, conn).await?;
+        let credentials = Self::credentials(name, conn, var).await?;
         let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
         let link = Link {
             addresses,
@@ -995,6 +1007,7 @@ impl ValkeyStore {
         name: &str,
         conn: &ValkeyConnection,
         options: &GlideOptions,
+        var: &Lookup,
     ) -> Result<Self, ValkeyBuildError> {
         if conn.sentinel.is_some() {
             return Err(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
@@ -1012,7 +1025,7 @@ impl ValkeyStore {
         let lookup_timeout = conn
             .lookup_timeout
             .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
-        let (link, dial) = Self::link(name, conn, options).await?;
+        let (link, dial) = Self::link(name, conn, options, var).await?;
         let (io_timeout, connect_timeout) = (link.io_timeout, link.connect_timeout);
         let broken = || ValkeyBuildError::Client(name.to_owned());
         let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
@@ -1107,11 +1120,12 @@ impl ValkeyStore {
     async fn credentials(
         name: &str,
         conn: &ValkeyConnection,
+        var: &Lookup,
     ) -> Result<Option<ServerCredentials>, ValkeyBuildError> {
         if conn.password.is_none() {
             return Ok(None);
         }
-        let password = semaffore_core::secret::resolve_secret(conn.password.as_ref())
+        let password = semaffore_core::secret::resolve_secret_with(conn.password.as_ref(), var)
             .await
             .ok()
             .flatten()

@@ -55,7 +55,13 @@ async fn otel_ca_certificate_is_read_from_variables() {
         let variables = Variables::read(|name| {
             (name == "OTEL_EXPORTER_OTLP_CERTIFICATE").then(|| case.path.clone())
         });
-        let result = Box::pin(run_with(&config, &Overrides::default(), &variables)).await;
+        let result = Box::pin(run_with(
+            &config,
+            &Overrides::default(),
+            &variables,
+            std::sync::Arc::new(|_: &str| None),
+        ))
+        .await;
         let Err(RunError::Wire(WireError::Telemetry(message))) = result else {
             panic!(
                 "{}: expected WireError::Telemetry, got {result:?}",

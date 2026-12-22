@@ -23,7 +23,7 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
     ];
     for (row, exporters, text) in rows {
         let bootstrap = Bootstrap::from_yaml(&format!("{BASE}{exporters}")).unwrap();
-        let Err(err) = from_bootstrap(&bootstrap).await else {
+        let Err(err) = from_bootstrap(&bootstrap, &|_| None).await else {
             panic!("{row}: the start was not refused");
         };
         assert!(matches!(err, WireError::Exporter(..)), "{row}: {err}");
@@ -49,5 +49,5 @@ async fn meta_is_a_known_key_of_the_exporter_and_the_start_goes_on() {
             .map(String::as_str),
         Some("a")
     );
-    assert!(from_bootstrap(&bootstrap).await.is_ok());
+    assert!(from_bootstrap(&bootstrap, &|_| None).await.is_ok());
 }

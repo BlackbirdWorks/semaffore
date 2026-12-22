@@ -151,8 +151,8 @@ meet the rule yet and new and changed code must.
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
-  that reads it; `resolve_secret_with` and `slow_factor_from` take a lookup; today `crates/semaffore/src/wire.rs`,
-  `resolve_secret` and `slow_factor` still read the environment directly). No sleeps: see the next bullet.
+  that reads it and hands a `semaffore_core::secret::Lookup` down; `slow_factor` is the edge of the test harness, which
+  has no `main`, and `slow_factor_from` takes a lookup). No sleeps: see the next bullet.
 - **No sleeps in tests, only waits on the resource.** A test never waits a fixed time for something to happen: machines
   differ in speed, and a sleep tuned to one fails on another. Wait for the event itself: a readiness signal or watch
   channel of the code under test, the bounded wait helpers of `semaffore-testhelpers` (poll the real condition up to a

@@ -39,7 +39,7 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
         let path = dir.path().join("bootstrap.yaml");
         std::fs::write(&path, case.next).unwrap();
         let running = Bootstrap::from_yaml(RUNNING).unwrap();
-        let got = read_again(&path, &Overrides::default(), &running).await;
+        let got = read_again(&path, &Overrides::default(), &running, &|_| None).await;
         let refused = matches!(
             &got,
             Err(semaffore::app::RunError::Config(ConfigError::Invalid { path, .. })) if path == "flagSets.sources"

@@ -209,7 +209,7 @@ async fn an_s3_pass_logs_no_credential() {
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
         unreachable!()
     };
-    let source = S3Source::connect("s3", conn).await.unwrap();
+    let source = S3Source::connect("s3", conn, &|_| None).await.unwrap();
     let _ = source.list("flagsets/").await;
     let request = first_request(&rx);
     // the request carries the credential: the row proves the client did sign with it
@@ -239,7 +239,7 @@ async fn a_valkey_connect_logs_no_password() {
         unreachable!()
     };
     let bound = semaffore_testhelpers::scaled(Duration::from_secs(60));
-    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn)).await;
+    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn, &|_| None)).await;
     // the start check dials and probes too, when the client could be made
     if let Ok(Ok(store)) = made {
         let _ = tokio::time::timeout(bound, store.probe()).await;

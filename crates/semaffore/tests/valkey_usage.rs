@@ -196,7 +196,9 @@ impl Relay {
             dir.path().display()
         );
         let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-        let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
+        let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
+            .await
+            .unwrap();
         let flusher = parts.flusher.unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());

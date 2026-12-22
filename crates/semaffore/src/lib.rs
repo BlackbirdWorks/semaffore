@@ -24,7 +24,7 @@ pub mod unapplied;
 /// ",
 /// )?;
 /// let runtime = tokio::runtime::Runtime::new()?;
-/// let parts = runtime.block_on(from_bootstrap(&bootstrap))?;
+/// let parts = runtime.block_on(from_bootstrap(&bootstrap, &|_| None))?;
 /// assert!(parts.sources.contains_key("control"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```

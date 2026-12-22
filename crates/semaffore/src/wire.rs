@@ -17,6 +17,7 @@ use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
+use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
     BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
 };
@@ -147,14 +148,16 @@ pub struct Parts {
 ///
 /// # Errors
 /// [`WireError::AdminKey`] for a reference that cannot be read.
-pub async fn admin_keys(bootstrap: &Bootstrap) -> Result<Vec<ApiKey>, WireError> {
+pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKey>, WireError> {
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
         let text = match key {
             AdminKey::Plain(text) => Some(text.clone()),
-            AdminKey::Secret(secret) => semaffore_core::secret::resolve_secret(Some(secret))
-                .await
-                .map_err(|_| WireError::AdminKey(index))?,
+            AdminKey::Secret(secret) => {
+                semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                    .await
+                    .map_err(|_| WireError::AdminKey(index))?
+            }
         };
         keys.extend(text.map(ApiKey::from));
     }
@@ -236,9 +239,9 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 ///
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
-pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
     crate::unapplied::warn(&bootstrap.ignored);
-    let usage = usage_exporter(bootstrap).await?;
+    let usage = usage_exporter(bootstrap, var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
@@ -252,7 +255,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 sources.insert(name.clone(), file_source(name, file, &mut limits)?);
             }
             Connection::S3(s3) => {
-                let mut source = S3Source::connect(name, s3)
+                let mut source = S3Source::connect(name, s3, var)
                     .await?
                     .with_pass_trace(pass_trace.clone());
                 // the limit counts every page of a listing and every read of the connection
@@ -267,7 +270,8 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 if bootstrap_reads_flags_from(bootstrap, name) {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
-                let store = valkey_store(name, valkey, call_timeout(bootstrap), &mut gates).await?;
+                let store =
+                    valkey_store(name, valkey, call_timeout(bootstrap), &mut gates, var).await?;
                 if store.read_only_endpoint() {
                     read_only.push(name.clone());
                 }
@@ -287,8 +291,14 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
     )?;
     let address_of_ops = ops_address(bootstrap)?;
-    let (main_tls, ops_tls) =
-        identities(bootstrap, &address, address_of_ops.as_deref(), &settings).await?;
+    let (main_tls, ops_tls) = identities(
+        bootstrap,
+        &address,
+        address_of_ops.as_deref(),
+        &settings,
+        var,
+    )
+    .await?;
     Ok(Parts {
         main_tls,
         ops_tls,
@@ -328,7 +338,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         checks: gates.checks,
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
-        admin_keys: Box::pin(admin_keys(bootstrap)).await?,
+        admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
 }
 
@@ -482,6 +492,7 @@ fn instance_id() -> String {
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
+    var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     // one exporter is served, the first by name
     let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
@@ -524,7 +535,7 @@ async fn usage_exporter(
         default_io_timeout: Some(EXPORTER_TIMEOUT),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with(connection, valkey, &options).await?;
+    let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
     let sink = ValkeyUsageSink::new(
         store,
         layout,
@@ -692,9 +703,10 @@ async fn valkey_store(
     valkey: &semaffore_config::ValkeyConnection,
     call_timeout: Duration,
     gates: &mut Gates,
+    var: &Lookup,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
     let store = Arc::new(
-        ValkeyStore::connect(name, valkey)
+        ValkeyStore::connect(name, valkey, var)
             .await?
             .with_call_timeout(call_timeout),
     );
@@ -730,10 +742,11 @@ async fn identities(
     address: &str,
     ops: Option<&str>,
     settings: &Settings,
+    var: &Lookup,
 ) -> Result<(Option<Identity>, Option<Identity>), WireError> {
-    let main = listener_identity(bootstrap, Role::Api, address, settings).await?;
+    let main = listener_identity(bootstrap, Role::Api, address, settings, var).await?;
     let ops = match ops {
-        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings).await?,
+        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings, var).await?,
         None => None,
     };
     Ok((main, ops))
@@ -761,6 +774,7 @@ async fn listener_identity(
     role: Role,
     address: &str,
     settings: &Settings,
+    var: &Lookup,
 ) -> Result<Option<Identity>, WireError> {
     let Some((index, listener)) = listener_of(bootstrap, role) else {
         return Ok(None);
@@ -780,7 +794,7 @@ async fn listener_identity(
         Role::Api => "api",
         Role::Ops => "ops",
     };
-    let source = cert_source(&block, index, address).await?;
+    let source = cert_source(&block, index, address, var).await?;
     let tls = TlsSettings {
         name: name.to_owned(),
         source,
@@ -796,7 +810,12 @@ async fn listener_identity(
     Ok(Some(identity))
 }
 
-async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSource, WireError> {
+async fn cert_source(
+    block: &Tls,
+    index: usize,
+    address: &str,
+    var: &Lookup,
+) -> Result<CertSource, WireError> {
     if let (Some(cert_file), Some(key_file)) = (
         block.cert_file.as_deref().filter(|f| !f.is_empty()),
         block.key_file.as_deref().filter(|f| !f.is_empty()),
@@ -808,8 +827,8 @@ async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSou
     }
     if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
         return Ok(CertSource::Pem {
-            cert: pem_secret(cert, index, "cert")?,
-            key: Redacted::new(pem_secret(key, index, "key")?),
+            cert: pem_secret(cert, index, "cert", var)?,
+            key: Redacted::new(pem_secret(key, index, "key", var)?),
         });
     }
     let bind_host = address
@@ -833,7 +852,12 @@ async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSou
 }
 
 /// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
-fn pem_secret(secret: &Secret, index: usize, key: &'static str) -> Result<Vec<u8>, WireError> {
+fn pem_secret(
+    secret: &Secret,
+    index: usize,
+    key: &'static str,
+    var: &Lookup,
+) -> Result<Vec<u8>, WireError> {
     use base64::Engine;
     let fail = |why: String| WireError::TlsSecret { index, key, why };
     let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
@@ -841,8 +865,7 @@ fn pem_secret(secret: &Secret, index: usize, key: &'static str) -> Result<Vec<u8
         (None, Some(name)) => (name, true),
         (None, None) => return Err(fail("not set".to_owned())),
     };
-    let value =
-        std::env::var(name).map_err(|_| fail(format!("environment variable {name} is not set")))?;
+    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
     let text = if encoded {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(value.trim())

@@ -230,7 +230,7 @@ async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTrac
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
         .await
         .unwrap();
     let exporter = InMemorySpanExporter::default();

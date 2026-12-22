@@ -62,7 +62,7 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served() {
             "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             dir.path().display()
         );
-        let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap())
+        let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap(), &|_| None)
             .await
             .unwrap();
         let registry = Arc::new(Registry::new());

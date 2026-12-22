@@ -244,7 +244,11 @@ async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> A
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    Arc::new(ValkeyStore::connect_with("v", conn, options).await.unwrap())
+    Arc::new(
+        ValkeyStore::connect_with("v", conn, options, &|_| None)
+            .await
+            .unwrap(),
+    )
 }
 
 impl Drop for Server {
@@ -2849,7 +2853,11 @@ async fn connect_timed(
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    Arc::new(ValkeyStore::connect_with("v", conn, options).await.unwrap())
+    Arc::new(
+        ValkeyStore::connect_with("v", conn, options, &|_| None)
+            .await
+            .unwrap(),
+    )
 }
 
 const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown}\n";

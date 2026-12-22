@@ -485,14 +485,18 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
     for (name, yaml, want) in rows {
         let outcome = match Bootstrap::from_yaml(&yaml) {
             Err(error) => error.to_string(),
-            Ok(bootstrap) => from_bootstrap(&bootstrap).await.err().unwrap().to_string(),
+            Ok(bootstrap) => from_bootstrap(&bootstrap, &|_| None)
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
         };
         assert!(outcome.contains(want), "{name}: {outcome}");
     }
     let ok = format!(
         "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:{ops_port}\"}}\n"
     );
-    let parts = from_bootstrap(&Bootstrap::from_yaml(&ok).unwrap())
+    let parts = from_bootstrap(&Bootstrap::from_yaml(&ok).unwrap(), &|_| None)
         .await
         .unwrap();
     assert_eq!(
@@ -504,6 +508,7 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
             "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}"
         ))
         .unwrap(),
+        &|_| None,
     )
     .await
     .unwrap();
