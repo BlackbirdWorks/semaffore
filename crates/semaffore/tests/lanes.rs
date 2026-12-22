@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
@@ -1082,6 +1084,69 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
         rig.schedule.tick();
         rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), Some(1), "{}: after a pass", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// What a place takes over stands in only for the flag set file it came from: another file that defines the same name
+/// never gives its API keys the flags of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
+    struct Case {
+        name: &'static str,
+        /// Another file that defines `x`, listed before the one that was served, with its API key in base64.
+        other: Option<&'static str>,
+        /// The API key that is asked with, in base64.
+        asked: &'static str,
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "another file of the same name takes over",
+            other: Some("bmV3LWtleQ=="),
+            asked: "bmV3LWtleQ==",
+            want: None,
+        },
+        Case {
+            name: "the same file under the new place",
+            other: None,
+            asked: "b2xkLWtleQ==",
+            want: Some(1),
+        },
+    ];
+    let decoded = |key: &str| String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+    let set = |key: &str| format!("{SET}apiKeys: [{}]\n", decoded(key));
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        double.files().remove("sets/x.yaml");
+        double.put("sets/z.yaml", &set("b2xkLWtleQ=="));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: served", case.name);
+        if let Some(key) = case.other {
+            double.put("sets/a.yaml", &set(key));
+        }
+        *double
+            .read_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(|| SourceError::Failed("down".to_owned()));
+        let before = rig.status.passes();
+        // another spelling of the prefix: a new place that covers the flag set file
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(1)).await;
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(2)).await;
+        let got = rig
+            .registry
+            .load()
+            .resolve(&decoded(case.asked))
+            .map(|set| set.flags.len());
+        assert_eq!(got, case.want, "{}", case.name);
         rig.stopped().await;
     }
 }

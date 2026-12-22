@@ -808,7 +808,7 @@ pub struct Loader {
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
-    served_place: HashMap<String, usize>,
+    served_place: HashMap<String, (usize, Option<ObjectId>)>,
     /// The files what a flag set served last was built from, as `/info` lists them.
     served_objects: HashMap<String, Vec<ServedObject>>,
     // the failures of the last pass, by place
@@ -1142,7 +1142,8 @@ impl Loader {
                 self.modified.insert(entry.name.clone(), date);
             }
             // the place number inside this lane, as `discover` gives it to the definitions
-            self.served_place.insert(entry.name.clone(), 0);
+            self.served_place
+                .insert(entry.name.clone(), (0, entry.file));
             self.served_objects
                 .insert(entry.name.clone(), entry.objects);
             self.served.insert(entry.name, state);
@@ -1162,7 +1163,7 @@ impl Loader {
             self.modified.insert(record.name.clone(), date);
         }
         // the place number inside this lane, as `discover` gives it to the definitions
-        self.served_place.insert(record.name.clone(), 0);
+        self.served_place.insert(record.name.clone(), (0, None));
         let files = rebuilt.flag_files.iter().filter_map(|(id, cached)| {
             let digest = cached.digest.as_ref()?;
             Some(ServedObject::flags(
@@ -2986,7 +2987,10 @@ impl Loader {
             return None;
         }
         match self.served_place.get(&def.name) {
-            Some(place) if *place == def.place => self.served.get(&def.name),
+            // what was taken over stands in only for the flag set file it came from
+            Some((place, from)) if *place == def.place && (from.is_none() || *from == def.file) => {
+                self.served.get(&def.name)
+            }
             _ => None,
         }
     }
@@ -3071,7 +3075,8 @@ impl Loader {
             }
             Standing::Current if !unusable => {
                 self.served.insert(def.name.clone(), state.clone());
-                self.served_place.insert(def.name.clone(), def.place);
+                self.served_place
+                    .insert(def.name.clone(), (def.place, None));
                 self.note_date(&def.name);
                 serve_state(def, state, entries);
                 let built = self.built_objects(def, touched);
