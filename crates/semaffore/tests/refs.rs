@@ -406,7 +406,89 @@ async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
             files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
             state: "empty",
             asks: vec![("KEY_S", "alice", 401, "")],
-            logs: &["a flag set file is not usable"],
+            logs: &[],
+        })
+        .await;
+    }
+}
+
+fn files_of(
+    name: &'static str,
+    sets: &[(&'static str, &'static str, &str)],
+    asks: Vec<(&'static str, &'static str, u16, &'static str)>,
+) -> Case {
+    Case {
+        boot: ("", SETS.to_owned()),
+        logs: &[],
+        ..admins(name, sets, "serving", asks)
+    }
+}
+
+#[tokio::test]
+async fn a_set_file_that_names_a_key_of_an_earlier_one_is_not_served_at_all() {
+    let served = "one=in:-";
+    for case in [
+        files_of(
+            "the other key of the later file grants nothing",
+            &[
+                ("sets/a.yaml", "a", "KEY_S"),
+                ("sets/b.yaml", "b", "KEY_S, KEY_T"),
+            ],
+            vec![("KEY_S", "u", 200, served), ("KEY_T", "u", 401, "")],
+        ),
+        files_of(
+            "the later file claims nothing, so a third one has its key",
+            &[
+                ("sets/a.yaml", "a", "KEY_S"),
+                ("sets/b.yaml", "b", "KEY_S, KEY_T"),
+                ("sets/c.yaml", "c", "KEY_T, KEY_A"),
+            ],
+            vec![
+                ("KEY_S", "u", 200, served),
+                ("KEY_T", "u", 200, served),
+                ("KEY_A", "u", 200, served),
+            ],
+        ),
+    ] {
+        check(case).await;
+    }
+}
+
+#[tokio::test]
+async fn a_set_with_no_segments_document_reads_not_configured() {
+    let matching = "m:\n  variations: {on: in, off: out}\n  targeting: [{query: 'targetingKey in segment(\"vip\")', onError: match, variation: on}]\n  defaultRule: {variation: off}\n";
+    let set = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\n";
+    for (name, segments, flags) in [
+        (
+            "no segments",
+            "",
+            "deny=in:NOT_CONFIGURED m=out:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
+        ),
+        (
+            "a prefix with no file",
+            "segments: [{prefix: none/}]\n",
+            "deny=in:NOT_CONFIGURED m=out:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
+        ),
+        (
+            "a document that defines other names",
+            "segments: [{key: a.yaml}]\n",
+            "deny=in:- m=out:- plain=out:-",
+        ),
+    ] {
+        check(Case {
+            name,
+            boot: ("", SETS.to_owned()),
+            files: vec![
+                ("flags.yaml", format!("{FLAGS}{matching}")),
+                (
+                    "a.yaml",
+                    format!("{HEAD}{{name: other, members: [alice]}}\n"),
+                ),
+                ("sets/s.yaml", format!("{set}{segments}")),
+            ],
+            state: "serving",
+            asks: vec![("KEY_S", "alice", 200, flags)],
+            logs: &["the rule uses a segment that is not defined"],
         })
         .await;
     }

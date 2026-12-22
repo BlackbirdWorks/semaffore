@@ -61,6 +61,16 @@ pub struct LaneOut {
     pub incomplete: bool,
 }
 
+/// semaphore `assignClaims`: the keys of a flag set are claimed all together. One that names a key of an earlier flag
+/// set is not served at all and claims none.
+pub(crate) fn claim(claimed: &mut Vec<ApiKey>, keys: &[ApiKey]) -> bool {
+    if keys.iter().any(|key| claimed.contains(key)) {
+        return false;
+    }
+    claimed.extend(keys.iter().cloned());
+    true
+}
+
 /// What a lane looks at: the identity of a place. A lane whose place is still configured after a change keeps running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaneKey {
@@ -212,25 +222,24 @@ impl Gather {
         for (slot, (_, place)) in slots.outs.iter().zip(&slots.order) {
             let Some(out) = slot else { continue };
             for entry in &out.entries {
-                if !names.insert(entry.name.as_str()) {
+                if names.contains(entry.name.as_str()) {
                     tracing::warn!("a flag set name is defined twice, the first definition wins");
                     continue;
                 }
+                let keys = entry
+                    .state
+                    .as_ref()
+                    .map_or(&entry.claim, |state| &state.api_keys);
+                if !claim(&mut claimed, keys) {
+                    tracing::warn!(flag_set = %entry.name, "an API key is claimed by an earlier flag set: this one is not served");
+                    continue;
+                }
+                names.insert(entry.name.as_str());
                 where_is.insert(entry.name.clone(), *place);
                 let Some(state) = &entry.state else {
-                    claimed.extend(entry.claim.iter().cloned());
                     continue;
                 };
-                let mut state = state.clone();
-                let before = state.api_keys.len();
-                state.api_keys.retain(|key| !claimed.contains(key));
-                if state.api_keys.len() != before {
-                    tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
-                }
-                if before > 0 && state.api_keys.is_empty() {
-                    continue;
-                }
-                claimed.extend(state.api_keys.iter().cloned());
+                let state = state.clone();
                 if let Some(date) = out.modified.get(&entry.name) {
                     modified.insert(entry.name.clone(), *date);
                 }

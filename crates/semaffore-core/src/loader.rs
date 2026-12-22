@@ -5,7 +5,7 @@
 //!
 //! Rules (parity with semaphore):
 //! - flag sets are independent: each is built from its own files, a set whose file fails does not block the others;
-//! - first wins on overlap: a name or an API key claimed by an earlier flag set is not given to a later one, and in a
+//! - first wins on overlap: a flag set that names a name or an API key of an earlier one is not served, and in a
 //!   flag set a later flag file wins on a flag key;
 //! - a flag file with a flag that fails validation is refused as a whole (`flagcheck.Error`), like a file that does not decode;
 //! - an unreadable, missing or invalid flag file keeps the last good content of that file, the other files of the flag
@@ -29,7 +29,7 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
+use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut, claim};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::round::{Long, Round};
@@ -1029,6 +1029,18 @@ impl Loader {
         );
     }
 
+    /// Refuse the flag set for each entry whose connection cannot give it files.
+    fn refuse_entries(&mut self, def: &SetDef, owner: &Owner<'_>) {
+        for entry in def.entries.iter().chain(&def.segment_entries) {
+            let connection = entry.connection.as_deref().unwrap_or(&def.connection);
+            if !self.refuse_unusable(owner, &def.name, connection)
+                && !self.sources.contains_key(connection)
+            {
+                self.refuse_without_files(owner, &def.name, connection);
+            }
+        }
+    }
+
     /// Serve segments: the segments files named by flag set files are read through the sources, and the dynamic ones
     /// are answered by the stores of `setup`.
     #[must_use]
@@ -1689,14 +1701,7 @@ impl Loader {
             ));
             ((flags, queries), Arc::new(terms), log)
         };
-        for entry in def.entries.iter().chain(&def.segment_entries) {
-            let connection = entry.connection.as_deref().unwrap_or(&def.connection);
-            if !self.refuse_unusable(&owner, &def.name, connection)
-                && !self.sources.contains_key(connection)
-            {
-                self.refuse_without_files(&owner, &def.name, connection);
-            }
-        }
+        self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
         FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
@@ -1729,12 +1734,9 @@ impl Loader {
         segments: Option<&SegmentsHandle>,
         terms: &BTreeMap<String, Vec<SegmentTerm>>,
     ) {
-        let Some(handle) = segments.filter(|handle| !handle.0.is_empty()) else {
-            return;
-        };
         for (flag, flag_terms) in terms {
             for term in flag_terms {
-                if !handle.0.defines(&term.name)
+                if !segments.is_some_and(|handle| handle.0.defines(&term.name))
                     && self.warned_undefined.insert((
                         def.name.clone(),
                         flag.clone(),
@@ -1847,6 +1849,10 @@ impl Loader {
             }
         }
         if refused {
+            return None;
+        }
+        // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
+        if versions.is_empty() {
             return None;
         }
         let key = versions.join("\n");
@@ -2158,15 +2164,12 @@ impl Loader {
         states: &mut Vec<FlagSetState>,
     ) {
         let Some(held) = self.held_of(def) else {
-            claimed.extend(def.api_keys.iter().cloned());
+            claim(claimed, &def.api_keys);
             return;
         };
         let mut state = held.clone();
         state.api_keys.clone_from(&def.api_keys);
-        let before = state.api_keys.len();
-        state.api_keys.retain(|k| !claimed.contains(k));
-        if before == 0 || !state.api_keys.is_empty() {
-            claimed.extend(state.api_keys.iter().cloned());
+        if claim(claimed, &state.api_keys) {
             states.push(state);
         }
     }
@@ -2196,7 +2199,7 @@ impl Loader {
     fn serve_state(
         &self,
         def: &SetDef,
-        mut state: FlagSetState,
+        state: FlagSetState,
         claimed: &mut Vec<ApiKey>,
         (entries, states): (&mut Vec<LaneEntry>, &mut Vec<FlagSetState>),
     ) {
@@ -2211,17 +2214,11 @@ impl Loader {
             states.push(state);
             return;
         }
-        let before = state.api_keys.len();
-        state.api_keys.retain(|k| !claimed.contains(k));
-        if state.api_keys.len() != before {
-            tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
-        }
-        if before > 0 && state.api_keys.is_empty() {
-            // a flag set whose keys all belong to earlier flag sets is not served: it must not turn public
+        if !claim(claimed, &state.api_keys) {
+            tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set: this one is not served");
             entries.push(LaneEntry::unserved(&def.name));
             return;
         }
-        claimed.extend(state.api_keys.iter().cloned());
         entries.push(LaneEntry {
             name: def.name.clone(),
             claim: Vec::new(),
@@ -2248,7 +2245,7 @@ impl Loader {
                 held.api_keys.clone_from(&def.api_keys);
                 self.serve_state(def, held, claimed, (entries, states));
             } else {
-                claimed.extend(def.api_keys.iter().cloned());
+                claim(claimed, &def.api_keys);
                 entries.push(LaneEntry::unserved(&def.name));
             }
             return;
@@ -2262,7 +2259,7 @@ impl Loader {
                 state.api_keys.clone_from(&def.api_keys);
             } else {
                 // the keys stay claimed: the flag set must not turn public, nor give its keys to another
-                claimed.extend(def.api_keys.iter().cloned());
+                claim(claimed, &def.api_keys);
                 entries.push(LaneEntry::claim(&def.name, &def.api_keys));
                 return;
             }
@@ -2400,7 +2397,10 @@ fn semaphore_serves(kind: &str, definition: &SegmentDefinition) -> bool {
     match kind {
         "redis" => true,
         "dynamodb" => definition.key.is_none(),
-        "mongodb" => definition.mode.unwrap_or(Mode::Snapshot) == Mode::Snapshot,
+        "mongodb" => {
+            definition.mode.unwrap_or(semaffore_config::Mode::Snapshot)
+                == semaffore_config::Mode::Snapshot
+        }
         _ => false,
     }
 }
