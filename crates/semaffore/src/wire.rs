@@ -37,6 +37,9 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 /// What the bootstrap file asks for that this relay cannot give yet.
 #[derive(Debug, Error)]
 pub enum WireError {
+    /// A key that semaphore applies and this relay cannot.
+    #[error(transparent)]
+    Key(#[from] semaffore_config::ConfigError),
     /// A connection kind whose source is not built yet.
     #[error("connection {0:?}: this kind of source is not built yet")]
     SourceNotBuilt(String),
@@ -141,6 +144,7 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    crate::unapplied::check(bootstrap)?;
     crate::unapplied::warn(bootstrap);
     let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
