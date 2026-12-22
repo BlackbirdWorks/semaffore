@@ -922,3 +922,62 @@ async fn a_failed_segments_listing_does_not_grow_the_copy() {
         assert_eq!(cache.2.load(Ordering::Relaxed), saves, "{restart}: saves");
     }
 }
+
+/// The flag keys that answer under an API key.
+fn answers(looked: &Looked, key: &str) -> Vec<String> {
+    looked
+        .registry
+        .load()
+        .resolve(key)
+        .map(|set| set.flags.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_flag_set_never_serves_what_was_saved_for_its_name_in_another_place() {
+    struct Case {
+        name: &'static str,
+        /// Where the saved flag set file was, and whether it is still there after the restart.
+        saved: (&'static str, bool),
+    }
+    let cases = [
+        Case {
+            name: "the saved file of another place is gone",
+            saved: ("two/a.yaml", false),
+        },
+        Case {
+            name: "the saved file of another place is still there",
+            saved: ("two/a.yaml", true),
+        },
+        Case {
+            name: "the saved file of the same place is gone",
+            saved: ("one/old/a.yaml", false),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).remove("one/a.yaml");
+        lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+        let (saved, stays) = case.saved;
+        lock(&files.files).insert(
+            saved.to_owned(),
+            "apiKeys: [set-b]\nflags:\n  - key: g.yaml\n".to_owned(),
+        );
+        run(&files, &cache, "").await;
+        if !stays {
+            lock(&files.files).remove(saved);
+        }
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            let got = (answers(&looked, "set-a"), answers(&looked, "set-b"));
+            // the new file claims the name and has nothing of its own to serve
+            let none = (Vec::<String>::new(), Vec::<String>::new());
+            assert_eq!(got, none, "{}: {restart}", case.name);
+        }
+    }
+}

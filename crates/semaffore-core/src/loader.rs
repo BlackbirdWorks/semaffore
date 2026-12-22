@@ -538,6 +538,7 @@ struct CachedSetFile {
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
 
 /// A saved flag set as built, with the files it was built from.
+#[derive(Clone)]
 struct Rebuilt {
     state: FlagSetState,
     flag_files: Vec<(ObjectId, CachedFlags)>,
@@ -545,6 +546,9 @@ struct Rebuilt {
     segment_keys: String,
     segment_ids: BTreeSet<ObjectId>,
 }
+
+/// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
+type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
 #[derive(Default)]
@@ -735,6 +739,9 @@ pub struct Loader {
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
+    // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
+    // listing shows the flag set file
+    unclaimed: Unlisted,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
     told_listing: Vec<String>,
@@ -826,6 +833,7 @@ impl Loader {
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
+            unclaimed: HashMap::new(),
             listing: Listing::Read,
             found_set_files: None,
             unknown_fields: HashMap::new(),
@@ -991,33 +999,29 @@ impl Loader {
             let Some(rebuilt) = built.0.get(&record.id).and_then(Option::as_ref) else {
                 continue;
             };
-            let state = self.adopt(&record.name, rebuilt);
             let date = record
                 .objects
                 .iter()
                 .filter_map(|o| o.modified)
                 .chain(record.modified)
                 .max();
-            if let Some(date) = date {
-                self.modified.insert(record.name.clone(), date);
-            }
             let entry = LaneEntry {
                 name: record.name.clone(),
                 claim: Vec::new(),
-                state: Some(state.clone()),
+                state: Some(rebuilt.state.clone()),
                 yields: false,
                 file: None,
                 unknown: Vec::new(),
                 files: Vec::new(),
             };
-            // the place number inside this lane, as `discover` gives it to the definitions
-            self.served_place.insert(record.name.clone(), 0);
-            self.served.insert(record.name.clone(), state);
-            self.restored_records
-                .insert(record.name.clone(), Arc::clone(record));
             match &key {
-                LaneKey::Default(_) => entries.push(entry),
+                LaneKey::Default(_) => {
+                    self.take_over(record, rebuilt);
+                    entries.push(entry);
+                }
                 LaneKey::Source(_) => {
+                    self.unclaimed
+                        .insert(record.id.clone(), (Arc::clone(record), rebuilt.clone()));
                     // the place is served: it does not keep the relay out of rotation when it cannot be read
                     if let Some(read) = self.spec_read.get_mut(0) {
                         *read = true;
@@ -1059,6 +1063,25 @@ impl Loader {
             });
         }
         restored
+    }
+
+    /// Make a saved flag set what this lane served last: it stands in while its files cannot be given.
+    fn take_over(&mut self, record: &Arc<SetRecord>, rebuilt: &Rebuilt) {
+        let state = self.adopt(&record.name, rebuilt);
+        let date = record
+            .objects
+            .iter()
+            .filter_map(|o| o.modified)
+            .chain(record.modified)
+            .max();
+        if let Some(date) = date {
+            self.modified.insert(record.name.clone(), date);
+        }
+        // the place number inside this lane, as `discover` gives it to the definitions
+        self.served_place.insert(record.name.clone(), 0);
+        self.served.insert(record.name.clone(), state);
+        self.restored_records
+            .insert(record.name.clone(), Arc::clone(record));
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.
@@ -2026,6 +2049,13 @@ impl Loader {
             .iter()
             .map(|info| set_id(Some((connection, &info.key))))
             .collect();
+        for id in &ids {
+            if let Some((record, rebuilt)) = self.unclaimed.remove(id) {
+                self.take_over(&record, &rebuilt);
+            }
+        }
+        // the first listing decides: what it does not show is not of this place
+        self.unclaimed.clear();
         let records = &mut self.restored_records;
         self.restored.retain(|id, def| {
             let listed = ids.contains(id);
