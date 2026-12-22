@@ -244,6 +244,13 @@ fn make_loader(
     (loader, places, clock, sender)
 }
 
+/// The loader with what the bootstrap file bounds: flag set files of a place, and span attribute headers of a flag.
+fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String]) -> Loader {
+    loader
+        .with_max_objects(max_objects)
+        .with_refused_span_headers(refused_headers)
+}
+
 /// Run until SIGTERM or SIGINT.
 ///
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
@@ -289,9 +296,7 @@ pub async fn run_with(
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
-    let loader = loader
-        .with_max_objects(parts.max_objects)
-        .with_refused_span_headers(&parts.refused_span_headers);
+    let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers);
     let (listeners, telemetry) = bind_or_stop(
         Wanted {
             address: &parts.address,
