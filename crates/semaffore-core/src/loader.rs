@@ -740,6 +740,8 @@ struct Lacks {
     flag_file: bool,
     /// An entry could not be listed and nothing stands in for any file.
     unlisted: bool,
+    /// An entry could not be listed, so the files that the flag set names are not all known.
+    listing: bool,
 }
 
 /// Loads flag sets and publishes them.
@@ -2454,7 +2456,8 @@ impl Loader {
     /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
     /// names: what was taken over of any other file is dropped, also while the flag set has another problem.
     fn drop_left_copies(&mut self, def: &SetDef, files: &BTreeSet<ObjectId>) {
-        if self.incomplete || def.standing != Standing::Current {
+        // only the listings of this build count: what another flag set of the place cannot list says nothing here
+        if self.lacks.listing || def.standing != Standing::Current {
             return;
         }
         if let Some((file, copies)) = self.taken.get_mut(&def.name)
@@ -2554,6 +2557,7 @@ impl Loader {
                     if !held.is_empty() {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
+                    self.lacks.listing = true;
                     (held, false)
                 }
             };
@@ -2794,6 +2798,7 @@ impl Loader {
                 Err(_) => {
                     *failures = failures.saturating_add(1);
                     self.incomplete = true;
+                    self.lacks.listing = true;
                     if let Some((_, handle)) = self.built_segments.get(&def.name) {
                         // a listing that failed shows nothing about its files: their documents stay known
                         if let Some(ids) = self.segment_ids.get(&def.name) {

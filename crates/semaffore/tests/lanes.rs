@@ -1375,38 +1375,71 @@ async fn a_read_flag_set_file_ends_what_was_taken_over_for_it() {
     }
 }
 
-/// A file that leaves a taken-over flag set is forgotten, although another problem of the flag set lasts: its old
-/// content never serves again.
+/// A file that leaves a taken-over flag set is forgotten, although another problem of the flag set or of the place
+/// lasts: its old content never serves again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_leaves_a_taken_over_flag_set_is_forgotten() {
+    struct Case {
+        name: &'static str,
+        /// The flag files that the flag set names at first and at the end, and after one has left.
+        files: (&'static [&'static str], &'static [&'static str]),
+        /// Another flag set of the place names a prefix that can never be listed.
+        other_unlisted: bool,
+    }
+    let cases = [
+        Case {
+            name: "another file of the flag set never loads",
+            files: (
+                &["p/f.yaml", "p/g.yaml", "p/never.yaml"],
+                &["p/f.yaml", "p/never.yaml"],
+            ),
+            other_unlisted: false,
+        },
+        Case {
+            name: "and another flag set of the place cannot be listed",
+            files: (
+                &["p/f.yaml", "p/g.yaml", "p/never.yaml"],
+                &["p/f.yaml", "p/never.yaml"],
+            ),
+            other_unlisted: true,
+        },
+    ];
     let set = |keys: &[&str]| format!("name: x\nflags:\n  - key: {}\n", keys.join("\n  - key: "));
-    let all = ["p/f.yaml", "p/g.yaml", "p/never.yaml"];
-    let double = Double::new(&set(&all), ONE);
-    double.put("p/f.yaml", ONE);
-    double.put("p/g.yaml", &ONE.replace("one:", "g:"));
-    let rig = Rig::start(&[Arc::clone(&double)]);
-    rig.passes(1).await;
-    assert_eq!(rig.serves("x"), Some(2), "served");
-    let before = rig.status.passes();
-    rig.respell();
-    rig.passes(before.saturating_add(2)).await;
-    double.put("sets/x.yaml", &set(&["p/f.yaml", "p/never.yaml"]));
-    rig.schedule.tick();
-    rig.passes(before.saturating_add(3)).await;
-    assert_eq!(rig.serves("x"), Some(1), "the file left");
-    *double
-        .unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = vec!["p/g.yaml"];
-    double.put("sets/x.yaml", &set(&all));
-    rig.schedule.tick();
-    rig.passes(before.saturating_add(4)).await;
-    assert_eq!(
-        rig.serves("x"),
-        Some(1),
-        "added back while it cannot be read"
-    );
-    rig.stopped().await;
+    for case in cases {
+        let (all, left) = case.files;
+        let double = Double::new(&set(all), ONE);
+        double.put("p/f.yaml", ONE);
+        double.put("p/g.yaml", &ONE.replace("one:", "g:"));
+        if case.other_unlisted {
+            double.put("sets/w.yaml", "name: w\nflags:\n  - prefix: q/\n");
+            *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("q/");
+        }
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(2), "{}: served", case.name);
+        let before = rig.status.passes();
+        rig.respell();
+        rig.passes(before.saturating_add(2)).await;
+        double.put("sets/x.yaml", &set(left));
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(3)).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: the file left", case.name);
+        *double
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = vec!["p/g.yaml"];
+        double.put("p/g.yaml", &ONE.replace("one:", "g-again:"));
+        double.put("sets/x.yaml", &set(all));
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(4)).await;
+        assert_eq!(
+            rig.serves("x"),
+            Some(1),
+            "{}: added back while it cannot be read",
+            case.name
+        );
+        rig.stopped().await;
+    }
 }
 
 /// What was taken over stands in the way of no other flag set file: one that defines the same name is built as any new
