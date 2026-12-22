@@ -85,9 +85,13 @@ enum Got {
 }
 
 async fn send(shard: &Shard<Double>) -> (Got, Duration) {
+    send_within(shard, BOUND).await
+}
+
+async fn send_within(shard: &Shard<Double>, bound: Duration) -> (Got, Duration) {
     let pipeline = glide::pipe();
     let asked = tokio::time::Instant::now();
-    let got = match tokio::time::timeout(BOUND, shard.send(&pipeline)).await {
+    let got = match tokio::time::timeout(bound, shard.send(&pipeline)).await {
         Ok(Sent::Answer(Ok(_))) => Got::Answered,
         Ok(Sent::Answer(Err(_))) => Got::Failed,
         Ok(Sent::Redirected) => Got::Redirected,
@@ -102,6 +106,8 @@ async fn a_shard_costs_only_what_its_node_does() {
         name: &'static str,
         behaviour: Behaviour,
         dial_takes: Duration,
+        /// The bound the caller puts on each request.
+        bound: Duration,
         want: [(Got, Duration); 2],
         down: bool,
         sends: u64,
@@ -112,6 +118,7 @@ async fn a_shard_costs_only_what_its_node_does() {
             name: "answers",
             behaviour: Behaviour::Answers,
             dial_takes: at(0),
+            bound: BOUND,
             want: [(Got::Answered, at(0)), (Got::Answered, at(0))],
             down: false,
             sends: 2,
@@ -120,6 +127,7 @@ async fn a_shard_costs_only_what_its_node_does() {
             name: "never answers",
             behaviour: Behaviour::NeverAnswers,
             dial_takes: at(0),
+            bound: BOUND,
             want: [(Got::Held, BOUND), (Got::Held, BOUND)],
             down: false,
             sends: 2,
@@ -128,6 +136,7 @@ async fn a_shard_costs_only_what_its_node_does() {
             name: "refuses",
             behaviour: Behaviour::Refuses,
             dial_takes: at(0),
+            bound: BOUND,
             want: [(Got::Failed, at(100)), (Got::Failed, at(0))],
             down: true,
             sends: 1,
@@ -136,6 +145,7 @@ async fn a_shard_costs_only_what_its_node_does() {
             name: "moved",
             behaviour: Behaviour::Moved,
             dial_takes: at(0),
+            bound: BOUND,
             want: [(Got::Redirected, at(0)), (Got::Redirected, at(0))],
             down: false,
             sends: 2,
@@ -144,18 +154,28 @@ async fn a_shard_costs_only_what_its_node_does() {
             name: "refuses, after the first request has ended",
             behaviour: Behaviour::Refuses,
             dial_takes: at(3000),
+            bound: BOUND,
             want: [(Got::Held, BOUND), (Got::Failed, at(1100))],
             down: true,
             sends: 2,
+        },
+        Case {
+            name: "refuses, a caller bound under the wait for a dial",
+            behaviour: Behaviour::Refuses,
+            dial_takes: at(0),
+            bound: at(50),
+            want: [(Got::Held, at(50)), (Got::Failed, at(0))],
+            down: true,
+            sends: 1,
         },
     ];
     for case in cases {
         let node = Double::slow(case.behaviour, case.dial_takes);
         let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-        let first = send(&shard).await;
+        let first = send_within(&shard, case.bound).await;
         // what the first request left to the shard's task runs before the next one
         tokio::task::yield_now().await;
-        let got = [first, send(&shard).await];
+        let got = [first, send_within(&shard, case.bound).await];
         assert_eq!(got, case.want, "{}", case.name);
         assert_eq!(
             (shard.is_down(), node.0.sends.load(Ordering::SeqCst)),

@@ -6,7 +6,8 @@
 //!
 //! A node client that has lost its connection holds a request until it has one again. So while a request waits, the
 //! node is dialled: a refused dial ends the request, and the node is down until a later dial passes. One task of the
-//! shard dials, one dial at a time: every waiting request sees its result, and no request's end cancels it.
+//! shard dials, one dial at a time: every waiting request sees its result, and no request's end cancels it. A request
+//! that ends unanswered starts the dial too, as its bound may be shorter than the wait for one.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,6 +107,7 @@ impl<N: Node> Shard<N> {
         if self.is_down() {
             return refused();
         }
+        let mut unanswered = Unanswered(Some(self));
         let mut down = self.down.subscribe();
         let watch = async {
             let dials = async {
@@ -124,6 +126,7 @@ impl<N: Node> Shard<N> {
         tokio::select! {
             biased;
             answer = self.node.send(pipeline) => {
+                unanswered.0 = None;
                 if redirected(&answer) {
                     Sent::Redirected
                 } else {
@@ -167,6 +170,18 @@ impl<N: Node> Shard<N> {
             }
             down.send_replace(false);
         }));
+    }
+}
+
+/// Dials the node when a request is dropped with no answer: the caller's bound (the default `lookupTimeout`) may end
+/// before [`DIAL_AFTER`].
+struct Unanswered<'a, N: Node>(Option<&'a Shard<N>>);
+
+impl<N: Node> Drop for Unanswered<'_, N> {
+    fn drop(&mut self) {
+        if let Some(shard) = self.0 {
+            shard.dial();
+        }
     }
 }
 
