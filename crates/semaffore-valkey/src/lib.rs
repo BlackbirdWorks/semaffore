@@ -383,15 +383,18 @@ impl ValkeyStore {
     /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
     /// the connection has ended; one still dialling is cancelled.
     async fn close(&self) {
-        let task = self
-            .late
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            task.abort();
-            let _ = task.await;
+        // the reload first, so that no shard is made after the shards are closed
+        for owned in [&self.late, &self.reload] {
+            let task = owned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                task.abort();
+                let _ = task.await;
+            }
         }
+        self.endpoint.shards.close().await;
     }
 }
 

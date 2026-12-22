@@ -5,7 +5,8 @@
 //! own.
 //!
 //! A node client that has lost its connection holds a request until it has one again. So while a request waits, the
-//! node is dialled: a refused dial ends the request, and the node is down until a dial of its prober passes.
+//! node is dialled: a refused dial ends the request, and the node is down until a later dial passes. One task of the
+//! shard dials, one dial at a time: every waiting request sees its result, and no request's end cancels it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,8 @@ use arc_swap::ArcSwapOption;
 use futures::future::BoxFuture;
 use glide::PipelineExt;
 use semaffore_core::poll::{Class, Waiter};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use crate::{Client, GlideError, Link, ReadFrom, ValkeyStore, ValkeyValue, dial, pipe, reply_code};
 
@@ -52,10 +55,17 @@ pub enum Sent {
 /// One primary: its connection, and whether it is down.
 pub struct Shard<N> {
     node: Arc<N>,
-    down: Arc<AtomicBool>,
+    down: Arc<watch::Sender<bool>>,
     waiter: Arc<dyn Waiter>,
-    /// The task that dials a node that is down; ended with the shard.
-    prober: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    dialing: Mutex<Dialing>,
+}
+
+/// The one task of a shard that dials its node, ended with the shard.
+#[derive(Default)]
+struct Dialing {
+    task: Option<JoinHandle<()>>,
+    started: Option<tokio::time::Instant>,
+    closed: bool,
 }
 
 impl<N: Node> Shard<N> {
@@ -64,16 +74,29 @@ impl<N: Node> Shard<N> {
     pub fn new(node: N, waiter: Arc<dyn Waiter>) -> Self {
         Self {
             node: Arc::new(node),
-            down: Arc::new(AtomicBool::new(false)),
+            down: Arc::new(watch::Sender::new(false)),
             waiter,
-            prober: Mutex::new(None),
+            dialing: Mutex::new(Dialing::default()),
         }
     }
 
     /// Is the node known to be down?
     #[must_use]
     pub fn is_down(&self) -> bool {
-        self.down.load(Ordering::Acquire)
+        *self.down.borrow()
+    }
+
+    /// Ends the dialling task and waits for its end; the shard dials no more.
+    pub async fn close(&self) {
+        let task = {
+            let mut dialing = self.dialing.lock().unwrap_or_else(PoisonError::into_inner);
+            dialing.closed = true;
+            dialing.task.take()
+        };
+        if let Some(task) = task {
+            task.abort();
+            drop(task.await);
+        }
     }
 
     /// Sends the pipeline to the node. A node that is down, or that refuses a connection while the request waits,
@@ -83,10 +106,19 @@ impl<N: Node> Shard<N> {
         if self.is_down() {
             return refused();
         }
+        let mut down = self.down.subscribe();
         let watch = async {
-            tokio::time::sleep(DIAL_AFTER).await;
-            while !self.node.refused().await {
-                tokio::time::sleep(PROBE_EVERY).await;
+            let dials = async {
+                tokio::time::sleep(DIAL_AFTER).await;
+                loop {
+                    self.dial();
+                    tokio::time::sleep(PROBE_EVERY).await;
+                }
+            };
+            tokio::select! {
+                // the sender lives in the shard, so the wait ends only when the node is down
+                _ = down.wait_for(|down| *down) => {}
+                () = dials => {}
             }
         };
         tokio::select! {
@@ -98,39 +130,53 @@ impl<N: Node> Shard<N> {
                     Sent::Answer(answer)
                 }
             }
-            () = watch => {
-                self.mark_down();
-                refused()
-            }
+            () = watch => refused(),
         }
     }
 
-    fn mark_down(&self) {
-        if self.down.swap(true, Ordering::AcqRel) {
+    /// Dials the node in the shard's task, unless a dial is running or one started less than [`PROBE_EVERY`] ago. A
+    /// refused dial marks the node down, and the task stays to dial it until a dial passes.
+    fn dial(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut dialing = self.dialing.lock().unwrap_or_else(PoisonError::into_inner);
+        if dialing.closed
+            || dialing
+                .task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+            || dialing.started.is_some_and(|at| at.elapsed() < PROBE_EVERY)
+        {
             return;
         }
+        dialing.started = Some(tokio::time::Instant::now());
         let node = Arc::clone(&self.node);
         let down = Arc::clone(&self.down);
         let waiter = Arc::clone(&self.waiter);
-        let task = tokio::spawn(async move {
+        dialing.task = Some(runtime.spawn(async move {
+            if !node.refused().await {
+                return;
+            }
+            down.send_replace(true);
             loop {
                 waiter.wait(PROBE_EVERY).await;
                 if !node.refused().await {
                     break;
                 }
             }
-            down.store(false, Ordering::Release);
-        });
-        *self.prober.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+            down.send_replace(false);
+        }));
     }
 }
 
 impl<N> Drop for Shard<N> {
     fn drop(&mut self) {
         let task = self
-            .prober
+            .dialing
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
+            .task
             .take();
         if let Some(task) = task {
             task.abort();
@@ -198,6 +244,16 @@ impl Shards {
             .iter()
             .find(|(low, high, _)| (*low..=*high).contains(&slot))?;
         table.shards.get(address).cloned()
+    }
+
+    /// Ends and joins the dialling task of every shard.
+    pub(super) async fn close(&self) {
+        let Some(table) = self.table.load_full() else {
+            return;
+        };
+        for shard in table.shards.values() {
+            shard.close().await;
+        }
     }
 
     /// The slots may have moved: a redirect, or a node that did not answer.

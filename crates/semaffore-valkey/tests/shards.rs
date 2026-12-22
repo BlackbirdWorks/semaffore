@@ -26,6 +26,7 @@ enum Behaviour {
 struct State {
     behaviour: Behaviour,
     refusing: AtomicBool,
+    dial_takes: Duration,
     sends: AtomicU64,
     dials: AtomicU64,
 }
@@ -35,9 +36,14 @@ struct Double(Arc<State>);
 
 impl Double {
     fn new(behaviour: Behaviour) -> Self {
+        Self::slow(behaviour, Duration::ZERO)
+    }
+
+    fn slow(behaviour: Behaviour, dial_takes: Duration) -> Self {
         Self(Arc::new(State {
             behaviour,
             refusing: AtomicBool::new(behaviour == Behaviour::Refuses),
+            dial_takes,
             sends: AtomicU64::new(0),
             dials: AtomicU64::new(0),
         }))
@@ -62,7 +68,10 @@ impl Node for Double {
 
     fn refused(&self) -> BoxFuture<'_, bool> {
         self.0.dials.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { self.0.refusing.load(Ordering::SeqCst) })
+        Box::pin(async {
+            tokio::time::sleep(self.0.dial_takes).await;
+            self.0.refusing.load(Ordering::SeqCst)
+        })
     }
 }
 
@@ -92,6 +101,7 @@ async fn a_shard_costs_only_what_its_node_does() {
     struct Case {
         name: &'static str,
         behaviour: Behaviour,
+        dial_takes: Duration,
         want: [(Got, Duration); 2],
         down: bool,
         sends: u64,
@@ -101,6 +111,7 @@ async fn a_shard_costs_only_what_its_node_does() {
         Case {
             name: "answers",
             behaviour: Behaviour::Answers,
+            dial_takes: at(0),
             want: [(Got::Answered, at(0)), (Got::Answered, at(0))],
             down: false,
             sends: 2,
@@ -108,6 +119,7 @@ async fn a_shard_costs_only_what_its_node_does() {
         Case {
             name: "never answers",
             behaviour: Behaviour::NeverAnswers,
+            dial_takes: at(0),
             want: [(Got::Held, BOUND), (Got::Held, BOUND)],
             down: false,
             sends: 2,
@@ -115,6 +127,7 @@ async fn a_shard_costs_only_what_its_node_does() {
         Case {
             name: "refuses",
             behaviour: Behaviour::Refuses,
+            dial_takes: at(0),
             want: [(Got::Failed, at(100)), (Got::Failed, at(0))],
             down: true,
             sends: 1,
@@ -122,15 +135,27 @@ async fn a_shard_costs_only_what_its_node_does() {
         Case {
             name: "moved",
             behaviour: Behaviour::Moved,
+            dial_takes: at(0),
             want: [(Got::Redirected, at(0)), (Got::Redirected, at(0))],
             down: false,
             sends: 2,
         },
+        Case {
+            name: "refuses, after the first request has ended",
+            behaviour: Behaviour::Refuses,
+            dial_takes: at(3000),
+            want: [(Got::Held, BOUND), (Got::Failed, at(1100))],
+            down: true,
+            sends: 2,
+        },
     ];
     for case in cases {
-        let node = Double::new(case.behaviour);
+        let node = Double::slow(case.behaviour, case.dial_takes);
         let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
-        let got = [send(&shard).await, send(&shard).await];
+        let first = send(&shard).await;
+        // what the first request left to the shard's task runs before the next one
+        tokio::task::yield_now().await;
+        let got = [first, send(&shard).await];
         assert_eq!(got, case.want, "{}", case.name);
         assert_eq!(
             (shard.is_down(), node.0.sends.load(Ordering::SeqCst)),
@@ -163,4 +188,42 @@ async fn a_shard_that_is_down_is_dialled_on_the_pace_of_the_waiter() {
         assert_eq!(shard.is_down(), down, "refusing {refusing}");
     }
     assert_eq!(node.0.dials.load(Ordering::SeqCst), dialled + 2);
+}
+
+/// The requests that wait for one node share its dial.
+#[tokio::test(start_paused = true)]
+async fn the_requests_that_wait_for_a_node_share_one_dial() {
+    struct Case {
+        name: &'static str,
+        behaviour: Behaviour,
+        want: (Got, Duration),
+        dials: u64,
+    }
+    let cases = [
+        Case {
+            name: "a node that never answers: one dial a second",
+            behaviour: Behaviour::NeverAnswers,
+            want: (Got::Held, BOUND),
+            dials: 2,
+        },
+        Case {
+            name: "a node that refuses",
+            behaviour: Behaviour::Refuses,
+            want: (Got::Failed, Duration::from_millis(100)),
+            dials: 1,
+        },
+    ];
+    for case in cases {
+        let node = Double::new(case.behaviour);
+        let shard = Shard::new(node.clone(), Arc::new(ManualWaiter::new()));
+        for got in futures::future::join_all((0..50).map(|_| send(&shard))).await {
+            assert_eq!(got, case.want, "{}", case.name);
+        }
+        assert_eq!(
+            node.0.dials.load(Ordering::SeqCst),
+            case.dials,
+            "{}",
+            case.name
+        );
+    }
 }
