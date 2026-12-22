@@ -1013,6 +1013,22 @@ impl Loader {
         true
     }
 
+    /// An entry names a connection that gives no files (not defined, or one that only serves segments): the flag set
+    /// file is not usable (semaphore `Consumer.variantOf`).
+    fn refuse_without_files(&mut self, owner: &Owner<'_>, set: &str, connection: &str) {
+        self.no_segments = true;
+        let id = (connection.to_owned(), "files".to_owned());
+        let reason = format!("connection {connection:?} is not one that holds files");
+        let kept = self.served.contains_key(set);
+        self.note_child(
+            owner,
+            "connection",
+            &id,
+            (ProblemKind::Invalid, reason),
+            kept,
+        );
+    }
+
     /// Serve segments: the segments files named by flag set files are read through the sources, and the dynamic ones
     /// are answered by the stores of `setup`.
     #[must_use]
@@ -1590,6 +1606,10 @@ impl Loader {
                 .connection
                 .clone()
                 .unwrap_or_else(|| def.connection.clone());
+            if !self.sources.contains_key(&connection) {
+                // refused above: there is nothing to list
+                continue;
+            }
             let id = (def.name.clone(), index);
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
@@ -1671,7 +1691,11 @@ impl Loader {
         };
         for entry in def.entries.iter().chain(&def.segment_entries) {
             let connection = entry.connection.as_deref().unwrap_or(&def.connection);
-            self.refuse_unusable(&owner, &def.name, connection);
+            if !self.refuse_unusable(&owner, &def.name, connection)
+                && !self.sources.contains_key(connection)
+            {
+                self.refuse_without_files(&owner, &def.name, connection);
+            }
         }
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
@@ -1761,6 +1785,10 @@ impl Loader {
                 .connection
                 .clone()
                 .unwrap_or_else(|| def.connection.clone());
+            if !self.sources.contains_key(&connection) {
+                // refused above: there is nothing to list
+                continue;
+            }
             let objects = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await

@@ -274,12 +274,11 @@ async fn a_set_that_needs_a_connection_of_an_unusable_type_is_not_served() {
             ],
         ),
     ] {
-        let state = if case.name == "a segments entry of a flag set file" {
-            "degraded"
-        } else {
-            "empty"
-        };
-        check(Case { state, ..case }).await;
+        check(Case {
+            state: "empty",
+            ..case
+        })
+        .await;
     }
 }
 
@@ -380,5 +379,35 @@ async fn the_later_definition_of_a_name_stands() {
         ),
     ] {
         check(case).await;
+    }
+}
+
+#[tokio::test]
+async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
+    let flags = "name: s\napiKeys: [KEY_S]\nflags: [{key: flags.yaml}]\n";
+    for (name, set) in [
+        (
+            "a segments key",
+            format!("{flags}segments: [{{connection: nowhere, key: a.yaml}}]\n"),
+        ),
+        (
+            "a segments prefix",
+            format!("{flags}segments: [{{connection: nowhere, prefix: a/}}]\n"),
+        ),
+        (
+            "a flag file",
+            "name: s\napiKeys: [KEY_S]\nflags: [{connection: nowhere, key: flags.yaml}]\n"
+                .to_owned(),
+        ),
+    ] {
+        check(Case {
+            name,
+            boot: ("", SETS.to_owned()),
+            files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
+            state: "empty",
+            asks: vec![("KEY_S", "alice", 401, "")],
+            logs: &["a flag set file is not usable"],
+        })
+        .await;
     }
 }
