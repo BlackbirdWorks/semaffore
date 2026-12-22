@@ -30,6 +30,11 @@ fn debug_shows_the_names_and_never_a_value() {
             ],
             want: r#"{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"}"#,
         },
+        Case {
+            name: "a certificate path",
+            input: &["OTEL_EXPORTER_OTLP_CERTIFICATE"],
+            want: r#"{"OTEL_EXPORTER_OTLP_CERTIFICATE"}"#,
+        },
     ];
     for case in cases {
         let variables = Variables::read(|name| {
