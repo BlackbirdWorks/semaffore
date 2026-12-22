@@ -376,7 +376,7 @@ def build_cases(run, kind, keys):
 def sampled_peak(cid, peak):
     try:
         return max(peak, stats(cid)[0])
-    except (subprocess.CalledProcessError, ValueError, KeyError) as e:
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
         print(f"memory sample skipped: {e}", file=sys.stderr)
         return peak
 
