@@ -330,3 +330,55 @@ async fn a_definition_on_a_kind_that_serves_no_segments_is_rejected_alone() {
         check(case).await;
     }
 }
+
+/// A case of the default set with two segments files.
+fn two_files(
+    name: &'static str,
+    first: &str,
+    second: &str,
+    flags: &'static str,
+    state: &'static str,
+) -> Case {
+    Case {
+        name,
+        boot: (
+            "",
+            DEFAULT.replace(
+                "key: segs.yaml}",
+                "key: a.yaml}, {connection: fs, key: b.yaml}",
+            ),
+        ),
+        files: vec![
+            ("flags.yaml", FLAGS.to_owned()),
+            ("a.yaml", format!("{HEAD}{first}\n")),
+            ("b.yaml", format!("{HEAD}{second}\n")),
+        ],
+        state,
+        asks: vec![("KEY_S", "alice", 200, flags)],
+        logs: &[],
+    }
+}
+
+#[tokio::test]
+async fn the_later_definition_of_a_name_stands() {
+    let fixed = "{name: vip, members: [alice]}";
+    let dynamic = "{name: vip, connection: nowhere, mode: lookup, onError: member}";
+    for case in [
+        two_files(
+            "static then dynamic",
+            fixed,
+            dynamic,
+            "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
+            "serving",
+        ),
+        two_files(
+            "dynamic then static",
+            dynamic,
+            fixed,
+            "deny=out:- plain=in:-",
+            "serving",
+        ),
+    ] {
+        check(case).await;
+    }
+}

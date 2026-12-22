@@ -72,7 +72,10 @@ impl SegmentSetup {
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
-        for def in definitions {
+        // the later definition of a name stands, whatever the two are
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        for def in effective.into_values() {
             self.add(&mut segments, def);
         }
         segments
