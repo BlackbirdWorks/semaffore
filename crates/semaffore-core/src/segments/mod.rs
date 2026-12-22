@@ -29,6 +29,7 @@ pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
+use crate::poll;
 use crate::trace::{Attr, Child, SpanKind, Trace};
 
 /// The key prefix of a segment that names no key.
@@ -515,6 +516,8 @@ pub struct Tally {
     pub failed: bool,
     /// Whether a call to the store ran over its bound.
     pub timed_out: bool,
+    /// The class of the failure of the lookups; `None` when none failed.
+    pub error_class: Option<poll::Class>,
 }
 
 impl Tally {
@@ -526,6 +529,17 @@ impl Tally {
         self.unanswered = self.unanswered.saturating_add(other.unanswered);
         self.failed |= other.failed;
         self.timed_out |= other.timed_out;
+        if let Some(class) = other.error_class {
+            self.note_class(class);
+        }
+    }
+
+    // the first class stands, except that a cause that is told apart replaces `Other`, as semaphore classifies the
+    // joined errors of a batch
+    const fn note_class(&mut self, class: poll::Class) {
+        if matches!(self.error_class, None | Some(poll::Class::Other)) {
+            self.error_class = Some(class);
+        }
     }
 }
 
@@ -1390,7 +1404,7 @@ impl Segments {
             .await
             .unwrap_or_else(|| {
                 tally.timed_out = true;
-                Err(StoreError::Unavailable)
+                Err(StoreError::Timeout)
             });
         self.states
             .of(connection)
@@ -1401,6 +1415,14 @@ impl Segments {
             .map_or(true, |replies| replies.iter().any(Result::is_err))
         {
             tally.failed = true;
+        }
+        let errors = match &reply {
+            Ok(replies) => replies.iter().find_map(|reply| reply.as_ref().err()),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = errors {
+            tally.note_class(error.class());
+            tally.timed_out |= *error == StoreError::Timeout;
         }
         reply.ok()
     }
@@ -1536,6 +1558,7 @@ impl Segments {
             // not a miss that goes to the store (semaphore counts it as short circuited)
             out.tally.misses = out.tally.misses.saturating_sub(1);
             out.tally.failed = true;
+            out.tally.note_class(poll::Class::Other);
             out.answers.insert(
                 (miss.segment, miss.raw),
                 Answer {

@@ -572,6 +572,9 @@ impl Failure {
     fn of(err: &GlideError) -> Self {
         if is_malformed(err) {
             Self::Malformed
+        } else if matches!(err, GlideError::Timeout(_)) {
+            // the client's own timeout is the lookup timeout too
+            Self::Batch(StoreError::Timeout)
         } else {
             Self::Batch(classify(err))
         }
@@ -1668,7 +1671,7 @@ impl ValkeyStore {
                     }
                     Err(_) => {
                         plain.fail("the call timed out");
-                        Err(Failure::Batch(StoreError::Unavailable))
+                        Err(Failure::Batch(StoreError::Timeout))
                     }
                 }
             }
@@ -1678,7 +1681,7 @@ impl ValkeyStore {
             }
             Err(_) => {
                 span.fail("the call timed out");
-                Err(Failure::Batch(StoreError::Unavailable))
+                Err(Failure::Batch(StoreError::Timeout))
             }
         }
     }
@@ -1697,7 +1700,8 @@ impl ValkeyStore {
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let slot = commands.first().map(|c| slot_of(key_of(c)));
         let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
-        let mut last = Failure::Batch(StoreError::Unavailable);
+        // returned only when no attempt fit before the deadline
+        let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
             match self
@@ -1708,11 +1712,11 @@ impl ValkeyStore {
                     self.note(true);
                     return Ok(values);
                 }
-                Err(Failure::Batch(StoreError::Unavailable)) => {
+                Err(Failure::Batch(err @ (StoreError::Unavailable | StoreError::Timeout))) => {
                     self.note(false);
                     // a primary that does not answer may have been replaced
                     self.endpoint.shards.doubt();
-                    last = Failure::Batch(StoreError::Unavailable);
+                    last = Failure::Batch(err);
                 }
                 Err(err) => return Err(err),
             }

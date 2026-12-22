@@ -844,6 +844,7 @@ impl Segments {
                         .map(|error| match error {
                             StoreError::WrongType => Class::Set,
                             StoreError::Unavailable
+                            | StoreError::Timeout
                             | StoreError::ReadOnly
                             | StoreError::Protocol => Class::Read,
                         })

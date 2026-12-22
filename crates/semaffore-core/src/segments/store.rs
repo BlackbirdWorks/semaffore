@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
+use crate::poll::Class;
 use crate::source::BoxFuture;
 
 /// One command of a lookup round trip.
@@ -103,6 +104,9 @@ pub enum StoreError {
     /// The store could not be reached or timed out.
     #[error("the segment store is unavailable")]
     Unavailable,
+    /// The call ran into its bound before the store answered (semaphore `ErrTimeout`).
+    #[error("the segment store did not answer in time")]
+    Timeout,
     /// A write was refused by a read-only replica (a Global Datastore secondary): never retried.
     #[error("the segment store is read-only")]
     ReadOnly,
@@ -113,6 +117,18 @@ pub enum StoreError {
     /// [`StoreError::Protocol`] does.
     #[error("the segment store sent a malformed reply")]
     WrongType,
+}
+
+impl StoreError {
+    /// The class told on the span of the evaluation (semaphore `connectcheck.ClassOf` of a lookup error): a lookup
+    /// error keeps no cause, so only a passed bound is told apart.
+    #[must_use]
+    pub const fn class(&self) -> Class {
+        match self {
+            Self::Timeout => Class::Timeout,
+            Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
+        }
+    }
 }
 
 /// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one

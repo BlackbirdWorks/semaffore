@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::TimerWaiter;
+use semaffore_core::poll::{Class, TimerWaiter};
 use semaffore_core::segments::{
     Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
     SegmentSetup, Store, StoreError,
@@ -223,8 +223,8 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     struct Step {
         down: bool,
         at: u64,
-        /// The answer for a new id, and the calls made so far.
-        want: (SegmentState, usize),
+        /// The answer for a new id, the calls made so far and the class told of a failure.
+        want: (SegmentState, usize, Option<Class>),
     }
     struct Case {
         name: &'static str,
@@ -234,7 +234,8 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     let step = |down, at, want, calls| Step {
         down,
         at,
-        want: (want, calls),
+        // a failed or refused lookup is answered by `onError: member`
+        want: (want, calls, (want == Member).then_some(Class::Other)),
     };
     let cases = [
         Case {
@@ -291,7 +292,11 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             let got = segments.prefetch(&[("s", "bob")]).await;
             let answer = got.state("s", Some(&serde_json::json!("bob")));
             assert_eq!(
-                (answer, store.calls.load(Ordering::SeqCst)),
+                (
+                    answer,
+                    store.calls.load(Ordering::SeqCst),
+                    got.tally().error_class
+                ),
                 step.want,
                 "{}: step {at}",
                 case.name

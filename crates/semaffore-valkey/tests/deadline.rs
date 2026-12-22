@@ -73,10 +73,7 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
         let start = tokio::time::Instant::now();
         let got = store.round_trip(&commands).await;
         let took = start.elapsed();
-        assert!(
-            matches!(got, Err(StoreError::Unavailable)),
-            "{name}: {got:?}"
-        );
+        assert!(matches!(got, Err(StoreError::Timeout)), "{name}: {got:?}");
         assert_eq!(took, Duration::from_millis(100), "{name}");
         server.abort();
     }
@@ -119,10 +116,7 @@ async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
         let start = tokio::time::Instant::now();
         let got = store.round_trip(&commands).await;
         let took = start.elapsed();
-        assert!(
-            matches!(got, Err(StoreError::Unavailable)),
-            "{name}: {got:?}"
-        );
+        assert!(matches!(got, Err(StoreError::Timeout)), "{name}: {got:?}");
         assert!(took <= Duration::from_millis(100), "{name}: took {took:?}");
     }
 }
