@@ -5,7 +5,7 @@
 #![cfg(test)]
 
 use std::process::Command as Process;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -13,7 +13,7 @@ use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::segments::{Command, Store};
 use semaffore_core::trace::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, wait_until};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
 
 // valkey 9.1
@@ -57,11 +57,13 @@ impl Server {
         ]);
         assert!(!id.is_empty(), "docker run gave no container id");
         let server = Self { id, port };
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        while server.cli(&["PING"]) != "PONG" {
-            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let ready = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || server.cli(&["PING"]) == "PONG",
+        )
+        .await;
+        assert!(ready, "valkey not ready in 60 s");
         if refuse {
             server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
         }

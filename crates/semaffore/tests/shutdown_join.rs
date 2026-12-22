@@ -228,6 +228,7 @@ impl UsageSink for SlowSink {
         _: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         Box::pin(async move {
+            // the delay is the thing under test: a sink that is slower or faster than the drain time
             tokio::time::sleep(self.delay).await;
             let count = records
                 .iter()

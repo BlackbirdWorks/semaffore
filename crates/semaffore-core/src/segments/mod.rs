@@ -794,7 +794,7 @@ impl Segments {
     }
 
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures
-    /// that were not returned last time, for [`Segments::report_probe`].
+    /// that were not returned last time.
     pub async fn probe_store(&self, connection: &str) -> Vec<InitError> {
         self.ask_store(connection, self.checks_of(connection)).await
     }

@@ -3,6 +3,7 @@ name = "semaffore-valkey"
 description = "The Valkey adapter of semaffore: the segment store on the official GLIDE client"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

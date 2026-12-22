@@ -7,7 +7,7 @@
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
@@ -17,7 +17,7 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs};
+use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs, wait_until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -93,11 +93,13 @@ impl Server {
         let id = docker(&args);
         assert!(!id.is_empty(), "docker run gave no container id");
         let server = Self { id, port };
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        while server.cli(&["PING"]) != "PONG" {
-            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let ready = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || server.cli(&["PING"]) == "PONG",
+        )
+        .await;
+        assert!(ready, "valkey not ready in 60 s");
         server
     }
 
@@ -451,14 +453,17 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
     let log = capture_logs();
     let primary = Server::start("primary", None).await;
     let replica = Server::start("replica", Some(primary.port)).await;
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !replica
-        .cli(&["INFO", "replication"])
-        .contains("master_link_status:up")
-    {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let synced = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("master_link_status:up")
+        },
+    )
+    .await;
+    assert!(synced, "replica did not sync");
     let relay = Relay::start(replica.port, AT).await;
     relay.evaluate().await;
     let waiter = ManualWaiter::new();

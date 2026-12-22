@@ -442,6 +442,41 @@ fn rule_variation(rule: &Rule, flag_key: &str, key: &str, now: i128) -> Option<S
 
 /// Evaluate `original` (the flag named `flag_key`) for `ctx`, after the scheduled steps that are due. `queries` holds
 /// the parsed queries of the flag, made when it was loaded.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::{Clock, Context, Queries, Reason, evaluate};
+/// use semaffore_rules::NoSegments;
+///
+/// struct Epoch;
+///
+/// impl Clock for Epoch {
+///     fn now(&self) -> jiff::Timestamp {
+///         jiff::Timestamp::UNIX_EPOCH
+///     }
+/// }
+///
+/// let flags = Flags::from_yaml(
+///     r#"
+/// banner:
+///   variations: {old: "a", new: "b"}
+///   targeting:
+///     - {query: 'key eq "user-1"', variation: new}
+///   defaultRule: {variation: old}
+/// "#,
+/// )?;
+/// let queries = Queries::for_flags(flags.0.values());
+/// let context = Context {
+///     key: "user-1".to_owned(),
+///     ..Context::default()
+/// };
+/// let outcome = evaluate(&flags.0["banner"], "banner", &context, &Epoch, &queries, &NoSegments);
+/// assert_eq!(outcome.variation, "new");
+/// assert_eq!(outcome.reason, Reason::TargetingMatch);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[must_use]
 pub fn evaluate(
     original: &Flag,

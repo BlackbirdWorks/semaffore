@@ -6,7 +6,7 @@
 
 use std::process::Command as Process;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
@@ -14,7 +14,7 @@ use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 
 // valkey 9.1
@@ -60,11 +60,13 @@ impl Server {
         let id = docker(&args);
         assert!(!id.is_empty(), "docker run gave no container id");
         let server = Self { id, port };
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        while server.cli(&["PING"]) != "PONG" {
-            assert!(Instant::now() < deadline, "valkey not ready in 60 s");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let ready = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || server.cli(&["PING"]) == "PONG",
+        )
+        .await;
+        assert!(ready, "valkey not ready in 60 s");
         server
     }
 
@@ -91,11 +93,13 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     let key = default_key("", "beta", semaffore_config::Layout::Set);
     primary.cli(&["SADD", &key, "alice"]);
     primary.cli(&["SET", "marker", "1"]);
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while replica.cli(&["GET", "marker"]) != "1" {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let synced = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || replica.cli(&["GET", "marker"]) == "1",
+    )
+    .await;
+    assert!(synced, "replica did not sync");
     let dir = tempfile::tempdir().unwrap();
     for (path, text) in [
         (
@@ -162,14 +166,16 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     }
     // the look for a primary goes on beside the start, so the relay learns that the endpoint is read-only after the
     // wiring (`parts.read_only` is the state at that point): the store says so once the look has ended
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !store.read_only() {
-        assert!(
-            Instant::now() < deadline,
-            "the relay never learned that the endpoint is read-only"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let learned = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(30),
+        async || store.read_only(),
+    )
+    .await;
+    assert!(
+        learned,
+        "the relay never learned that the endpoint is read-only"
+    );
     let _ = stop.send(());
     let _ = task.await;
 }

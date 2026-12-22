@@ -3,6 +3,7 @@ name = "semaffore-eval"
 description = "Flag evaluation of semaffore, ported from semaphore modules/core/flagdef"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

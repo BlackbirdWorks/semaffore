@@ -3,6 +3,7 @@ name = "semaffore-otel"
 description = "The OpenTelemetry adapter of semaffore: OTLP traces behind the tracing port, process and tokio runtime metrics"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

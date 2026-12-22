@@ -2,6 +2,7 @@
 /target-*
 /Plan.md
 /dist
+/lcov.info
 /release/THIRD_PARTY_LICENSES.txt
 /fuzz/target
 /fuzz/artifacts

@@ -3,6 +3,7 @@ name = "semaffore"
 description = "Rust feature flag relay, one use case of semaphore"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

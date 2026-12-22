@@ -1791,7 +1791,8 @@ impl Loader {
                 flags.insert(key.clone(), flag.clone());
             }
         }
-        (Arc::new(flags), Arc::new(queries))
+        // a collect fills the map nodes that the inserts left half empty
+        (Arc::new(flags.into_iter().collect()), Arc::new(queries))
     }
 
     /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each.
