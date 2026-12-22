@@ -11,7 +11,17 @@ use std::time::Duration;
 /// ```
 #[must_use]
 pub fn slow_factor() -> u32 {
-    factor_of(std::env::var("SEMAFFORE_TEST_SLOW").ok().as_deref())
+    slow_factor_from(|name| std::env::var(name).ok())
+}
+
+/// [`slow_factor`] with `var` giving the value of an environment variable.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::slow_factor_from(|_| Some("5".to_owned())), 5);
+/// ```
+#[must_use]
+pub fn slow_factor_from(var: impl FnOnce(&str) -> Option<String>) -> u32 {
+    factor_of(var("SEMAFFORE_TEST_SLOW").as_deref())
 }
 
 fn factor_of(value: Option<&str>) -> u32 {
