@@ -1467,3 +1467,88 @@ fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
     assert_eq!(relay.code(), Some(1), "{}", relay.output());
     assert_eq!(saved(), 2, "the copy after the failed start");
 }
+
+/// The `config` object of `GET /info` on the ops port `ops`.
+fn info_config(ops: u16) -> serde_json::Value {
+    let answer = body(ops, "/info");
+    let json = answer.split_once("\r\n\r\n").map_or("", |(_, json)| json);
+    serde_json::from_str::<serde_json::Value>(json).unwrap()["config"].clone()
+}
+
+#[test]
+fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
+    let (port, ops) = (free_port(), free_port());
+    let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+    let site = Site::new(port, &listener);
+    let root = site.dir.path();
+    for (file, text) in [
+        (
+            "flagsets/s.yaml",
+            "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+        ),
+        (
+            "f.yaml",
+            "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n    - {query: 'targetingKey in segment(\"gone\")', variation: b}\n  defaultRule: {variation: a}\n",
+        ),
+        (
+            "segs.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
+        ),
+    ] {
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let config = site.config();
+    let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+
+    struct Case {
+        name: &'static str,
+        hangup: bool,
+        reloads: serde_json::Value,
+        outcome: &'static str,
+        code: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "after the start",
+            hangup: false,
+            reloads: serde_json::json!({"applied": 1, "ignored": 1, "rejected": 0}),
+            outcome: "applied",
+            code: "applied",
+        },
+        Case {
+            name: "after a SIGHUP of the same file",
+            hangup: true,
+            reloads: serde_json::json!({"applied": 1, "ignored": 2, "rejected": 0}),
+            outcome: "ignored",
+            code: "unchanged",
+        },
+    ];
+    for case in cases {
+        if case.hangup {
+            relay.signal("HUP");
+            assert!(
+                relay.has_logged("nothing that needs a restart changed"),
+                "{}",
+                case.name
+            );
+        }
+        let got = info_config(ops);
+        let segments = serde_json::json!(
+            {"static": 1, "dynamic": 0, "unresolved": 1, "unresolvedNames": ["gone"]}
+        );
+        assert_eq!(got["flagSets"][0]["segments"], segments, "{}", case.name);
+        let kinds: Vec<_> = got["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|object| (object["kind"].clone(), object["flags"].clone()))
+            .collect();
+        let want = [("segments", 1), ("flags", 1), ("flagSets", 1)]
+            .map(|(kind, count)| (kind.into(), count.into()));
+        assert_eq!(kinds, want, "{}", case.name);
+        assert_eq!(got["reloads"], case.reloads, "{}", case.name);
+        assert_eq!(got["lastReload"]["outcome"], case.outcome, "{}", case.name);
+        assert_eq!(got["lastReload"]["code"], case.code, "{}", case.name);
+    }
+}

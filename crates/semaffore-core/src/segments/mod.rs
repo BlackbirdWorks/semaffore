@@ -737,6 +737,18 @@ impl Segments {
         self.rejected.insert(name.to_owned(), connection.to_owned());
     }
 
+    /// How many segments are static, dynamic (the rejected ones included) and rejected.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let rejected = self.rejected.len();
+        let served = self.lookups.len().saturating_add(self.snapshots.len());
+        (
+            self.statics.len(),
+            served.saturating_add(rejected),
+            rejected,
+        )
+    }
+
     /// The rejected definitions: segment name and connection.
     pub fn rejected(&self) -> impl Iterator<Item = (&str, &str)> {
         self.rejected

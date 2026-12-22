@@ -637,6 +637,7 @@ fn spawn_reload(
     let running = Arc::new(running);
     let registry = Arc::clone(&state.registry);
     let status = Arc::clone(&state.status);
+    let clock = Arc::clone(&state.clock);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
@@ -691,6 +692,9 @@ fn spawn_reload(
                 });
                 if applied {
                     tracing::info!("reload: the flag sources changed and are applied");
+                } else {
+                    // semaphore: a round of the same input is stored as ignored
+                    status.count_ignored_reload(clock.now());
                 }
                 read.outcome
             });

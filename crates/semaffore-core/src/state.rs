@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use arc_swap::ArcSwap;
+use jiff::Timestamp;
 use semaffore_config::{ApiKey, Flag, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
@@ -458,6 +459,16 @@ pub struct Status {
     save_errors: AtomicU64,
     save_failed: AtomicBool,
     pending_restart: ArcSwap<Vec<&'static str>>,
+    ignored_reloads: ArcSwap<IgnoredReloads>,
+}
+
+/// The reloads of the bootstrap file that changed nothing that is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
 }
 
 /// How the cache directory is doing.
@@ -492,6 +503,7 @@ impl Default for Status {
             save_errors: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
             pending_restart: ArcSwap::default(),
+            ignored_reloads: ArcSwap::default(),
         }
     }
 }
@@ -529,6 +541,20 @@ impl Status {
     #[must_use]
     pub fn request_limits(&self) -> &[RequestLimit] {
         self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The reloads that changed nothing.
+    #[must_use]
+    pub fn ignored_reloads(&self) -> IgnoredReloads {
+        **self.ignored_reloads.load()
+    }
+
+    /// Count a reload that changed nothing, ended at `now`.
+    pub fn count_ignored_reload(&self, now: Timestamp) {
+        self.ignored_reloads.rcu(|before| IgnoredReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+        });
     }
 
     /// The bootstrap settings that changed and wait for a restart (names, never values).

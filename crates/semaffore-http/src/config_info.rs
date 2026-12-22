@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use semaffore_core::report::{LoadReport, SetReport};
+use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
 use semaffore_core::state::{Collisions, Status};
 use serde::Serialize;
 
@@ -122,6 +122,48 @@ struct FlagSetInfo {
     flags: usize,
     api_keys: usize,
     rejected: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segments: Option<SegmentCountsInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentCountsInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dynamic_states: Option<DynamicStates>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved_names: Vec<String>,
+    r#static: usize,
+    dynamic: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct DynamicStates {
+    valid: usize,
+    rejected: usize,
+}
+
+/// semaphore `maxUnresolvedNames`.
+const MAX_UNRESOLVED_NAMES: usize = 5;
+
+fn segment_counts(counts: &SegmentCounts) -> SegmentCountsInfo {
+    SegmentCountsInfo {
+        dynamic_states: (counts.dynamic > 0).then(|| DynamicStates {
+            valid: counts.dynamic.saturating_sub(counts.rejected),
+            rejected: counts.rejected,
+        }),
+        unresolved_names: counts
+            .unresolved
+            .iter()
+            .take(MAX_UNRESOLVED_NAMES)
+            .cloned()
+            .collect(),
+        r#static: counts.fixed,
+        dynamic: counts.dynamic,
+        unresolved: Some(counts.unresolved.len()).filter(|count| *count > 0),
+    }
 }
 
 #[derive(Serialize)]
@@ -252,6 +294,7 @@ fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
         flags: set.flags,
         api_keys: set.api_keys.saturating_sub(lost.unwrap_or_default()),
         rejected: 0,
+        segments: set.segments.as_ref().map(segment_counts),
     }
 }
 
@@ -261,6 +304,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
     let tally = &report.tally;
     let cache = status.cache_state();
     let collisions = status.collisions();
+    let ignored = status.ignored_reloads();
     let age = tally
         .last_pass
         .map_or(0.0, |at| now.duration_since(at).as_secs_f64().max(0.0));
@@ -282,7 +326,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
         reloads: Reloads {
             applied: tally.generation,
             // semaphore counts the round of the bootstrap file, which changes nothing
-            ignored: 1,
+            ignored: ignored.count.saturating_add(1),
             rejected: 0,
         },
         staleness: Staleness {
@@ -290,7 +334,15 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             last_successful_reload: tally.last_applied,
             age_seconds: age,
         },
-        last_reload: round(&report),
+        last_reload: match ignored.last {
+            Some(at) if tally.last_applied.is_none_or(|applied| at > applied) => Round {
+                at: Some(at),
+                outcome: "ignored",
+                code: "unchanged",
+                generation: tally.generation,
+            },
+            Some(_) | None => round(&report),
+        },
         last_applied: round(&report),
         flag_sets: report
             .sets

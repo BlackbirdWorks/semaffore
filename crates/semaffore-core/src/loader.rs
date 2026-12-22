@@ -672,6 +672,8 @@ pub struct Loader {
     tracer: Option<SharedTracer>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // the checksum and size of the content of each of them, for `/info`
+    segment_digests: HashMap<ObjectId, ContentDigest>,
     // what a lane published after its last good listing
     published: Option<LaneOut>,
     // the cache directory, until the run takes it
@@ -801,6 +803,7 @@ impl Loader {
             tracer: None,
             segment_setup: None,
             segment_files: HashMap::new(),
+            segment_digests: HashMap::new(),
             published: None,
             cache: None,
             recording: false,
@@ -1081,6 +1084,8 @@ impl Loader {
                 segment_ids.insert(id.clone());
                 self.segment_bodies
                     .insert(id.clone(), (Arc::clone(&object.body), object.modified));
+                self.segment_digests
+                    .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
                     .insert(id, (Version::new("restored"), Arc::new(doc)));
                 continue;
@@ -1526,6 +1531,8 @@ impl Loader {
                         (object.body.as_slice().into(), modified_of(info)),
                     );
                 }
+                self.segment_digests
+                    .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
                     .insert(id, (object.version.clone(), Arc::clone(&doc)));
                 self.build_fresh = self.build_fresh.saturating_add(1);
@@ -2706,6 +2713,7 @@ impl Loader {
         );
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
+        self.segment_digests.retain(|id, _| touched.contains(id));
         self.segment_bodies.retain(|id, _| touched.contains(id));
         self.unknown_fields.retain(|id, _| touched.contains(id));
         self.segment_refused.retain(|id, _| touched.contains(id));
@@ -2907,6 +2915,16 @@ impl Loader {
                 let digest = self.set_files.get(id)?.digest.as_ref()?;
                 Some(ServedObject::flag_set(&id.0, &id.1, digest))
             });
+        let segment_ids: BTreeSet<&ObjectId> = self.segment_ids.values().flatten().collect();
+        let segments = segment_ids.into_iter().filter_map(|id| {
+            let (_, doc) = self.segment_files.get(id)?;
+            let digest = self.segment_digests.get(id)?;
+            Some(ServedObject::segments(
+                (&id.0, &id.1),
+                digest,
+                doc.segments.len(),
+            ))
+        });
         // semaphore names the flag set file, and for one of its files says which one in the reason
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass_problems {
@@ -2925,7 +2943,7 @@ impl Loader {
             });
         }
         PlaceReport {
-            objects: flags.chain(sets).collect(),
+            objects: flags.chain(sets).chain(segments).collect(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
         }
