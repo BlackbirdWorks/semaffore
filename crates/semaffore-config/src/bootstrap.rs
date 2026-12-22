@@ -1362,7 +1362,7 @@ impl Bootstrap {
                         }
                     }
                 }
-                _ => {}
+                Some(Connection::S3(_) | Connection::File(_) | Connection::Unsupported) | None => {}
             }
             if let Some(prefix) = prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))

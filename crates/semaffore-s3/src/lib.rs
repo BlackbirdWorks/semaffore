@@ -245,11 +245,15 @@ impl S3Source {
             .force_path_style(connection.path_style)
             .request_checksum_calculation(match connection.request_checksum_calculation {
                 Some(ChecksumMode::WhenRequired) => RequestChecksumCalculation::WhenRequired,
-                _ => RequestChecksumCalculation::WhenSupported,
+                Some(ChecksumMode::WhenSupported) | None => {
+                    RequestChecksumCalculation::WhenSupported
+                }
             })
             .response_checksum_validation(match connection.response_checksum_validation {
                 Some(ChecksumMode::WhenRequired) => ResponseChecksumValidation::WhenRequired,
-                _ => ResponseChecksumValidation::WhenSupported,
+                Some(ChecksumMode::WhenSupported) | None => {
+                    ResponseChecksumValidation::WhenSupported
+                }
             });
         if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
             builder = builder.endpoint_url(endpoint);

@@ -1485,6 +1485,7 @@ fn equals(a: &Val<'_>, b: &Val<'_>) -> bool {
         (Val::Null, Val::Null) => true,
         (Val::Null, _) | (_, Val::Null) => false,
         (Val::Str(x), Val::Str(y)) => x == y,
+        // a pair match: the library compares every other combination as numbers, whatever a new variant is
         _ => float_eq(a.number(), b.number()),
     }
 }
@@ -1512,6 +1513,7 @@ fn same_value(a: &Val<'_>, b: &Val<'_>) -> Result<bool, EvalError> {
         (Val::Bool(x), Val::Bool(y)) => x == y,
         (Val::Num(x), Val::Num(y)) => float_eq(*x, *y),
         (Val::Str(x), Val::Str(y)) => x == y,
+        // a pair match: `kind` is exhaustive over the variants, so a new one is classed there first
         _ if a.kind() == b.kind() && matches!(a.kind(), Kind::Arr | Kind::Obj) => {
             return Err(EvalError::JsonLogic);
         }
@@ -1525,7 +1527,9 @@ fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalErro
         budget.work(haystack.len())?;
         let needle = match a {
             Val::Str(text) => Cow::Borrowed(text.as_str()),
-            other => Cow::Owned(other.js_string(budget)?),
+            Val::Null | Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data => {
+                Cow::Owned(a.js_string(budget)?)
+            }
         };
         return Ok(haystack.contains(needle.as_ref()));
     }
@@ -1691,7 +1695,12 @@ fn walk<'a>(
     }
     Ok(match current {
         Val::Null => None,
-        found => Some(found),
+        found @ (Val::Bool(_)
+        | Val::Num(_)
+        | Val::Str(_)
+        | Val::Json(_)
+        | Val::List(_)
+        | Val::Data) => Some(found),
     })
 }
 
