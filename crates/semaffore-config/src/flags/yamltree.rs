@@ -8,6 +8,7 @@
 //! struct field reaches costs nothing, as in Go; a cycle that a field reaches ends at the depth bound.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -217,18 +218,63 @@ enum Step {
     Index(usize),
 }
 
-/// The path of the node being read, and the paths of the keys no typed struct knows (never their values).
+/// The path of the node being read, and what is kept of the keys no typed struct knows (never their values).
 #[derive(Debug, Default)]
 struct Notes {
     stack: Vec<Step>,
-    unknown: Vec<Vec<Step>>,
+    /// The first paths in the order of the walker, [`MAX_UNKNOWN_PATHS`] at most.
+    first: Vec<Vec<Step>>,
+    count: usize,
 }
 
-/// A step of an unknown key's path as text.
+/// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
+/// copied once per key.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Named {
-    Key(String),
+enum Named<'a> {
+    Key(&'a str),
     Index(usize),
+}
+
+/// How many paths of unknown keys one document keeps, and how long a path is (semaphore:
+/// `flagruntime.MaxUnknownFieldPaths`, `MaxUnknownFieldPathBytes`).
+const MAX_UNKNOWN_PATHS: usize = 10;
+const MAX_UNKNOWN_PATH_BYTES: usize = 128;
+
+/// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
+///
+/// Returned by [`Flags::from_yaml_noting`](super::Flags::from_yaml_noting), which has an example.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnknownKeys {
+    count: usize,
+    paths: Vec<String>,
+}
+
+impl UnknownKeys {
+    /// The number of unknown keys, those without a kept path included.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The first ten paths as `flag.rule[0].key`, in the order of semaphore's reader (the keys of each mapping sorted,
+    /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
+    #[must_use]
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+}
+
+/// Add `piece` to a path, control characters as spaces (`sanitizeUnknownFieldPath`). `false` when the path is full: it
+/// is cut at a character boundary.
+fn push_capped(path: &mut String, piece: &str) -> bool {
+    for c in piece.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if path.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
+            return false;
+        }
+        path.push(c);
+    }
+    true
 }
 
 fn tag_text(tag: &Tag) -> String {
@@ -408,54 +454,73 @@ impl Tree {
         self.notes.borrow_mut().stack.pop();
     }
 
-    /// The key being read is one no typed struct has: keep its path.
+    /// The key being read is one no typed struct has: count it, and keep its path if it is among the first.
     fn note_unknown(&self) {
         let mut notes = self.notes.borrow_mut();
-        let path = notes.stack.clone();
-        notes.unknown.push(path);
+        let Notes {
+            stack,
+            first,
+            count,
+        } = &mut *notes;
+        *count = count.saturating_add(1);
+        let at = first.partition_point(|kept| self.path_order(kept, stack).is_le());
+        if at < MAX_UNKNOWN_PATHS {
+            first.truncate(MAX_UNKNOWN_PATHS - 1);
+            first.insert(at, stack.clone());
+        }
     }
 
-    /// The paths of the unknown keys met while reading, in the order of the walker of semaphore (the keys of each
-    /// mapping sorted, a list in order), as `flag.rule[0].key`.
-    pub(super) fn unknown_fields(&self) -> Vec<String> {
-        let mut named: Vec<Vec<Named>> = self
-            .notes
-            .borrow()
-            .unknown
-            .iter()
-            .map(|path| {
-                path.iter()
-                    .map(|step| match step {
-                        Step::Index(index) => Named::Index(*index),
-                        Step::Key(id) => match self.nodes.get(self.target(*id)) {
-                            Some(Node::Scalar(key)) => Named::Key(key.text.clone()),
-                            _ => Named::Key(String::new()),
-                        },
-                    })
-                    .collect()
+    fn path_order(&self, left: &[Step], right: &[Step]) -> Ordering {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| match (left, right) {
+                // the same key node: its name, however long, is not compared with itself
+                (Step::Key(left), Step::Key(right)) if left == right => Ordering::Equal,
+                _ => self.named(*left).cmp(&self.named(*right)),
             })
-            .collect();
-        named.sort();
-        named
-            .iter()
-            .map(|path| {
-                let mut text = String::new();
-                for step in path {
-                    match step {
-                        Named::Index(index) => {
-                            let _ = write!(text, "[{index}]");
-                        }
-                        Named::Key(key) => {
-                            if !text.is_empty() {
-                                text.push('.');
-                            }
-                            text.push_str(key);
-                        }
-                    }
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| left.len().cmp(&right.len()))
+    }
+
+    fn named(&self, step: Step) -> Named<'_> {
+        match step {
+            Step::Index(index) => Named::Index(index),
+            Step::Key(id) => match self.nodes.get(self.target(id)) {
+                Some(Node::Scalar(key)) => Named::Key(&key.text),
+                Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => {
+                    Named::Key("")
                 }
-                text
-            })
-            .collect()
+            },
+        }
+    }
+
+    fn path_text(&self, path: &[Step]) -> String {
+        let mut text = String::new();
+        for step in path {
+            let whole = match self.named(*step) {
+                Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
+                Named::Key(key) => {
+                    (text.is_empty() || push_capped(&mut text, ".")) && push_capped(&mut text, key)
+                }
+            };
+            if !whole {
+                break;
+            }
+        }
+        text
+    }
+
+    /// The unknown keys met while reading.
+    pub(super) fn unknown_keys(&self) -> UnknownKeys {
+        let notes = self.notes.borrow();
+        UnknownKeys {
+            count: notes.count,
+            paths: notes
+                .first
+                .iter()
+                .map(|path| self.path_text(path))
+                .collect(),
+        }
     }
 
     /// The deserializer of the root, or `None` for a file without a document.
@@ -479,7 +544,7 @@ impl Tree {
         let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == key)?;
         match self.nodes.get(self.target(value)) {
             Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
-            _ => None,
+            Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
         }
     }
 
@@ -877,9 +942,20 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         match node {
             Node::Scalar(scalar) => match scalar_value(scalar) {
                 Ok(Resolved::Int(n)) => visitor.visit_i64(n),
-                _ => Err(ReadError::Decode("expected an integer".to_owned())),
+                Ok(
+                    Resolved::Null
+                    | Resolved::Bool(_)
+                    | Resolved::Str(_)
+                    | Resolved::Unsigned(_)
+                    | Resolved::Float(_)
+                    | Resolved::Time(_)
+                    | Resolved::Merge,
+                )
+                | Err(()) => Err(ReadError::Decode("expected an integer".to_owned())),
             },
-            _ => Err(ReadError::Decode("expected an integer".to_owned())),
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::Decode("expected an integer".to_owned()))
+            }
         }
     }
 

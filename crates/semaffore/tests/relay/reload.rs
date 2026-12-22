@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::capture;
+use crate::{capture, decode};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
@@ -1335,14 +1335,15 @@ async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
 /// memory; the dot rule has its own row in `loader.rs`.
 #[tokio::test]
 async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
+    let (key, folder) = (decode("cmVsb2FkLWtleQ=="), decode("Zm9sZGVy"));
     let mem = Arc::new(Mem::default());
     mem.put(
         "sets/s.yaml",
-        "name: s\napiKeys: [reload-key]\nflags:\n  - prefix: fl/\n",
+        &format!("name: s\napiKeys: [{key}]\nflags:\n  - prefix: fl/\n"),
     );
     mem.put(
         "sets/folder.yaml/",
-        "name: folder\napiKeys: [folder]\nflags:\n  - key: fl/shown.yaml\n",
+        &format!("name: folder\napiKeys: [{folder}]\nflags:\n  - key: fl/shown.yaml\n"),
     );
     mem.put("fl/shown.yaml", &flag_file(1));
     mem.put(
@@ -1354,11 +1355,11 @@ async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
     let flags: Vec<String> = rig
         .registry
         .load()
-        .resolve(KEY)
+        .resolve(&key)
         .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect());
     assert_eq!(flags, ["f"], "the flag file with a slash is not read");
     assert!(
-        rig.registry.load().resolve("folder").is_none(),
+        rig.registry.load().resolve(&folder).is_none(),
         "the flag set file with a slash is not read"
     );
 }
@@ -1421,6 +1422,11 @@ async fn a_segments_file_without_its_header_is_refused() {
 /// for does not refuse the file, and a member or a name is a string and nothing else.
 #[tokio::test]
 async fn a_segments_file_is_read_as_the_go_relay_reads_it() {
+    struct Case {
+        name: &'static str,
+        input: String,
+        want: bool,
+    }
     const HEADER: &str = "apiVersion: semaphore/v1\nkind: Segments\n";
     let body = |extra: &str| format!("{HEADER}{STATIC_BODY}{extra}");
     let definition = |text: &str| format!("{HEADER}segments:\n  - name: beta\n    {text}\n");
@@ -1464,18 +1470,24 @@ async fn a_segments_file_is_read_as_the_go_relay_reads_it() {
         ("a number as key", body("1: x\n")),
         ("only a comment", "# nothing\n".to_owned()),
     ];
-    let rows = served
+    let cases = served
         .into_iter()
         .map(|row| (row, true))
-        .chain(refused.into_iter().map(|row| (row, false)));
-    for ((name, text), want) in rows {
+        .chain(refused.into_iter().map(|row| (row, false)))
+        .map(|((name, input), want)| Case { name, input, want });
+    for case in cases {
         let mem = Arc::new(Mem::default());
         mem.put("sets/s.yaml", SEGMENTS_SET);
         mem.put("f.yaml", &flag_file(1));
-        mem.put("segs.yaml", &text);
+        mem.put("segs.yaml", &case.input);
         let mut rig = segments_rig(&mem);
         rig.loader.pass().await;
-        assert_eq!(rig.registry.load().resolve(KEY).is_some(), want, "{name}");
+        assert_eq!(
+            rig.registry.load().resolve(KEY).is_some(),
+            case.want,
+            "{}",
+            case.name
+        );
     }
 }
 
@@ -1483,15 +1495,25 @@ async fn a_segments_file_is_read_as_the_go_relay_reads_it() {
 /// 401 and `empty` for each).
 #[tokio::test]
 async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+    }
     let cases = [
-        ("an empty flag file", ""),
-        ("a flag file that does not parse", "f: ["),
+        Case {
+            name: "an empty flag file",
+            input: "",
+        },
+        Case {
+            name: "a flag file that does not parse",
+            input: "f: [",
+        },
     ];
-    for (name, text) in cases {
+    for Case { name, input } in cases {
         let sink = capture();
         let mem = Arc::new(Mem::default());
         mem.put("sets/s.yaml", SEGMENTS_SET);
-        mem.put("f.yaml", text);
+        mem.put("f.yaml", input);
         mem.put(
             "segs.yaml",
             &format!("apiVersion: semaphore/v1\nkind: Segments\n{STATIC_BODY}"),

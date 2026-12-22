@@ -7,7 +7,7 @@ use serde::de::IntoDeserializer as _;
 
 use crate::error::{ConfigError, ReadFault};
 use crate::scalar::Duration;
-use crate::{Header, MEMBER};
+use crate::{Header, MEMBER, UnknownKeys};
 
 const API_VERSION: &str = "semaphore/v1";
 const MAX_MEMBERS: usize = 100_000;
@@ -150,12 +150,25 @@ impl SegmentsDocument {
     }
 
     /// As [`SegmentsDocument::from_yaml`] for a file as the relay reads it: `apiVersion` and `kind` must be there
-    /// (`flagspec.UnmarshalSegments`), and the result lists the paths of the keys the document does not know
-    /// (`segments[0].onEror`; never a value), sorted. Such a key is not an error.
+    /// (`flagspec.UnmarshalSegments`), and the result tells the keys the document does not know ([`UnknownKeys`], as
+    /// `segments[0].onEror`, never a value). Such a key is not an error.
     ///
     /// # Errors
     /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
-    pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u], extra: 1}\n";
+    /// let (document, unknown) = SegmentsDocument::from_yaml_noting(text)?;
+    /// assert_eq!(document.segments[0].name, "beta");
+    /// assert_eq!(unknown.count(), 1);
+    /// assert_eq!(unknown.paths(), ["segments[0].extra"]);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
         let (doc, unknown, header) = Self::read(text)?;
         require_header(&header)?;
         doc.validate()?;
@@ -165,11 +178,14 @@ impl SegmentsDocument {
     /// One reading of the text for the typed fields, the merge keys and the unknown keys, as the flag files are read:
     /// what no field asks for is never decoded, so it cannot refuse the file. A text without a document is one without
     /// a header.
-    fn read(text: &str) -> Result<(Self, Vec<String>, Header), ConfigError> {
+    fn read(text: &str) -> Result<(Self, UnknownKeys, Header), ConfigError> {
         let (doc, unknown, header) = Self::read_document(text).map_err(|error| match error {
             // the reasons of the tree are worded for flag variations; semaphore tells a decode error
             ConfigError::Invalid { .. } => ConfigError::Read(ReadFault::Decode { line: None }),
-            other => other,
+            other @ (ConfigError::Yaml(_)
+            | ConfigError::Read(_)
+            | ConfigError::NotSupported { .. }
+            | ConfigError::Many(_)) => other,
         })?;
         let empty = Self {
             api_version: None,

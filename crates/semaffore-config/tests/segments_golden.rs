@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_config::{Duration, SegmentDefinition, SegmentsDocument};
+use semaffore_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
 
 /// Rows where the YAML event parser reads another text than `yaml.v3` does; open, only a parser can close them.
@@ -87,6 +87,11 @@ fn the_segments_reader_answers_as_the_go_reader() {
 /// too large for the fixture.
 #[test]
 fn members_of_more_than_four_mebibytes_are_refused() {
+    struct Case {
+        name: &'static str,
+        input: usize,
+        want: Option<&'static str>,
+    }
     let document = |count: usize| {
         let members = (0..count)
             .map(|n| format!("m{n:0>4095}"))
@@ -94,6 +99,31 @@ fn members_of_more_than_four_mebibytes_are_refused() {
             .join(",");
         format!("segments: [{{name: a, members: [{members}]}}]")
     };
-    assert!(SegmentsDocument::from_yaml(&document(1024)).is_ok());
-    assert!(SegmentsDocument::from_yaml(&document(1025)).is_err());
+    let cases = [
+        Case {
+            name: "exactly 4 MiB",
+            input: 1024,
+            want: None,
+        },
+        Case {
+            name: "one member more",
+            input: 1025,
+            want: Some("segments[0].members"),
+        },
+    ];
+    for case in cases {
+        let got = SegmentsDocument::from_yaml(&document(case.input));
+        match case.want {
+            None => assert!(
+                matches!(got.map(|document| document.segments.len()), Ok(1)),
+                "{}",
+                case.name
+            ),
+            Some(want) => assert!(
+                matches!(&got, Err(ConfigError::Invalid { path, .. }) if path == want),
+                "{}",
+                case.name
+            ),
+        }
+    }
 }

@@ -112,6 +112,10 @@ async fn an_unparsable_file_keeps_the_last_good_state() {
 /// flag set file. A file of blank lines is a file with no flags and is served.
 #[tokio::test]
 async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
+    struct First {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+    }
     struct Case {
         name: &'static str,
         path: &'static str,
@@ -161,23 +165,23 @@ async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
         );
         rig.stop().await;
     }
-    for (name, files) in [
-        (
-            "empty flag file at the first pass",
-            vec![
+    for First { name, input } in [
+        First {
+            name: "empty flag file at the first pass",
+            input: vec![
                 ("flagsets/tenant.yaml", tenant_set()),
                 ("flags-a.yaml", String::new()),
             ],
-        ),
-        (
-            "empty flag set file at the first pass",
-            vec![
+        },
+        First {
+            name: "empty flag set file at the first pass",
+            input: vec![
                 ("flagsets/tenant.yaml", String::new()),
                 ("flags-a.yaml", FLAGS_A.to_owned()),
             ],
-        ),
+        },
     ] {
-        let rig = Rig::start(&files, "").await;
+        let rig = Rig::start(&input, "").await;
         assert!(flags_of(&rig, TENANT).is_empty(), "{name}");
         rig.stop().await;
     }
@@ -228,6 +232,11 @@ fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
 /// the same in both).
 #[tokio::test]
 async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
+    struct Case {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+        want: Vec<String>,
+    }
     let key = decode("azE=");
     let files = vec![
         ("flagsets/s.yaml", UNKNOWN_SET.replace("KEY", &key)),
@@ -256,36 +265,36 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
     // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
     let steps = [
-        (
-            "the same content again",
-            vec![("flags.yaml", UNKNOWN_F1.to_owned())],
-            vec![],
-        ),
-        (
-            "a path changes and the count stays",
-            vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
-            warned(6, &moved),
-        ),
-        (
-            "the flag files are clean",
-            vec![
+        Case {
+            name: "the same content again",
+            input: vec![("flags.yaml", UNKNOWN_F1.to_owned())],
+            want: vec![],
+        },
+        Case {
+            name: "a path changes and the count stays",
+            input: vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
+            want: warned(6, &moved),
+        },
+        Case {
+            name: "the flag files are clean",
+            input: vec![
                 ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
                 ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
             ],
-            vec!["unknown fields cleared in flag files and segments files".to_owned()],
-        ),
-        (
-            "nineteen keys, ten paths",
-            vec![
+            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        },
+        Case {
+            name: "nineteen keys, ten paths",
+            input: vec![
                 ("a/flags2.yaml", many_file),
                 ("flags.yaml", UNKNOWN_F1.to_owned()),
             ],
-            warned(19, &capped),
-        ),
+            want: warned(19, &capped),
+        },
     ];
     let mut seen = 1;
-    for (name, write, want) in steps {
-        for (path, text) in write {
+    for Case { name, input, want } in steps {
+        for (path, text) in input {
             std::fs::write(rig.dir.path().join(path), text).unwrap();
         }
         rig.loader.pass().await;
