@@ -182,6 +182,9 @@ async fn a_store_that_never_connected_is_refused_without_a_retry() {
             key: "k".to_owned(),
             ids: vec!["alice".to_owned()],
         }];
+        // the first call may spend the whole lookupTimeout on the first dial, and then sends nothing
+        drop(store.round_trip(&commands).await);
+        let sent = store.lookup_sends();
         let got = store.round_trip(&commands).await;
         server.abort();
         assert!(
@@ -189,10 +192,11 @@ async fn a_store_that_never_connected_is_refused_without_a_retry() {
             "{}: {got:?}",
             row.name
         );
+        let sends = store.lookup_sends() - sent;
         if row.again {
-            assert!(store.lookup_sends() > 1, "{}: one send only", row.name);
+            assert!(sends > 1, "{}: one send only", row.name);
         } else {
-            assert_eq!(store.lookup_sends(), 1, "{}", row.name);
+            assert_eq!(sends, 1, "{}", row.name);
         }
     }
 }
