@@ -13,6 +13,11 @@ name: Release
 # a repository setting) stops a run from any other ref before the job starts. Everything is also verified against the
 # signer identity `release.yaml@refs/heads/main`, so an artifact signed by a run on another ref fails the verification.
 # What a run publishes:
+#   - binaries built with a PGO profile (amd64 and arm64), gathered from the fixed training workload of
+#     bench/compare/train.py (.github/ci-scripts/pgo-train.sh). The optimised amd64 binary answers that workload where it
+#     is built; the cross-built arm64 one answers it in its own job on an arm64 runner (`pgo-arm64-check`) before
+#     `release` puts it in place of the plain one. A target for which any of that fails ships the plain build and the run
+#     says so in a warning and in its summary,
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
 #     keyless cosign signature of the checksums (checksums.txt.sigstore.json); it is created as a DRAFT and made public by
 #     the last job (`publish`) only after `verify` succeeded,
@@ -200,14 +205,98 @@ jobs:
           fi
           .github/ci-scripts/create-tag.sh
 
+  # The arm64 profile takes two jobs: a profile is gathered by running the binary, so the training needs an arm64
+  # runner, but the instrumented binary has to be built on the same architecture as the optimised one (x86_64), or the
+  # symbol names differ and the profile matches nothing. The arm64 binary is cross-built with the profile in `build` and
+  # checked in `pgo-arm64-check`. A failure in any of these jobs never stops the release (the arm64 binary that ships is
+  # then the plain one, and the run says so).
+  pgo-arm64-instrument:
+    name: arm64 instrumented build
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Cross-build the instrumented binary
+        id: instrument
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          .github/ci-scripts/install-release-tools.sh build
+          PGO_CARGO=zigbuild .github/ci-scripts/pgo-train.sh instrument aarch64-unknown-linux-gnu.2.36 "$RUNNER_TEMP/semaffore-instrumented"
+      - name: Upload the instrumented binary
+        if: steps.instrument.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-instrumented-arm64
+          path: ${{ runner.temp }}/semaffore-instrumented
+          retention-days: 3
+          if-no-files-found: error
+
+  pgo-arm64:
+    name: arm64 profile
+    needs: [plan, pgo-arm64-instrument]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Download the instrumented binary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-instrumented-arm64
+          path: ${{ runner.temp }}/pgo-instrumented
+      - name: Gather the profile
+        id: profile
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          rustup toolchain install
+          .github/ci-scripts/pgo-train.sh train "$RUNNER_TEMP/pgo-instrumented/semaffore-instrumented" "$RUNNER_TEMP/arm64-raw"
+      - name: Upload the profile
+        if: steps.profile.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/arm64-raw
+          retention-days: 3
+          if-no-files-found: error
+
   # Dry run: the same builds as a release, with nothing published. Also builds the multi-arch
   # image (it is not pushed: GoReleaser skips publishing in snapshot mode).
   dry-run:
     name: dry run (snapshot build, no publish)
-    needs: [plan]
-    if: needs.plan.outputs.dry-run == 'true'
+    needs: [plan, pgo-arm64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -237,11 +326,45 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      - name: Download the arm64 profile
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/pgo-arm64
+      - name: Build with the profile, as a release does (the binaries are only listed)
+        id: pgo
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
+          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked"
+      - name: Upload the optimised arm64 binary for its check
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-optimised-arm64
+          path: ${{ runner.temp }}/dry-unchecked
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Say that plain binaries ship, when the step above did not finish
+        if: steps.pgo.outcome != 'success'
+        run: |
+          echo "::warning title=PGO::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
       - name: List the artifacts
         run: |
           ls -lh dist/
           cat dist/checksums.txt
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          # amd64 in dry-prebuilt is the optimised binary (arm64 there is the plain one); dry-unchecked holds the
+          # optimised arm64 one. A directory is missing when its build failed, which the steps above already said.
+          find "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" -type f -name semaffore \
+            -exec ls -l {} + -exec sha256sum {} + || true
       - name: Upload the archives for inspection
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -257,10 +380,11 @@ jobs:
   # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
   build:
     name: build
-    needs: [plan]
-    if: ${{ needs.plan.outputs.dry-run == 'false' }}
+    needs: [plan, pgo-arm64]
+    # whatever became of the arm64 profile
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -290,6 +414,35 @@ jobs:
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
           .github/ci-scripts/export-binaries.sh prebuilt
+      - name: Download the arm64 profile
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-profile-arm64
+          path: ${{ runner.temp }}/pgo-arm64
+      - name: Replace the plain binaries with profile-optimised ones
+        id: pgo
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" prebuilt "$RUNNER_TEMP/pgo-unchecked"
+      - name: Say that plain binaries ship, when the step above did not finish
+        if: steps.pgo.outcome != 'success'
+        run: |
+          echo "::warning title=PGO::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the optimised arm64 binary for its check
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-optimised-arm64
+          path: ${{ runner.temp }}/pgo-unchecked
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Upload the binaries and the licence notice
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -300,12 +453,56 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # The optimised arm64 binary is cross-built, so nothing has run it yet: it has to answer the training workload on an
+  # arm64 runner. `release` reads the outcome of that step; anything but success (this job failed or was skipped) leaves
+  # the plain arm64 binary. It runs on a dry run too.
+  pgo-arm64-check:
+    name: arm64 optimised binary check
+    needs: [plan, build, dry-run]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.dry-run.result == 'success') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.check.outcome }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assert the checkout is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Download the optimised binary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-optimised-arm64
+          path: ${{ runner.temp }}/pgo-optimised
+      - name: Run the training workload against it
+        id: check
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          rustup toolchain install
+          .github/ci-scripts/pgo-train.sh check "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore"
+      - name: Say that the plain arm64 binary ships, when the check did not pass
+        if: steps.check.outcome != 'success'
+        run: |
+          echo "::warning title=PGO::the optimised arm64 binary did not pass its check: a release ships the PLAIN build"
+          echo "- WARNING: the optimised arm64 binary did not pass its check: a release ships the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
+
   # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
   # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's
   # `build` step is replaced by import-binary.sh; the `before` hook, cargo-about, ran in `build`).
   release:
     name: release
-    needs: [plan, build, create-tag]
+    needs: [plan, build, create-tag, pgo-arm64-check]
+    # Whatever became of pgo-arm64-check: its result is not tested here, only what it says about the binary.
     # create-tag is skipped only when the plan reused the tag that already exists on this commit (a repeated run);
     # otherwise it must have succeeded.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && (needs.create-tag.result == 'success' || (needs.create-tag.result == 'skipped' && needs.plan.outputs.create-tag == 'false')) }}
@@ -340,6 +537,17 @@ jobs:
         with:
           name: prebuilt
           path: ${{ runner.temp }}/prebuilt
+      - name: Download the optimised arm64 binary
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-optimised-arm64
+          path: ${{ runner.temp }}/pgo-optimised
+      - name: Replace the plain arm64 binary, only when the optimised one passed its check
+        env:
+          CHECK: ${{ needs.pgo-arm64-check.outputs.outcome }}
+        run: |
+          .github/ci-scripts/pgo-train.sh adopt-checked "$CHECK" "$RUNNER_TEMP/pgo-optimised" "$RUNNER_TEMP/prebuilt/prebuilt"
       - name: Put the licence notice in place
         env:
           PREBUILT: ${{ runner.temp }}/prebuilt
