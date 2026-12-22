@@ -593,8 +593,7 @@ async fn change_and_compare(relay: &Relay, case: &Rotation) {
     );
 }
 
-/// Nothing `/info` shows comes from an API key; a change of a key still takes effect and is a new generation. The Go
-/// relay serves the SHA-256 of the bytes of a flag set file, keys included.
+/// Nothing `/info` shows comes from an API key; a change of a key still takes effect and is a new generation.
 #[tokio::test]
 async fn info_checksums_take_nothing_from_the_api_keys() {
     let cases = [
