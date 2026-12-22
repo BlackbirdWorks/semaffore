@@ -146,13 +146,19 @@ server:
 
 
 # ---------------------------------------------------------------- up / down
+def start(run, st, key, args):
+    """`docker run -d`; the id is saved before the result is checked, because a failed start leaves a container too."""
+    r = sh(["docker", "run", "-d", *args], check=False)
+    st["ids"][key] = r.stdout.strip()
+    save_state(run, st)
+    r.check_returncode()
+
+
 def up(run):
     st = load_state(run)
-    ids = {}
-    ids["vk"] = sh(["docker", "run", "-d", "--network", "host", IMAGE_VK, "--port", str(VK_PORT), "--save", ""]).stdout.strip()
-    ids["s3"] = sh(["docker", "run", "-d", "-p", "127.0.0.1::8000", IMAGE_S3]).stdout.strip()
-    st["ids"] = ids
-    save_state(run, st)
+    st["ids"] = ids = {}
+    start(run, st, "vk", ["--network", "host", IMAGE_VK, "--port", str(VK_PORT), "--save", ""])
+    start(run, st, "s3", ["-p", "127.0.0.1::8000", IMAGE_S3])
     port = sh(["docker", "port", ids["s3"], "8000/tcp"]).stdout.split("\n")[0].rsplit(":", 1)[1]
     endpoint = f"http://127.0.0.1:{port}"
     for _ in range(100):
