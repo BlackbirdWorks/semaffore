@@ -22,8 +22,8 @@ use serde_norway::{Number, Value};
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
-use crate::MEMBER;
 use crate::error::{ConfigError, ReadFault, YamlError};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -49,6 +49,20 @@ enum Values {
     Variation,
     /// A metadata value: a timestamp is not a string (the answer leaves it out, as semaphore's does).
     Metadata,
+    /// A value of the context enrichment: read as any other one, but its map takes a null key.
+    Enrichment,
+}
+
+/// Which scalars a mapping takes for a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// Strings only: a struct, or a map inside a free-form value.
+    Strings,
+    /// A map with string keys: a bool, a number or a date is its written text; in the bootstrap file a tag of the
+    /// file's own too.
+    Scalars,
+    /// As `Scalars`, and a null key, whose entry the reader leaves out.
+    ScalarsOrNull,
 }
 
 const TOO_BIG: &str = "the document is too deep or too large";
@@ -211,6 +225,8 @@ pub(super) struct Tree {
     aliased: Cell<usize>,
     /// The nodes are walked, not decoded: nothing counts.
     walking: Cell<bool>,
+    /// Set while a value is only looked at for its keys (see [`AnyKeys`]).
+    any_keys: Cell<bool>,
     notes: RefCell<Notes>,
     /// A mapping or list tagged `!!null` is read as what it holds, not as a null.
     tagged_null_collections_kept: bool,
@@ -457,6 +473,7 @@ impl Tree {
             decodes: Cell::new(0),
             aliased: Cell::new(0),
             walking: Cell::new(false),
+            any_keys: Cell::new(false),
             notes: RefCell::default(),
             tagged_null_collections_kept: false,
             bootstrap: false,
@@ -563,7 +580,9 @@ impl Tree {
             return keys.map(|_| None);
         };
         self.walking.set(true);
-        let entries = self.entries(root, false, 0, false).unwrap_or_default();
+        let entries = self
+            .entries(root, Keys::Strings, 0, false)
+            .unwrap_or_default();
         self.walking.set(false);
         keys.map(|key| {
             let (_, value, ..) = entries.iter().find(|entry| entry.0 == key)?;
@@ -614,7 +633,7 @@ impl Tree {
     fn entries(
         &self,
         id: Id,
-        text_keys: bool,
+        keys: Keys,
         merging: usize,
         aliased: bool,
     ) -> Result<Vec<Entry<'_>>, ReadError> {
@@ -650,13 +669,21 @@ impl Tree {
                     );
                 }
                 let brought = self
-                    .merged(*value, text_keys, merging, aliased)
+                    .merged(*value, keys, merging, aliased)
                     .map_err(|error| error.at(self.place(*value)))?;
                 merged.extend(brought);
                 continue;
             }
-            let text_key = matches!(tag.as_str(), "!!bool" | "!!int" | "!!float" | "!!timestamp");
-            if tag != "!!str" && !(text_keys && text_key) {
+            let taken = match (tag.as_str(), keys) {
+                ("!!str", _) => true,
+                (_, Keys::Strings) => false,
+                _ if self.any_keys.get() => true,
+                ("!!bool" | "!!int" | "!!float" | "!!timestamp", _) => true,
+                ("!!null", _) => keys == Keys::ScalarsOrNull,
+                ("!!binary", _) => false,
+                _ => self.bootstrap,
+            };
+            if !taken {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
             }
             explicit.insert(key.text.as_str());
@@ -676,14 +703,14 @@ impl Tree {
     fn merged(
         &self,
         value: Id,
-        text_keys: bool,
+        keys: Keys,
         merging: usize,
         aliased: bool,
     ) -> Result<Vec<Entry<'_>>, ReadError> {
         let target = self.target(value);
         let through = aliased || matches!(self.nodes.get(value), Some(Node::Alias(_)));
         match self.nodes.get(target) {
-            Some(Node::Map(..)) => self.merged_map(target, text_keys, merging, through),
+            Some(Node::Map(..)) => self.merged_map(target, keys, merging, through),
             // `failWantMap` of yaml.v3 has no node, so its line is the first
             Some(Node::Seq(..)) if value != target => {
                 Err(ReadError::Reason("a merge key needs a mapping").at(TAG_AT))
@@ -697,7 +724,7 @@ impl Tree {
                     if !matches!(self.nodes.get(item), Some(Node::Map(..))) {
                         return Err(ReadError::Reason("a merge key needs a mapping"));
                     }
-                    all.extend(self.merged_map(item, text_keys, merging, item_through)?);
+                    all.extend(self.merged_map(item, keys, merging, item_through)?);
                 }
                 Ok(all)
             }
@@ -708,12 +735,12 @@ impl Tree {
     fn merged_map(
         &self,
         id: Id,
-        text_keys: bool,
+        keys: Keys,
         merging: usize,
         aliased: bool,
     ) -> Result<Vec<Entry<'_>>, ReadError> {
         self.step(aliased)?;
-        self.entries(id, text_keys, merging.saturating_add(1), aliased)
+        self.entries(id, keys, merging.saturating_add(1), aliased)
     }
 
     fn is_null(&self, id: Id) -> bool {
@@ -845,7 +872,14 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
                 ids: items.iter(),
                 next: 0,
             }),
-            Node::Map(..) => self.map(id, false, Values::Plain, visitor),
+            Node::Map(..) => {
+                let keys = if self.tree.any_keys.get() {
+                    Keys::Scalars
+                } else {
+                    Keys::Strings
+                };
+                self.map(id, keys, Values::Plain, visitor)
+            }
             Node::Open | Node::Alias(_) => Err(ReadError::Reason(NOT_YAML)),
         }
     }
@@ -888,7 +922,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
-        self.map_or_null(true, Values::Plain, visitor)
+        self.map_or_null(Keys::Scalars, Values::Plain, visitor)
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -907,9 +941,15 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         let values = match name {
             VARIATIONS => Values::Variation,
             METADATA => Values::Metadata,
+            ENRICHMENT => Values::Enrichment,
             _ => Values::Plain,
         };
-        self.map_or_null(values != Values::Plain, values, visitor)
+        let keys = match values {
+            Values::Plain => Keys::Strings,
+            Values::Variation | Values::Metadata => Keys::Scalars,
+            Values::Enrichment => Keys::ScalarsOrNull,
+        };
+        self.map_or_null(keys, values, visitor)
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
@@ -960,6 +1000,12 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
             if !matches!(node, Some(Node::Scalar(scalar)) if node_tag(scalar) == "!!str") {
                 return Err(ReadError::Decode("expected a string".to_owned()));
             }
+        }
+        if name == ANY_KEYS {
+            let before = self.tree.any_keys.replace(true);
+            let read = visitor.visit_newtype_struct(self);
+            self.tree.any_keys.set(before);
+            return read;
         }
         visitor.visit_newtype_struct(self)
     }
@@ -1053,13 +1099,13 @@ impl<'de> Reader<'de> {
     fn map<V: Visitor<'de>>(
         &self,
         id: Id,
-        text_keys: bool,
+        keys: Keys,
         top_values: Values,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         // the keys of a map named by an alias are alias-driven, as its values are
         let through = self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
-        let entries = self.tree.entries(id, text_keys, 0, through)?;
+        let entries = self.tree.entries(id, keys, 0, through)?;
         visitor.visit_map(Entries {
             parent: *self,
             pairs: entries.into_iter(),
@@ -1071,13 +1117,13 @@ impl<'de> Reader<'de> {
     /// A map or a struct; a null is an empty one, as yaml.v3 decodes it.
     fn map_or_null<V: Visitor<'de>>(
         self,
-        text_keys: bool,
+        keys: Keys,
         top_values: Values,
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         let (id, node) = self.node()?;
         match node {
-            Node::Map(..) if !self.tree.is_null(id) => self.map(id, text_keys, top_values, visitor),
+            Node::Map(..) if !self.tree.is_null(id) => self.map(id, keys, top_values, visitor),
             _ if self.tree.is_null(id) => visitor.visit_map(Entries {
                 parent: self,
                 pairs: Vec::new().into_iter(),
@@ -1144,8 +1190,18 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, ReadError> {
-        let Some((key, value, aliased, key_id)) = self.pairs.next() else {
-            return Ok(None);
+        let (key, value, aliased, key_id) = loop {
+            let Some(entry) = self.pairs.next() else {
+                return Ok(None);
+            };
+            let left_out = self.top_values == Values::Enrichment
+                && self.parent.tree.is_null(self.parent.tree.target(entry.3));
+            if !left_out {
+                break entry;
+            }
+            // semaphore checks the value all the same
+            self.value = Some((entry.1, entry.0, entry.2, entry.3));
+            de::MapAccess::next_value_seed(self, std::marker::PhantomData::<Value>)?;
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();

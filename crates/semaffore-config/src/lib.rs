@@ -15,6 +15,10 @@ mod setfile;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
+/// The newtype name under which every scalar is a key of the tree reader.
+const ANY_KEYS: &str = "$anyKeys";
+/// The struct name of the context enrichment, whose map takes a null key in the tree reader.
+const ENRICHMENT: &str = "$enrichment";
 
 /// `apiVersion` and `kind` of a segments file as written, before any decoding (`headerOf`).
 type Header = [Option<String>; 2];

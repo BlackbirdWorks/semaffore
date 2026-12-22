@@ -163,3 +163,72 @@ fn the_forms_of_api_keys_and_the_keys_they_give() {
         assert_eq!(got.ok(), Some(want), "{:?}", case.input);
     }
 }
+
+const BOOTSTRAP: &str = "version: 2\nconnections:\n  c: {type: file, path: /d}\nflagSets:\n  sources: [{connection: c, prefix: p/}]\n";
+
+/// The keys of the enrichment and the text of each value, or `None` for a file that is refused.
+fn enrichment(block: &str) -> Option<String> {
+    let text = format!("{BOOTSTRAP}evaluation:\n  contextEnrichment: {block}\n");
+    let file = Bootstrap::from_yaml(&text).ok()?;
+    let entries: Vec<String> = file
+        .evaluation
+        .context_enrichment
+        .iter()
+        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("?")))
+        .collect();
+    Some(entries.join(" "))
+}
+
+#[test]
+fn a_key_of_a_free_form_map_is_taken_as_in_semaphore() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+        want: Option<&'static str>,
+    }
+    let case = |name, input, want| Case { name, input, want };
+    let cases = [
+        case("a number", "{1: a}", Some("1=a")),
+        case("a hex number keeps its text", "{0x10: a}", Some("0x10=a")),
+        case("a fraction", "{1.5: a}", Some("1.5=a")),
+        case("a bool", "{true: a}", Some("true=a")),
+        case("a date", "{2024-01-01: a}", Some("2024-01-01=a")),
+        case("a tag of the file", "{!own k: a}", Some("k=a")),
+        case("a null key is left out", "{~: a, b: c}", Some("b=c")),
+        case("a quoted null is a key", "{\"~\": a}", Some("~=a")),
+        case(
+            "the value of a null key is checked",
+            "{~: 2024-01-01}",
+            None,
+        ),
+        case("a number and its text", "{1: a, \"1\": b}", None),
+        case("a number inside a value", "{m: {1: a}}", None),
+    ];
+    for Case { name, input, want } in cases {
+        assert_eq!(enrichment(input).as_deref(), want, "{name}");
+    }
+}
+
+/// The first look at the file, which only picks out keys, takes what the typed reading takes.
+#[test]
+fn a_key_that_is_not_text_does_not_stop_the_first_look() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+    }
+    let case = |name, input| Case { name, input };
+    let cases = [
+        case(
+            "headers of an exporter with no adapter",
+            "exporters:\n  w: {kind: webhook, endpointUrl: {fromEnv: U}, headers: {1: {fromEnv: U}}}\n",
+        ),
+        case(
+            "meta of a notifier",
+            "notifiers:\n  n: {kind: webhook, endpointUrl: {fromEnv: U}, meta: {1: a}}\n",
+        ),
+    ];
+    for Case { name, input } in cases {
+        let read = Bootstrap::from_yaml(&format!("{BOOTSTRAP}{input}"));
+        assert!(read.is_ok(), "{name}: {read:?}");
+    }
+}
