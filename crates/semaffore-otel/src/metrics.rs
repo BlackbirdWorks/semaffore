@@ -14,8 +14,6 @@ use crate::OtelError;
 use crate::tracer::Settings;
 use crate::{BUILD_FAILED, Variables, resource};
 
-const USER_HZ: f64 = 100.0;
-
 /// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]
 pub fn metrics_enabled(tracing: Option<&Tracing>, variables: &Variables) -> bool {
@@ -36,31 +34,64 @@ pub struct RuntimeMetrics {
     export_timeout: Duration,
 }
 
-fn proc_status_kib(field: &str) -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/self/status").ok()?;
-    text.lines()
-        .find_map(|line| line.strip_prefix(field))
-        .and_then(|rest| {
-            rest.trim_start_matches(':')
-                .split_whitespace()
-                .next()?
-                .parse()
-                .ok()
-        })
+fn process_status() -> Option<procfs::process::Status> {
+    procfs::process::Process::myself().ok()?.status().ok()
+}
+
+/// Parse user and system CPU time in seconds from Linux `/proc/self/stat` content.
+///
+/// Uses `procfs` to handle command names containing spaces and parentheses, and converts 64-bit
+/// tick counters via [`ticks_to_f64`]. Returns `None` when `ticks_per_second` is zero or the
+/// stat text cannot be parsed.
+///
+/// ```
+/// let tail = vec!["0"; 37].join(" ");
+/// let stat = format!("42 (semaffore) S 1 1 1 0 -1 0 0 0 0 0 150 25 {tail}");
+/// assert_eq!(semaffore_otel::parse_cpu_seconds(&stat, 100), Some((1.5, 0.25)));
+/// assert_eq!(semaffore_otel::parse_cpu_seconds(&stat, 0), None);
+/// ```
+#[must_use]
+pub fn parse_cpu_seconds(stat_text: &str, ticks_per_second: u64) -> Option<(f64, f64)> {
+    if ticks_per_second == 0 {
+        return None;
+    }
+    let trimmed = stat_text.trim();
+    let start_paren = trimmed.find('(')?;
+    let end_paren = trimmed.rfind(')')?;
+    let pid_part = trimmed.get(..start_paren)?;
+    if !pid_part.ends_with(' ') || pid_part.len() < 2 || start_paren >= end_paren {
+        return None;
+    }
+    let after_paren = trimmed.get(end_paren.checked_add(1)?..)?;
+    if !after_paren.starts_with(' ') || after_paren.len() < 2 {
+        return None;
+    }
+    let stat = <procfs::process::Stat as procfs::FromRead>::from_read(trimmed.as_bytes()).ok()?;
+    let hz = ticks_to_f64(ticks_per_second);
+    Some((ticks_to_f64(stat.utime) / hz, ticks_to_f64(stat.stime) / hz))
 }
 
 fn cpu_seconds() -> Option<(f64, f64)> {
-    let text = std::fs::read_to_string("/proc/self/stat").ok()?;
-    // the command name is in parentheses and may hold spaces: the fields count from the last `)`
-    let after = text.rsplit_once(')')?.1;
-    let mut fields = after.split_whitespace().skip(11);
-    let user: u64 = fields.next()?.parse().ok()?;
-    let system: u64 = fields.next()?.parse().ok()?;
-    Some((ticks(user) / USER_HZ, ticks(system) / USER_HZ))
+    let hz = procfs::ticks_per_second();
+    if hz == 0 {
+        return None;
+    }
+    let stat = procfs::process::Process::myself().ok()?.stat().ok()?;
+    let hz_f64 = ticks_to_f64(hz);
+    Some((
+        ticks_to_f64(stat.utime) / hz_f64,
+        ticks_to_f64(stat.stime) / hz_f64,
+    ))
 }
 
-/// Clock ticks as a float: the counters of `/proc` are 64 bit, so they go in two halves.
-fn ticks(count: u64) -> f64 {
+/// Clock ticks as a float: the counters of `/proc` are 64 bit, so they go in two halves without `as` casts.
+///
+/// ```
+/// assert_eq!(semaffore_otel::ticks_to_f64(250), 250.0);
+/// assert_eq!(semaffore_otel::ticks_to_f64(1_u64 << 32), 4_294_967_296.0);
+/// ```
+#[must_use]
+pub fn ticks_to_f64(count: u64) -> f64 {
     let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
     let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
     f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
@@ -72,7 +103,7 @@ fn process_instruments(meter: &opentelemetry::metrics::Meter) {
         .with_unit("By")
         .with_description("Resident set size of the process")
         .with_callback(|observer| {
-            if let Some(kib) = proc_status_kib("VmRSS") {
+            if let Some(kib) = process_status().and_then(|s| s.vmrss) {
                 observer.observe(
                     i64::try_from(kib.saturating_mul(1024)).unwrap_or(i64::MAX),
                     &[],
@@ -85,7 +116,7 @@ fn process_instruments(meter: &opentelemetry::metrics::Meter) {
         .with_unit("By")
         .with_description("Virtual memory size of the process")
         .with_callback(|observer| {
-            if let Some(kib) = proc_status_kib("VmSize") {
+            if let Some(kib) = process_status().and_then(|s| s.vmsize) {
                 observer.observe(
                     i64::try_from(kib.saturating_mul(1024)).unwrap_or(i64::MAX),
                     &[],
@@ -115,7 +146,7 @@ fn process_instruments(meter: &opentelemetry::metrics::Meter) {
         .with_unit("{thread}")
         .with_description("Threads of the process")
         .with_callback(|observer| {
-            if let Some(threads) = proc_status_kib("Threads") {
+            if let Some(threads) = process_status().map(|s| s.threads) {
                 observer.observe(i64::try_from(threads).unwrap_or(i64::MAX), &[]);
             }
         })

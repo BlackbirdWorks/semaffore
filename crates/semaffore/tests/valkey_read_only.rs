@@ -105,7 +105,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         ("flags.yaml", FLAGS),
         (
             "segs.yaml",
-            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: v, mode: lookup}\n",
         ),
     ] {
         let target = dir.path().join(path);
@@ -185,7 +185,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         ("flags.yaml", FLAGS),
         (
             "segs.yaml",
-            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: v, mode: lookup}\n",
         ),
     ] {
         let target = dir.path().join(path);

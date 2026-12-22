@@ -89,7 +89,7 @@ fn write_flag_set(dir: &Path) {
         ("flags.yaml", FLAGS),
         (
             "segs.yaml",
-            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: v, mode: lookup}\n",
         ),
     ] {
         let target = dir.join(path);
