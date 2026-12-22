@@ -40,13 +40,13 @@ struct Batches {
 /// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
 /// cache and asked of the store, and the calls to the store. No call means no client span below it.
 fn describe_store(span: &mut Child, tally: Tally) {
-    if tally.hits == 0 && tally.misses == 0 && tally.error_class.is_none() {
+    if tally.hits == 0 && tally.misses == 0 && tally.coalesced == 0 && tally.error_class.is_none() {
         return;
     }
     let int = |n: u64| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
     span.set("semaphore.segment.cache_hits", int(tally.hits));
     span.set("semaphore.segment.store_lookups", int(tally.misses));
-    span.set("semaphore.segment.coalesced", Attr::Int(0));
+    span.set("semaphore.segment.coalesced", int(tally.coalesced));
     span.set("semaphore.segment.store_calls", int(tally.store_calls));
     if let Some(class) = tally.error_class {
         span.set(

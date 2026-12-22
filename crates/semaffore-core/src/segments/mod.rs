@@ -7,6 +7,7 @@
 
 mod breaker;
 mod build;
+mod flight;
 mod lru;
 mod meta;
 mod probe;
@@ -21,6 +22,8 @@ use arc_swap::ArcSwap;
 use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
+
+use flight::{Flights, Lead, Part, Told};
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, SegmentSetup, SystemTicker};
@@ -272,6 +275,7 @@ struct LookupSegment {
     epoch: AtomicU64,
     /// `None` with `noBreaker`.
     breaker: Option<Mutex<Breaker>>,
+    flights: Arc<Flights>,
 }
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
@@ -510,6 +514,8 @@ pub struct Tally {
     pub misses: u64,
     /// Calls made to the store.
     pub store_calls: u64,
+    /// Lookups that waited for the call of another evaluation.
+    pub coalesced: u64,
     /// Lookups left without an answer.
     pub unanswered: u64,
     /// Whether a call to the store failed as a whole.
@@ -526,6 +532,7 @@ impl Tally {
         self.hits = self.hits.saturating_add(other.hits);
         self.misses = self.misses.saturating_add(other.misses);
         self.store_calls = self.store_calls.saturating_add(other.store_calls);
+        self.coalesced = self.coalesced.saturating_add(other.coalesced);
         self.unanswered = self.unanswered.saturating_add(other.unanswered);
         self.failed |= other.failed;
         self.timed_out |= other.timed_out;
@@ -664,6 +671,8 @@ struct Miss {
     id: String,
     /// The generation of the segment when the miss was found.
     epoch: u64,
+    /// Set on the miss that this evaluation asks the store about.
+    lead: Option<Lead>,
 }
 
 /// Where the replies of the commands go.
@@ -938,6 +947,7 @@ impl Segments {
             name.to_owned(),
             LookupSegment {
                 breaker: self.call.breaker().map(|t| Mutex::new(Breaker::new(t))),
+                flights: Arc::default(),
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
@@ -1182,7 +1192,7 @@ impl Segments {
 
     async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         let mut out = Prefetched::default();
-        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+        let mut misses = Vec::new();
         let now = self.clock.elapsed();
         for &(name, raw) in wanted {
             let key = (name.to_owned(), raw.to_owned());
@@ -1215,18 +1225,13 @@ impl Segments {
                         out.answers
                             .insert(key, Answer::healthy(SegmentState::NotMember));
                     }
-                    Err(miss) => {
-                        out.tally.misses = out.tally.misses.saturating_add(1);
-                        by_connection
-                            .entry(seg.spec.connection.as_str())
-                            .or_default()
-                            .push(miss);
-                    }
+                    Err(miss) => misses.push(miss),
                 }
             }
         }
-        for (connection, misses) in by_connection {
-            self.fetch(connection, misses, now, &mut out, trace).await;
+        // a second round only for the lookups whose caller went away with their call
+        while !misses.is_empty() {
+            misses = self.round(misses, now, &mut out, trace).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -1235,6 +1240,74 @@ impl Segments {
                 .count(),
         );
         out
+    }
+
+    /// Ask the store about the misses that no call is out for, one call for each connection, then wait for the calls
+    /// of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
+    /// lookups that nobody answered.
+    async fn round(
+        &self,
+        misses: Vec<Miss>,
+        now: Duration,
+        out: &mut Prefetched,
+        trace: &Trace,
+    ) -> Vec<Miss> {
+        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+        let mut joined = Vec::new();
+        for mut miss in misses {
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            match seg.flights.enlist(&miss.id, miss.epoch) {
+                Part::Wait(waiting) => joined.push((miss, waiting)),
+                Part::Lead(lead) => {
+                    // a call that ended between the first look and this one has filled the cache
+                    let cached = lock(&seg.cache).get(&miss.id, now);
+                    if let Some(state) = cached {
+                        out.tally.hits = out.tally.hits.saturating_add(1);
+                        lead.publish(Told::answered(state));
+                        out.answers
+                            .insert((miss.segment, miss.raw), Answer::healthy(state));
+                        continue;
+                    }
+                    out.tally.misses = out.tally.misses.saturating_add(1);
+                    miss.lead = Some(lead);
+                    by_connection
+                        .entry(seg.spec.connection.as_str())
+                        .or_default()
+                        .push(miss);
+                }
+            }
+        }
+        for (connection, misses) in by_connection {
+            self.fetch(connection, misses, now, out, trace).await;
+        }
+        let mut left = Vec::new();
+        for (miss, mut waiting) in joined {
+            let told = waiting
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|told| *told);
+            let (Some(told), Some(seg)) = (told, self.lookups.get(&miss.segment)) else {
+                left.push(miss);
+                continue;
+            };
+            out.tally.coalesced = out.tally.coalesced.saturating_add(1);
+            out.tally.failed |= told.failed;
+            out.tally.timed_out |= told.timed_out;
+            if let Some(class) = told.class {
+                out.tally.note_class(class);
+            }
+            out.answers.insert(
+                (miss.segment, miss.raw),
+                Answer {
+                    failed: told.failed,
+                    ..Answer::healthy(resolve(seg.spec.on_error, told.state))
+                },
+            );
+        }
+        left
     }
 
     fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> Answer {
@@ -1287,6 +1360,7 @@ impl Segments {
             raw: raw.to_owned(),
             id,
             epoch: seg.epoch.load(Ordering::Acquire),
+            lead: None,
         })
     }
 
@@ -1438,7 +1512,9 @@ impl Segments {
         let (misses, mut permits) = self.admit(misses, now, out);
         let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
-        let replies = self.ask(connection, &commands, &mut out.tally, trace).await;
+        let mut call = Tally::default();
+        let replies = self.ask(connection, &commands, &mut call, trace).await;
+        out.tally.add(call);
         let mut states = vec![SegmentState::Unknown; misses.len()];
         let mut cacheable = vec![false; misses.len()];
         let mut absent = vec![false; misses.len()];
@@ -1513,6 +1589,15 @@ impl Segments {
             }
             let failed =
                 state == SegmentState::Unknown && !absent.get(at).copied().unwrap_or(false);
+            // after the cache has it, so a lookup that finds no flight finds the answer
+            if let Some(lead) = &miss.lead {
+                lead.publish(Told {
+                    state,
+                    failed,
+                    timed_out: failed && call.timed_out,
+                    class: call.error_class.filter(|_| failed),
+                });
+            }
             out.answers.insert(
                 (miss.segment.clone(), miss.raw.clone()),
                 Answer {
@@ -1559,6 +1644,13 @@ impl Segments {
             out.tally.misses = out.tally.misses.saturating_sub(1);
             out.tally.failed = true;
             out.tally.note_class(poll::Class::Other);
+            if let Some(lead) = &miss.lead {
+                lead.publish(Told {
+                    failed: true,
+                    class: Some(poll::Class::Other),
+                    ..Told::answered(SegmentState::Unknown)
+                });
+            }
             out.answers.insert(
                 (miss.segment, miss.raw),
                 Answer {
