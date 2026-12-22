@@ -15,7 +15,10 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
+mod offload;
+
 use crate::trace::{self, Component, SharedTracer};
+use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -93,6 +96,11 @@ pub struct UndefinedSegment {
 }
 
 type ObjectId = (String, String);
+/// The object and the version of its content that a parse reads.
+type ParseOf = (ObjectId, Version);
+/// The parse of one kind of document: the object it read, given back with the result.
+type Parsing<T> = Offload<ParseOf, (Object, Result<T, String>)>;
+type FlagsParsed = (Flags, UnknownKeys, Queries);
 /// The connection, key and prefix of a flag source entry.
 type EntryIdentity = (String, Option<String>, Option<String>);
 
@@ -297,6 +305,38 @@ fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
         String::new()
     };
     format!("{}{tail}", named.join(", "))
+}
+
+fn parse_set(object: Object, key: &str) -> (Object, Result<SetFile, String>) {
+    let parsed = std::str::from_utf8(&object.body)
+        .map_err(|_| NOT_UTF8.to_owned())
+        .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)))
+        // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
+        .and_then(|file| check_set_file(&file, key).map(|()| file));
+    (object, parsed)
+}
+
+fn parse_flags(object: Object, key: &str) -> (Object, Result<FlagsParsed, String>) {
+    let parsed = require_yaml(key)
+        .map_err(|e| redact(&e))
+        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
+        .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
+        .and_then(|(flags, unknown)| {
+            check_flags(&flags)?;
+            let queries = Queries::for_flags(flags.0.values());
+            Ok((flags, unknown, queries))
+        });
+    (object, parsed)
+}
+
+type SegmentsParsed = (SegmentsDocument, UnknownKeys);
+
+fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, String>) {
+    let parsed = require_yaml(key)
+        .map_err(|e| redact(&e))
+        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
+        .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
+    (object, parsed)
 }
 
 /// Semaphore refuses a flag file as a whole when one flag does not pass its checks (`flagspec.ValidateFlags`, then
@@ -592,6 +632,10 @@ pub struct Loader {
     modified: BTreeMap<String, jiff::Timestamp>,
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
+    // the parses that run on the blocking threads; they outlive a pass that is dropped
+    set_parsing: Parsing<SetFile>,
+    flags_parsing: Parsing<FlagsParsed>,
+    segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
     // the unknown fields of the content each object was last read valid with
@@ -697,6 +741,9 @@ impl Loader {
             modified: BTreeMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
+            set_parsing: Offload::new(),
+            flags_parsing: Offload::new(),
+            segments_parsing: Offload::new(),
             segment_setup: None,
             segment_files: HashMap::new(),
             unknown_fields: HashMap::new(),
@@ -1035,10 +1082,12 @@ impl Loader {
                 return previous;
             }
         };
-        let parsed = require_yaml(&info.key)
-            .map_err(|e| redact(&e))
-            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
+        let parse_of = (id.clone(), object.version.clone());
+        let key = info.key.clone();
+        let (object, parsed) = self
+            .segments_parsing
+            .run(parse_of, move || parse_segments(object, &key))
+            .await;
         match parsed {
             Ok((doc, unknown)) => {
                 self.unknown_fields.insert(
@@ -1157,11 +1206,12 @@ impl Loader {
             }
         };
         self.refusals.remove(&id);
-        let parsed = std::str::from_utf8(&object.body)
-            .map_err(|_| NOT_UTF8.to_owned())
-            .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)))
-            // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
-            .and_then(|file| check_set_file(&file, &info.key).map(|()| file));
+        let parse_of = (id.clone(), object.version.clone());
+        let key = info.key.clone();
+        let (object, parsed) = self
+            .set_parsing
+            .run(parse_of, move || parse_set(object, &key))
+            .await;
         match parsed {
             Ok(file) => {
                 let file = Arc::new(file);
@@ -1262,19 +1312,20 @@ impl Loader {
             }
         };
         self.refusals.remove(&id);
-        let parsed = require_yaml(&info.key)
-            .map_err(|e| redact(&e))
-            .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
-            .and_then(|(flags, unknown)| check_flags(&flags).map(|()| (flags, unknown)));
+        let parse_of = (id.clone(), object.version.clone());
+        let key = info.key.clone();
+        let (object, parsed) = self
+            .flags_parsing
+            .run(parse_of, move || parse_flags(object, &key))
+            .await;
         match parsed {
-            Ok((flags, unknown)) => {
+            Ok((flags, unknown, queries)) => {
                 self.unknown_fields.insert(
                     id.clone(),
                     UnknownFields::of("flags", &id, &object.body, unknown),
                 );
                 let kept: BTreeMap<String, Flag> = flags.0;
-                let queries = Arc::new(Queries::for_flags(kept.values()));
+                let queries = Arc::new(queries);
                 self.stats.queries_parsed =
                     self.stats.queries_parsed.saturating_add(queries.parses());
                 let kept = Arc::new(kept);

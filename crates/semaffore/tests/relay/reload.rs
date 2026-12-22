@@ -2026,3 +2026,116 @@ async fn the_denial_of_a_connection_outlives_the_segments_that_follow_it() {
     );
     assert_eq!(store.meta_calls(), 1);
 }
+
+/// Unclosed depth under many items: valid YAML that the parser is slow on.
+fn slow_value() -> String {
+    format!(
+        "{}{}{}",
+        "[".repeat(9_000),
+        "1,".repeat(1_000),
+        "]".repeat(9_000)
+    )
+}
+
+fn slow_flag_file(value: i64) -> String {
+    format!("{}  extra: {}\n", flag_file(value), slow_value())
+}
+
+/// Go parses on a goroutine that the scheduler preempts, so requests are answered while a slow document is parsed. The
+/// runtime of this test has one thread: a parse on it would let nothing else run before the pass ends.
+#[tokio::test]
+async fn requests_are_answered_while_a_slow_document_is_parsed() {
+    struct Case {
+        name: &'static str,
+        input: (&'static str, String),
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "a flag file",
+            input: ("f.yaml", slow_flag_file(1)),
+            want: true,
+        },
+        Case {
+            name: "a flag set file, refused for its unknown field",
+            input: (
+                "sets/s.yaml",
+                format!("{SEGMENTS_SET}extra: {}\n", slow_value()),
+            ),
+            want: false,
+        },
+        Case {
+            name: "a segments file",
+            input: (
+                "segs.yaml",
+                format!("{STATIC_SEGMENTS}extra: {}\n", slow_value()),
+            ),
+            want: true,
+        },
+    ];
+    for Case { name, input, want } in cases {
+        let mem = segments_bucket();
+        mem.put(input.0, &input.1);
+        let mut rig = segments_rig(&mem);
+        let asked = Arc::new(AtomicU64::new(0));
+        let requests = tokio::spawn({
+            let (registry, asked) = (Arc::clone(&rig.registry), Arc::clone(&asked));
+            async move {
+                loop {
+                    let _ = registry.load().resolve(KEY);
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        rig.loader.pass().await;
+        let during = asked.load(Ordering::SeqCst);
+        requests.abort();
+        assert!(during > 100, "{name}: {during} requests during the pass");
+        assert_eq!(rig.registry.load().resolve(KEY).is_some(), want, "{name}");
+    }
+}
+
+/// A pass that is dropped while a document is parsed (its bound, or a stop) leaves the parse with the loader: the next
+/// pass takes its result, or waits for it and reads the newer content.
+#[tokio::test]
+async fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
+    struct Case {
+        name: &'static str,
+        input: Option<String>,
+        want: i64,
+    }
+    let cases = [
+        Case {
+            name: "the same content",
+            input: None,
+            want: 1,
+        },
+        Case {
+            name: "newer content",
+            input: Some(flag_file(2)),
+            want: 2,
+        },
+    ];
+    for Case { name, input, want } in cases {
+        let mem = segments_bucket();
+        mem.put("f.yaml", &slow_flag_file(1));
+        let mut rig = segments_rig(&mem);
+        tokio::select! {
+            biased;
+            _ = rig.loader.pass() => panic!("{name}: the pass ended before it could be dropped"),
+            // the set file and then the flag file were read: the parse of the flag file runs
+            () = async {
+                while mem.gets.load(Ordering::SeqCst) < 2 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
+        if let Some(newer) = input {
+            mem.put("f.yaml", &newer);
+        }
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(want), "{name}");
+    }
+}
