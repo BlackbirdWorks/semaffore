@@ -247,6 +247,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
             trusted_caller: false,
             version: "test".to_owned(),
             ca_pem: None,
+            variables: semaffore_otel::Variables::default(),
         },
         exporter.clone(),
     ));

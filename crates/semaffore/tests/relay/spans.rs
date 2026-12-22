@@ -93,6 +93,7 @@ async fn run(
         trusted_caller: false,
         version: "test".to_owned(),
         ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
     };
     let otel = Arc::new(OtelTracer::with_simple_exporter(
         &settings,
