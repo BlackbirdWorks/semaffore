@@ -1527,3 +1527,43 @@ async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used() {
         rig.stopped().await;
     }
 }
+
+/// A refusal that another flag set of the pass stored for a flag file does not hide the content that was taken over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_of_another_set_does_not_hide_the_taken_over_content() {
+    struct Case {
+        name: &'static str,
+        broken: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the shared file is not YAML",
+            broken: "{",
+        },
+        Case {
+            name: "the shared file is not a map of flags",
+            broken: "- a\n",
+        },
+    ];
+    for case in cases {
+        let double = Double::new(
+            "name: x\nflags:\n  - key: p/f.yaml\n  - key: p/g.yaml\n",
+            ONE,
+        );
+        double.put("p/f.yaml", ONE);
+        double.put("p/g.yaml", &ONE.replace("one:", "g:"));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(2), "{}: served", case.name);
+        double.put("sets/a.yaml", "name: a\nflags:\n  - key: p/g.yaml\n");
+        double.put("p/g.yaml", case.broken);
+        let before = rig.status.passes();
+        rig.respell();
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), Some(2), "{}: first", case.name);
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(3)).await;
+        assert_eq!(rig.serves("x"), Some(2), "{}: later", case.name);
+        rig.stopped().await;
+    }
+}

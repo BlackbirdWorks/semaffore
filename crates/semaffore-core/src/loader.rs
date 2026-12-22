@@ -2473,9 +2473,23 @@ impl Loader {
         let copies = copies.to_vec();
         for FileCopy { id, content } in copies {
             match content {
-                Copied::Flags(cached) => {
-                    self.flag_files.entry(id).or_insert(cached);
-                }
+                Copied::Flags(cached) => match self.flag_files.entry(id) {
+                    std::collections::hash_map::Entry::Vacant(free) => {
+                        free.insert(cached);
+                    }
+                    // another flag set of the pass stored a refusal of this file: the content still stands in for
+                    // the one that was taken over, and the refused object is not read again
+                    std::collections::hash_map::Entry::Occupied(known) => {
+                        let known = known.into_mut();
+                        if !known.good {
+                            *known = CachedFlags {
+                                version: known.version.clone(),
+                                refused: known.refused.clone(),
+                                ..cached
+                            };
+                        }
+                    }
+                },
                 Copied::Segments(version, doc, body) => {
                     self.segment_files
                         .entry(id.clone())
