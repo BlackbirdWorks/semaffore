@@ -805,3 +805,22 @@ fn a_fifo_in_place_of_a_file_of_the_source_ends_the_pass() {
         relay.stop();
     }
 }
+
+#[test]
+fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
+    let site = Site::new();
+    std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+    let key = keyed_set(&site, "flagsets/a.yaml");
+    let answer = ask(&site, "serving", &key);
+    assert!(answer.contains("\"value\":1"), "{answer}");
+
+    std::fs::write(site.path("g.yaml"), flag(2)).unwrap();
+    std::fs::write(
+        site.path("flagsets/b.yaml"),
+        format!("apiKeys: [{key}]\nflags:\n  - key: g.yaml\n"),
+    )
+    .unwrap();
+    std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
+    let answer = ask(&site, "serving", &key);
+    assert!(answer.contains("\"value\":2"), "{answer}");
+}

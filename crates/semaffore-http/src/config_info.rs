@@ -1,13 +1,13 @@
 //! The `config` object of `GET /info`: semaphore `model.ConfigInfo`, its field names, order and omission rules.
 //!
-//! What semaphore has and this relay does not (rounds it rejects, entry problems, restarts that are pending, admin
-//! keys) is said as semaphore says it with that feature off.
+//! What semaphore has and this relay does not (rounds it rejects, restarts that are pending, problems of a flag set
+//! other than an admin key collision) is said as semaphore says it with that feature off.
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use semaffore_core::report::LoadReport;
-use semaffore_core::state::Status;
+use semaffore_core::report::{LoadReport, SetReport};
+use semaffore_core::state::{Collisions, Status};
 use serde::Serialize;
 
 /// The object, ready to serialize.
@@ -27,7 +27,7 @@ pub struct ConfigInfo {
     pending_restart: [&'static str; 0],
     public: Public,
     state: CacheInfo,
-    disabled_admin_keys: u32,
+    disabled_admin_keys: usize,
     generation: u64,
     snapshot: u64,
 }
@@ -118,10 +118,15 @@ struct Round {
 struct FlagSetInfo {
     name: String,
     state: &'static str,
-    problems: [&'static str; 0],
+    problems: Vec<Problem>,
     flags: usize,
     api_keys: usize,
     rejected: u32,
+}
+
+#[derive(Serialize)]
+struct Problem {
+    code: &'static str,
 }
 
 #[derive(Serialize)]
@@ -232,11 +237,30 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
     }
 }
 
+/// semaphore `deriveRouting`: a flag set that lost a key to the admin keys is degraded and counts the keys it keeps.
+fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
+    let lost = collisions.lost_keys.get(&set.name).copied();
+    FlagSetInfo {
+        name: set.name.clone(),
+        state: if lost.is_some() { "degraded" } else { "ready" },
+        problems: lost
+            .map(|_| Problem {
+                code: "admin-key-collision",
+            })
+            .into_iter()
+            .collect(),
+        flags: set.flags,
+        api_keys: set.api_keys.saturating_sub(lost.unwrap_or_default()),
+        rejected: 0,
+    }
+}
+
 /// The object as of `now`.
 pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
     let report = status.report();
     let tally = &report.tally;
     let cache = status.cache_state();
+    let collisions = status.collisions();
     let age = tally
         .last_pass
         .map_or(0.0, |at| now.duration_since(at).as_secs_f64().max(0.0));
@@ -271,14 +295,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
         flag_sets: report
             .sets
             .iter()
-            .map(|set| FlagSetInfo {
-                name: set.name.clone(),
-                state: "ready",
-                problems: [],
-                flags: set.flags,
-                api_keys: set.api_keys,
-                rejected: 0,
-            })
+            .map(|set| flag_set(set, &collisions))
             .collect(),
         objects: report
             .place
@@ -317,7 +334,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             kept_flags: 0,
             enabled: cache.enabled,
         },
-        disabled_admin_keys: 0,
+        disabled_admin_keys: collisions.disabled_admin_keys,
         generation: tally.generation,
         snapshot: tally.generation,
     }

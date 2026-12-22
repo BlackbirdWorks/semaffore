@@ -9,6 +9,7 @@ use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
+use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_testhelpers::ManualWaiter;
@@ -25,14 +26,18 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 /// In `down`: the root itself is gone.
 const ROOT: &str = "/";
 
-/// Files by key; a prefix in `down` cannot be listed.
+/// Makes the error of a read that fails.
+type Failure = fn() -> SourceError;
+
+/// Files by key; a prefix in `down` cannot be listed, a key in `fails` cannot be read.
 #[derive(Default)]
-struct Files {
+struct Bucket {
     files: Mutex<BTreeMap<String, String>>,
     down: Mutex<Vec<&'static str>>,
+    fails: Mutex<BTreeMap<&'static str, Failure>>,
 }
 
-impl Source for Files {
+impl Source for Bucket {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             if lock(&self.down).contains(&ROOT) {
@@ -56,6 +61,9 @@ impl Source for Files {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            if let Some(failure) = lock(&self.fails).get(key) {
+                return Err(failure());
+            }
             let text = lock(&self.files)
                 .get(key)
                 .cloned()
@@ -86,19 +94,22 @@ impl SnapshotCache for Cache {
 }
 
 /// Run a poll loop until every place was looked at once; the names of the served flag sets and of the saved ones.
-async fn run(files: &Arc<Files>, cache: &Cache, default_key: &str) -> (Vec<String>, Vec<String>) {
-    let (served, saved, _) = look(files, cache, default_key).await;
-    (served, saved)
+async fn run(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> (Vec<String>, Vec<String>) {
+    let seen = look(files, cache, default_key).await;
+    (seen.served, seen.saved)
 }
 
-/// As [`run`], with the generation the loader reports.
-async fn look(
-    files: &Arc<Files>,
-    cache: &Cache,
-    default_key: &str,
-) -> (Vec<String>, Vec<String>, u64) {
+struct Looked {
+    served: Vec<String>,
+    saved: Vec<String>,
+    generation: u64,
+    registry: Arc<Registry>,
+}
+
+/// As [`run`], with the generation the loader reports and what it serves.
+async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-    let source: Arc<dyn Source> = Arc::<Files>::clone(files);
+    let source: Arc<dyn Source> = Arc::<Bucket>::clone(files);
     let default_set = (!default_key.is_empty()).then(|| {
         let (key, prefix) = if default_key.ends_with('/') {
             (None, Some(default_key.to_owned()))
@@ -165,11 +176,16 @@ async fn look(
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
-    (served, saved, status.report().tally.generation)
+    Looked {
+        served,
+        saved,
+        generation: status.report().tally.generation,
+        registry,
+    }
 }
 
-fn source(both: bool) -> (Arc<Files>, Cache) {
-    let files = Arc::new(Files::default());
+fn source(both: bool) -> (Arc<Bucket>, Cache) {
+    let files = Arc::new(Bucket::default());
     let mut all = lock(&files.files);
     all.insert("f.yaml".to_owned(), FLAG.to_owned());
     all.insert(
@@ -262,9 +278,9 @@ async fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
 #[tokio::test]
 async fn an_empty_copy_counts_no_generation() {
     let (files, cache) = source(true);
-    let (_, _, generation) = look(&files, &cache, "").await;
+    let generation = look(&files, &cache, "").await.generation;
     // the two places answer in turn, as they do without a copy
-    let (_, _, again) = look(&files, &Cache::default(), "").await;
+    let again = look(&files, &Cache::default(), "").await.generation;
     assert_eq!((generation, again), (2, 2));
 }
 
@@ -273,7 +289,7 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
     struct Case {
         name: &'static str,
         entry: &'static str,
-        break_it: fn(&Files),
+        break_it: fn(&Bucket),
     }
     let cases = [
         Case {
@@ -316,7 +332,7 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
 
 struct Step {
     name: &'static str,
-    change: fn(&Files),
+    change: fn(&Bucket),
     want: &'static [&'static str],
     readiness: Readiness,
 }
@@ -325,7 +341,7 @@ struct Step {
 async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
     let (files, _) = source(true);
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-    let shared: Arc<dyn Source> = Arc::<Files>::clone(&files);
+    let shared: Arc<dyn Source> = Arc::<Bucket>::clone(&files);
     let cfg = LoaderConfig {
         unusable: std::collections::BTreeMap::new(),
         set_sources: ["one/", "two/"]
@@ -417,4 +433,125 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
     stop.send_replace(true);
     let joined = tokio::time::timeout(GUARD, task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+}
+
+/// Change what the source gives for the file of the flag set `a`.
+type Break = fn(&Bucket);
+
+fn unparsable(files: &Bucket) {
+    lock(&files.files).insert("one/a.yaml".to_owned(), "name: [".to_owned());
+}
+
+fn empty(files: &Bucket) {
+    lock(&files.files).insert("one/a.yaml".to_owned(), String::new());
+}
+
+fn refused(files: &Bucket) {
+    lock(&files.fails).insert("one/a.yaml", || SourceError::Denied);
+}
+
+fn over_the_request_limit(files: &Bucket) {
+    lock(&files.fails).insert("one/a.yaml", || SourceError::Failed(REFUSED.to_owned()));
+}
+
+fn not_listed(files: &Bucket) {
+    lock(&files.down).push("one/");
+}
+
+/// Who the flag set `a` shares its claim with.
+#[derive(Clone, Copy)]
+enum Claim {
+    ApiKey,
+    PublicFlagKey,
+    Alone,
+}
+
+/// One restart: what is served and whose the shared key is.
+async fn check(files: &Arc<Bucket>, cache: &Cache, claim: Claim, want: &str, at: &[&str]) {
+    let seen = look(files, cache, "").await;
+    assert_eq!(seen.served, [format!("{want}:1")], "{at:?}: served");
+    if !matches!(claim, Claim::PublicFlagKey) {
+        let answers = seen
+            .registry
+            .load()
+            .resolve("shared")
+            .map(|s| s.name.clone());
+        assert_eq!(answers.as_deref(), Some(want), "{at:?}: the key");
+    }
+}
+
+#[tokio::test]
+async fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one() {
+    struct Case {
+        name: &'static str,
+        claim: Claim,
+        break_it: Break,
+    }
+    let case = |name, claim, break_it: Break| Case {
+        name,
+        claim,
+        break_it,
+    };
+    let cases = [
+        case("does not parse, shared API key", Claim::ApiKey, unparsable),
+        case("is refused, shared API key", Claim::ApiKey, refused),
+        case("is empty, shared API key", Claim::ApiKey, empty),
+        case(
+            "waits for the request limit, shared API key",
+            Claim::ApiKey,
+            over_the_request_limit,
+        ),
+        case("is not listed, shared API key", Claim::ApiKey, not_listed),
+        case(
+            "does not parse, shared public flag key",
+            Claim::PublicFlagKey,
+            unparsable,
+        ),
+        case(
+            "is refused, shared public flag key",
+            Claim::PublicFlagKey,
+            refused,
+        ),
+        case(
+            "is empty, shared public flag key",
+            Claim::PublicFlagKey,
+            empty,
+        ),
+        case(
+            "is not listed, shared public flag key",
+            Claim::PublicFlagKey,
+            not_listed,
+        ),
+        case("does not parse, alone", Claim::Alone, unparsable),
+        case("is refused, alone", Claim::Alone, refused),
+        case("is empty, alone", Claim::Alone, empty),
+    ];
+    for case in cases {
+        let keys = match case.claim {
+            Claim::PublicFlagKey => "",
+            Claim::ApiKey | Claim::Alone => "apiKeys: [shared]\n",
+        };
+        let set = format!("{keys}flags:\n  - key: f.yaml\n");
+        let files = Arc::new(Bucket::default());
+        lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.files).insert("one/a.yaml".to_owned(), set.clone());
+        let cache = Cache::default();
+        run(&files, &cache, "").await;
+
+        (case.break_it)(&files);
+        let alone = matches!(case.claim, Claim::Alone);
+        if !alone {
+            lock(&files.files).insert("two/b.yaml".to_owned(), set.clone());
+        }
+        let want = if alone { "a" } else { "b" };
+        for restart in ["first", "second"] {
+            check(&files, &cache, case.claim, want, &[case.name, restart]).await;
+        }
+
+        // the source gives the file again: the earlier source has the claim
+        lock(&files.fails).clear();
+        lock(&files.down).clear();
+        lock(&files.files).insert("one/a.yaml".to_owned(), set);
+        check(&files, &cache, case.claim, "a", &[case.name, "given again"]).await;
+    }
 }

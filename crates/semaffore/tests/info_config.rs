@@ -11,6 +11,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
+use semaffore_config::ApiKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
@@ -91,6 +92,7 @@ struct Relay {
     deny: Arc<AtomicBool>,
     schedule: Arc<ManualWaiter>,
     base: String,
+    registry: Arc<Registry>,
     lanes: u64,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -100,6 +102,7 @@ struct Relay {
 struct Setup {
     two: bool,
     limit: Option<u32>,
+    admin: Vec<ApiKey>,
 }
 
 impl Relay {
@@ -144,7 +147,7 @@ impl Relay {
                 }
             }
         }
-        let registry = Arc::new(Registry::new());
+        let registry = Arc::new(Registry::guarded(setup.admin, Arc::clone(&status)));
         let clock = Arc::new(Stepping::default());
         let lanes = u64::try_from(set_sources.len()).unwrap();
         let config = LoaderConfig {
@@ -170,7 +173,7 @@ impl Relay {
             None,
         ));
         let state = AppState {
-            registry,
+            registry: Arc::clone(&registry),
             status: Arc::clone(&status),
             clock,
             settings: Arc::new(Settings::default()),
@@ -187,6 +190,7 @@ impl Relay {
             deny,
             schedule,
             base,
+            registry,
             lanes,
             stop,
             task,
@@ -303,6 +307,7 @@ async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup {
         two: false,
         limit: None,
+        admin: Vec::new(),
     })
     .await;
     let flags = "f.yaml";
@@ -360,7 +365,12 @@ async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does() {
         ("two", true, None, fixture!("two")),
     ];
     for (state, two, limit, want) in cases {
-        let relay = Relay::start(Setup { two, limit }).await;
+        let relay = Relay::start(Setup {
+            two,
+            limit,
+            admin: Vec::new(),
+        })
+        .await;
         assert_as_semaphore(state, &relay.config().await, want);
         relay.stop().await;
     }
@@ -371,6 +381,7 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     let relay = Relay::start(Setup {
         two: false,
         limit: None,
+        admin: Vec::new(),
     })
     .await;
     let before = relay.config().await;
@@ -407,6 +418,7 @@ async fn refused_requests_and_cache_saves_are_counted() {
     let relay = Relay::start(Setup {
         two: false,
         limit: Some(4),
+        admin: Vec::new(),
     })
     .await;
     relay.pass().await;
@@ -423,5 +435,41 @@ async fn refused_requests_and_cache_saves_are_counted() {
         "lastSaveError": "save failed", "saves": 1, "saveErrors": 1, "keptFlags": 0, "enabled": true
     });
     assert_eq!(relay.config().await["state"], want);
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
+    let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
+    let admin = ApiKey::from(String::from_utf8(secret).unwrap());
+    let relay = Relay::start(Setup {
+        two: true,
+        limit: None,
+        admin: vec![admin],
+    })
+    .await;
+    let other = serde_json::json!({
+        "name": "t", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0
+    });
+    let collided = serde_json::json!([
+        {
+            "name": "s", "state": "degraded", "problems": [{"code": "admin-key-collision"}],
+            "flags": 1, "apiKeys": 0, "rejected": 0
+        },
+        other,
+    ]);
+    let got = relay.config().await;
+    assert_eq!(got["disabledAdminKeys"], 1, "collision");
+    assert_eq!(got["flagSets"], collided, "collision");
+
+    // the admin key is rotated away
+    relay.registry.set_admin_keys(Vec::new());
+    let clear = serde_json::json!([
+        {"name": "s", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0},
+        other,
+    ]);
+    let got = relay.config().await;
+    assert_eq!(got["disabledAdminKeys"], 0, "rotated");
+    assert_eq!(got["flagSets"], clear, "rotated");
     relay.stop().await;
 }

@@ -1913,9 +1913,11 @@ impl Loader {
 
     /// The restored definition that stands in for a flag set file the place cannot give.
     fn stand_in(&mut self, missing: bool, connection: &str, key: &str) -> Option<SetDef> {
-        let def = missing
+        let mut def = missing
             .then(|| self.restored.get(&set_id(Some((connection, key)))).cloned())
             .flatten()?;
+        // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
+        def.standing = Standing::Unreadable;
         // the problem of the file says that the restored flag set is served
         let file = label(&(connection.to_owned(), key.to_owned()));
         if let Some(problem) = self.pass_problems.get_mut(&file) {
