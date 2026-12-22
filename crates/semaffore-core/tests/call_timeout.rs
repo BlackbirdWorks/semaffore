@@ -111,7 +111,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
         let state = out.state("s", Some(&serde_json::json!("u")));
         assert_eq!(state, case.want, "{}", case.name);
         let tally = out.tally();
-        assert!(tally.failed, "{}", case.name);
+        assert!(tally.failed && tally.timed_out, "{}", case.name);
         assert_eq!(
             *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
             [case.bound],

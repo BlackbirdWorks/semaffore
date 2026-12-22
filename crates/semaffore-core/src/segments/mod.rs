@@ -399,6 +399,8 @@ pub struct Tally {
     pub unanswered: u64,
     /// Whether a call to the store failed as a whole.
     pub failed: bool,
+    /// Whether a call to the store ran over its bound.
+    pub timed_out: bool,
 }
 
 impl Tally {
@@ -409,6 +411,7 @@ impl Tally {
         self.store_calls = self.store_calls.saturating_add(other.store_calls);
         self.unanswered = self.unanswered.saturating_add(other.unanswered);
         self.failed |= other.failed;
+        self.timed_out |= other.timed_out;
     }
 }
 
@@ -988,7 +991,10 @@ impl Segments {
     // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
     // the text of an error.
     fn describe(&self, span: &mut Child, tally: &Tally, lookups: usize) {
-        let result = if tally.failed {
+        let result = if tally.timed_out {
+            span.fail("timeout");
+            "timeout"
+        } else if tally.failed {
             span.fail("segment lookups failed");
             "failed"
         } else if tally.unanswered > 0 {
@@ -1229,7 +1235,10 @@ impl Segments {
             .call
             .run(store.round_trip_traced(commands, trace))
             .await
-            .unwrap_or(Err(StoreError::Unavailable));
+            .unwrap_or_else(|| {
+                tally.timed_out = true;
+                Err(StoreError::Unavailable)
+            });
         self.states
             .of(connection)
             .observe_call(connection, ended(&reply));
