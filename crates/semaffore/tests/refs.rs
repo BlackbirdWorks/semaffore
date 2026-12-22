@@ -555,30 +555,36 @@ async fn answers(port: u16, name: &str, want: (u16, &str)) {
 async fn a_broken_set_file_gives_its_key_to_a_readable_one_as_semaphore() {
     let good = set_file("s", "KEY_S");
     let other = "name: t\napiKeys: [KEY_S]\nflags: [{key: other.yaml}]\n";
-    for (name, broken, alone, claimed) in [
+    // `lost`: the second file takes a claim of the first, which the relay says at `error`
+    for (name, broken, alone, claimed, lost) in [
         (
             "not yaml",
             "name: [\n".to_owned(),
             (200, "one=in:-"),
             (200, "two=in:-"),
+            true,
         ),
         (
             "an unknown field",
             format!("{good}zzz: 1\n"),
             (200, "one=in:-"),
             (200, "two=in:-"),
+            true,
         ),
         (
             "a repeated key",
             set_file("s", "KEY_T, KEY_T"),
             (401, ""),
             (200, "two=in:-"),
+            // the first file holds only the key it repeats, so nothing is lost to the second
+            false,
         ),
         (
             "an entry of no connection",
             format!("{good}segments: [{{connection: nowhere, key: a.yaml}}]\n"),
             (200, "one=in:-"),
             (200, "one=in:-"),
+            true,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -611,7 +617,15 @@ async fn a_broken_set_file_gives_its_key_to_a_readable_one_as_semaphore() {
         logged(&log, name, "flag data: a flag set file is not usable").await;
         answers(port, name, alone).await;
         std::fs::write(dir.path().join("sets/t.yaml"), keyed(other)).unwrap();
-        logged(&log, name, "flag data: a flag set file lost a name").await;
+        if lost {
+            logged(&log, name, "flag data: a flag set file lost a name").await;
+        }
         answers(port, name, claimed).await;
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            text.contains("flag data: a flag set file lost a name"),
+            lost,
+            "{name}: {text}"
+        );
     }
 }

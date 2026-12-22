@@ -100,7 +100,8 @@ fn rig(limit: u32) -> Rig {
     for i in 0..SETS {
         files.put(
             &format!("flagsets/s{i:02}.yaml"),
-            &format!("name: s{i:02}\nflags:\n  - key: f.yaml\n"),
+            // a key of its own: public sets may not share a flag key
+            &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n"),
         );
     }
     let clock = Arc::new(AtomicU64::new(0));
