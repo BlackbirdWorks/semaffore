@@ -1,5 +1,6 @@
 //! The bootstrap file, `version: 2` (port of semaphore's `internal/relay/bootstrap`), restricted to the S3 and Valkey
-//! use case. Keys that semaphore knows and semaffore does not implement are refused by [`crate::refuse`].
+//! use case. Keys that semaphore knows and semaffore does not implement are ignored and listed in
+//! [`Bootstrap::ignored`]; one the relay cannot run without is refused.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +9,7 @@ use serde_norway::Value;
 
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
+use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 
@@ -397,6 +399,24 @@ pub enum Connection {
     S3(S3Connection),
     /// A Valkey server.
     Valkey(ValkeyConnection),
+    /// A type of semaphore with no adapter here. It loads only when no flag source and no exporter uses it.
+    #[serde(
+        rename = "kinesis",
+        alias = "sqs",
+        alias = "redshift",
+        alias = "http",
+        alias = "github",
+        alias = "gitlab",
+        alias = "bitbucket",
+        alias = "googleStorage",
+        alias = "azureBlobStorage",
+        alias = "kubernetesConfigMap",
+        alias = "redis",
+        alias = "mongodb",
+        alias = "postgresql",
+        alias = "dynamodb"
+    )]
+    Unsupported,
 }
 
 /// A flag or segments entry of the default flag set.
@@ -449,6 +469,9 @@ pub struct FlagSets {
     pub jitter: Option<f64>,
     /// Object budget of one source per look.
     pub max_objects: Option<i64>,
+    /// Ignored: the sources are only polled.
+    #[serde(default)]
+    pub event_accelerator: Unread,
     /// Sources.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub sources: Vec<FlagSetSource>,
@@ -641,9 +664,21 @@ pub struct ConfigSync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Server {
-    /// `inProcessEvaluation`: only `false` is read (a `true` or a block is refused as not supported before this).
+    /// Ignored: no such endpoint here.
     #[serde(default)]
-    pub in_process_evaluation: Option<bool>,
+    pub in_process_evaluation: Unread,
+    /// Ignored: no change streams here.
+    #[serde(default)]
+    pub streams: Unread,
+    /// Ignored: no change streams here.
+    #[serde(default)]
+    pub ofrep_event_stream: Unread,
+    /// Ignored: no such endpoint here.
+    #[serde(default)]
+    pub validate_flags: Unread,
+    /// Ignored: no such endpoint here.
+    #[serde(default)]
+    pub collector: Unread,
     /// Unix socket of the api.
     pub unix_socket_path: Option<String>,
     /// Octal mode of the socket (default `0660`).
@@ -971,8 +1006,8 @@ pub struct Bootstrap {
     /// Connections by name.
     #[serde(default)]
     pub connections: BTreeMap<String, Connection>,
-    /// Exporters by name.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    /// The exporters of a kind with an adapter here, by name.
+    #[serde(default, deserialize_with = "served_exporters")]
     pub exporters: BTreeMap<String, Exporter>,
     /// Directory for the optional disk cache.
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
@@ -997,16 +1032,42 @@ pub struct Bootstrap {
     /// Auth.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub auth: Auth,
+    /// Ignored: nothing notifies.
+    #[serde(default)]
+    pub notifiers: Unread,
     /// Schema version, must be 2.
     pub version: i64,
+    /// The keys of the file that this relay ignores, in the order the start log names them.
+    #[serde(skip)]
+    pub ignored: Vec<IgnoredKey>,
+    /// The connections of a type with no adapter here, name to type.
+    #[serde(skip)]
+    pub unusable_connections: BTreeMap<String, String>,
+}
+
+/// Exporters of a kind with no adapter are left out whole: their keys are not modelled here.
+fn served_exporters<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Exporter>, D::Error> {
+    Option::<BTreeMap<String, Value>>::deserialize(deserializer)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, entry)| !IgnoredKey::unserved_exporter(entry))
+        .map(|(name, entry)| match Exporter::deserialize(entry) {
+            Ok(exporter) => Ok((name, exporter)),
+            Err(error) => Err(serde::de::Error::custom(format!(
+                "exporters.{name}: {error}"
+            ))),
+        })
+        .collect()
 }
 
 impl Bootstrap {
     /// Read and validate a bootstrap file.
     ///
     /// # Errors
-    /// [`ConfigError::NotSupported`] for a key semaphore knows and semaffore does not implement, a YAML error for a
-    /// syntax, unknown key or type problem, [`ConfigError::Invalid`] for a broken rule.
+    /// [`ConfigError::NotSupported`] for a setting the relay cannot run without, a YAML error for a syntax, unknown key
+    /// or type problem, [`ConfigError::Invalid`] for a broken rule.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         Self::from_yaml_with(text, &Overrides::default())
     }
@@ -1018,7 +1079,7 @@ impl Bootstrap {
     /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
     pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
         let tree: Value = serde_norway::from_str(text)?;
-        refuse_out_of_scope(&tree)?;
+        refuse_unusable(&tree)?;
         let mut parsed: Self = serde_norway::from_str(text)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
         match parsed.validate() {
@@ -1037,6 +1098,8 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
+        parsed.ignored = IgnoredKey::collect(&tree, &parsed);
+        parsed.unusable_connections = unusable_connections(&tree);
         Ok(parsed)
     }
 
@@ -1531,8 +1594,7 @@ pub fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-// Keys that semaphore knows and semaffore does not implement: refused by name, never ignored.
-
+/// The connection types of semaphore with no adapter here: the names of [`Connection::Unsupported`].
 const NOT_YET_TYPES: &[&str] = &[
     "kinesis",
     "sqs",
@@ -1550,81 +1612,55 @@ const NOT_YET_TYPES: &[&str] = &[
     "dynamodb",
 ];
 
-const OUT_OF_SCOPE_EXPORTERS: &[&str] = &[
-    "file",
-    "webhook",
-    "log",
-    "s3",
-    "kinesis",
-    "googleStorage",
-    "sqs",
-    "kafka",
-    "pubsub",
-    "bigquery",
-    "redshift",
-    "azureBlobStorage",
-    "opentelemetry",
-    "redis",
-    "postgresql",
-    "mongodb",
-    "dynamodb",
-];
-
-fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.as_mapping()?.get(key).filter(|v| !v.is_null())
+/// The connections that flags, segments files or usage counts go through.
+fn used_connections(root: &Value) -> Vec<&str> {
+    let flags = [
+        ["flags", "sources"],
+        ["flags", "segments"],
+        ["flagSets", "sources"],
+    ]
+    .into_iter()
+    .filter_map(|[block, key]| IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_sequence())
+    .flatten();
+    let exporters = IgnoredKey::get(root, "exporters")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .map(|(_, exporter)| exporter)
+        .filter(|exporter| !IgnoredKey::unserved_exporter(exporter));
+    flags
+        .chain(exporters)
+        .filter_map(|entry| IgnoredKey::get(entry, "connection")?.as_str())
+        .collect()
 }
 
-fn refuse_if_present(root: &Value, path: &[&str]) -> Result<(), ConfigError> {
-    let mut current = root;
-    for key in path {
-        match get(current, key) {
-            Some(next) => current = next,
-            None => return Ok(()),
-        }
-    }
-    if *current == Value::Bool(false) {
-        return Ok(());
-    }
-    Err(ConfigError::not_supported(path.join(".")))
+/// The connections of a type with no adapter here, name to type: segment definitions and flag set files can name them
+/// after the start, and are refused then.
+#[must_use]
+fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
+    IgnoredKey::get(root, "connections")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, connection)| {
+            let kind = IgnoredKey::get(connection, "type").and_then(Value::as_str)?;
+            NOT_YET_TYPES
+                .contains(&kind)
+                .then(|| Some((name.as_str()?.to_owned(), kind.to_owned())))
+                .flatten()
+        })
+        .collect()
 }
 
-// Refuse every known key of the bootstrap file that is out of scope.
-fn refuse_out_of_scope(root: &Value) -> Result<(), ConfigError> {
-    for path in [
-        &["notifiers"][..],
-        &["flagSets", "eventAccelerator"],
-        &["server", "streams"],
-        &["server", "ofrepEventStream"],
-        &["server", "validateFlags"],
-        &["server", "collector"],
-        &["server", "inProcessEvaluation"],
-        &["server", "ops", "pprof", "enabled"],
-        &["observability", "tracing", "spanAttributes"],
-    ] {
-        refuse_if_present(root, path)?;
-    }
-    if let Some(connections) = get(root, "connections").and_then(Value::as_mapping) {
-        for (name, connection) in connections {
-            let name = name.as_str().unwrap_or("?");
-            if let Some(kind) = get(connection, "type").and_then(Value::as_str)
-                && NOT_YET_TYPES.contains(&kind)
-            {
-                return Err(ConfigError::not_supported(format!(
-                    "connections.{name}.type: {kind}"
-                )));
-            }
-        }
-    }
-    if let Some(exporters) = get(root, "exporters").and_then(Value::as_mapping) {
-        for (name, exporter) in exporters {
-            let name = name.as_str().unwrap_or("?");
-            if let Some(kind) = get(exporter, "kind").and_then(Value::as_str)
-                && OUT_OF_SCOPE_EXPORTERS.contains(&kind)
-            {
-                return Err(ConfigError::not_supported(format!(
-                    "exporters.{name}.kind: {kind}"
-                )));
-            }
+// A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
+// without those flags, or lose the counts, while it reports ready.
+fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
+    let used = used_connections(root);
+    for (name, kind) in unusable_connections(root) {
+        if used.contains(&name.as_str()) {
+            return Err(ConfigError::not_supported(format!(
+                "connections.{name}.type: {kind}"
+            )));
         }
     }
     Ok(())

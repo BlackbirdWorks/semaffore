@@ -3,8 +3,8 @@
 use std::time::Duration as Std;
 
 use semaffore_config::{
-    ApiKey, Bootstrap, ConfigError, Connection, FlagSetDocument, Flags, SegmentsDocument, SetFile,
-    UtcTime, require_yaml,
+    ApiKey, Bootstrap, Connection, FlagSetDocument, Flags, SegmentsDocument, SetFile, UtcTime,
+    require_yaml,
 };
 
 macro_rules! fixture {
@@ -47,13 +47,10 @@ fn bootstrap_s3_valkey_is_typed() {
 }
 
 #[test]
-fn full_bootstrap_is_refused_by_name() {
-    let err = Bootstrap::from_yaml(fixture!("bootstrap-full-refused.yaml")).unwrap_err();
-    assert!(
-        matches!(&err, ConfigError::NotSupported { key } if key == "notifiers"),
-        "{err}"
-    );
-    assert_eq!(err.to_string(), "notifiers: not supported by semaffore");
+fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
+    let boot = Bootstrap::from_yaml(fixture!("bootstrap-full-ignored.yaml")).unwrap();
+    let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
+    assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
 
 #[test]
@@ -81,23 +78,8 @@ fn bootstrap_table() {
         },
         Row {
             name: "http connection",
-            text: "version: 2\nconnections:\n  f: {type: http, url: x}\n",
+            text: "version: 2\nconnections:\n  f: {type: http, url: x}\nflags: {sources: [{connection: f, key: a.yaml}]}\n",
             want: "connections.f.type: http: not supported by semaffore",
-        },
-        Row {
-            name: "notifiers",
-            text: "version: 2\nnotifiers:\n  n: {kind: webhook}\n",
-            want: "notifiers: not supported by semaffore",
-        },
-        Row {
-            name: "kafka exporter",
-            text: "version: 2\nexporters:\n  k: {kind: kafka}\n",
-            want: "exporters.k.kind: kafka: not supported by semaffore",
-        },
-        Row {
-            name: "streams",
-            text: "version: 2\nserver:\n  streams: {sse: true}\n",
-            want: "server.streams: not supported by semaffore",
         },
         Row {
             name: "unknown connection ref",

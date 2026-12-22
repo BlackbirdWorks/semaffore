@@ -58,7 +58,7 @@ async fn the_request_limit_of_a_file_connection_is_applied() {
         },
     ];
     for case in cases {
-        let failed = refused(case.extra).await;
+        let failed = Box::pin(refused(case.extra)).await;
         assert_eq!(failed, case.want_refused, "{}", case.name);
     }
 }

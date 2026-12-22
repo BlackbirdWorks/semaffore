@@ -87,6 +87,19 @@ pub trait Source: Send + Sync {
     /// The objects whose key starts with `prefix`, sorted by key.
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
 
+    /// [`Source::list`] that also tells whether the store answered a page of a listing that then failed.
+    fn list_paged<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move { (self.list(prefix).await, false) })
+    }
+
     /// One object with the stamp of the bytes that were read.
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>>;
+
+    /// The requests per second its connection allows, none when it has no limit.
+    fn request_limit(&self) -> Option<u32> {
+        None
+    }
 }

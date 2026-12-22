@@ -32,7 +32,7 @@ fn read(text: String) -> bool {
 fn seeds() -> Vec<String> {
     let mut out = vec![
         include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned(),
-        include_str!("fixtures/bootstrap-full-refused.yaml").to_owned(),
+        include_str!("fixtures/bootstrap-full-ignored.yaml").to_owned(),
     ];
     for line in include_str!("golden/bootstrap_rows.jsonl").lines() {
         let Ok(row) = serde_json::from_str::<Value>(line) else {

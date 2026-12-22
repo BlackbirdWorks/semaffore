@@ -967,6 +967,7 @@ impl Bootstrap {
                 Connection::S3(conn) => s3(name, conn, errs),
                 Connection::Valkey(conn) => valkey(name, conn, errs),
                 Connection::File(conn) => file(name, conn, errs),
+                Connection::Unsupported => {}
             }
         }
         if let Some(flags) = &self.flags {
