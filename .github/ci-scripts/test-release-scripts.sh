@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of release-plan.sh and image-tags.sh against scratch data: scratch git repositories and fake lists of existing
+# Tests of release-plan.sh, image-tags.sh and the other release scripts against scratch data: scratch git repositories and fake lists of existing
 # tags. No registry, no network, nothing is published. Run from anywhere: .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -454,6 +454,77 @@ outcome "unknown dry-run value" fail ""
 outcome "dry run that built" ok true R_DRY_RUN_JOB=success R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 outcome "dry run that built nothing" fail true R_DRY_RUN_JOB=skipped R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 outcome "dry run that failed" ok true R_DRY_RUN_JOB=failure R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
+
+# pgo-train.sh adopt: an optimised binary replaces the plain one; a missing one leaves it and is said loudly.
+mkdir -p "$work/pgo/pre/a" "$work/pgo/pre/b" "$work/pgo/opt/a"
+echo plain > "$work/pgo/pre/a/semaffore"; echo plain > "$work/pgo/pre/b/semaffore"; echo fast > "$work/pgo/opt/a/semaffore"
+if GITHUB_STEP_SUMMARY="$work/pgo/summary" "$here/pgo-train.sh" adopt "$work/pgo/opt" "$work/pgo/pre" > "$work/pgo/out" 2>&1 &&
+  [[ "$(cat "$work/pgo/pre/a/semaffore")" == fast && "$(cat "$work/pgo/pre/b/semaffore")" == plain && -x "$work/pgo/pre/a/semaffore" ]] &&
+  grep -q '::warning .*b: no optimised binary, the PLAIN build ships' "$work/pgo/out" &&
+  grep -q 'WARNING: b: ' "$work/pgo/summary"; then
+  ok "pgo adopt: optimised where there is one, plain and loud otherwise"
+else
+  bad "pgo adopt ($(tail -n 1 "$work/pgo/out"))"
+fi
+
+# pgo-train.sh adopt-checked: the cross-built arm64 binary replaces the plain one only when its check succeeded.
+checked_case() { # name, check outcome, expected shipped arm64 binary (fast|plain)
+  local dir="$work/checked" arm=aarch64-unknown-linux-gnu x86=x86_64-unknown-linux-gnu got
+  rm -rf "$dir"
+  mkdir -p "$dir/pre/$arm" "$dir/pre/$x86" "$dir/opt/$arm"
+  echo plain > "$dir/pre/$arm/semaffore"; echo amd > "$dir/pre/$x86/semaffore"; echo fast > "$dir/opt/$arm/semaffore"
+  GITHUB_STEP_SUMMARY="$dir/summary" "$here/pgo-train.sh" adopt-checked "$2" "$dir/opt" "$dir/pre" > "$dir/out" 2>&1 || true
+  got=$(cat "$dir/pre/$arm/semaffore")
+  local loud=no
+  if grep -q "::warning .*$arm: .*the PLAIN build ships" "$dir/out" && grep -q "WARNING: $arm: " "$dir/summary"; then loud=yes; fi
+  if ! grep -q '::warning' "$dir/out"; then loud=none; fi
+  local want=yes
+  [[ "$3" != fast ]] || want=none
+  # amd64 is not this step's business: untouched and no warning about it
+  if [[ "$got" == "$3" && "$loud" == "$want" && "$(cat "$dir/pre/$x86/semaffore")" == amd ]] && ! grep -q "$x86" "$dir/out"; then
+    ok "pgo checked: $1"
+  else
+    bad "pgo checked: $1 (shipped '$got': $(tail -n 1 "$dir/out"))"
+  fi
+}
+checked_case "check passed, the optimised binary ships" success fast
+checked_case "check failed, the plain binary ships, loud" failure plain
+checked_case "check skipped, the plain binary ships, loud" skipped plain
+checked_case "check job never ran, the plain binary ships, loud" "" plain
+
+# pgo-train.sh optimize: the profile has to apply. A fake cargo builds a file and warns about $FAKE_MISSING workspace
+# functions without a record, in the words of the compiler; aarch64 is not this host, so nothing is run.
+mkdir -p "$work/gate/bin" "$work/gate/pre/aarch64-unknown-linux-gnu"
+cat > "$work/gate/bin/rustc" <<'FAKE'
+#!/usr/bin/env bash
+echo 'host: x86_64-unknown-linux-gnu'
+FAKE
+cat > "$work/gate/bin/cargo" <<'FAKE'
+#!/usr/bin/env bash
+mkdir -p "$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/release"
+echo fast > "$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/release/semaffore"
+for ((i = 0; i < FAKE_MISSING; i++)); do
+  echo "warning: semaffore.1-cgu.0: no profile data available for function _RNvC9semaffore4f$i Hash = 1 up to 0 count discarded" >&2
+done
+FAKE
+chmod +x "$work/gate/bin/rustc" "$work/gate/bin/cargo"
+echo data > "$work/gate/p.profdata"
+gate_case() { # name, missing functions, what ships
+  local opt="$work/gate/opt-$2" pre="$work/gate/pre"
+  echo plain > "$pre/aarch64-unknown-linux-gnu/semaffore"
+  PATH="$work/gate/bin:$PATH" FAKE_MISSING=$2 CARGO_TARGET_DIR="$work/gate/target" GITHUB_STEP_SUMMARY="$work/gate/summary" \
+    "$here/pgo-train.sh" optimize aarch64-unknown-linux-gnu.2.36 "$work/gate/p.profdata" "$opt/aarch64-unknown-linux-gnu/semaffore" > "$work/gate/out" 2>&1 || true
+  GITHUB_STEP_SUMMARY="$work/gate/summary" "$here/pgo-train.sh" adopt "$opt" "$pre" >> "$work/gate/out" 2>&1 || true
+  local got
+  got=$(cat "$pre/aarch64-unknown-linux-gnu/semaffore")
+  if [[ "$got" == "$3" ]] && { [[ "$3" == fast ]] || grep -q '::warning .*the PLAIN build ships' "$work/gate/out"; }; then
+    ok "pgo gate: $1"
+  else
+    bad "pgo gate: $1 (shipped '$got': $(tail -n 1 "$work/gate/out"))"
+  fi
+}
+gate_case "a profile that matches ships optimised" 0 fast
+gate_case "a profile that does not match ships plain, with a warning" 5000 plain
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]

@@ -2,7 +2,7 @@
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
 use semaffore_config::{Bootstrap, ConfigError};
-use serde_norway::Value;
+use yaml_serde::Value;
 
 const BASE: &str = include_str!("golden/bootstrap_base.json");
 
@@ -73,7 +73,7 @@ fn document(base: &Value, row: &Value) -> Option<String> {
         }
         _ => {}
     }
-    serde_norway::to_string(&doc).ok()
+    yaml_serde::to_string(&doc).ok()
 }
 
 fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
@@ -137,14 +137,14 @@ const PATH_GAPS: &str = include_str!("golden/bootstrap_path_gaps.txt");
 /// semaffore leaves out is refused as not supported and is not part of the fixture.
 #[test]
 fn the_bootstrap_loader_agrees_with_semaphore() {
-    let base: Value = serde_norway::from_str(BASE).unwrap();
+    let base: Value = yaml_serde::from_str(BASE).unwrap();
     let gaps: std::collections::BTreeSet<&str> = GAPS.lines().collect();
     let path_gaps: std::collections::BTreeSet<&str> = PATH_GAPS.lines().collect();
     let mut wrong = Vec::new();
     let mut wrong_paths = Vec::new();
     let mut compared = 0_usize;
     for line in corpus_rows(ROWS) {
-        let row: Value = serde_norway::from_str(line).unwrap();
+        let row: Value = yaml_serde::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let go_accepts = row["go"].as_str() == Some("accept");
         let doc = document(&base, &row).unwrap();

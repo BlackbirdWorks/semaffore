@@ -7,8 +7,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
@@ -173,6 +173,7 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
+        // synchronous bounded poll for external child-process OS state (/readyz, /proc/*/wchan, exit, log file)
         std::thread::sleep(Duration::from_millis(20));
     }
     false
@@ -1156,7 +1157,7 @@ fn the_one_argument_is_version() {
 /// connections came. Dropping it stops the accept thread and the readers and joins them.
 struct Hung {
     address: String,
-    accepted: Arc<AtomicUsize>,
+    accepted: Arc<(Mutex<usize>, Condvar)>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1165,7 +1166,7 @@ impl Hung {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::new((Mutex::new(0_usize), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (count, stopping) = (Arc::clone(&accepted), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
@@ -1174,7 +1175,13 @@ impl Hung {
                 if stopping.load(Ordering::SeqCst) {
                     break;
                 }
-                count.fetch_add(1, Ordering::SeqCst);
+                let (lock, cvar) = &*count;
+                let mut seen = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *seen = (*seen).saturating_add(1);
+                cvar.notify_all();
+                drop(seen);
                 let held = stream.try_clone().unwrap();
                 // the connection is read until the peer goes away or this server closes it; nothing is answered
                 let reader = std::thread::spawn(move || {
@@ -1197,7 +1204,17 @@ impl Hung {
     }
 
     fn reached(&self) -> bool {
-        until(|| self.accepted.load(Ordering::SeqCst) > 0)
+        let (lock, cvar) = &*self.accepted;
+        let seen = *cvar
+            .wait_timeout_while(
+                lock.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                scaled(BOUND),
+                |count| *count == 0,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        seen > 0
     }
 }
 

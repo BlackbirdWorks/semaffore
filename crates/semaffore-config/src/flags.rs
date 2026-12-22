@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_norway::Value;
+use yaml_serde::Value;
 
 use crate::Header;
 use crate::date::UtcTime;

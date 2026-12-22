@@ -15,8 +15,8 @@ use semaffore_config::{
 };
 use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query};
 use serde_json::Map;
-use serde_norway::Value;
 use thiserror::Error;
+use yaml_serde::Value;
 
 /// Why a flag is refused.
 #[derive(Debug, Clone, PartialEq, Error)]
