@@ -746,8 +746,6 @@ struct Lacks {
     flag_file: bool,
     /// An entry could not be listed and nothing stands in for any file.
     unlisted: bool,
-    /// A prefix of the flag set file holds more keys than it may.
-    over_cap: bool,
 }
 
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
@@ -2492,11 +2490,7 @@ impl Loader {
         self.build_records.clear();
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
-        // nothing of a flag set whose file has such a problem is read (semaphore `fileWants`)
-        let over_cap = self.note_over_cap(def, &owner).await;
-        self.lacks.over_cap = over_cap;
-        let entries = if over_cap { &[][..] } else { &def.entries };
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
                 .clone()
@@ -2585,11 +2579,7 @@ impl Loader {
             ((flags, queries), Arc::new(terms), log)
         };
         self.refuse_entries(def, &owner);
-        let segments = if over_cap {
-            None
-        } else {
-            Box::pin(self.build_segments(def, &owner, failures)).await
-        };
+        let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
         let mut state =
             FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
@@ -2600,7 +2590,11 @@ impl Loader {
 
     /// Is there a prefix in the flag set file with more keys than it may hold (semaphore `resolvePrefix`)? It is told
     /// as a problem of the flag set file. A listing that fails is judged where the entry is read.
-    async fn note_over_cap(&mut self, def: &SetDef, owner: &Owner<'_>) -> bool {
+    async fn note_over_cap(&mut self, def: &SetDef) -> bool {
+        let owner = &Owner {
+            set_label: &def.label,
+            set_name: &def.name,
+        };
         let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
         let flags = def.entries.iter().map(|entry| ("flags", entry));
         let segments = segments.into_iter().flatten().map(|e| ("segments", e));
@@ -3003,10 +2997,6 @@ impl Loader {
     /// reason: no flag file is readable now and none is held (`Consumer.finish`: a flag set needs at least one source,
     /// a segments file does not count).
     fn judge_whole(&mut self, def: &SetDef, had_problem: bool) -> bool {
-        // a problem of the flag set file itself: it serves what it served
-        if self.lacks.over_cap {
-            return true;
-        }
         let none_fresh = had_problem && self.build_fresh == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
@@ -3304,14 +3294,7 @@ impl Loader {
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
-            if let Some(held) = self.held_of(def) {
-                let held = rekeyed(held, &def.api_keys);
-                self.served.insert(def.name.clone(), held.clone());
-                serve_state(def, held, entries);
-            } else {
-                entries
-                    .push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
-            }
+            self.keep_held(def, entries);
             return;
         }
         let unusable = self.judge_whole(def, had_problem);
@@ -3343,6 +3326,30 @@ impl Loader {
             entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));
         } else {
             // the keys stay claimed: the flag set must not turn public, nor give its keys to another
+            entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
+        }
+    }
+
+    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
+    /// and nothing of it is read (semaphore `fileWants`).
+    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
+        if def.cached {
+            self.serve_cached(def, entries);
+        } else if self.note_over_cap(def).await {
+            self.keep_held(def, entries);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The flag set keeps what it served; one that never served claims its keys.
+    fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
+        if let Some(held) = self.held_of(def) {
+            let held = rekeyed(held, &def.api_keys);
+            self.served.insert(def.name.clone(), held.clone());
+            serve_state(def, held, entries);
+        } else {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
         }
     }
@@ -3491,8 +3498,7 @@ impl Loader {
                 continue;
             }
             fresh_sets.insert(def.name.clone());
-            if def.cached {
-                self.serve_cached(def, &mut entries);
+            if self.served_without_reading(def, &mut entries).await {
                 continue;
             }
             let events = self.problem_events;
