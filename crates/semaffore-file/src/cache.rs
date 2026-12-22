@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,8 +114,8 @@ struct SetBody<'a> {
 pub struct StateDir {
     dir: PathBuf,
     clock: Arc<dyn Clock + Send + Sync>,
-    /// Held while the directory is ours; dropping it releases the lock.
-    lock: Option<std::fs::File>,
+    /// Held while the directory is ours.
+    owned: Option<Owned>,
     refused: bool,
     generation: u64,
     /// The content checksum of what the generation stands for.
@@ -137,7 +138,7 @@ impl StateDir {
         Self {
             dir: dir.into(),
             clock,
-            lock: None,
+            owned: None,
             refused: false,
             generation: 0,
             content: String::new(),
@@ -145,14 +146,19 @@ impl StateDir {
         }
     }
 
-    async fn open(&mut self) -> bool {
-        if self.lock.is_some() || self.refused {
-            return !self.refused;
+    /// The path of the directory that is held; none when it is refused.
+    async fn open(&mut self) -> Option<PathBuf> {
+        if let Some(owned) = &self.owned {
+            return Some(owned.path());
+        }
+        if self.refused {
+            return None;
         }
         match open_owned(&self.dir).await {
-            Ok(lock) => {
-                self.lock = Some(lock);
-                true
+            Ok(owned) => {
+                let path = owned.path();
+                self.owned = Some(owned);
+                Some(path)
             }
             Err(reason) => {
                 tracing::error!(
@@ -160,16 +166,16 @@ impl StateDir {
                     "cache directory refused: the relay runs without one"
                 );
                 self.refused = true;
-                false
+                None
             }
         }
     }
 
     async fn load(&mut self) -> Vec<Arc<SetRecord>> {
-        if !self.open().await {
+        let Some(dir) = self.open().await else {
             return Vec::new();
-        }
-        let raw = match read_regular(&self.dir.join(SNAPSHOT_FILE), MAX_ENVELOPE).await {
+        };
+        let raw = match read_regular(&dir.join(SNAPSHOT_FILE), MAX_ENVELOPE).await {
             Ok(raw) => raw,
             Err(err) if err.kind() == ErrorKind::NotFound => return Vec::new(),
             Err(_) => {
@@ -186,7 +192,7 @@ impl StateDir {
         let mut bodies: BTreeMap<&str, Arc<[u8]>> = BTreeMap::new();
         let mut discarded = 0_usize;
         for object in &envelope.objects {
-            let path = self.dir.join(OBJECTS_DIR).join(&object.sum);
+            let path = dir.join(OBJECTS_DIR).join(&object.sum);
             match read_regular(&path, object.size).await {
                 Ok(body) if sum_of(&body) == object.sum => {
                     bodies.insert(&object.sum, body.into());
@@ -214,7 +220,7 @@ impl StateDir {
         records
     }
 
-    async fn store(&mut self, sets: &[Arc<SetRecord>]) -> io::Result<()> {
+    async fn store(&mut self, dir: &Path, sets: &[Arc<SetRecord>]) -> io::Result<()> {
         let mut objects: BTreeMap<String, DocObject> = BTreeMap::new();
         let mut bodies: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
         for set in sets {
@@ -250,6 +256,7 @@ impl StateDir {
             })
             .collect();
         let etag = format!("\"{}\"", self.content);
+        let snapshot_len = snapshot.len();
         let envelope = Envelope {
             digest: digest(&etag, snapshot.as_bytes(), &refs, &[]),
             etag,
@@ -258,55 +265,63 @@ impl StateDir {
             snapshot: STANDARD.encode(snapshot),
             version: 1,
         };
-        self.write(&envelope, &bodies).await
-    }
-
-    /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
-    /// does not name goes afterwards.
-    async fn write(
-        &self,
-        envelope: &Envelope,
-        bodies: &BTreeMap<String, Arc<[u8]>>,
-    ) -> io::Result<()> {
-        inspect(&self.dir)
-            .await
-            .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
-        if tokio::fs::symlink_metadata(self.dir.join(VERSION_FILE))
-            .await
-            .is_err()
+        // what could not be restored does not replace a copy that can (the bounds of `verify`)
+        let over = |len: usize, limit: u64| u64::try_from(len).map_or(true, |len| len > limit);
+        if over(snapshot_len, MAX_SNAPSHOT)
+            || envelope.objects.len() > MAX_OBJECTS
+            || envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
         {
-            write_atomic(&self.dir, VERSION_FILE, VERSION_CONTENT).await?;
+            return Err(ErrorKind::FileTooLarge.into());
         }
-        let objects = self.dir.join(OBJECTS_DIR);
-        private_dir(&objects).await?;
-        // `create` accepts a link to a directory: one planted since the start would take the writes and the deletions
-        // below out of the cache directory
-        if !tokio::fs::symlink_metadata(&objects).await?.is_dir() {
-            return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
-        }
-        for (sum, body) in bodies {
-            // an object of the right name and content is left as it is
-            if read_regular(&objects.join(sum), MAX_OBJECT)
-                .await
-                .is_ok_and(|found| found == body.as_ref())
-            {
-                continue;
-            }
-            unblock(&objects.join(sum)).await?;
-            write_atomic(&objects, sum, body).await?;
-        }
-        sync_dir(&objects).await?;
-        let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
-        unblock(&self.dir.join(SNAPSHOT_FILE)).await?;
-        write_atomic(&self.dir, SNAPSHOT_FILE, &raw).await?;
-        sync_dir(&self.dir).await?;
-        // a failure here costs disk space until the next save, never consistency
-        let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
-        remove_unnamed(&objects, |name| is_sum(name) && !wanted.contains(name)).await;
-        remove_unnamed(&objects, is_our_tmp).await;
-        remove_unnamed(&self.dir, is_our_tmp).await;
-        Ok(())
+        write(dir, &envelope, &bodies).await
     }
+}
+
+/// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
+/// does not name goes afterwards.
+async fn write(
+    dir: &Path,
+    envelope: &Envelope,
+    bodies: &BTreeMap<String, Arc<[u8]>>,
+) -> io::Result<()> {
+    inspect(dir)
+        .await
+        .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
+    if tokio::fs::symlink_metadata(dir.join(VERSION_FILE))
+        .await
+        .is_err()
+    {
+        write_atomic(dir, VERSION_FILE, VERSION_CONTENT).await?;
+    }
+    let objects = dir.join(OBJECTS_DIR);
+    private_dir(&objects).await?;
+    // `create` accepts a link to a directory: one planted since the start would take the writes and the deletions
+    // below out of the cache directory
+    if !tokio::fs::symlink_metadata(&objects).await?.is_dir() {
+        return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
+    }
+    for (sum, body) in bodies {
+        // an object of the right name and content is left as it is
+        if read_regular(&objects.join(sum), MAX_OBJECT)
+            .await
+            .is_ok_and(|found| found == body.as_ref())
+        {
+            continue;
+        }
+        unblock(&objects.join(sum)).await?;
+        write_atomic(&objects, sum, body).await?;
+    }
+    sync_dir(&objects).await?;
+    let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
+    unblock(&dir.join(SNAPSHOT_FILE)).await?;
+    write_atomic(dir, SNAPSHOT_FILE, &raw).await?;
+    sync_dir(dir).await?;
+    // a failure here costs disk space until the next save, never consistency
+    let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
+    remove_unnamed(&objects, |name| is_sum(name) && !wanted.contains(name)).await;
+    remove_unnamed(&objects, is_our_tmp).await;
+    remove_unnamed(dir, is_our_tmp).await;
+    Ok(())
 }
 
 impl SnapshotCache for StateDir {
@@ -316,13 +331,14 @@ impl SnapshotCache for StateDir {
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            if !self.open().await {
+            let Some(dir) = self.open().await else {
                 return false;
-            }
-            if let Err(err) = self.store(sets).await {
+            };
+            if let Err(err) = self.store(&dir, sets).await {
                 let reason = match err.kind() {
                     ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "denied",
                     ErrorKind::DirectoryNotEmpty => "unsafe",
+                    ErrorKind::FileTooLarge => "too-large",
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "no-space",
                     _ => "io",
                 };
@@ -533,9 +549,24 @@ async fn private_dir(dir: &Path) -> io::Result<()> {
         .await
 }
 
+/// The directory as it was opened. Its files are reached through the open handle and never by the configured path
+/// again, so what takes the place of that path later is neither written nor cleared (semaphore `os.Root`).
+struct Owned {
+    handle: std::fs::File,
+    /// Held while the directory is ours; dropping it releases the lock.
+    _lock: std::fs::File,
+}
+
+impl Owned {
+    /// The path of the open directory itself (Linux).
+    fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
+    }
+}
+
 /// Open a directory that is ours and take its lock; the reason it is refused else. Nothing is written into a
 /// directory before it is known to be ours.
-async fn open_owned(dir: &Path) -> Result<std::fs::File, &'static str> {
+async fn open_owned(dir: &Path) -> Result<Owned, &'static str> {
     match tokio::fs::symlink_metadata(dir).await {
         Ok(meta) => {
             use std::os::unix::fs::PermissionsExt as _;
@@ -548,6 +579,16 @@ async fn open_owned(dir: &Path) -> Result<std::fs::File, &'static str> {
         }
         Err(_) => return Err(UNSAFE),
     }
+    let handle = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .await
+        .map_err(|_| UNSAFE)?
+        .into_std()
+        .await;
+    let held = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+    let dir = held.as_path();
     for name in [VERSION_FILE, LOCK_FILE, SNAPSHOT_FILE, OBJECTS_DIR] {
         if tokio::fs::symlink_metadata(dir.join(name))
             .await
@@ -572,7 +613,10 @@ async fn open_owned(dir: &Path) -> Result<std::fs::File, &'static str> {
         .await;
     // does not wait: a directory that another process holds is refused
     lock.try_lock().map_err(|_| "locked")?;
-    Ok(lock)
+    Ok(Owned {
+        handle,
+        _lock: lock,
+    })
 }
 
 /// A directory is ours with our `VERSION`, or without one when it holds nothing but our lock and temporary files.

@@ -6,8 +6,8 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
-use semaffore_core::cache::Clock;
 use semaffore_core::cache::SnapshotCache as _;
+use semaffore_core::cache::{Clock, ObjectRecord, SetRecord};
 use semaffore_core::source::{Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
 use std::sync::Arc;
@@ -232,6 +232,83 @@ async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, [other]);
+}
+
+/// Semaphore `statedir` over `os.Root`: the directory that was locked is the one that is written and cleared, also
+/// when a link to another cache directory takes its path.
+#[tokio::test]
+async fn a_link_that_takes_the_place_of_the_held_directory_is_not_followed() {
+    let base = tempfile::tempdir().unwrap();
+    let (cache, moved, theirs) = (
+        base.path().join("cache"),
+        base.path().join("moved"),
+        base.path().join("theirs"),
+    );
+    // another cache directory, with an object that its snapshot does not name
+    let other = "0".repeat(64);
+    assert!(state_dir(&theirs).save(&[]).await, "their save");
+    std::fs::write(theirs.join("objects").join(&other), "theirs").unwrap();
+    let mut state = state_dir(&cache);
+    assert!(state.save(&[]).await, "the first save");
+    std::fs::rename(&cache, &moved).unwrap();
+    symlink(&theirs, &cache).unwrap();
+    std::fs::remove_file(moved.join("snapshot.json")).unwrap();
+    assert!(state.save(&[]).await, "the save after the swap");
+    let got = (
+        theirs.join("objects").join(&other).exists(),
+        moved.join("snapshot.json").exists(),
+    );
+    assert_eq!(got, (true, true), "theirs is left, ours is written");
+}
+
+fn record(key: String, body: usize) -> Arc<SetRecord> {
+    Arc::new(SetRecord {
+        name: "a".to_owned(),
+        connection: "c".to_owned(),
+        id: "s-000000000000".to_owned(),
+        api_keys: Vec::new(),
+        objects: vec![ObjectRecord {
+            segments: false,
+            connection: "c".to_owned(),
+            key,
+            body: vec![b'a'; body].into(),
+            modified: None,
+        }],
+        modified: None,
+    })
+}
+
+#[tokio::test]
+async fn a_copy_that_could_not_be_restored_does_not_replace_the_saved_one() {
+    const OVER: usize = (16 << 20) + 1;
+    struct Case {
+        name: &'static str,
+        key: usize,
+        body: usize,
+    }
+    let cases = [
+        Case {
+            name: "the snapshot is over its bound",
+            key: OVER,
+            body: 1,
+        },
+        Case {
+            name: "an object is over its bound",
+            key: 1,
+            body: OVER,
+        },
+    ];
+    for case in cases {
+        let base = tempfile::tempdir().unwrap();
+        let cache = base.path().join("cache");
+        let mut state = state_dir(&cache);
+        assert!(state.save(&[]).await, "{}: the first save", case.name);
+        let before = std::fs::read(cache.join("snapshot.json")).unwrap();
+        let large = record("k".repeat(case.key), case.body);
+        assert!(!state.save(&[large]).await, "{}", case.name);
+        let after = std::fs::read(cache.join("snapshot.json")).unwrap();
+        assert_eq!(after, before, "{}", case.name);
+    }
 }
 
 /// Semaphore `filestore.List` over `os.Root`: a file that goes between the read of the directory and the look at it is
