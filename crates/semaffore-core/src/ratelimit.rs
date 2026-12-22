@@ -144,6 +144,13 @@ impl<S: Source> Source for Limited<S> {
         })
     }
 
+    fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            self.limit.take()?;
+            self.inner.head(key).await
+        })
+    }
+
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.limit.take()?;

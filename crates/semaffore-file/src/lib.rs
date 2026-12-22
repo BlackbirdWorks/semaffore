@@ -55,6 +55,15 @@ fn stamp(meta: &std::fs::Metadata) -> Version {
     Version::new(format!("{nanos}-{}", meta.len()))
 }
 
+fn object_info(key: String, meta: &std::fs::Metadata) -> ObjectInfo {
+    ObjectInfo {
+        key,
+        version: stamp(meta),
+        size: Some(meta.len()),
+        modified: meta.modified().ok().and_then(whole_seconds),
+    }
+}
+
 impl Source for FileSource {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
@@ -89,17 +98,31 @@ impl Source for FileSource {
                         .collect::<Vec<_>>()
                         .join("/");
                     if key.starts_with(prefix) {
-                        found.push(ObjectInfo {
-                            key,
-                            version: stamp(&meta),
-                            size: Some(meta.len()),
-                            modified: meta.modified().ok().and_then(whole_seconds),
-                        });
+                        found.push(object_info(key, &meta));
                     }
                 }
             }
             found.sort_by(|a, b| a.key.cmp(&b.key));
             Ok(found)
+        })
+    }
+
+    fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            // the entry itself, not followed: what the walk of `list` reads for it
+            match tokio::fs::symlink_metadata(self.resolve(key)?).await {
+                Ok(meta) if !meta.is_dir() => Ok(vec![object_info(key.to_owned(), &meta)]),
+                Ok(_) => Ok(Vec::new()),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(Vec::new())
+                }
+                Err(err) => Err(failure(&err)),
+            }
         })
     }
 

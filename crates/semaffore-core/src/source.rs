@@ -87,6 +87,17 @@ pub trait Source: Send + Sync {
     /// The objects whose key starts with `prefix`, sorted by key.
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
 
+    /// The entry that [`Source::list`] gives for exactly `key`, none when there is no such object (semaphore
+    /// `Lister.Head`): a source that has directories asks for the one file and walks nothing, so an unreadable
+    /// directory beside it says nothing about it.
+    fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            let mut found = self.list(key).await?;
+            found.retain(|o| o.key == key);
+            Ok(found)
+        })
+    }
+
     /// One object with the stamp of the bytes that were read.
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>>;
 }
