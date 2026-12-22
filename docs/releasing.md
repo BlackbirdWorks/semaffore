@@ -29,10 +29,10 @@ A release builds each binary with profile-guided optimisation (PGO). The profile
 against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
 No profile is committed: each release gathers its own (`.github/ci-scripts/pgo-train.sh`).
 
-| Binary | Instrumented build | Training run | Optimised build |
-|---|---|---|---|
-| Linux amd64 | x86_64 runner | the same runner | x86_64 runner |
-| Linux arm64 | x86_64 runner, cross-built | `ubuntu-24.04-arm` runner | x86_64 runner, cross-built |
+| Binary | Instrumented build | Training run | Optimised build | Optimised binary answers the workload |
+|---|---|---|---|---|
+| Linux amd64 | x86_64 runner | the same runner | x86_64 runner | in the optimised build, same runner |
+| Linux arm64 | x86_64 runner, cross-built | `ubuntu-24.04-arm` runner | x86_64 runner, cross-built | afterwards, in its own job on `ubuntu-24.04-arm` |
 
 Both builds of a target use the same builder (`cargo zigbuild` in a release) on the same host architecture. Build
 scripts and procedural macros get other metadata hashes from another builder or host, and so do the symbol names of
@@ -41,10 +41,15 @@ the crates that use them. Such a profile matches nothing, and the compiler says 
 The optimised build therefore counts the workspace functions that have no record in the profile. Above the limit in the
 script the build counts as failed, and the plain binary ships.
 
-The plain build is made first. When a later step fails, the release goes on with the plain binary and the run says so
-in a warning and in its summary: read the summary of a release run. A dry run does the same steps and publishes
-nothing. The optimised binary is not bit-for-bit reproducible, because each profile run differs a little; signatures,
-attestations and SBOMs are made of the file that is published.
+The plain build is made first, and only a finished, checked optimised binary replaces it. The amd64 one is replaced
+when the optimised build has answered the whole training workload. The arm64 one cannot run where it is built: the
+`arm64 optimised binary check` job runs the same workload against it on an arm64 runner (no profile is collected), and
+the `release` job takes it only when that step succeeded. When it fails, the job log holds the end of the relay log.
+
+When a PGO step fails, the release goes on with the plain binary of that platform and the run says so in a warning and
+in its summary: read the summary of a release run. A dry run builds and checks the same way and publishes nothing; it
+lists the size and SHA-256 of the optimised binaries. The optimised binary is not bit-for-bit reproducible, because each
+profile run differs a little; signatures, attestations and SBOMs are made of the file that is published.
 
 To build one yourself (Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 

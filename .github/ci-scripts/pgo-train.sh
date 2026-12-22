@@ -6,11 +6,16 @@
 #   pgo-train.sh optimize   <target> <in.profdata> <out binary>
 #                                                      build with the profile; fails when the profile does not apply;
 #                                                      a build for this machine also has to answer the workload
-#   pgo-train.sh ship       <arm64 raw dir> <prebuilt dir>
-#                                                      the release: both linux targets with zig, then adopt
-#   pgo-train.sh adopt      <optimised dir> <prebuilt dir>
-#                                                      replace each plain binary that has an optimised one and say
-#                                                      loudly which triples ship without (never fails them)
+#   pgo-train.sh ship       <arm64 raw dir> <prebuilt dir> <unchecked dir>
+#                                                      the release: both linux targets with zig; the amd64 one (built
+#                                                      and run on an amd64 machine) replaces its plain binary, the
+#                                                      cross-built arm64 one has not run and goes to <unchecked dir>
+#   pgo-train.sh check      <binary>                   the training workload against an optimised binary; no profile
+#   pgo-train.sh adopt      <optimised dir> <prebuilt dir> [triple]
+#                                                      replace each plain binary (or that of one triple) that has an
+#                                                      optimised one and say loudly which ship without (never fails them)
+#   pgo-train.sh adopt-checked <check outcome> <unchecked dir> <prebuilt dir>
+#                                                      arm64: adopt only when `check` succeeded on an arm64 machine
 # <target> may carry a glibc suffix (x86_64-unknown-linux-gnu.2.36) for PGO_CARGO=zigbuild, which the release uses; the
 # default is `cargo build`. An output is written only when everything before it succeeded. llvm-profdata comes from the
 # rustup component llvm-tools-preview.
@@ -22,6 +27,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# $0 may be relative, and `setup` changes the directory
+self="$root/.github/ci-scripts/pgo-train.sh"
+arm=aarch64-unknown-linux-gnu
 
 # More workspace functions than this without a record in the profile: it was made for another build.
 MISSING_LIMIT=200
@@ -37,8 +45,8 @@ note() {
 }
 
 adopt() {
-  local opt="$1" prebuilt="$2" bin triple
-  for bin in "$prebuilt"/*/semaffore; do
+  local opt="$1" prebuilt="$2" only="${3:-*}" bin triple
+  for bin in "$prebuilt"/$only/semaffore; do
     triple=$(basename "$(dirname "$bin")")
     if [[ -s "$opt/$triple/semaffore" ]]; then
       install -m 0755 "$opt/$triple/semaffore" "$bin"
@@ -49,24 +57,38 @@ adopt() {
   done
 }
 
+# The cross-built arm64 binary may only replace the plain one after it answered the workload on arm64. $1 is the outcome
+# of that check; empty when it never ran.
+adopt_checked() {
+  local outcome="$1" opt="$2" prebuilt="$3"
+  if [[ "$outcome" == success && -s "$opt/$arm/semaffore" ]]; then
+    adopt "$opt" "$prebuilt" "$arm"
+  else
+    warn "$arm: no optimised binary that passed the check on arm64 (check: ${outcome:-not run}), the PLAIN build ships"
+  fi
+}
+
 # $1 the arm64 raw profiles (written by an arm64 machine running the binary that `instrument` built on this one; may be
-# missing), $2 the directory of the plain binaries. A target that fails keeps its plain binary. Each step is a child
-# process, so that its `set -e` stays in force.
+# missing), $2 the directory of the plain binaries, $3 where the arm64 binary waits for its check. A target that fails
+# keeps its plain binary. Each step is a child process, so that its `set -e` stays in force.
 ship() {
-  local arm_raw="$1" prebuilt="$2" x86=x86_64-unknown-linux-gnu arm=aarch64-unknown-linux-gnu
+  local arm_raw="$1" prebuilt="$2" unchecked="$3" x86=x86_64-unknown-linux-gnu
   out_dir=$(mktemp -d)
   trap 'rm -rf "${out_dir:?}"' EXIT
-  if ! { PGO_CARGO=zigbuild "$0" profile "$out_dir/x86_64.profdata" "$x86.2.36" &&
-    PGO_CARGO=zigbuild "$0" optimize "$x86.2.36" "$out_dir/x86_64.profdata" "$out_dir/$x86/semaffore"; }; then
+  if ! { PGO_CARGO=zigbuild "$self" profile "$out_dir/x86_64.profdata" "$x86.2.36" &&
+    PGO_CARGO=zigbuild "$self" optimize "$x86.2.36" "$out_dir/x86_64.profdata" "$out_dir/$x86/semaffore"; }; then
     warn "$x86: the profile-optimised build failed"
   fi
   if ! compgen -G "$arm_raw/*.profraw" > /dev/null; then
     warn "$arm: no profile from the arm64 runner"
-  elif ! { "$0" merge "$arm_raw" "$out_dir/aarch64.profdata" &&
-    PGO_CARGO=zigbuild "$0" optimize "$arm.2.36" "$out_dir/aarch64.profdata" "$out_dir/$arm/semaffore"; }; then
+  elif ! { "$self" merge "$arm_raw" "$out_dir/aarch64.profdata" &&
+    PGO_CARGO=zigbuild "$self" optimize "$arm.2.36" "$out_dir/aarch64.profdata" "$out_dir/$arm/semaffore"; }; then
     warn "$arm: the profile-optimised build failed"
   fi
-  adopt "$out_dir" "$prebuilt"
+  adopt "$out_dir" "$prebuilt" "$x86"
+  if [[ -s "$out_dir/$arm/semaffore" ]]; then
+    install -D -m 0755 "$out_dir/$arm/semaffore" "$unchecked/$arm/semaffore"
+  fi
 }
 
 setup() {
@@ -88,6 +110,15 @@ workload() {
   mkdir "${work:?}/run"
   cargo build --release --locked -p loadgen
   PYTHONDONTWRITEBYTECODE=1 python3 bench/compare/train.py "$work/run" "$1" "$CARGO_TARGET_DIR/release/loadgen"
+}
+
+check() {
+  local binary
+  binary=$(absolute "$1")
+  setup
+  chmod +x "$binary" # an artifact download drops the bit
+  workload "$binary"
+  note "$host: the optimised binary answered the training workload"
 }
 
 instrument() {
@@ -129,9 +160,9 @@ profile() {
   local out
   out=$(absolute "$1")
   setup
-  "$0" instrument "${2:-$host}" "$work/semaffore"
-  "$0" train "$work/semaffore" "$work/raw"
-  "$0" merge "$work/raw" "$out"
+  "$self" instrument "${2:-$host}" "$work/semaffore"
+  "$self" train "$work/semaffore" "$work/raw"
+  "$self" merge "$work/raw" "$out"
 }
 
 optimize() {
@@ -153,23 +184,27 @@ optimize() {
     exit 1
   fi
   built="$CARGO_TARGET_DIR/pgo-use/$triple/release/semaffore"
-  # a cross build cannot run here: the verify job of the release runs it
+  # a cross build cannot run here: whoever ships it has to `check` it on a machine of its architecture
   if [[ "$triple" == "$host" ]]; then workload "$built"; fi
   mkdir -p "$(dirname "$out")"
   install -m 0755 "$built" "$out"
-  note "$triple: PGO"
+  if [[ "$triple" == "$host" ]]; then note "$triple: PGO"; else note "$triple: built with the profile, not run yet"; fi
 }
 
 usage="usage: pgo-train.sh profile <out> [target] | instrument <target> <out> | train <binary> <raw dir> |
-  merge <raw dir> <out> | optimize <target> <profdata> <out> | ship <arm64 raw dir> <prebuilt dir> |
-  adopt <optimised dir> <prebuilt dir>"
+  merge <raw dir> <out> | optimize <target> <profdata> <out> | ship <arm64 raw dir> <prebuilt dir> <unchecked dir> |
+  check <binary> | adopt <optimised dir> <prebuilt dir> [triple] |
+  adopt-checked <check outcome> <unchecked dir> <prebuilt dir>"
 case "${1:-}" in
   profile) profile "${2:?$usage}" "${3:-}" ;;
   instrument) instrument "${2:?$usage}" "${3:?$usage}" ;;
   train) train "${2:?$usage}" "${3:?$usage}" ;;
   merge) merge "${2:?$usage}" "${3:?$usage}" ;;
   optimize) optimize "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" ;;
-  ship) ship "${2:?$usage}" "${3:?$usage}" ;;
-  adopt) adopt "${2:?$usage}" "${3:?$usage}" ;;
+  ship) ship "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" ;;
+  check) check "${2:?$usage}" ;;
+  adopt) adopt "${2:?$usage}" "${3:?$usage}" "${4:-}" ;;
+  # the outcome is empty when the check job did not run
+  adopt-checked) adopt_checked "${2-}" "${3:?$usage}" "${4:?$usage}" ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac

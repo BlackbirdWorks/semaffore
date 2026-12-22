@@ -467,6 +467,31 @@ else
   bad "pgo adopt ($(tail -n 1 "$work/pgo/out"))"
 fi
 
+# pgo-train.sh adopt-checked: the cross-built arm64 binary replaces the plain one only when its check succeeded.
+checked_case() { # name, check outcome, expected shipped arm64 binary (fast|plain)
+  local dir="$work/checked" arm=aarch64-unknown-linux-gnu x86=x86_64-unknown-linux-gnu got
+  rm -rf "$dir"
+  mkdir -p "$dir/pre/$arm" "$dir/pre/$x86" "$dir/opt/$arm"
+  echo plain > "$dir/pre/$arm/semaffore"; echo amd > "$dir/pre/$x86/semaffore"; echo fast > "$dir/opt/$arm/semaffore"
+  GITHUB_STEP_SUMMARY="$dir/summary" "$here/pgo-train.sh" adopt-checked "$2" "$dir/opt" "$dir/pre" > "$dir/out" 2>&1 || true
+  got=$(cat "$dir/pre/$arm/semaffore")
+  local loud=no
+  if grep -q "::warning .*$arm: .*the PLAIN build ships" "$dir/out" && grep -q "WARNING: $arm: " "$dir/summary"; then loud=yes; fi
+  if ! grep -q '::warning' "$dir/out"; then loud=none; fi
+  local want=yes
+  [[ "$3" != fast ]] || want=none
+  # amd64 is not this step's business: untouched and no warning about it
+  if [[ "$got" == "$3" && "$loud" == "$want" && "$(cat "$dir/pre/$x86/semaffore")" == amd ]] && ! grep -q "$x86" "$dir/out"; then
+    ok "pgo checked: $1"
+  else
+    bad "pgo checked: $1 (shipped '$got': $(tail -n 1 "$dir/out"))"
+  fi
+}
+checked_case "check passed, the optimised binary ships" success fast
+checked_case "check failed, the plain binary ships, loud" failure plain
+checked_case "check skipped, the plain binary ships, loud" skipped plain
+checked_case "check job never ran, the plain binary ships, loud" "" plain
+
 # pgo-train.sh optimize: the profile has to apply. A fake cargo builds a file and warns about $FAKE_MISSING workspace
 # functions without a record, in the words of the compiler; aarch64 is not this host, so nothing is run.
 mkdir -p "$work/gate/bin" "$work/gate/pre/aarch64-unknown-linux-gnu"
