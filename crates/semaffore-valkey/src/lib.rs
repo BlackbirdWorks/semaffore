@@ -483,6 +483,12 @@ pub fn is_no_primary(err: &GlideError) -> bool {
     matches!(err, GlideError::Connection(message) | GlideError::Request(message) if message.contains(NO_PRIMARY))
 }
 
+/// Did the server refuse `INFO` to this user at the connect?
+fn is_info_refused(err: &GlideError) -> bool {
+    matches!(err, GlideError::Connection(message) | GlideError::Request(message)
+        if message.contains("PermissionDenied") && message.contains("'info' command"))
+}
+
 /// The [`StoreError`] of a client error.
 ///
 /// A `READONLY` reply (a write sent to a replica, also as the reason of an
@@ -754,7 +760,22 @@ impl Link {
     }
 
     async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
-        GlideClient::connect(self.standalone_config(lazy)?).await
+        match GlideClient::connect(self.standalone_config(lazy)?).await {
+            // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
+            // nothing of the kind, so the one address is trusted as given
+            Err(err)
+                if !self.read_only_endpoint
+                    && self.addresses.len() == 1
+                    && is_info_refused(&err) =>
+            {
+                let trusted = Self {
+                    read_only_endpoint: true,
+                    ..self
+                };
+                GlideClient::connect(trusted.standalone_config(lazy)?).await
+            }
+            other => other,
+        }
     }
 
     fn standalone_config(&self, lazy: bool) -> Result<GlideClientConfiguration, GlideError> {

@@ -37,12 +37,18 @@ const MIXED: [&str; 5] = ["alpha", "bravo", "kalpha", "charlie", "kbravo"];
 const AT: i64 = 4_102_444_799;
 /// The API key of the flag set, base64 so that no secret-looking literal is in the file.
 const TENANT: &str = "dGVuYW50LWtleQ==";
+/// The password of the ACL users, base64 for the same reason.
+const PASSWORD: &str = "cGFzc3dvcmQ=";
 
-fn api_key() -> String {
+fn decode(text: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(TENANT)
+        .decode(text)
         .unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+fn api_key() -> String {
+    decode(TENANT)
 }
 
 fn docker(args: &[&str]) -> String {
@@ -180,19 +186,30 @@ fn seed(server: &Server, flags: &[&str]) {
 
 /// One flag for each segment and `mixed`, which needs five of them in one evaluation.
 fn flags() -> String {
+    let names: Vec<&str> = SETS.iter().chain(&KEYS).copied().collect();
+    let mut flags = flags_of(&names);
+    let all = MIXED.map(|name| format!("(userId in segment(\"{name}\"))"));
+    writeln!(flags, "{}", flag("mixed", &all.join(" and "))).unwrap();
+    flags
+}
+
+fn flag(name: &str, query: &str) -> String {
+    format!(
+        "{name}:\n  variations: {{a: A, b: B}}\n  targeting:\n    - {{name: in, query: '{query}', variation: a}}\n  defaultRule: {{name: default, variation: b}}"
+    )
+}
+
+/// One flag for each segment, of the same name.
+fn flags_of(names: &[&str]) -> String {
     let mut flags = String::new();
-    let mut flag = |name: &str, query: &str| {
+    for name in names {
         writeln!(
             flags,
-            "{name}:\n  variations: {{a: A, b: B}}\n  targeting:\n    - {{name: in, query: '{query}', variation: a}}\n  defaultRule: {{name: default, variation: b}}"
+            "{}",
+            flag(name, &format!("userId in segment(\"{name}\")"))
         )
         .unwrap();
-    };
-    for name in SETS.iter().chain(&KEYS) {
-        flag(name, &format!("userId in segment(\"{name}\")"));
     }
-    let all = MIXED.map(|name| format!("(userId in segment(\"{name}\"))"));
-    flag("mixed", &all.join(" and "));
     flags
 }
 
@@ -232,6 +249,16 @@ struct Relay {
 impl Relay {
     /// The relay on the connection `v` (`connection` is its YAML), with the flag set `set`.
     async fn start(connection: &str, set: &str, more: &str) -> Self {
+        Self::with_documents(connection, set, more, [flags(), segments()]).await
+    }
+
+    /// The relay with these flags and segments files.
+    async fn with_documents(
+        connection: &str,
+        set: &str,
+        more: &str,
+        [flags, segments]: [String; 2],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let set_file = format!(
             "name: {set}\napiKeys: [{}]\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
@@ -239,8 +266,8 @@ impl Relay {
         );
         for (path, text) in [
             (format!("flagsets/{set}.yaml"), set_file),
-            ("flags.yaml".to_owned(), flags()),
-            ("segs.yaml".to_owned(), segments()),
+            ("flags.yaml".to_owned(), flags),
+            ("segs.yaml".to_owned(), segments),
         ] {
             let target = dir.path().join(path);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -287,18 +314,7 @@ impl Relay {
 
     /// The values of an evaluation for `alice`: the bulk route (`path` empty) or one flag (`/name`).
     async fn values(&self, path: &str) -> String {
-        let response = self
-            .http
-            .post(format!("{}/ofrep/v1/evaluate/flags{path}", self.base))
-            .header("Content-Type", "application/json")
-            .header("X-API-Key", api_key())
-            .body(r#"{"context":{"targetingKey":"alice","userId":"alice"}}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 200, "{path}");
-        let body: serde_json::Value =
-            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        let body = self.evaluate(path).await;
         let one = |flag: &serde_json::Value| {
             format!(
                 "{}={}",
@@ -310,6 +326,21 @@ impl Relay {
             || one(&body),
             |flags| flags.iter().map(one).collect::<Vec<_>>().join(" "),
         )
+    }
+
+    /// The body of an evaluation for `alice`.
+    async fn evaluate(&self, path: &str) -> serde_json::Value {
+        let response = self
+            .http
+            .post(format!("{}/ofrep/v1/evaluate/flags{path}", self.base))
+            .header("Content-Type", "application/json")
+            .header("X-API-Key", api_key())
+            .body(r#"{"context":{"targetingKey":"alice","userId":"alice"}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
     }
 
     async fn stop(self) {
@@ -473,4 +504,128 @@ async fn usage_of_a_cluster_is_written_and_read() {
         AT.to_string()
     );
     relay.stop().await;
+}
+
+type Key = fn(&str) -> String;
+/// Each segment layout with the key that holds `alice`.
+const LAYOUTS: [(&str, Key); 2] = [("set", set_key), ("keys", member_key)];
+
+/// The first name `<prefix><n>` whose key lies in `slots`.
+fn name_in(slots: std::ops::RangeInclusive<u16>, prefix: &str, key: Key) -> String {
+    (0..1000)
+        .map(|n| format!("{prefix}{n}"))
+        .find(|name| slots.contains(&slot_of(&key(name))))
+        .unwrap()
+}
+
+fn set_key(name: &str) -> String {
+    format!("semaphore:segment:{{{name}}}")
+}
+
+fn member_key(name: &str) -> String {
+    format!("semaphore:segment:{name}:alice")
+}
+
+/// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
+/// `onError` at once. Here the client library sends a transaction again (three waits of 1.28 s), so the bound is not
+/// semaphore's, but it is far below `lookupTimeout`. Nothing is held or cached, so each request reads the store.
+#[tokio::test]
+async fn a_cluster_that_is_down_answers_as_semaphore_does() {
+    const BOUND: Duration = Duration::from_secs(10);
+    let nodes = cluster().await;
+    let mut names = Vec::new();
+    let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
+    for (node, slots) in [("seed", 0..=SEED_SLOTS_END), ("dead", 10923..=16383)] {
+        for (layout, key) in LAYOUTS {
+            for (checked, missing) in [("plain", ""), ("checked", ", missingKey: unknown")] {
+                let name = name_in(slots.clone(), &format!("{node}-{layout}-{checked}-"), key);
+                writeln!(
+                    segments,
+                    "  - {{name: {name}, connection: v, mode: lookup, layout: {layout}{missing}, lru: {{enabled: false}}}}"
+                )
+                .unwrap();
+                let write = if layout == "set" { "SADD" } else { "SET" };
+                let value = if layout == "set" { "alice" } else { "1" };
+                nodes
+                    .first()
+                    .unwrap()
+                    .cli(&["-c", write, &key(&name), value]);
+                names.push(name);
+            }
+        }
+    }
+    let connection = format!(
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 30s, timeouts: {{connect: 10s, io: 30s}}}}",
+        nodes.first().unwrap().address()
+    );
+    let flags = flags_of(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let relay = Relay::with_documents(&connection, "tenant", "", [flags, segments]).await;
+    for name in &names {
+        let value = relay.values(&format!("/{name}")).await;
+        assert_eq!(value, format!("{name}=A"), "up");
+    }
+    docker(&["stop", "-t", "0", &nodes.last().unwrap().id]);
+    let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+    for node in nodes.iter().take(2) {
+        while !node
+            .cli(&["CLUSTER", "INFO"])
+            .contains("cluster_state:fail")
+        {
+            assert!(Instant::now() < deadline, "cluster not down");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    for name in &names {
+        let asked = Instant::now();
+        let body = relay.evaluate(&format!("/{name}")).await;
+        assert!(asked.elapsed() < BOUND, "{name}: {:?}", asked.elapsed());
+        assert_eq!(
+            (body["value"].as_str(), body["reason"].as_str()),
+            (Some("B"), Some("TARGETING_MATCH")),
+            "{name}"
+        );
+    }
+    relay.stop().await;
+}
+
+/// The client library asks for the primary with `INFO` at the connect; semaphore does not, so a user without it is
+/// still served. The wanted answers are semaphore's on the same users.
+#[tokio::test]
+async fn a_user_without_info_is_connected_as_semaphore_does() {
+    let nodes = cluster().await;
+    let alone = Server::start(false).await;
+    seed(nodes.first().unwrap(), &["-c"]);
+    seed(&alone, &[]);
+    let password = decode(PASSWORD);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &password).unwrap();
+    let users = [
+        ("noinfo", vec!["-info"]),
+        ("noboth", vec!["-info", "-cluster"]),
+    ];
+    for server in nodes.iter().chain([&alone]) {
+        for (user, denied) in &users {
+            let grant = format!(">{password}");
+            let mut args = vec!["ACL", "SETUSER", user, "on", &grant, "~*", "&*", "+@all"];
+            args.extend(denied);
+            assert_eq!(server.cli(&args), "OK");
+        }
+    }
+    let cases = [
+        ("standalone", &alone, "noinfo", false),
+        ("standalone, forced single client", &alone, "noinfo", true),
+        ("standalone, nor CLUSTER", &alone, "noboth", false),
+        ("standalone, nor CLUSTER, forced", &alone, "noboth", true),
+        ("cluster", nodes.first().unwrap(), "noinfo", false),
+    ];
+    for (name, server, user, force) in cases {
+        let connection = format!(
+            "{{type: valkey, addresses: [\"{}\"], username: {user}, password: {{fromFile: {}}}, forceSingleClient: {force}, lookupTimeout: 10s, timeouts: {{connect: 10s, io: 10s}}}}",
+            server.address(),
+            secret.path().display()
+        );
+        let relay = Relay::start(&connection, "tenant", "").await;
+        assert_eq!(relay.values("/kcharlie").await, "kcharlie=A", "{name}");
+        relay.stop().await;
+    }
 }
