@@ -2,6 +2,7 @@
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -27,6 +28,9 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 /// In `down`: the root itself is gone.
 const ROOT: &str = "/";
 
+/// In `down`: a listing panics.
+const PANICS: &str = "panics";
+
 /// Makes the error of a read that fails.
 type Failure = fn() -> SourceError;
 
@@ -36,11 +40,14 @@ struct Bucket {
     files: Mutex<BTreeMap<String, String>>,
     down: Mutex<Vec<&'static str>>,
     fails: Mutex<BTreeMap<&'static str, Failure>>,
+    /// The second set source is on a connection of its own that can never be listed and has nothing saved.
+    apart: AtomicBool,
 }
 
 impl Source for Bucket {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            assert!(!lock(&self.down).contains(&PANICS), "the double panics");
             if lock(&self.down).contains(&ROOT) {
                 return Err(SourceError::RootUnavailable);
             }
@@ -139,13 +146,17 @@ fn loader(
             }],
         }
     });
+    let apart = files.apart.load(Ordering::Relaxed);
+    let unreachable = Arc::new(Bucket::default());
+    lock(&unreachable.down).push("two/");
+    let unreachable: Arc<dyn Source> = unreachable;
     let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
     let cfg = LoaderConfig {
         unusable: std::collections::BTreeMap::new(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {
-                connection: "c".to_owned(),
+                connection: if apart && prefix == "two/" { "d" } else { "c" }.to_owned(),
                 prefix: Some(prefix.to_owned()),
                 key: None,
             })
@@ -154,7 +165,7 @@ fn loader(
     };
     let loader = Loader::new(
         cfg,
-        BTreeMap::from([("c".to_owned(), source)]),
+        BTreeMap::from([("c".to_owned(), source), ("d".to_owned(), unreachable)]),
         Arc::clone(registry),
         Arc::clone(status),
     )
@@ -191,7 +202,8 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     // a place whose source is down may never be read; else wait until each place has answered
     let source_down = lock(&files.down)
         .iter()
-        .any(|down| [ROOT, "one/", "two/"].contains(down));
+        .any(|down| [ROOT, PANICS, "one/", "two/"].contains(down))
+        || files.apart.load(Ordering::Relaxed);
     let looked = tokio::time::timeout(
         GUARD,
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
@@ -711,8 +723,8 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
             },
         },
         Case {
-            name: "a second source has nothing restored and is down",
-            break_it: |files| lock(&files.down).push("two/"),
+            name: "a second connection has nothing saved and is never read",
+            break_it: |files| files.apart.store(true, Ordering::Relaxed),
         },
     ];
     for case in cases {
@@ -743,4 +755,15 @@ async fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
     let looked = look(&files, &cache, "").await;
     assert_eq!(looked.served, ["a:1"]);
     assert_eq!(seen(&looked).2, ["f.yaml", "flagsets/25fcc77dbf8b.yaml"]);
+}
+
+#[tokio::test]
+async fn a_first_pass_that_panics_keeps_the_restored_default_flag_set_in_the_copy() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    run(&files, &cache, "d/g.yaml").await;
+    lock(&files.down).push(PANICS);
+    let (served, saved) = run(&files, &cache, "d/g.yaml").await;
+    assert_eq!(served, ["a:1", "default:1"], "served");
+    assert_eq!(saved, ["a", "default"], "saved");
 }

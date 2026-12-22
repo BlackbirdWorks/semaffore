@@ -364,11 +364,21 @@ impl Gather {
 
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
-    pub fn publish(&self, key: &LaneKey, out: LaneOut) {
+    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
+        // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
+        // for the place stays served, and so stays in the cache directory
+        if out.unread
+            && out.listing == Listing::Failed
+            && out.entries.is_empty()
+            && let Some(Some(before)) = slots.outs.get(index)
+        {
+            out.entries.clone_from(&before.entries);
+            out.modified.clone_from(&before.modified);
+        }
         // a pass that read everything says what the place holds now
         if !out.incomplete
             && !out.unread
