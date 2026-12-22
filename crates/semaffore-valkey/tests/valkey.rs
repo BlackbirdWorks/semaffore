@@ -2633,7 +2633,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         let segments_store = Arc::clone(&store);
         let segments = segments(store, &defs);
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
-        // node that hangs while the client connects holds the whole connect (see the cold row below)
+        // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
             segments_store.wait_up(Duration::from_secs(30)).await,
             "{atomic}: the cluster did not connect"
@@ -2671,6 +2671,70 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     }
     for (atomic, segments) in &stores {
         healthy_stay_answered(atomic, segments, &all, &only_healthy).await;
+    }
+    servers.get(1).unwrap().signal("unpause");
+}
+
+/// A node that hangs already when the connection is first made holds neither the connect beyond the connect timeout nor
+/// the lookups of the healthy nodes (semaphore's library connects each node when it is first used).
+#[tokio::test]
+async fn a_node_hung_at_the_first_connect_holds_only_itself() {
+    let (servers, nodes) = cluster("cold").await;
+    let (low, high) = slots_served(servers.first().unwrap(), servers.get(1).unwrap().port);
+    let on_victim = |name: &str| {
+        let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
+        (low..=high).contains(&slot)
+    };
+    let hung = (0..)
+        .map(|n| format!("n{n}"))
+        .find(|n| on_victim(n))
+        .unwrap();
+    let healthy: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| !on_victim(n))
+        .take(4)
+        .collect();
+    let first = servers.first().unwrap();
+    let mut defs = String::from("segments:\n");
+    for name in std::iter::once(&hung).chain(&healthy) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
+        )
+        .unwrap();
+    }
+    servers.get(1).unwrap().signal("pause");
+    // the hung node is a seed too, but not the first
+    let store = connect_timed(
+        &nodes,
+        "2s",
+        ", timeouts: {io: 30s, connect: 2s}",
+        &GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        store.wait_up(Duration::from_secs(20)).await,
+        "the hung node held the connect"
+    );
+    let segments = segments(store, &defs);
+    let all: Vec<(&str, &str)> = std::iter::once(&hung)
+        .chain(&healthy)
+        .map(|n| (n.as_str(), "alice"))
+        .collect();
+    let got = segments.prefetch(&all).await;
+    for (segment, id) in &all {
+        let subject = Value::String((*id).to_owned());
+        let want = if *segment == hung {
+            SegmentState::Unknown
+        } else {
+            SegmentState::Member
+        };
+        assert_eq!(got.state(segment, Some(&subject)), want, "{segment}");
     }
     servers.get(1).unwrap().signal("unpause");
 }

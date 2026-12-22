@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::topology::{self, Topology};
-use crate::{Client, Endpoint, GlideError, Link, is_no_primary};
+use crate::{Client, Endpoint, GlideError, Link, ReadFrom, is_no_primary};
 
 /// Where the first dial of the connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +175,28 @@ impl Dial {
         .unwrap_or(false)
     }
 
+    /// A cluster whose client was not made: the slots are asked from the first seed that answers, and each primary
+    /// gets its own client, each connect within the connect timeout (semaphore's library connects a node when it is
+    /// first used). The cluster client, which serves only what no primary's client does, then connects when used.
+    async fn node_by_node(&self) -> bool {
+        if self.topology == Topology::Single
+            || !matches!(self.link.read_from, ReadFrom::Primary)
+            || self.link.db != 0
+        {
+            return false;
+        }
+        let Ok(client) = self.link.clone().cluster(true).await else {
+            return false;
+        };
+        if !self.endpoint.shards.seed(&self.link, self.bound).await {
+            return false;
+        }
+        self.endpoint
+            .client
+            .store(Arc::new(Client::Cluster(client)));
+        true
+    }
+
     /// One try and, after a failure, the wait for the next; true when the connection is made.
     async fn step(&self) -> bool {
         let made = self.attempt().await;
@@ -203,6 +225,11 @@ impl Dial {
             Ok(Err(err)) => err,
             Err(_) => GlideError::Timeout("the dial did not end in time".to_owned()),
         };
+        // the cluster client connects every node or none: a node that hangs must not keep the others out
+        if self.node_by_node().await {
+            self.phases.set(Phase::Up);
+            return true;
+        }
         self.phases.fail(err);
         self.waiter.wait(self.retry).await;
         false
