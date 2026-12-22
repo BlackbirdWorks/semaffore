@@ -596,6 +596,14 @@ fn resolve(on_error: OnError, state: SegmentState) -> SegmentState {
     }
 }
 
+/// The misses of one connection, to be asked in one round trip.
+struct Fetch<'a> {
+    connection: &'a str,
+    misses: &'a [Miss],
+    now: Duration,
+    trace: &'a Trace,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -784,7 +792,9 @@ impl Segments {
             }
             let fails = snap.failing.load(Ordering::Acquire);
             // a set that the store answered about is not counted: one broken set is not a store that fails
-            if snap.broken.load(Ordering::Acquire) || (!fails && !*lock(&snap.loaded)) {
+            if snap.broken.load(Ordering::Acquire)
+                || (!fails && !*lock(&snap.loaded))
+            {
                 continue;
             }
             failing = failing.saturating_add(usize::from(fails));
@@ -951,7 +961,9 @@ impl Segments {
     /// Is every snapshot loaded at least once?
     #[must_use]
     pub fn snapshots_ready(&self) -> bool {
-        self.snapshots.values().all(|snap| *lock(&snap.loaded))
+        self.snapshots
+            .values()
+            .all(|snap| *lock(&snap.loaded))
     }
 
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -1149,7 +1161,13 @@ impl Segments {
             }
         }
         for (connection, misses) in by_connection {
-            self.fetch(connection, &misses, now, &mut out, trace).await;
+            let lookup = Fetch {
+                connection,
+                misses: &misses,
+                now,
+                trace,
+            };
+            self.fetch(lookup, &mut out).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -1308,11 +1326,13 @@ impl Segments {
 
     async fn fetch(
         &self,
-        connection: &str,
-        misses: &[Miss],
-        now: Duration,
+        Fetch {
+            connection,
+            misses,
+            now,
+            trace,
+        }: Fetch<'_>,
         out: &mut Prefetched,
-        trace: &Trace,
     ) {
         let (commands, slots) = self.plan(misses);
         let replies = match self.stores.get(connection) {
