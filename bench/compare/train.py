@@ -12,7 +12,6 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.request
 
 import compare
 
@@ -62,7 +61,7 @@ def wait_ready(relay):
     end = time.monotonic() + 120
     while time.monotonic() < end and relay.poll() is None:
         try:
-            if urllib.request.urlopen(f"http://{compare.API}/readyz", timeout=1).status == 200:
+            if compare.open_url(f"http://{compare.API}/readyz", 1).status == 200:
                 return
         except OSError:
             time.sleep(0.1)
