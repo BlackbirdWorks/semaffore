@@ -1134,10 +1134,11 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
             prefix: Some("sets".to_owned()),
             key: None,
         }]);
-        rig.passes(before.saturating_add(1)).await;
+        // one report of the change itself, one of the new place
+        rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), Some(1), "{}: after the reload", case.name);
         rig.schedule.tick();
-        rig.passes(before.saturating_add(2)).await;
+        rig.passes(before.saturating_add(3)).await;
         assert_eq!(rig.serves("x"), Some(1), "{}: after a pass", case.name);
         rig.stopped().await;
     }
@@ -1193,9 +1194,10 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
             prefix: Some("sets".to_owned()),
             key: None,
         }]);
-        rig.passes(before.saturating_add(1)).await;
-        rig.schedule.tick();
+        // one report of the change itself, one of the new place
         rig.passes(before.saturating_add(2)).await;
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(3)).await;
         let got = rig
             .registry
             .load()
@@ -1579,13 +1581,10 @@ async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used() {
             key: None,
         });
         rig.sources.send_replace(sources.collect());
-        // the other place may tell a pass of its own: wait for the one of the new place, which names the file
-        let told = || !rig.status.report().place.invalid.is_empty();
-        let mut seen = rig.status.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n > before && told()))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
-        assert!(reached, "{}: the new place did not answer", case.name);
+        // the change publishes once, then the new place and each place that stays publish a pass each, in any order: the
+        // report is ahead of what is served until its pass is told, so wait for all of them, not for what it says
+        rig.passes(before + 1 + u64::try_from(doubles.len()).unwrap())
+            .await;
         assert_eq!(behind(), Some(case.want), "{}: the key", case.name);
         let kept: Vec<bool> = rig
             .status

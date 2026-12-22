@@ -326,7 +326,8 @@ async fn evaluate_in_span(
         state.settings.span_entries.record_flag(
             &mut span,
             headers,
-            set.and_then(|set| set.flags.get(flag_key)),
+            set.and_then(|set| set.flags.get(flag_key))
+                .map(AsRef::as_ref),
             &outcome.metadata,
         );
     } else {

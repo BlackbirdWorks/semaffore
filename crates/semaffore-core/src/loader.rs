@@ -25,8 +25,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use semaffore_config::{
-    ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, UnknownKeys, check_span_header, require_yaml, valid_name,
+    ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
+    UnknownKeys, check_span_header, require_yaml, valid_name,
 };
 use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -47,7 +47,7 @@ use crate::segments::SegmentSetup;
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
-use crate::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use crate::state::{FlagMap, FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 
 /// One place that holds flag set files: a connection and a prefix or one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +330,15 @@ type SetParsed = (Result<SetFile, String>, Option<Arc<SetFile>>);
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
     let parsed = read_set_file(&object.body, key);
     (object, parsed)
+}
+
+/// The flags of a parsed file, each behind the pointer that every holder of it shares.
+fn shared_flags(flags: Flags) -> FlagMap {
+    flags
+        .0
+        .into_iter()
+        .map(|(key, flag)| (key, Arc::new(flag)))
+        .collect()
 }
 
 fn parse_flags(
@@ -658,7 +667,7 @@ struct CachedFlags {
     content: Version,
     /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
     good: bool,
-    flags: Arc<BTreeMap<String, Flag>>,
+    flags: Arc<FlagMap>,
     /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
     rejected: usize,
     queries: Arc<Queries>,
@@ -757,7 +766,7 @@ pub struct LoaderStats {
     pub documents_parsed: usize,
 }
 
-type FlagFile = (Arc<BTreeMap<String, Flag>>, Arc<Queries>);
+type FlagFile = (Arc<FlagMap>, Arc<Queries>);
 
 /// What the flag set being built turned out not to have.
 #[derive(Debug, Default, Clone, Copy)]
@@ -1418,7 +1427,7 @@ impl Loader {
                 read_flags(&object.body, &self.refused_span_headers).ok()?;
             rejected = rejected.saturating_add(left_out);
             let queries = Arc::new(queries);
-            let flags = Arc::new(flags.0);
+            let flags = Arc::new(shared_flags(flags));
             let version = Version::new("restored");
             flag_files.push((
                 id,
@@ -1447,7 +1456,7 @@ impl Loader {
             .filter(|(_, terms)| !terms.is_empty())
             .collect();
         let log = Arc::new(RuleFailureLog::new(
-            flags.iter(),
+            flags.iter().map(|(key, flag)| (key, flag.as_ref())),
             self.registry.rule_failure_counter(),
         ));
         // as a build: no segments document, no provider
@@ -2349,7 +2358,7 @@ impl Loader {
                 let queries = Arc::new(queries);
                 self.stats.queries_parsed =
                     self.stats.queries_parsed.saturating_add(queries.parses());
-                let kept = Arc::new(flags.0);
+                let kept = Arc::new(shared_flags(flags));
                 let content = object.version.clone();
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
@@ -2773,7 +2782,7 @@ impl Loader {
                 .filter(|(_, terms)| !terms.is_empty())
                 .collect();
             let log = Arc::new(RuleFailureLog::new(
-                flags.iter(),
+                flags.iter().map(|(key, flag)| (key, flag.as_ref())),
                 self.registry.rule_failure_counter(),
             ));
             ((flags, queries), Arc::new(terms), log)
@@ -2887,12 +2896,12 @@ impl Loader {
         {
             return only;
         }
-        let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
+        let mut flags = FlagMap::new();
         let mut queries = Queries::default();
         for (file, file_queries) in parts {
             queries.merge(file_queries.as_ref());
             for (key, flag) in file.iter() {
-                flags.insert(key.clone(), flag.clone());
+                flags.insert(key.clone(), Arc::clone(flag));
             }
         }
         // a collect fills the map nodes that the inserts left half empty
@@ -3838,8 +3847,9 @@ impl Loader {
         failures: usize,
     ) {
         let sets = states.len();
-        self.registry
-            .store(Snapshot::new(states).with_modified(self.modified.clone()));
+        self.registry.store(
+            Snapshot::after(&self.registry.load(), states).with_modified(self.modified.clone()),
+        );
         if only.is_some() {
             return;
         }

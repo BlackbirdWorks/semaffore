@@ -454,7 +454,7 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served)) = Self::merge(&slots);
+        let (snapshot, where_is, (lost, served)) = Self::merge(&slots, &self.registry.load());
         tell_lost(lost, &mut slots.told_lost);
         self.report(&mut slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -548,7 +548,7 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served)) = Self::merge(slots);
+        let (snapshot, where_is, (lost, served)) = Self::merge(slots, &self.registry.load());
         tell_lost(lost, &mut slots.told_lost);
         self.report(slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -619,7 +619,7 @@ impl Gather {
 
     /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
     /// and the flag sets that lost a claim.
-    fn merge(slots: &Slots) -> Merged {
+    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
         let placed = slots
             .outs
             .iter()
@@ -674,7 +674,10 @@ impl Gather {
         });
         let empty = states.is_empty() && !unread;
         (
-            (Snapshot::new(states).with_modified(modified), empty),
+            (
+                Snapshot::after(previous, states).with_modified(modified),
+                empty,
+            ),
             where_is,
             (lost, served),
         )
