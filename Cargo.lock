@@ -1878,10 +1878,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "libyaml-safer"
+name = "libyaml-rs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d325b93a27b93b93b7cf4a57d681c5b6a4d8f910e695db989c055eb1e4f657df"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
 
 [[package]]
 name = "linux-raw-sys"
@@ -2973,6 +2973,7 @@ dependencies = [
  "aws-sdk-s3",
  "axum",
  "base64 0.23.1",
+ "futures-util",
  "getrandom 0.4.4",
  "jiff",
  "opentelemetry 0.33.1",
@@ -3020,7 +3021,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
- "libyaml-safer",
+ "proptest",
+ "semaffore-testhelpers",
+ "semaffore-yaml",
  "serde",
  "serde_json",
  "serde_norway",
@@ -3054,8 +3057,10 @@ name = "semaffore-eval"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "proptest",
  "semaffore-config",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "serde_json",
  "serde_norway",
  "thiserror 2.0.21",
@@ -3082,6 +3087,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "proptest",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3130,6 +3136,8 @@ dependencies = [
 name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
+ "proptest",
+ "semaffore-testhelpers",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -3181,6 +3189,14 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "valkey-glide",
+]
+
+[[package]]
+name = "semaffore-yaml"
+version = "0.1.0"
+dependencies = [
+ "libyaml-rs",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

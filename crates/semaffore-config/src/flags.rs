@@ -13,6 +13,8 @@ use crate::segments::SegmentsDocument;
 mod events;
 mod yamltree;
 
+pub use yamltree::UnknownKeys;
+
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,29 +165,42 @@ impl Flags {
         Self::from_yaml_noting(text).map(|(flags, _)| flags)
     }
 
-    /// As [`Flags::from_yaml`], with the paths of the keys that no flag field knows (`flag.targeting[0].key`; never a
-    /// value), sorted as semaphore's reader lists them. Such a key is not an error: the file is served without it.
+    /// As [`Flags::from_yaml`], with the keys that no flag field knows ([`UnknownKeys`]: their number and the first
+    /// paths, as `flag.targeting[0].key`, never a value). Such a key is not an error: the file is served without it.
     ///
     /// # Errors
     /// A YAML error when the text does not fit the model.
-    pub fn from_yaml_noting(text: &str) -> Result<(Self, Vec<String>), ConfigError> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  extra: 1\n";
+    /// let (flags, unknown) = Flags::from_yaml_noting(text)?;
+    /// assert!(flags.0.contains_key("f"));
+    /// assert_eq!(unknown.count(), 1);
+    /// assert_eq!(unknown.paths(), ["f.extra"]);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
         let (flags, unknown) = read_noting::<Self>(text)?;
         Ok((flags.unwrap_or_else(|| Self(BTreeMap::new())), unknown))
     }
 }
 
-/// Read `T` from the first document of `text`, and the paths of the keys no field of `T` knows. `None` for a text
-/// without a document.
+/// Read `T` from the first document of `text`, and the keys no field of `T` knows. `None` for a text without a
+/// document.
 fn read_noting<T: serde::de::DeserializeOwned>(
     text: &str,
-) -> Result<(Option<T>, Vec<String>), ConfigError> {
+) -> Result<(Option<T>, UnknownKeys), ConfigError> {
     // semaphore reads a JSON text with its JSON reader before its YAML reader, and the first refuses numbers out of range
     if yamltree::is_json(text) {
         yamltree::Tree::parse_json(text)?;
     }
     let tree = yamltree::Tree::parse(text)?;
     let doc = yamltree::read(&tree)?;
-    Ok((doc, tree.unknown_fields()))
+    Ok((doc, tree.unknown_keys()))
 }
 
 impl SegmentsDocument {
@@ -193,7 +208,7 @@ impl SegmentsDocument {
     /// unknown keys. It lives here because the reader is private to this module.
     pub(crate) fn read_document(
         text: &str,
-    ) -> Result<(Option<Self>, Vec<String>, Header), ConfigError> {
+    ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
         let mut tree = if yamltree::is_json(text) {
             yamltree::Tree::parse_json(text)?
         } else {
@@ -206,7 +221,7 @@ impl SegmentsDocument {
             tree.written_at_root("apiVersion"),
             tree.written_at_root("kind"),
         ];
-        Ok((doc, tree.unknown_fields(), header))
+        Ok((doc, tree.unknown_keys(), header))
     }
 }
 

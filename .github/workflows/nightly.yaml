@@ -36,7 +36,7 @@ jobs:
       - name: Install nightly with Miri
         run: rustup toolchain install nightly --profile minimal --component miri --component rust-src
       - name: Run Miri
-        run: cargo +nightly miri test --locked -p semaffore-config -p semaffore-rules -p semaffore-eval --test '*'
+        run: cargo +nightly miri test --locked -p semaffore-yaml -p semaffore-config -p semaffore-rules -p semaffore-eval --test '*'
 
   # AddressSanitizer with leak detection over the whole workspace.
   asan:
@@ -49,6 +49,8 @@ jobs:
       RUSTFLAGS: "-Zsanitizer=address"
       RUSTDOCFLAGS: "-Zsanitizer=address"
       ASAN_OPTIONS: "detect_leaks=1"
+      # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
+      SEMAFFORE_TEST_SLOW: "5"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,6 +72,8 @@ jobs:
     env:
       RUSTFLAGS: "-Zsanitizer=thread"
       RUSTDOCFLAGS: "-Zsanitizer=thread"
+      # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
+      SEMAFFORE_TEST_SLOW: "10"
       # The one suppression is explained in the file
       TSAN_OPTIONS: "halt_on_error=1 suppressions=${{ github.workspace }}/.github/tsan.supp"
     steps:

@@ -1,0 +1,24 @@
+{
+ "traces": {
+  "exporter": "otlp",
+  "protocol": "http/protobuf",
+  "endpoint": "127.0.0.1:1",
+  "sampler": "traceidratio(0.5)",
+  "samplerSource": "bootstrap",
+  "source": "bootstrap"
+ },
+ "metrics": {
+  "exporter": "otlp",
+  "protocol": "http/protobuf",
+  "endpoint": "127.0.0.1:1",
+  "source": "bootstrap"
+ },
+ "serviceName": "svc",
+ "serviceNameSource": "bootstrap",
+ "propagators": [
+  "baggage",
+  "traceparent",
+  "tracestate"
+ ],
+ "enabled": true
+}

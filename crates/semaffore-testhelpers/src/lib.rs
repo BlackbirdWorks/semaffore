@@ -1,12 +1,15 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
 mod delay_proxy;
+pub mod gofuzz;
 mod logs;
 mod port;
+mod slow;
 
 pub use delay_proxy::DelayProxy;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
+pub use slow::{scaled, slow_factor};
 
 /// One entry for the `connections:` section: a file connection that a flag source can name.
 pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: flags}\n";

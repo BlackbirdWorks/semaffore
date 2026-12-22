@@ -1,11 +1,12 @@
-//! The parser events of a YAML text, from a port of libyaml (`libyaml-safer`), the parser `yaml.v3` is a port of. The two
+//! The parser events of a YAML text, from a port of libyaml (`libyaml-rs`, behind `semaffore-yaml`), the parser `yaml.v3` is a
+//! port of. The two
 //! depth limits `yaml.v3` added on top of libyaml are checked here as the events arrive: the library scans only as far
 //! ahead as a simple key can reach (1,024 characters), so a text that nests too deep is left early.
 
 use std::collections::BTreeMap;
 
-pub(super) use libyaml_safer::ScalarStyle;
-use libyaml_safer::{EventData, MappingStyle, Mark, Parser, SequenceStyle};
+pub(super) use semaffore_yaml::ScalarStyle;
+use semaffore_yaml::{CollectionStyle, Error, Event as Parsed, Mark, Marked, Parser};
 
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
@@ -55,18 +56,22 @@ impl Anchors {
     }
 }
 
-/// The open collections, `true` for a flow one.
+/// What `yaml.v3` says about a `?` in a plain scalar of a flow sequence and of a flow mapping.
+const SEQUENCE_PROBLEM: &str = "did not find expected ',' or ']'";
+const MAPPING_PROBLEM: &str = "did not find expected ',' or '}'";
+
+/// The open collections, a flow one with what is said about a fault in it.
 #[derive(Default)]
 struct Levels {
-    open: Vec<bool>,
+    open: Vec<Option<&'static str>>,
     flow: usize,
     block: usize,
 }
 
 impl Levels {
-    fn open(&mut self, flow: bool) -> Result<(), Fault> {
+    fn open(&mut self, flow: Option<&'static str>) -> Result<(), Fault> {
         self.open.push(flow);
-        let level = if flow {
+        let level = if flow.is_some() {
             &mut self.flow
         } else {
             &mut self.block
@@ -80,17 +85,35 @@ impl Levels {
 
     fn close(&mut self) {
         match self.open.pop() {
-            Some(true) => self.flow = self.flow.saturating_sub(1),
-            Some(false) => self.block = self.block.saturating_sub(1),
+            Some(Some(_)) => self.flow = self.flow.saturating_sub(1),
+            Some(None) => self.block = self.block.saturating_sub(1),
             None => {}
+        }
+    }
+
+    /// The fault of a `?` in a plain scalar here. `yaml.v3` ends a plain scalar of a flow collection at a `?` and then
+    /// finds no comma; libyaml takes the `?` as part of the scalar.
+    fn question_mark(&self) -> Option<&'static str> {
+        if self.flow == 0 {
+            return None;
+        }
+        self.open.iter().rev().find_map(|flow| *flow)
+    }
+}
+
+impl From<Error> for Fault {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Syntax { problem, mark } => Self::Syntax(problem, mark.map(place)),
+            Error::Memory => Self::Syntax("out of memory", None),
+            Error::NotUtf8 { mark } => Self::Syntax("invalid UTF-8", Some(place(mark))),
         }
     }
 }
 
 /// The line and column of a mark, both from 1.
-fn place(mark: Mark) -> (usize, usize) {
-    let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).saturating_add(1);
-    (count(mark.line), count(mark.column))
+const fn place(mark: Mark) -> (usize, usize) {
+    (mark.line.saturating_add(1), mark.column.saturating_add(1))
 }
 
 /// The events of `text`, each with the line and column it starts on.
@@ -108,69 +131,73 @@ impl<'a> Events<'a> {
         &self,
         mut take: impl FnMut(Event, (usize, usize)) -> Result<bool, E>,
     ) -> Result<(), E> {
-        let mut input = self.text.as_bytes();
         // the marks of the parser count bytes from behind a byte order mark
         let marked = self.text.strip_prefix('\u{feff}').unwrap_or(self.text);
-        let mut parser = Parser::new();
-        parser.set_input_string(&mut input);
+        let mut parser = Parser::new(self.text.as_bytes()).map_err(Fault::from)?;
         let mut anchors = Anchors::default();
         let mut levels = Levels::default();
-        loop {
-            let parsed = parser
-                .parse()
-                .map_err(|error| Fault::Syntax(error.problem(), error.problem_mark().map(place)))?;
-            let at = place(parsed.start_mark);
+        while let Some(Marked {
+            event: parsed,
+            start,
+            end,
+        }) = parser.next_event().map_err(Fault::from)?
+        {
+            let at = place(start);
             // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes no flow level
-            let pair = parsed.start_mark.index == parsed.end_mark.index;
-            let event = match parsed.data {
-                EventData::StreamStart { .. } => Event::StreamStart,
-                EventData::StreamEnd => Event::StreamEnd,
-                EventData::DocumentStart { .. } => Event::DocumentStart,
-                EventData::DocumentEnd { .. } => Event::DocumentEnd,
-                EventData::Alias { anchor } => {
+            let pair = start.index == end.index;
+            let event = match parsed {
+                Parsed::StreamStart => Event::StreamStart,
+                Parsed::StreamEnd => Event::StreamEnd,
+                Parsed::DocumentStart => Event::DocumentStart,
+                Parsed::DocumentEnd => Event::DocumentEnd,
+                Parsed::Alias { anchor } => {
                     Event::Alias(anchors.ids.get(&anchor).copied().unwrap_or(0))
                 }
-                EventData::Scalar {
+                Parsed::Scalar {
                     anchor,
                     tag,
                     value,
                     style,
-                    ..
                 } => {
-                    let byte = |mark: Mark| usize::try_from(mark.index).unwrap_or(usize::MAX);
-                    let span = byte(parsed.start_mark)..byte(parsed.end_mark);
                     if style == ScalarStyle::DoubleQuoted
-                        && marked.get(span).is_some_and(has_slash_escape)
+                        && marked
+                            .get(start.index..end.index)
+                            .is_some_and(has_slash_escape)
                     {
                         return Err(Fault::Syntax(UNKNOWN_ESCAPE, Some(at)).into());
                     }
+                    if style == ScalarStyle::Plain
+                        && value.contains('?')
+                        && let Some(problem) = levels.question_mark()
+                    {
+                        return Err(Fault::Syntax(problem, Some(at)).into());
+                    }
                     Event::Scalar(value, style, anchors.define(anchor), tag)
                 }
-                EventData::SequenceStart {
-                    anchor, tag, style, ..
-                } => {
-                    levels.open(style == SequenceStyle::Flow)?;
+                Parsed::SequenceStart { anchor, tag, style } => {
+                    levels.open((style == CollectionStyle::Flow).then_some(SEQUENCE_PROBLEM))?;
                     Event::SequenceStart(anchors.define(anchor), tag)
                 }
-                EventData::MappingStart {
-                    anchor, tag, style, ..
-                } => {
-                    levels.open(style == MappingStyle::Flow && !pair)?;
+                Parsed::MappingStart { anchor, tag, style } => {
+                    levels.open(
+                        (style == CollectionStyle::Flow && !pair).then_some(MAPPING_PROBLEM),
+                    )?;
                     Event::MappingStart(anchors.define(anchor), tag)
                 }
-                EventData::SequenceEnd => {
+                Parsed::SequenceEnd => {
                     levels.close();
                     Event::SequenceEnd
                 }
-                EventData::MappingEnd => {
+                Parsed::MappingEnd => {
                     levels.close();
                     Event::MappingEnd
                 }
             };
             let end = matches!(event, Event::StreamEnd);
             if !take(event, at)? || end {
-                return Ok(());
+                break;
             }
         }
+        Ok(())
     }
 }

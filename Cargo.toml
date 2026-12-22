@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/semaffore-config",
+    "crates/semaffore-yaml",
     "crates/semaffore-rules",
     "crates/semaffore-eval",
     "crates/semaffore-core",
@@ -27,10 +28,14 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 # the parser events of a flag file keep tag, style and text of each scalar, which serde_norway drops: variation values
-# resolve as yaml.v3 resolves them (semaphore). A safe port of libyaml, which yaml.v3 is a port of too
-libyaml-safer = "0.3"
+# resolve as yaml.v3 resolves them (semaphore). The libyaml port of the YAML organisation (yaml.v3 is a port of libyaml
+# too); it has the C API, so only `semaffore-yaml` uses it
+libyaml-rs = "=0.3.0"
 thiserror = "2"
 base64 = "0.23"
+# dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
+# features, so no fork or timeout support and no extra crates
+proptest = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [workspace.lints.rust]

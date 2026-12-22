@@ -66,6 +66,7 @@ fn settings() -> Settings {
         trusted_caller: false,
         version: "test".to_owned(),
         ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
     }
 }
 

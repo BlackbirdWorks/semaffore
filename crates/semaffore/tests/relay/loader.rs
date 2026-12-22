@@ -12,6 +12,8 @@ use semaffore_core::state::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
+use semaffore::wire::from_bootstrap;
+use semaffore_config::Bootstrap;
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry
@@ -112,6 +114,10 @@ async fn an_unparsable_file_keeps_the_last_good_state() {
 /// flag set file. A file of blank lines is a file with no flags and is served.
 #[tokio::test]
 async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
+    struct First {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+    }
     struct Case {
         name: &'static str,
         path: &'static str,
@@ -161,23 +167,23 @@ async fn a_zero_byte_object_is_refused_and_the_last_good_state_kept() {
         );
         rig.stop().await;
     }
-    for (name, files) in [
-        (
-            "empty flag file at the first pass",
-            vec![
+    for First { name, input } in [
+        First {
+            name: "empty flag file at the first pass",
+            input: vec![
                 ("flagsets/tenant.yaml", tenant_set()),
                 ("flags-a.yaml", String::new()),
             ],
-        ),
-        (
-            "empty flag set file at the first pass",
-            vec![
+        },
+        First {
+            name: "empty flag set file at the first pass",
+            input: vec![
                 ("flagsets/tenant.yaml", String::new()),
                 ("flags-a.yaml", FLAGS_A.to_owned()),
             ],
-        ),
+        },
     ] {
-        let rig = Rig::start(&files, "").await;
+        let rig = Rig::start(&input, "").await;
         assert!(flags_of(&rig, TENANT).is_empty(), "{name}");
         rig.stop().await;
     }
@@ -228,6 +234,11 @@ fn unknown_lines(sink: &crate::Sink) -> Vec<String> {
 /// the same in both).
 #[tokio::test]
 async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
+    struct Case {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+        want: Vec<String>,
+    }
     let key = decode("azE=");
     let files = vec![
         ("flagsets/s.yaml", UNKNOWN_SET.replace("KEY", &key)),
@@ -256,36 +267,36 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     let moved = [f1_paths(), vec!["f-aace06e0943f-f9995f34/g.yyy".to_owned()]].concat();
     // each step: what is written, and the pieces of the one line it tells (none: nothing is told)
     let steps = [
-        (
-            "the same content again",
-            vec![("flags.yaml", UNKNOWN_F1.to_owned())],
-            vec![],
-        ),
-        (
-            "a path changes and the count stays",
-            vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
-            warned(6, &moved),
-        ),
-        (
-            "the flag files are clean",
-            vec![
+        Case {
+            name: "the same content again",
+            input: vec![("flags.yaml", UNKNOWN_F1.to_owned())],
+            want: vec![],
+        },
+        Case {
+            name: "a path changes and the count stays",
+            input: vec![("a/flags2.yaml", UNKNOWN_F2.replace("zzz", "yyy"))],
+            want: warned(6, &moved),
+        },
+        Case {
+            name: "the flag files are clean",
+            input: vec![
                 ("flags.yaml", UNKNOWN_CLEAN.to_owned()),
                 ("a/flags2.yaml", UNKNOWN_F2.replace("  zzz: 1\n", "")),
             ],
-            vec!["unknown fields cleared in flag files and segments files".to_owned()],
-        ),
-        (
-            "nineteen keys, ten paths",
-            vec![
+            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        },
+        Case {
+            name: "nineteen keys, ten paths",
+            input: vec![
                 ("a/flags2.yaml", many_file),
                 ("flags.yaml", UNKNOWN_F1.to_owned()),
             ],
-            warned(19, &capped),
-        ),
+            want: warned(19, &capped),
+        },
     ];
     let mut seen = 1;
-    for (name, write, want) in steps {
-        for (path, text) in write {
+    for Case { name, input, want } in steps {
+        for (path, text) in input {
             std::fs::write(rig.dir.path().join(path), text).unwrap();
         }
         rig.loader.pass().await;
@@ -307,6 +318,110 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     }
     assert!(!sink.text().contains("bogusRule: 2"), "no value is logged");
     rig.stop().await;
+}
+
+/// Two flag set sources tell one report for both, as the Go relay with these files: the counts summed, ten paths over
+/// all of them in the order of the object names, cleared only when no source has any, and nothing of a flag set file
+/// whose name an earlier source holds.
+#[tokio::test]
+async fn unknown_keys_of_two_sources_are_told_together() {
+    struct Case {
+        name: &'static str,
+        input: Vec<(&'static str, String)>,
+        want: Vec<String>,
+    }
+    let flag = |key: &str, unknown: usize| {
+        (0..unknown).fold(
+            format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+            |text, n| format!("{text}  x{n:02}: 1\n"),
+        )
+    };
+    let set = |name: &str, file: &str| format!("name: {name}\nflags:\n  - key: {file}\n");
+    let logged = |object: &str, key: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|n| format!("{object}/{key}.x{n:02}"))
+            .collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let target = dir.path().join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    };
+    write("one/s.yaml", &set("s", "flags1.yaml"));
+    write("two/t.yaml", &set("t", "flags2.yaml"));
+    write("flags1.yaml", &flag("f", 7));
+    write("flags2.yaml", &flag("g", 8));
+    let yaml = format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: one/}}\n    - {{connection: control, prefix: two/}}\n",
+        dir.path().display()
+    );
+    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
+        .await
+        .unwrap();
+    let loader = Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    );
+    let sink = crate::capture();
+    let (gather, mut places) = loader.into_lanes();
+
+    let both = [
+        logged("f-329b7e76a061-9ff7195a", "g", 8),
+        logged("f-59bb97620fa8-a0417734", "f", 2),
+    ]
+    .concat();
+    let steps = [
+        Case {
+            name: "both sources have unknown keys",
+            input: vec![],
+            want: warned(15, &both),
+        },
+        Case {
+            name: "one source is fixed",
+            input: vec![("flags1.yaml", flag("f", 0))],
+            want: warned(8, &logged("f-329b7e76a061-9ff7195a", "g", 8)),
+        },
+        Case {
+            name: "both are fixed",
+            input: vec![("flags2.yaml", flag("g", 0))],
+            want: vec!["unknown fields cleared in flag files and segments files".to_owned()],
+        },
+        Case {
+            name: "the second takes the name of the first",
+            input: vec![
+                ("two/t.yaml", set("s", "flags2.yaml")),
+                ("flags2.yaml", flag("g", 3)),
+            ],
+            want: vec![],
+        },
+    ];
+    let mut seen = 0;
+    for Case { name, input, want } in steps {
+        for (path, text) in input {
+            write(path, &text);
+        }
+        for lane in &mut places {
+            lane.pass().await;
+            let key = lane.lane_key().cloned().unwrap();
+            gather.publish(&key, lane.take_out().unwrap());
+        }
+        let lines = unknown_lines(&sink);
+        if want.is_empty() {
+            assert_eq!(lines.len(), seen, "{name}: {lines:?}");
+            continue;
+        }
+        seen += 1;
+        assert_eq!(lines.len(), seen, "{name}: {lines:?}");
+        for piece in want {
+            assert!(
+                lines[seen - 1].contains(&piece),
+                "{name}: {piece}: {lines:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

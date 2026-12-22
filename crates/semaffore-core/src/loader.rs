@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, require_yaml, valid_name,
+    SetFile, UnknownKeys, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -387,25 +387,26 @@ fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
     format!("{} / {kind} {}", owner.set_label, label(id))
 }
 
-/// How many paths of unknown fields one object names, and how long a path is (semaphore: `flagruntime.MaxUnknownFieldPaths`,
-/// `MaxUnknownFieldPathBytes`), and how many all objects of one kind name together (`maxLoggedUnknownFields`).
+/// How many paths of unknown fields all objects of one kind name together (semaphore: `maxLoggedUnknownFields`).
 const MAX_UNKNOWN_PATHS: usize = 10;
-const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
-/// The unknown keys of one object that was read valid: the name semaphore gives the object, how many keys, and the
-/// capped paths (never a value).
+/// The unknown keys of one object that was read valid, under the name semaphore gives the object.
 #[derive(Debug, Clone)]
-struct UnknownFields {
+pub struct UnknownFields {
     kind: &'static str,
     name: String,
-    count: usize,
-    paths: Vec<String>,
+    keys: UnknownKeys,
 }
 
 impl UnknownFields {
+    /// The name of the object in the log.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// `kind` is `flags` or `segments`. The name is the one semaphore gives an object (`flagdata.objectName`): a hash
     /// of its place and a hash of its content, so the order of the objects in the log is semaphore's.
-    fn of(kind: &'static str, id: &ObjectId, body: &[u8], found: &[String]) -> Self {
+    fn of(kind: &'static str, id: &ObjectId, body: &[u8], keys: UnknownKeys) -> Self {
         let place = Sha256::digest(format!("{kind}\0{}\0{}", id.0, id.1).as_bytes());
         let content = Sha256::digest(body);
         let name = format!(
@@ -413,31 +414,43 @@ impl UnknownFields {
             crate::text::hex(place.get(..6).unwrap_or_default()),
             crate::text::hex(content.get(..4).unwrap_or_default())
         );
-        let paths = found
-            .iter()
-            .take(MAX_UNKNOWN_PATHS)
-            .map(|path| sanitize_path(path))
-            .collect();
-        Self {
-            kind,
-            name,
-            count: found.len(),
-            paths,
-        }
+        Self { kind, name, keys }
     }
 }
 
-/// Control characters become spaces and the text is cut at a character boundary (`sanitizeUnknownFieldPath`).
-fn sanitize_path(path: &str) -> String {
-    let mut out = String::new();
-    for c in path.chars() {
-        let c = if c.is_control() { ' ' } else { c };
-        if out.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
-            break;
+/// What the log has told of the unknown fields, for each kind: the count and the capped paths.
+pub type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
+
+/// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as the
+/// last time told (semaphore: `reportUnknownFields`). The objects are taken in the order of their names, and the paths
+/// of a kind are capped at ten in all.
+pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
+    for kind in ["flags", "segments"] {
+        let mut count = 0usize;
+        let mut fields: Vec<String> = Vec::new();
+        for object in objects.values().filter(|object| object.kind == kind) {
+            count = count.saturating_add(object.keys.count());
+            for path in object.keys.paths() {
+                if fields.len() >= MAX_UNKNOWN_PATHS {
+                    break;
+                }
+                fields.push(format!("{}/{path}", object.name));
+            }
         }
-        out.push(c);
+        let last = told.get(kind);
+        if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice()) {
+            continue;
+        }
+        if count > 0 {
+            tracing::warn!(kind, count, fields = ?fields, "unknown fields in flag files and segments files");
+        } else {
+            tracing::info!(
+                kind,
+                "unknown fields cleared in flag files and segments files"
+            );
+        }
+        told.insert(kind, (count, fields));
     }
-    out
 }
 
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
@@ -452,8 +465,7 @@ struct Telling {
     failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
     last_more: usize,
-    // the unknown fields the log told for each kind (count and the capped paths)
-    unknown: BTreeMap<&'static str, (usize, Vec<String>)>,
+    unknown: ToldUnknown,
     // the labels of the flag set files that are held whole in this pass
     held_sets: BTreeSet<String>,
 }
@@ -921,46 +933,18 @@ impl Loader {
         (kind, reason)
     }
 
-    /// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as
-    /// the last time told, and nothing against a read that is not complete (semaphore: `reportUnknownFields`). The
-    /// objects are taken in the order of their names, and the paths of a kind are capped at ten in all.
+    /// The single loader tells the unknown fields itself, against a complete read only; lanes leave it to the
+    /// [`Gather`].
     fn tell_unknown_fields(&mut self) {
         if self.incomplete || self.spec_read.iter().any(|read| !read) {
             return;
         }
-        let mut objects: Vec<&UnknownFields> = self
+        let objects = self
             .unknown_fields
             .values()
-            .filter(|object| object.count > 0)
+            .map(|object| (object.name.as_str(), object))
             .collect();
-        objects.sort_by(|a, b| a.name.cmp(&b.name));
-        for kind in ["flags", "segments"] {
-            let mut count = 0usize;
-            let mut fields: Vec<String> = Vec::new();
-            for object in objects.iter().filter(|object| object.kind == kind) {
-                count = count.saturating_add(object.count);
-                for path in &object.paths {
-                    if fields.len() >= MAX_UNKNOWN_PATHS {
-                        break;
-                    }
-                    fields.push(format!("{}/{path}", object.name));
-                }
-            }
-            let last = self.telling.unknown.get(kind);
-            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice())
-            {
-                continue;
-            }
-            if count > 0 {
-                tracing::warn!(kind, count, fields = ?fields, "unknown fields in flag files and segments files");
-            } else {
-                tracing::info!(
-                    kind,
-                    "unknown fields cleared in flag files and segments files"
-                );
-            }
-            self.telling.unknown.insert(kind, (count, fields));
-        }
+        tell_unknown(&objects, &mut self.telling.unknown);
     }
 
     fn note_listing_failure(&mut self, err: &SourceError) {
@@ -1059,7 +1043,7 @@ impl Loader {
             Ok((doc, unknown)) => {
                 self.unknown_fields.insert(
                     id.clone(),
-                    UnknownFields::of("segments", &id, &object.body, &unknown),
+                    UnknownFields::of("segments", &id, &object.body, unknown),
                 );
                 let doc = Arc::new(doc);
                 self.refusals.remove(&id);
@@ -1287,7 +1271,7 @@ impl Loader {
             Ok((flags, unknown)) => {
                 self.unknown_fields.insert(
                     id.clone(),
-                    UnknownFields::of("flags", &id, &object.body, &unknown),
+                    UnknownFields::of("flags", &id, &object.body, unknown),
                 );
                 let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(Queries::for_flags(kept.values()));
@@ -1944,6 +1928,18 @@ impl Loader {
         }
     }
 
+    /// The unknown fields of the files that the build of one flag set looked at; `seen_before` joins them again.
+    fn note_touched(&mut self, mut seen_before: BTreeSet<ObjectId>) -> Vec<UnknownFields> {
+        let unknown = self
+            .touched
+            .iter()
+            .filter_map(|id| self.unknown_fields.get(id).cloned())
+            .collect();
+        seen_before.append(&mut self.touched);
+        self.touched = seen_before;
+        unknown
+    }
+
     /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
     fn forget_untouched(&mut self) {
         let touched = std::mem::take(&mut self.touched);
@@ -2032,6 +2028,7 @@ impl Loader {
                 name: def.name.clone(),
                 claim: Vec::new(),
                 state: Some(state.clone()),
+                unknown: Vec::new(),
             });
             states.push(state);
             return;
@@ -2051,6 +2048,7 @@ impl Loader {
             name: def.name.clone(),
             claim: Vec::new(),
             state: Some(state.clone()),
+            unknown: Vec::new(),
         });
         states.push(state);
     }
@@ -2063,7 +2061,6 @@ impl Loader {
         failures: usize,
     ) {
         self.tell_problems(live_sets);
-        self.tell_unknown_fields();
         let (unread, degraded) = self.health(failures);
         let out = LaneOut {
             entries,
@@ -2112,7 +2109,9 @@ impl Loader {
             self.no_segments = false;
             self.no_flag_file = false;
             let failed_before = failures;
+            let seen_before = std::mem::take(&mut self.touched);
             let mut state = Box::pin(self.build(def, &mut failures)).await;
+            let unknown = self.note_touched(seen_before);
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
@@ -2127,7 +2126,7 @@ impl Loader {
                 } else {
                     // the keys stay claimed: the flag set must not turn public, nor give its keys to another
                     claimed.extend(def.api_keys.iter().cloned());
-                    entries.push(LaneEntry::claim(&def.name, &def.api_keys));
+                    entries.push(LaneEntry::claim(&def.name, &def.api_keys).with_unknown(unknown));
                     continue;
                 }
             } else {
@@ -2136,6 +2135,9 @@ impl Loader {
                 self.note_date(&def.name);
             }
             self.serve_state(def, state, &mut claimed, (&mut entries, &mut states));
+            if let Some(entry) = entries.last_mut() {
+                entry.unknown = unknown;
+            }
         }
         self.announce(&states);
         self.forget_sets(&names);
