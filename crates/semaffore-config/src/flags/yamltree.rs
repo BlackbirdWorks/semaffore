@@ -261,7 +261,6 @@ impl Tree {
     /// # Errors
     /// The reason the file is refused.
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
-        ConfigError::check_flow_depth(text)?;
         let mut refused_at = None;
         let tree = Self::build(text, &mut refused_at).map_err(|reason| {
             // a syntax error keeps the line of the reader of the text, or the line the tree builder refused it at

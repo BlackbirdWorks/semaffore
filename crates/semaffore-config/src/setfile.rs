@@ -41,7 +41,6 @@ impl SetFile {
     /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
     /// a document.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        ConfigError::check_flow_depth(text)?;
         // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
         // in it (it then has no source to serve)
         if text.trim_start_matches('\u{feff}').lines().all(|line| {
@@ -89,7 +88,6 @@ impl FlagSetDocument {
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] for a wrong header or a duplicate name.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        ConfigError::check_flow_depth(text)?;
         let doc: Self = serde_norway::from_str(text)?;
         if doc
             .api_version
