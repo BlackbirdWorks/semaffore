@@ -797,6 +797,8 @@ pub struct Loader {
     served: HashMap<String, FlagSetState>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
     served_place: HashMap<String, usize>,
+    /// The files what a flag set served last was built from, as `/info` lists them.
+    served_objects: HashMap<String, Vec<ServedObject>>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
     /// Failures of this pass that were a refused file: told, but not a source in trouble.
@@ -907,6 +909,7 @@ impl Loader {
             set_read: SetRead::Fine,
             served: HashMap::new(),
             served_place: HashMap::new(),
+            served_objects: HashMap::new(),
             place_failures: Vec::new(),
             refusal_failures: 0,
             build_modified: None,
@@ -1061,7 +1064,7 @@ impl Loader {
                 yields: false,
                 file: None,
                 unknown: Vec::new(),
-                files: Vec::new(),
+                objects: Vec::new(),
             };
             match &key {
                 LaneKey::Default(_) => {
@@ -1128,6 +1131,17 @@ impl Loader {
         }
         // the place number inside this lane, as `discover` gives it to the definitions
         self.served_place.insert(record.name.clone(), 0);
+        let files = rebuilt.flag_files.iter().filter_map(|(id, cached)| {
+            let digest = cached.digest.as_ref()?;
+            Some(ServedObject::flags(
+                &id.0,
+                &id.1,
+                digest,
+                cached.flags.len(),
+            ))
+        });
+        self.served_objects
+            .insert(record.name.clone(), files.collect());
         self.served.insert(record.name.clone(), state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
@@ -2208,6 +2222,9 @@ impl Loader {
                     {
                         *read = true;
                     }
+                    // semaphore `assignClaims`: within a place too, a file that is not readable now yields its name to
+                    // a readable one
+                    found.sort_by_key(|def| def.standing == Standing::Unreadable);
                     self.note_set_files(&objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
@@ -2844,6 +2861,8 @@ impl Loader {
             .retain(|name, _| names.contains(name) || restored.contains_key(name));
         self.served_place
             .retain(|name, _| names.contains(name) || restored.contains_key(name));
+        self.served_objects
+            .retain(|name, _| names.contains(name) || restored.contains_key(name));
         self.segment_ids.retain(|name, _| names.contains(name));
     }
 
@@ -2957,12 +2976,32 @@ impl Loader {
         .await
     }
 
+    /// The files of a build of `def` that touched `touched`: its flag files and its flag set file.
+    fn built_objects(&self, def: &SetDef, touched: &BTreeSet<ObjectId>) -> Vec<ServedObject> {
+        let flags = touched.iter().filter_map(|id| {
+            let cached = self.flag_files.get(id)?;
+            let digest = cached.digest.as_ref()?;
+            Some(ServedObject::flags(
+                &id.0,
+                &id.1,
+                digest,
+                cached.flags.len(),
+            ))
+        });
+        let set = def.file.as_ref().and_then(|id| {
+            let digest = self.set_files.get(id)?.digest.as_ref()?;
+            Some(ServedObject::flag_set(&id.0, &id.1, digest))
+        });
+        flags.chain(set).collect()
+    }
+
     /// Serve what was just built for `def`, or what it served before, or nothing.
     fn settle(
         &mut self,
         def: &SetDef,
         state: FlagSetState,
         (cut, had_problem): (bool, bool),
+        touched: &BTreeSet<ObjectId>,
         entries: &mut Vec<LaneEntry>,
     ) {
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
@@ -2990,6 +3029,8 @@ impl Loader {
                 self.served_place.insert(def.name.clone(), def.place);
                 self.note_date(&def.name);
                 serve_state(def, state, entries);
+                let built = self.built_objects(def, touched);
+                self.served_objects.insert(def.name.clone(), built);
                 return;
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
@@ -3005,6 +3046,15 @@ impl Loader {
         } else {
             // the keys stay claimed: the flag set must not turn public, nor give its keys to another
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
+        }
+    }
+
+    /// Give each entry that serves the files of what it serves.
+    fn attach_objects(&self, entries: &mut [LaneEntry]) {
+        for entry in entries.iter_mut().filter(|entry| entry.state.is_some()) {
+            if let Some(objects) = self.served_objects.get(&entry.name) {
+                entry.objects.clone_from(objects);
+            }
         }
     }
 
@@ -3073,31 +3123,8 @@ impl Loader {
         Some(report)
     }
 
-    /// The files this place serves from and what is wrong with them.
+    /// What is wrong with the files of this place.
     fn place_report(&self) -> PlaceReport {
-        let flags = self
-            .flag_files
-            .iter()
-            .filter_map(|((connection, key), cached)| {
-                let digest = cached.digest.as_ref()?;
-                Some(ServedObject::flags(
-                    connection,
-                    key,
-                    digest,
-                    cached.flags.len(),
-                ))
-            });
-        // a flag set file that left stays in the read cache: only the listed ones are served from
-        let sets = self
-            .listed
-            .values()
-            .flatten()
-            .filter(|def| def.standing != Standing::BadKeys)
-            .filter_map(|def| def.file.as_ref())
-            .filter_map(|id| {
-                let digest = self.set_files.get(id)?.digest.as_ref()?;
-                Some(ServedObject::flag_set(&id.0, &id.1, digest))
-            });
         // semaphore names the flag set file, and for one of its files says which one in the reason
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass_problems {
@@ -3116,7 +3143,7 @@ impl Loader {
             });
         }
         PlaceReport {
-            objects: flags.chain(sets).collect(),
+            objects: Vec::new(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
         }
@@ -3176,7 +3203,7 @@ impl Loader {
             let cut_before = self.round.refused();
             let seen_before = std::mem::take(&mut self.touched);
             let state = Box::pin(self.build(def, &mut failures)).await;
-            let files: Vec<ObjectId> = self.touched.iter().cloned().collect();
+            let files = self.touched.clone();
             let unknown = self.note_touched(seen_before);
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
@@ -3191,14 +3218,14 @@ impl Loader {
             {
                 self.restored_records.remove(&def.name);
             }
-            self.settle(def, state, (cut, had_problem), &mut entries);
+            self.settle(def, state, (cut, had_problem), &files, &mut entries);
             // every way of settling a flag set pushes exactly one entry
             if let Some(entry) = entries.last_mut() {
                 entry.unknown = unknown;
-                entry.files = files;
             }
         }
         self.end_round();
+        self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = if self.lane.is_some() {
             entries.iter().filter_map(|e| e.state.clone()).collect()
@@ -3278,7 +3305,7 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
         yields: def.standing == Standing::Unreadable,
         file: def.file.clone(),
         unknown: Vec::new(),
-        files: Vec::new(),
+        objects: Vec::new(),
     });
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

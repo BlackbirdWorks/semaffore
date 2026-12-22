@@ -1143,3 +1143,121 @@ async fn info_lists_the_first_twenty_unusable_flag_set_files() {
         .collect();
     assert_eq!(looked.invalid, want);
 }
+
+/// `/info` lists the files of what is served: not those of a flag set that lost its claim, nor those of a
+/// definition that is not served yet.
+#[tokio::test]
+async fn info_lists_the_files_of_what_is_served() {
+    struct Case {
+        name: &'static str,
+        start: fn(&Bucket),
+        change: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the set that lost its claim reads a file of the one whose source is down",
+            start: |files| {
+                for set in ["one/a.yaml", "two/b.yaml"] {
+                    lock(&files.files).insert(
+                        set.to_owned(),
+                        "apiKeys: [shared]\nflags:\n  - key: f.yaml\n".to_owned(),
+                    );
+                }
+            },
+            change: |files| {
+                lock(&files.down).push("one/");
+                lock(&files.files).insert(
+                    "f.yaml".to_owned(),
+                    FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+                );
+            },
+        },
+        Case {
+            name: "the new definition names a segments file that never loaded",
+            start: |_| {},
+            change: |files| {
+                lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+                lock(&files.files).insert(
+                    "one/a.yaml".to_owned(),
+                    "apiKeys: [set-a]\nflags:\n  - key: g.yaml\nsegments:\n  - key: missing.yaml\n"
+                        .to_owned(),
+                );
+            },
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        (case.start)(&files);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let mut seen = status.subscribe();
+        let mut listed = Vec::new();
+        for (passes, change) in [(2, false), (4, true)] {
+            if change {
+                (case.change)(&files);
+                waiter.tick();
+                waiter.tick();
+            }
+            let looked = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= passes))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(looked, "{}: no pass", case.name);
+            let objects: Vec<String> = status
+                .report()
+                .place
+                .objects
+                .iter()
+                .map(|object| object.name.clone())
+                .collect();
+            listed.push(objects);
+        }
+        assert_eq!(listed.first(), listed.get(1), "{}", case.name);
+        assert_eq!(listed.first().map(Vec::len), Some(2), "{}", case.name);
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(
+            matches!(joined, Ok(Ok(()))),
+            "{}: the loop is joined",
+            case.name
+        );
+    }
+}
+
+/// Semaphore `assignClaims`: a saved set that stands in for a file that does not parse yields its name to a file that
+/// is readable, also in the same prefix.
+#[tokio::test]
+async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
+    let files = Arc::new(Bucket::default());
+    let cache = Cache::default();
+    lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "name: x\nflags:\n  - key: f.yaml\n".to_owned(),
+    );
+    run(&files, &cache, "").await;
+    unparsable(&files);
+    lock(&files.files).insert(
+        "g.yaml".to_owned(),
+        FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+    );
+    lock(&files.files).insert(
+        "one/z.yaml".to_owned(),
+        "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
+    );
+    assert_eq!(look(&files, &cache, "").await.served, ["x:2"]);
+}
