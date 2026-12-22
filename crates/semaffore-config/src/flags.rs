@@ -80,6 +80,7 @@ pub struct Experimentation {
 /// Fields of a flag changed at a date.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ScheduledStep {
     /// When it applies.
     pub date: Option<UtcTime>,
@@ -109,6 +110,7 @@ pub struct ScheduledStep {
 /// Span attributes a flag adds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSpanAttributes {
     /// Request headers.
     #[serde(default)]
@@ -121,6 +123,7 @@ pub struct FlagSpanAttributes {
 /// One flag.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Flag {
     /// Track events.
     pub track_events: Option<bool>,

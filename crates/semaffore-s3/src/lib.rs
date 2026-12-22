@@ -44,6 +44,7 @@ pub const MAX_PAGE: usize = 1000;
 
 /// Why an S3 source could not be built.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum S3BuildError {
     /// The connection names no bucket.
     #[error("S3 connection `{0}` has no bucket")]

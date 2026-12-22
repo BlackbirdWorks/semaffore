@@ -26,6 +26,7 @@ use thiserror::Error;
 
 /// Why the OpenTelemetry setup failed.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum OtelError {
     /// The OTLP exporter could not be built.
     #[error("building the OTLP exporter: {0}")]
@@ -215,6 +216,7 @@ pub(crate) fn http_client(
 
 /// Why shutting down a telemetry signal failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ShutdownError {
     /// Flushing or stopping the OpenTelemetry SDK provider failed.
     #[error("{0}")]

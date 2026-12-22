@@ -175,8 +175,10 @@ meet the rule yet and new and changed code must.
 - **Small traits belong to the consumer** (the ports of `semaffore-core`), not to the adapter that implements them.
 - **Conversions are `From` and `TryFrom`**, not ad-hoc functions named `to_x`.
 - **`#[must_use]`** on a result that must not be dropped and on builders (the repository has it on constructors and
-  pure getters; from now on on every such new item). **`#[non_exhaustive]`** on a public enum or struct that will grow
-  (from now on; no type has it today).
+  pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
+  struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
+  force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel` and `s3`
+  follow this; the `core`, `valkey` and `semaffore` crates have none yet (from now on).
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
   (none today).

@@ -47,6 +47,7 @@ const MAX_NAME_BYTES: usize = 253;
 
 /// Why a certificate could not be loaded or generated. No text holds key material.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TlsError {
     /// A file could not be read.
     #[error("tls: cannot load the certificate: {what} file {path:?}: {source}")]

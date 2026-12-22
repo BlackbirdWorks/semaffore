@@ -15,6 +15,7 @@ use crate::num::{float_to_int, int_to_float, is_integral};
 
 /// What can go wrong while evaluating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum EvalError {
     /// A path goes through a value that is not an object.
     #[error("interface conversion: the value in the attribute path is not an object")]

@@ -22,6 +22,7 @@ use crate::num::{float_to_int, go_parse_float, int_to_float};
 
 /// Why a JSON Logic document is refused when the flags are loaded.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum JsonLogicError {
     /// Not a valid JSON Logic document (semaphore's `invalid jsonlogic query`): an empty object, an unknown operator.
     #[error("invalid jsonlogic query")]

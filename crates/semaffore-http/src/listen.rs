@@ -364,6 +364,7 @@ where
 
 /// Why a TLS listener stopped.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServeError {
     /// The TLS configuration could not be built.
     #[error(transparent)]
