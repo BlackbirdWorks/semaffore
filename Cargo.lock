@@ -1479,6 +1479,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostname"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617aaa3557aef3810a6369d0a99fac8a080891b68bd9f9812a1eeda0c0730cbd"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2196,6 +2207,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "opentelemetry-propagator-b3"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "550c14ee617a38b6ff5bf7199d05a1fc18905229036f05d9b59197d57f94fcfb"
+dependencies = [
+ "once_cell",
+ "opentelemetry 0.33.1",
+]
+
+[[package]]
 name = "opentelemetry-proto"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2221,6 +2242,24 @@ dependencies = [
  "opentelemetry_sdk 0.33.1",
  "prost",
 ]
+
+[[package]]
+name = "opentelemetry-resource-detectors"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfe8108824d824e717166f131c9d3d7e23fa268bc3b989dbf48343da9bde54a3"
+dependencies = [
+ "hostname",
+ "opentelemetry 0.33.1",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk 0.33.1",
+]
+
+[[package]]
+name = "opentelemetry-semantic-conventions"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a3cf639fefd3e852869114f9925b578da6dd8e99281a2089bb0e773ead46962"
 
 [[package]]
 name = "opentelemetry_sdk"
@@ -2390,6 +2429,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "procfs"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25485360a54d6861439d60facef26de713b1e126bf015ec8f98239467a2b82f7"
+dependencies = [
+ "bitflags",
+ "procfs-core",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "procfs-core"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
+dependencies = [
+ "bitflags",
+ "hex",
 ]
 
 [[package]]
@@ -3115,17 +3175,25 @@ name = "semaffore-otel"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "http",
  "opentelemetry 0.33.1",
  "opentelemetry-http 0.33.1",
  "opentelemetry-otlp 0.33.1",
+ "opentelemetry-propagator-b3",
+ "opentelemetry-resource-detectors",
+ "opentelemetry-semantic-conventions",
  "opentelemetry_sdk 0.33.1",
+ "percent-encoding",
+ "procfs",
+ "proptest",
  "rcgen",
  "reqwest",
  "rustls",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-testhelpers",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

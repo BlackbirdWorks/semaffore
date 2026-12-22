@@ -209,6 +209,8 @@ pub(super) struct Tree {
     root: Option<Id>,
     decodes: Cell<usize>,
     aliased: Cell<usize>,
+    /// The nodes are walked, not decoded: nothing counts.
+    walking: Cell<bool>,
     notes: RefCell<Notes>,
     /// A mapping or list tagged `!!null` is read as what it holds, not as a null.
     tagged_null_collections_kept: bool,
@@ -442,6 +444,7 @@ impl Tree {
             root: None,
             decodes: Cell::new(0),
             aliased: Cell::new(0),
+            walking: Cell::new(false),
             notes: RefCell::default(),
             tagged_null_collections_kept: false,
             bootstrap: false,
@@ -540,14 +543,23 @@ impl Tree {
         self.tagged_null_collections_kept = true;
     }
 
-    /// The text of a scalar of the root mapping as written, merge keys expanded (`headerOf`).
-    pub(super) fn written_at_root(&self, key: &str) -> Option<String> {
-        let entries = self.entries(self.root?, false, 0, false).ok()?;
-        let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == key)?;
-        match self.nodes.get(self.target(value)) {
-            Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
-            Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
-        }
+    /// The texts of the scalars `keys` of the root mapping as written, merge keys expanded (`headerOf`). semaphore
+    /// walks the nodes for them and decodes nothing, so this walk is not held to the alias ratio: call it only after
+    /// the typed read, which has bounded what the root expands to.
+    pub(super) fn written_at_root<const N: usize>(&self, keys: [&str; N]) -> [Option<String>; N] {
+        let Some(root) = self.root else {
+            return keys.map(|_| None);
+        };
+        self.walking.set(true);
+        let entries = self.entries(root, false, 0, false).unwrap_or_default();
+        self.walking.set(false);
+        keys.map(|key| {
+            let (_, value, ..) = entries.iter().find(|entry| entry.0 == key)?;
+            match self.nodes.get(self.target(*value)) {
+                Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
+                Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
+            }
+        })
     }
 
     fn place(&self, id: Id) -> (usize, usize) {
@@ -565,6 +577,9 @@ impl Tree {
     /// One decode of a node, as `decoder.unmarshal` of `yaml.v3` counts it: a node reached through an alias (or a merge)
     /// also counts as alias-driven, and a document whose alias-driven share is too large is refused.
     fn step(&self, aliased: bool) -> Result<(), ReadError> {
+        if self.walking.get() {
+            return Ok(());
+        }
         let decodes = self.decodes.get().saturating_add(1);
         self.decodes.set(decodes);
         if !aliased {

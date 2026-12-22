@@ -229,3 +229,34 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
     .await;
     assert_eq!(got["variant"], "b");
 }
+
+/// A dynamic definition of a connection that is not there is told without the name of the segment.
+#[tokio::test]
+async fn a_rejected_dynamic_definition_is_told_without_its_name() {
+    let files = [
+        ("flagsets/s.yaml", SET.to_owned()),
+        ("flags.yaml", FLAGS.to_owned()),
+        (
+            "segs.yaml",
+            SEGMENTS.replace("connection: mem", "connection: nowhere"),
+        ),
+    ];
+    let mut prepared = Rig::prepare(&files, "").await;
+    prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::default(),
+        prefixes: BTreeMap::default(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    let sink = crate::capture();
+    prepared.loader.pass().await;
+    let text = sink.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("dynamic segment definitions rejected"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(!lines[0].contains("beta"), "{}", lines[0]);
+}

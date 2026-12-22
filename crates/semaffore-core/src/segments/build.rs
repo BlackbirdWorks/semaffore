@@ -87,7 +87,6 @@ impl SegmentSetup {
         // `onError` says nothing
         if !self.stores.contains_key(connection) {
             tracing::warn!(
-                segment = %def.name,
                 "dynamic segment definitions rejected: the connections cannot serve them, the others are applied"
             );
             return;

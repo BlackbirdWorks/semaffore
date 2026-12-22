@@ -53,6 +53,10 @@ fn a_set_file_without_a_document_is_read_as_the_go_relay_reads_it() {
         refused("spaces", "   "),
         refused("a byte order mark", "\u{feff}"),
         refused("a comment", "# c\n"),
+        refused("comments ended by CR", "# c\r\r# d\r"),
+        refused("comments ended by CR LF", "# c\r\n# d\r\n"),
+        refused("a next line character", "\u{85}"),
+        refused("a line separator", "\u{2028}"),
         Case {
             name: "a null document",
             input: "~\n",
@@ -77,6 +81,52 @@ fn a_set_file_without_a_document_is_read_as_the_go_relay_reads_it() {
             ),
         }
     }
+}
+
+/// CR, NEL, LS and PS end a comment as LF does: what follows it is the document.
+#[test]
+fn a_set_file_behind_a_comment_is_read_with_every_line_break() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "CR",
+            input: "# c\rname: s\r",
+        },
+        Case {
+            name: "CR LF",
+            input: "# c\r\nname: s\r\n",
+        },
+        Case {
+            name: "NEL",
+            input: "# c\u{85}name: s\u{85}",
+        },
+        Case {
+            name: "LS",
+            input: "# c\u{2028}name: s",
+        },
+        Case {
+            name: "PS",
+            input: "# c\u{2029}name: s",
+        },
+    ];
+    for case in cases {
+        let got = SetFile::from_yaml(case.input);
+        assert!(
+            matches!(&got, Ok(file) if file.name.as_deref() == Some("s")),
+            "{}: {got:?}",
+            case.name
+        );
+    }
+}
+
+/// `yaml.v3` finds no token in a tab: it is not YAML, not an empty file.
+#[test]
+fn a_set_file_of_a_tab_is_not_yaml() {
+    let got = SetFile::from_yaml("\t\n");
+    assert!(matches!(got, Err(ConfigError::Yaml(_))), "{got:?}");
 }
 
 /// A flag file without a document has no flags, unless `yaml.v3` refuses a tab in it.

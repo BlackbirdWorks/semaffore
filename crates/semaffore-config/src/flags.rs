@@ -217,10 +217,7 @@ impl SegmentsDocument {
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
         let doc = yamltree::read(&tree)?;
-        let header = [
-            tree.written_at_root("apiVersion"),
-            tree.written_at_root("kind"),
-        ];
+        let header = tree.written_at_root(["apiVersion", "kind"]);
         Ok((doc, tree.unknown_keys(), header))
     }
 }
