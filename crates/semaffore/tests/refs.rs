@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use semaffore_testhelpers::{free_port, scaled};
+use semaffore_testhelpers::{free_port, read_json, scaled};
 
 const BOUND: Duration = Duration::from_secs(20);
 
@@ -91,12 +91,17 @@ async fn ask(port: u16, key: &str, user: &str) -> Option<(u16, String)> {
     Some((status, flags.join(" ")))
 }
 
+/// The part of `/readyz` that the rows read.
+#[derive(serde::Deserialize)]
+struct Probe {
+    state: String,
+}
+
 async fn state(port: u16) -> Option<String> {
     let answer = reqwest::get(format!("http://127.0.0.1:{port}/readyz"))
         .await
         .ok()?;
-    let body: serde_json::Value = serde_json::from_slice(&answer.bytes().await.ok()?).ok()?;
-    body["state"].as_str().map(str::to_owned)
+    Some(read_json::<Probe>(answer).await?.state)
 }
 
 fn write(dir: &Path, case: &Case, port: u16) {

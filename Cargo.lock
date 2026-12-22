@@ -3329,8 +3329,11 @@ name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "reqwest",
  "semaffore-core",
  "semaffore-eval",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

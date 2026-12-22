@@ -1,5 +1,6 @@
 //! Test doubles of the ports of `semaffore-core`, shared by the tests of every crate. Dev-dependency only.
 
+mod body;
 mod delay_proxy;
 pub mod gofuzz;
 mod logs;
@@ -10,6 +11,7 @@ mod slow;
 mod spread;
 mod wait;
 
+pub use body::read_json;
 pub use delay_proxy::DelayProxy;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
