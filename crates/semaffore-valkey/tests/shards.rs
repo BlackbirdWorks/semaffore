@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use glide::ValkeyValue;
+use semaffore_core::poll::Class;
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_valkey::GlideError;
 use semaffore_valkey::shards::{Node, Sent, Shard};
@@ -20,6 +21,8 @@ enum Behaviour {
     NeverAnswers,
     Refuses,
     Moved,
+    /// Answers after 150 ms, while the name of the node does not resolve.
+    AnswersSlowlyUnresolved,
 }
 
 #[derive(Debug)]
@@ -59,6 +62,10 @@ impl Node for Double {
             self.0.sends.fetch_add(1, Ordering::SeqCst);
             match self.0.behaviour {
                 Behaviour::Answers => Ok(vec![ValkeyValue::Int(1)]),
+                Behaviour::AnswersSlowlyUnresolved => {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    Ok(vec![ValkeyValue::Int(1)])
+                }
                 // a client with no connection holds the request, as one of a silent node does
                 Behaviour::NeverAnswers | Behaviour::Refuses => std::future::pending().await,
                 Behaviour::Moved => Err(GlideError::Request("MOVED 1 127.0.0.1:1".to_owned())),
@@ -66,11 +73,17 @@ impl Node for Double {
         })
     }
 
-    fn refused(&self) -> BoxFuture<'_, bool> {
+    fn dial(&self) -> BoxFuture<'_, Option<Class>> {
         self.0.dials.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             tokio::time::sleep(self.0.dial_takes).await;
-            self.0.refusing.load(Ordering::SeqCst)
+            if self.0.behaviour == Behaviour::AnswersSlowlyUnresolved {
+                return Some(Class::Dns);
+            }
+            self.0
+                .refusing
+                .load(Ordering::SeqCst)
+                .then_some(Class::Refused)
         })
     }
 }
@@ -167,6 +180,15 @@ async fn a_shard_costs_only_what_its_node_does() {
             want: [(Got::Held, at(50)), (Got::Failed, at(0))],
             down: true,
             sends: 1,
+        },
+        Case {
+            name: "answers slowly on its connection while its name does not resolve",
+            behaviour: Behaviour::AnswersSlowlyUnresolved,
+            dial_takes: at(0),
+            bound: BOUND,
+            want: [(Got::Answered, at(150)), (Got::Answered, at(150))],
+            down: false,
+            sends: 2,
         },
     ];
     for case in cases {

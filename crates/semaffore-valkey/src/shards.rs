@@ -40,8 +40,8 @@ pub trait Node: Send + Sync + 'static {
         pipeline: &'a glide::pipeline::Pipeline,
     ) -> BoxFuture<'a, Result<Vec<ValkeyValue>, GlideError>>;
 
-    /// Is the node known to take no connection: the address refuses it, or its name does not resolve?
-    fn refused(&self) -> BoxFuture<'_, bool>;
+    /// Dials the address of the node: why no connection can be made, `None` when one can, or nothing is known.
+    fn dial(&self) -> BoxFuture<'_, Option<Class>>;
 }
 
 /// What a [`Shard`] got for a request.
@@ -113,7 +113,7 @@ impl<N: Node> Shard<N> {
             let dials = async {
                 tokio::time::sleep(DIAL_AFTER).await;
                 loop {
-                    self.dial();
+                    self.start_dial();
                     tokio::time::sleep(PROBE_EVERY).await;
                 }
             };
@@ -139,7 +139,7 @@ impl<N: Node> Shard<N> {
 
     /// Dials the node in the shard's task, unless a dial is running or one started less than [`PROBE_EVERY`] ago. A
     /// refused dial marks the node down, and the task stays to dial it until a dial passes.
-    fn dial(&self) {
+    fn start_dial(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -158,19 +158,25 @@ impl<N: Node> Shard<N> {
         let down = Arc::clone(&self.down);
         let waiter = Arc::clone(&self.waiter);
         dialing.task = Some(runtime.spawn(async move {
-            if !node.refused().await {
+            if !takes_no_connection(node.as_ref()).await {
                 return;
             }
             down.send_replace(true);
             loop {
                 waiter.wait(PROBE_EVERY).await;
-                if !node.refused().await {
+                if !takes_no_connection(node.as_ref()).await {
                     break;
                 }
             }
             down.send_replace(false);
         }));
     }
+}
+
+/// Does a dial say that the node takes no connection? A name that does not resolve does not say so: a lookup fails
+/// for a time also while the connection that was made answers, and semaphore's library keeps such a connection.
+async fn takes_no_connection<N: Node>(node: &N) -> bool {
+    matches!(node.dial().await, Some(Class::Refused))
 }
 
 /// Dials the node when a request is dropped with no answer: the caller's bound (the default `lookupTimeout`) may end
@@ -180,7 +186,7 @@ struct Unanswered<'a, N: Node>(Option<&'a Shard<N>>);
 impl<N: Node> Drop for Unanswered<'_, N> {
     fn drop(&mut self) {
         if let Some(shard) = self.0 {
-            shard.dial();
+            shard.start_dial();
         }
     }
 }
@@ -213,12 +219,12 @@ impl Node for GlideNode {
         Box::pin(ValkeyStore::run_on(&self.client, pipeline, true))
     }
 
-    fn refused(&self) -> BoxFuture<'_, bool> {
+    fn dial(&self) -> BoxFuture<'_, Option<Class>> {
         Box::pin(async {
-            let Some(dial) = &self.dial else {
-                return false;
-            };
-            matches!(dial.class().await, Some(Class::Refused | Class::Dns))
+            match &self.dial {
+                Some(dial) => dial.class().await,
+                None => None,
+            }
         })
     }
 }
