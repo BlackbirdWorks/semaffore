@@ -1,0 +1,312 @@
+//! `/info` `openTelemetry` against what the Go relay answered for the same settings (recorded from a real run of it):
+//! the same field names, types and omissions, and the same values. The one value that differs is `propagators`: this
+//! relay sends `traceparent` and `tracestate` and no baggage, and says so.
+#![cfg(test)]
+
+use semaffore::describe::describe;
+use semaffore_config::Bootstrap;
+use semaffore_otel::Variables;
+
+/// A credential-looking value, kept base64 as the repository rules ask.
+fn token() -> String {
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "Y29sbGVjdG9yLXRva2Vu",
+    )
+    .unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+fn variables(pairs: &[(&str, &str)]) -> Variables {
+    Variables::read(|name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+}
+
+#[test]
+fn open_telemetry_is_described_as_semaphore_describes_it() {
+    struct Case {
+        name: &'static str,
+        tracing: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the file sets endpoint, service and sampler",
+            tracing: "tracing: {otlpEndpoint: \"http://127.0.0.1:1/x?token=@TOKEN@\", serviceName: svc, sampler: traceidratio}",
+            env: &[("OTEL_TRACES_SAMPLER_ARG", "0.5")],
+            want: include_str!("fixtures/info_otel_bootstrap.json"),
+        },
+        Case {
+            name: "the environment sets endpoint and service",
+            tracing: "tracing: {}",
+            env: &[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+                ("OTEL_SERVICE_NAME", "envsvc"),
+            ],
+            want: include_str!("fixtures/info_otel_environment.json"),
+        },
+        Case {
+            name: "nothing is configured",
+            tracing: "tracing: {}",
+            env: &[],
+            want: include_str!("fixtures/info_otel_off.json"),
+        },
+    ];
+    for case in cases {
+        let yaml = format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  {}\n",
+            case.tracing.replace("@TOKEN@", &token())
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let tracing = bootstrap.observability.tracing.as_ref();
+        let variables = variables(case.env);
+        let on = (
+            semaffore_otel::enabled(tracing, &variables),
+            semaffore_otel::metrics_enabled(tracing, &variables),
+        );
+        let got = serde_json::to_value(describe(tracing, on, &variables)).unwrap();
+        let mut want: serde_json::Value = serde_json::from_str(case.want).unwrap();
+        if let Some(propagators) = want.get_mut("propagators") {
+            *propagators = serde_json::json!(["traceparent", "tracestate"]);
+        }
+        assert_eq!(got, want, "{}", case.name);
+    }
+}
+
+/// The sampler `/info` reports is the one the tracer runs, from the file, the environment or both (semaphore
+/// `samplerOf`): the file wins, a name is read without case and spaces, and what the SDK did not take as written is
+/// shown as `samplerConfigured`.
+#[test]
+fn the_sampler_is_the_one_that_runs() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: (&'static str, &'static str, Option<&'static str>),
+    }
+    let cases = [
+        Case {
+            name: "nothing sets it",
+            file: "",
+            env: &[],
+            want: ("parentbased_always_on", "default", None),
+        },
+        Case {
+            name: "the file",
+            file: ", sampler: always_off",
+            env: &[],
+            want: ("always_off", "bootstrap", None),
+        },
+        Case {
+            name: "the environment",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            want: ("always_off", "environment", None),
+        },
+        Case {
+            name: "both, the file wins",
+            file: ", sampler: always_on",
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            want: ("always_on", "bootstrap", None),
+        },
+        Case {
+            name: "a ratio from the environment",
+            file: "",
+            env: &[
+                ("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", "0.3"),
+            ],
+            want: ("parentbased_traceidratio(0.3)", "environment", None),
+        },
+        Case {
+            name: "a bad ratio is 1 and says what was written",
+            file: "",
+            env: &[
+                ("OTEL_TRACES_SAMPLER", "traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", "x"),
+            ],
+            want: ("traceidratio(1)", "environment", Some("traceidratio(x)")),
+        },
+        Case {
+            name: "an unknown name is the default and says what was written",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", "bogus")],
+            want: ("parentbased_always_on", "environment", Some("bogus")),
+        },
+        Case {
+            name: "case and spaces are not part of the name",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", " ALWAYS_OFF ")],
+            want: ("always_off", "environment", None),
+        },
+    ];
+    for case in cases {
+        let yaml = format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"{}}}\n",
+            case.file
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let variables = variables(case.env);
+        let info = describe(
+            bootstrap.observability.tracing.as_ref(),
+            (true, false),
+            &variables,
+        );
+        let traces = info.traces().expect("traces are on");
+        let configured =
+            (!traces.sampler_configured().is_empty()).then_some(traces.sampler_configured());
+        assert_eq!(
+            (traces.sampler(), traces.sampler_source(), configured),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// `/info` shows the host and port of the endpoint and nothing else, from the file and from the environment: no user
+/// name, password, path or query (semaphore `hostOf`: the Host of the parsed URL; the same value, run against the Go
+/// relay with a file endpoint with a query: `127.0.0.1:1`).
+#[test]
+fn the_endpoint_is_host_and_port_only_for_every_source() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: (&'static str, &'static str),
+    }
+    let cases = [
+        Case {
+            name: "the file with a path and a query",
+            file: "https://127.0.0.1:1/p/@TOKEN@/v1/traces?key=@TOKEN@",
+            env: &[],
+            want: ("127.0.0.1:1", "bootstrap"),
+        },
+        Case {
+            name: "the signal variable with user info, a path and a query",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "https://u:@TOKEN@@collector:4318/p/@TOKEN@?key=@TOKEN@#@TOKEN@",
+            )],
+            want: ("collector:4318", "environment"),
+        },
+        Case {
+            name: "the general variable with a query",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://collector/x?key=@TOKEN@",
+            )],
+            want: ("collector", "environment"),
+        },
+        Case {
+            name: "the file wins over the variables",
+            file: "http://file:1",
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://env:2")],
+            want: ("file:1", "bootstrap"),
+        },
+        Case {
+            name: "a file endpoint that is not a URL is not used, the variable stands",
+            file: "collector:4317",
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://env:2")],
+            want: ("env:2", "environment"),
+        },
+        Case {
+            name: "a file endpoint that is not a URL is not used, the default stands",
+            file: "collector:4317",
+            env: &[("OTEL_TRACES_EXPORTER", "otlp")],
+            want: ("localhost:4318", "environment"),
+        },
+    ];
+    for case in cases {
+        let token = token();
+        let endpoint = if case.file.is_empty() {
+            String::new()
+        } else {
+            format!("otlpEndpoint: \"{}\"", case.file.replace("@TOKEN@", &token))
+        };
+        let yaml = format!(
+            "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{{endpoint}}}\n"
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let pairs: Vec<(String, String)> = case
+            .env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.replace("@TOKEN@", &token)))
+            .collect();
+        let variables = Variables::read(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        });
+        let info = describe(
+            bootstrap.observability.tracing.as_ref(),
+            (true, true),
+            &variables,
+        );
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(!text.contains(&token), "{}: the token is shown", case.name);
+        let traces = info.traces().expect("traces are on");
+        assert_eq!(
+            (traces.endpoint(), traces.source()),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// An exporter variable that names another exporter does not change what runs: the OTLP exporter over HTTP, so that is
+/// what `/info` says.
+#[test]
+fn the_exporter_is_the_one_that_runs() {
+    struct Case {
+        name: &'static str,
+        env: &'static [(&'static str, &'static str)],
+        want: (&'static str, &'static str, &'static str, &'static str),
+    }
+    let cases = [
+        Case {
+            name: "console is not an exporter of this relay",
+            env: &[("OTEL_TRACES_EXPORTER", "console")],
+            want: ("otlp", "http/protobuf", "localhost:4318", "environment"),
+        },
+        Case {
+            name: "grpc is not spoken, the HTTP exporter runs",
+            env: &[
+                ("OTEL_TRACES_EXPORTER", "otlp"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ],
+            want: ("otlp", "http/protobuf", "localhost:4318", "environment"),
+        },
+    ];
+    for case in cases {
+        let bootstrap = Bootstrap::from_yaml(
+            "version: 2\nconnections:\n  c: {type: file, path: x}\nflagSets:\n  sources: [{connection: c, prefix: f/}]\n",
+        )
+        .unwrap();
+        let variables = variables(case.env);
+        let tracing = bootstrap.observability.tracing.as_ref();
+        let on = semaffore_otel::enabled(tracing, &variables);
+        let info = describe(tracing, (on, false), &variables);
+        let traces = info.traces().expect("traces are on");
+        assert_eq!(
+            (
+                traces.exporter(),
+                traces.protocol(),
+                traces.endpoint(),
+                traces.source()
+            ),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}

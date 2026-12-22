@@ -1,0 +1,184 @@
+//! What `/info` says of OpenTelemetry (semaphore `OtelService.Describe`).
+//!
+//! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
+//! The `OTEL_*` variables are passed in as the values the tracer was built from.
+
+use semaffore_config::{Bootstrap, Sampler, Tracing};
+use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
+use semaffore_otel::{SamplerChoice, Variables};
+
+const BOOTSTRAP: &str = "bootstrap";
+const ENVIRONMENT: &str = "environment";
+const DEFAULT: &str = "default";
+const SAMPLER_DEFAULT: &str = "parentbased_always_on";
+
+/// The settings of OpenTelemetry as `/info` tells them.
+///
+/// `traces` and `metrics` say which signal is on. This relay sends `traceparent` and `tracestate`; the sampler is the
+/// one the tracer runs, from the file or `OTEL_TRACES_SAMPLER`. The exporter is always OTLP over HTTP, which is the one
+/// this relay has, so an exporter variable that names another one is described as the OTLP exporter that runs.
+///
+/// ```
+/// use semaffore::describe::describe;
+/// use semaffore_otel::Variables;
+///
+/// let none = Variables::default();
+/// let info = describe(None, (false, false), &none);
+/// assert!(!info.enabled());
+/// ```
+#[must_use]
+pub fn describe(
+    tracing: Option<&Tracing>,
+    (traces, metrics): (bool, bool),
+    variables: &Variables,
+) -> OpenTelemetryInfo {
+    let env = |name: &str| variables.get(name).map(str::to_owned);
+    if !(traces || metrics) {
+        return OpenTelemetryInfo::off(off_reason(&env));
+    }
+    let configured = tracing.and_then(|t| t.service_name.as_deref().filter(|n| !n.is_empty()));
+    let (name, source) = service_of(configured, &env);
+    let mut info = OpenTelemetryInfo::on(
+        (name, source),
+        vec!["traceparent".to_owned(), "tracestate".to_owned()],
+    );
+    let endpoint = tracing.and_then(|t| t.otlp_endpoint.as_deref().filter(|e| !e.is_empty()));
+    if traces {
+        let signal = signal_of(
+            endpoint,
+            &env,
+            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER"),
+        )
+        .with_sampler(sampler_of(tracing.and_then(|t| t.sampler), &env));
+        info = info.with_traces(signal);
+    }
+    if metrics {
+        info = info.with_metrics(signal_of(
+            endpoint,
+            &env,
+            (
+                "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+                "OTEL_METRICS_EXPORTER",
+            ),
+        ));
+    }
+    info
+}
+
+/// The service name and where it comes from: the file, then the environment, then the default.
+fn service_of(
+    configured: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (String, &'static str) {
+    if let Some(name) = configured {
+        return (name.to_owned(), BOOTSTRAP);
+    }
+    if let Some(name) = env("OTEL_SERVICE_NAME").or_else(|| service_from_attributes(env)) {
+        return (name, ENVIRONMENT);
+    }
+    ("semaffore".to_owned(), DEFAULT)
+}
+
+fn off_reason(env: &dyn Fn(&str) -> Option<String>) -> &'static str {
+    if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        "OTEL_SDK_DISABLED=true"
+    } else if env("OTEL_TRACES_EXPORTER").as_deref() == Some("none")
+        && env("OTEL_METRICS_EXPORTER").as_deref() == Some("none")
+    {
+        "the exporters of the traces and of the metrics are none"
+    } else {
+        "no endpoint or exporter configured"
+    }
+}
+
+fn service_from_attributes(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    env("OTEL_RESOURCE_ATTRIBUTES")?
+        .split(',')
+        .find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key.trim() == "service.name" && !value.trim().is_empty())
+                .then(|| value.trim().to_owned())
+        })
+}
+
+fn signal_of(
+    bootstrap_endpoint: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    (endpoint_var, exporter_var): (&str, &str),
+) -> SignalInfo {
+    let mut source = if env(exporter_var).is_some() {
+        ENVIRONMENT
+    } else {
+        DEFAULT
+    };
+    // the same order and the same rule as the exporter: a value that is not a URL is not used
+    let usable = |value: String| value.contains("://").then_some(value);
+    let raw = if let Some(endpoint) = bootstrap_endpoint.filter(|e| e.contains("://")) {
+        source = BOOTSTRAP;
+        endpoint.to_owned()
+    } else if let Some(endpoint) = env(endpoint_var)
+        .and_then(usable)
+        .or_else(|| env("OTEL_EXPORTER_OTLP_ENDPOINT").and_then(usable))
+    {
+        source = ENVIRONMENT;
+        endpoint
+    } else {
+        "localhost:4318".to_owned()
+    };
+    SignalInfo::new("otlp", "http/protobuf", source).with_endpoint(host_of(&raw))
+}
+
+/// The host and port of an endpoint, which is a URL or a host and port: nothing else of it is shown.
+fn host_of(endpoint: &str) -> String {
+    let rest = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // a user name and a password are not part of the host
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .to_owned()
+}
+
+/// The sampler that runs, where it comes from, and the setting as written when the sampler did not take it as it is.
+fn sampler_of(
+    configured: Option<Sampler>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (String, String, String) {
+    SamplerChoice::resolve(
+        configured,
+        env("OTEL_TRACES_SAMPLER").as_deref(),
+        env("OTEL_TRACES_SAMPLER_ARG").as_deref(),
+    )
+    .map_or_else(
+        || {
+            (
+                SAMPLER_DEFAULT.to_owned(),
+                DEFAULT.to_owned(),
+                String::new(),
+            )
+        },
+        |choice| {
+            (
+                choice.name,
+                choice.source.to_owned(),
+                choice.configured.unwrap_or_default(),
+            )
+        },
+    )
+}
+
+/// [`describe`] for the bootstrap file, with the signals that are on and the variables the tracer was built from.
+#[must_use]
+pub fn of_bootstrap(bootstrap: &Bootstrap, variables: &Variables) -> OpenTelemetryInfo {
+    let tracing = bootstrap.observability.tracing.as_ref();
+    describe(
+        tracing,
+        (
+            semaffore_otel::enabled(tracing, variables),
+            semaffore_otel::metrics_enabled(tracing, variables),
+        ),
+        variables,
+    )
+}

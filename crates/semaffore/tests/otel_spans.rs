@@ -26,6 +26,7 @@ fn settings(trusted: bool, skip: &[&str]) -> Settings {
         trusted_caller: trusted,
         version: "test".to_owned(),
         ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
     }
 }
 
