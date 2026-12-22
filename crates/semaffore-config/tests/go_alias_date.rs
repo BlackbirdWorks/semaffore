@@ -80,3 +80,29 @@ fn a_date_of_the_bootstrap_file_is_no_string() {
     let cache = "version: 2\ncacheDir: 2024-01-01\nconnections:\n  c: {type: file, path: /tmp}\nflags:\n  sources:\n    - {connection: c, key: a.yaml}\n";
     assert!(Bootstrap::from_yaml(cache).is_err(), "a date as cacheDir");
 }
+
+/// Each of these is a list of strings without an entry, so a flag set that is public, in both readers.
+#[test]
+fn the_forms_of_api_keys_that_make_a_set_public() {
+    let cases = [
+        "name: x\n",
+        "apiKeys:\n",
+        "apiKeys: null\n",
+        "apiKeys: []\n",
+        "apiKeys: [~]\n",
+        "apiKeys: [null]\n",
+        "apiKeys: [null,]\n",
+        "apiKeys:\n  -\n",
+        "apiKeys: [!!null \"\"]\n",
+    ];
+    for input in cases {
+        let got = SetFile::from_yaml(input).map(|file| file.api_keys.len());
+        assert_eq!(got.ok(), Some(0), "{input:?}");
+    }
+    let empty = SetFile::from_yaml("apiKeys: [\"\"]\n").map(|file| file.api_keys.len());
+    assert_eq!(
+        empty.ok(),
+        Some(1),
+        "an empty text is a key, which the relay refuses"
+    );
+}
