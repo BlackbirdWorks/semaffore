@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use semaffore_core::cache::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
+use semaffore_core::text::hex;
 use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
 
@@ -34,11 +35,7 @@ fn sealed(document: &[u8]) -> Vec<u8> {
         hash.update(format!("{}:", part.len()));
         hash.update(part);
     }
-    let digest: String = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = hex(&hash.finalize());
     serde_json::json!({
         "etag": "\"e\"",
         "digest": digest,

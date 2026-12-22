@@ -2417,9 +2417,11 @@ impl Loader {
         previous
     }
 
-    /// The definition of the flag set file that a taken-over flag set came from starts with the last good content that
-    /// the removed place had of its flag files; no other definition gets it.
-    fn start_from_taken(&mut self, def: &SetDef) {
+    /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
+    /// the last good content that the removed place had of its flag files; no other definition gets it.
+    fn begin_build(&mut self, def: &SetDef) {
+        self.build_modified = def.modified;
+        self.build_records.clear();
         let Some((file, copies)) = self.taken.get(&def.name) else {
             return;
         };
@@ -2438,13 +2440,11 @@ impl Loader {
             set_label: &def.label,
             set_name: &def.name,
         };
-        self.start_from_taken(def);
+        self.begin_build(def);
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut versions = vec![def.object_version.as_str().to_owned()];
         // the date of a flag set: the newest modification time among its flag set file and the files it names, none
         // when the store reported none, never the clock of this process (`stage.dateOf`)
-        self.build_modified = def.modified;
-        self.build_records.clear();
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
         for (index, entry) in def.entries.iter().enumerate() {

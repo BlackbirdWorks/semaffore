@@ -388,6 +388,15 @@ impl Rig {
         assert!(done(), "{what}");
     }
 
+    /// Another spelling of the prefix: a new place that covers the flag set files of the first one.
+    fn respell(&self) {
+        self.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+    }
+
     async fn stopped(self) {
         self.stop.send_replace(true);
         let joined = tokio::time::timeout(GUARD, self.task).await;
@@ -1264,12 +1273,7 @@ async fn a_taken_over_flag_set_keeps_the_last_good_content_of_each_file() {
             double.put("p/f.yaml", TWO);
         }
         let before = rig.status.passes();
-        // another spelling of the prefix: a new place that covers the flag set file
-        rig.sources.send_replace(vec![SetSource {
-            connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
-        }]);
+        rig.respell();
         // one report of the change itself, one of the new place
         rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), case.want.0, "{}: first", case.name);

@@ -1448,7 +1448,11 @@ impl SnapshotCache for Panics {
     fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         self.saves
             .send_modify(|saves| *saves = saves.saturating_add(1));
-        Box::pin(async { panic!("the double panics") })
+        Box::pin(async move {
+            // the count is over zero by now: this panics on every call
+            assert_eq!(*self.saves.borrow(), 0, "the double panics");
+            false
+        })
     }
 }
 
@@ -1493,10 +1497,10 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
             None,
         ));
         let mut tried = saves.subscribe();
-        let saved = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
+        let first = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
-        assert!(saved, "{}: no save was tried", case.name);
+        assert!(first, "{}: no save was tried", case.name);
         lock(&files.files).insert(
             "one/c.yaml".to_owned(),
             "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n".to_owned(),
