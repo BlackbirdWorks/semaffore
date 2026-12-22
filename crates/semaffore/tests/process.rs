@@ -1552,3 +1552,41 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
         assert_eq!(got["lastReload"]["code"], case.code, "{}", case.name);
     }
 }
+
+#[test]
+fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
+    struct Case {
+        name: &'static str,
+        max_objects: usize,
+        readyz: u16,
+    }
+    let cases = [
+        Case {
+            name: "the bound below the flag set files",
+            max_objects: 1,
+            readyz: 503,
+        },
+        Case {
+            name: "the bound at the flag set files",
+            max_objects: 2,
+            readyz: 200,
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let root = site.dir.path();
+        std::fs::write(root.join("flagsets").join("t.yaml"), SET).unwrap();
+        let bound = format!("jitter: 0\n  maxObjects: {}", case.max_objects);
+        site.write(&site.bootstrap(port, "").replace("jitter: 0", &bound));
+        let config = site.config();
+        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+        let mut got = None;
+        until(|| {
+            got = status(port, "/readyz");
+            got == Some(case.readyz)
+        });
+        assert_eq!(got, Some(case.readyz), "{}: {}", case.name, relay.output());
+        assert!(relay.child.try_wait().unwrap().is_none(), "{}", case.name);
+    }
+}

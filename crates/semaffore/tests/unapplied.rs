@@ -100,8 +100,8 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case("notifiers", "notifiers: {a: {kind: slack}}\n", &["notifiers"]),
         case(
             "flag set options",
-            "flagSets: {maxObjects: 5, eventAccelerator: {connection: q}, sources: [{connection: fs, prefix: s/}]}\n",
-            &["flagSets.eventAccelerator", "flagSets.maxObjects"],
+            "flagSets: {eventAccelerator: {connection: q}, sources: [{connection: fs, prefix: s/}]}\n",
+            &["flagSets.eventAccelerator"],
         ),
         case(
             "server endpoints",

@@ -215,12 +215,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             out.push(IgnoredKey::Setting(path));
         }
     };
-    note(
-        file.flag_sets
-            .as_ref()
-            .is_some_and(|s| given(s.max_objects)),
-        "flagSets.maxObjects",
-    );
     if let Some(segments) = &file.segments {
         note(segments.wait_for_stores, "segments.waitForStores");
         note(

@@ -289,6 +289,7 @@ pub async fn run_with(
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
+    let loader = loader.with_max_objects(parts.max_objects);
     let (listeners, telemetry) = bind_or_stop(
         Wanted {
             address: &parts.address,

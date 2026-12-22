@@ -101,6 +101,8 @@ pub struct Parts {
     pub pass_trace: PassTrace,
     /// The poll schedule.
     pub poll: PollSettings,
+    /// `flagSets.maxObjects`; none when unset.
+    pub max_objects: Option<usize>,
     /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
     pub config_sync_interval: Duration,
     /// The settings of the server.
@@ -294,6 +296,11 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         sources,
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        max_objects: bootstrap
+            .flag_sets
+            .as_ref()
+            .and_then(|sets| sets.max_objects)
+            .and_then(|max| usize::try_from(max).ok()),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,

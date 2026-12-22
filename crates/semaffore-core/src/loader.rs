@@ -651,9 +651,14 @@ struct Lacks {
     unlisted: bool,
 }
 
+/// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
+const DEFAULT_MAX_OBJECTS: usize = 20_000;
+
 /// Loads flag sets and publishes them.
 pub struct Loader {
     cfg: LoaderConfig,
+    // the most flag set files a pass takes from one place
+    max_objects: usize,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -802,6 +807,7 @@ impl Loader {
             stats: LoaderStats::default(),
             tracer: None,
             segment_setup: None,
+            max_objects: DEFAULT_MAX_OBJECTS,
             segment_files: HashMap::new(),
             segment_digests: HashMap::new(),
             published: None,
@@ -904,6 +910,7 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.max_objects = self.max_objects;
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.lane = Some(LaneLink::new(key, place));
@@ -1389,6 +1396,42 @@ impl Loader {
                 segment: segment.clone(),
             })
             .collect()
+    }
+
+    /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.
+    #[must_use]
+    pub fn with_max_objects(mut self, max: Option<usize>) -> Self {
+        self.max_objects = max.unwrap_or(DEFAULT_MAX_OBJECTS);
+        self
+    }
+
+    /// semaphore `discover`: a place with more flag set files than the bound, or more than twice that many keys, is not
+    /// listed: its flag sets stay as they are.
+    fn over_budget(&mut self, index: usize, objects: &[ObjectInfo]) -> bool {
+        let files = objects
+            .iter()
+            .filter(|o| require_yaml(&o.key).is_ok())
+            .count();
+        let prefix = self.cfg.set_sources.get(index).and_then(|spec| {
+            let prefix = spec.prefix.as_deref()?;
+            Some(format!("{}/{prefix}", spec.connection))
+        });
+        let Some(source) = prefix.filter(|_| {
+            files > self.max_objects || objects.len() > self.max_objects.saturating_mul(2)
+        }) else {
+            return false;
+        };
+        self.listing = Listing::Failed;
+        self.incomplete = true;
+        self.unlisted.push(IncompleteSource {
+            source,
+            code: "over-budget",
+        });
+        self.listing_failures.push(format!(
+            "{files} flag set files, the limit is {}",
+            self.max_objects
+        ));
+        true
     }
 
     /// Start a background root span for each pass (`flagsource poll`).
@@ -2004,6 +2047,9 @@ impl Loader {
                 )
                 .await
             {
+                Ok(objects) if self.over_budget(index, &objects) => {
+                    *failures = failures.saturating_add(1);
+                }
                 Ok(objects) => {
                     let mut found = Vec::new();
                     let mut any = false;
