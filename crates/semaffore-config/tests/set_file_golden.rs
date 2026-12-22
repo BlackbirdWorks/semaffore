@@ -11,7 +11,16 @@ use serde::Deserialize;
 const ROWS: &str = include_str!("golden/set_file_rows.jsonl");
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
-const KNOWN_DIFFERENCES: [(&str, &str); 0] = [];
+const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
+const KNOWN_DIFFERENCES: [(&str, &str); 4] = [
+    ("key escape slash", SLASH),
+    ("key and another escape slash", SLASH),
+    ("escaped slash key", SLASH),
+    (
+        "key tag with a nul",
+        "the C API gives a tag as a NUL terminated string, so it is cut at %00 (#96)",
+    ),
+];
 
 #[derive(Deserialize)]
 struct Row {

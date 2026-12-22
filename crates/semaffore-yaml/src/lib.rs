@@ -50,7 +50,10 @@ pub enum Event {
     /// The last event.
     StreamEnd,
     /// The start of a document.
-    DocumentStart,
+    DocumentStart {
+        /// The major and minor number of its `%YAML` directive, if it has one.
+        version: Option<(i32, i32)>,
+    },
     /// The end of a document.
     DocumentEnd,
     /// `*anchor`

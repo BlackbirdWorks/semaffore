@@ -11,14 +11,8 @@ use semaffore_yaml::{CollectionStyle, Error, Event as Parsed, Mark, Marked, Pars
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
 
-/// libyaml reads the escape `\/` in a double quoted string, `yaml.v3` refuses it.
-const UNKNOWN_ESCAPE: &str = "found unknown escape character";
-
-/// Whether the source of a double quoted scalar, which the parser accepted, holds the escape `\/`. Splitting at each
-/// pair of backslashes leaves a backslash only where it starts an escape.
-fn has_slash_escape(source: &str) -> bool {
-    source.split(r"\\").any(|part| part.contains(r"\/"))
-}
+/// What `yaml.v3` says about a `%YAML` directive other than `1.1`; libyaml also takes `1.2`.
+const INCOMPATIBLE: &str = "found incompatible YAML document";
 
 /// One event. An anchor is a number, `0` for none; an alias carries the number of the latest anchor of its name.
 pub(super) enum Event {
@@ -131,8 +125,6 @@ impl<'a> Events<'a> {
         &self,
         mut take: impl FnMut(Event, (usize, usize)) -> Result<bool, E>,
     ) -> Result<(), E> {
-        // the marks of the parser count bytes from behind a byte order mark
-        let marked = self.text.strip_prefix('\u{feff}').unwrap_or(self.text);
         let mut parser = Parser::new(self.text.as_bytes()).map_err(Fault::from)?;
         let mut anchors = Anchors::default();
         let mut levels = Levels::default();
@@ -148,7 +140,12 @@ impl<'a> Events<'a> {
             let event = match parsed {
                 Parsed::StreamStart => Event::StreamStart,
                 Parsed::StreamEnd => Event::StreamEnd,
-                Parsed::DocumentStart => Event::DocumentStart,
+                Parsed::DocumentStart { version } => {
+                    if version.is_some_and(|version| version != (1, 1)) {
+                        return Err(Fault::Syntax(INCOMPATIBLE, Some(at)).into());
+                    }
+                    Event::DocumentStart
+                }
                 Parsed::DocumentEnd => Event::DocumentEnd,
                 Parsed::Alias { anchor } => {
                     Event::Alias(anchors.ids.get(&anchor).copied().unwrap_or(0))
@@ -159,13 +156,6 @@ impl<'a> Events<'a> {
                     value,
                     style,
                 } => {
-                    if style == ScalarStyle::DoubleQuoted
-                        && marked
-                            .get(start.index..end.index)
-                            .is_some_and(has_slash_escape)
-                    {
-                        return Err(Fault::Syntax(UNKNOWN_ESCAPE, Some(at)).into());
-                    }
                     if style == ScalarStyle::Plain
                         && value.contains('?')
                         && let Some(problem) = levels.question_mark()

@@ -1,0 +1,3 @@
+{"yaml": "f:\n  variations: {a: \"x\\/y\"}\n  defaultRule: {variation: a}\n", "reason": "libyaml reads the escape \\/ and yaml.v3 does not; the parser events do not say which escape was written (#96)"}
+{"yaml": "f:\n  variations:\n    a: !!str%00x y\n  defaultRule: {variation: a}\n", "reason": "the C API gives a tag as a NUL terminated string, so it is cut at %00 (#96)"}
+{"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata: {m: !!int%00 5}\n", "reason": "the C API gives a tag as a NUL terminated string, so it is cut at %00 (#96)"}

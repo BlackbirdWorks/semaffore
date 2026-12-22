@@ -342,7 +342,6 @@ impl Tree {
     }
 
     fn build(text: &str, loose_tail: bool) -> Result<Self, Stop> {
-        check_directives(text).map_err(Stop::Refused)?;
         let mut tree = Self::empty();
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
@@ -710,25 +709,6 @@ const fn allowed_alias_ratio(decodes: usize) -> usize {
         .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
 }
 
-/// The directives before the first document: yaml.v3 reads `%TAG` and `%YAML 1.1` and refuses any other.
-fn check_directives(text: &str) -> Result<(), &'static str> {
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim_end();
-        if line.is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        if !line.starts_with('%') {
-            break;
-        }
-        let mut words = line.split_ascii_whitespace();
-        match (words.next(), words.next()) {
-            (Some("%YAML"), Some("1.1")) | (Some("%TAG"), _) => {}
-            _ => return Err("the file has a directive that is not read"),
-        }
-    }
-    Ok(())
-}
-
 fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
     if anchor != 0 {
         anchors.insert(anchor, id);
@@ -764,8 +744,12 @@ impl<'a> Reader<'a> {
 
     /// The node after aliases, counted against the bounds.
     fn node(&self) -> Result<(Id, &'a Node), ReadError> {
-        self.tree
-            .step(self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))))?;
+        // `yaml.v3` decodes the alias itself and then the node it names; only the second is alias-driven
+        let alias = matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
+        if alias {
+            self.tree.step(self.aliased)?;
+        }
+        self.tree.step(self.aliased || alias)?;
         if self.depth > MAX_DEPTH {
             return Err(ReadError::Reason(TOO_BIG));
         }
@@ -808,6 +792,12 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
             Node::Scalar(scalar) if self.tree.bootstrap && fraction_of(scalar).is_some() => {
                 visitor.visit_f64(fraction_of(scalar).unwrap_or_default())
             }
+            // semaphore takes a date of the bootstrap file for nothing, not for its text: a newtype is taken by no field
+            Node::Scalar(scalar)
+                if self.tree.bootstrap && matches!(scalar_value(scalar), Ok(Resolved::Time(_))) =>
+            {
+                visitor.visit_newtype_struct(IntoDeserializer::<ReadError>::into_deserializer(()))
+            }
             Node::Scalar(scalar) => visit_value(
                 scalar_to_value(scalar, self.top).map_err(|reason| {
                     let error = ReadError::Reason(reason);
@@ -830,8 +820,9 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
-        let (id, _) = self.node()?;
-        if self.tree.is_null(id) {
+        // `yaml.v3` decodes into a pointer in one step: a value that is there is counted by what reads it
+        if self.tree.is_null(self.tree.target(self.id)) {
+            self.node()?;
             return visitor.visit_none();
         }
         visitor.visit_some(self)
@@ -840,6 +831,10 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {
         let (_, node) = self.node()?;
         match node {
+            // a string of the bootstrap file is a node semaphore resolves to a string (`tagMatches`)
+            Node::Scalar(scalar) if self.tree.bootstrap && node_tag(scalar) != "!!str" => {
+                Err(ReadError::Decode("expected a string".to_owned()))
+            }
             Node::Scalar(scalar) => visitor.visit_str(&text_of(scalar)?),
             _ => Err(de::Error::invalid_type(
                 de::Unexpected::Other("a collection"),
@@ -930,8 +925,8 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         if name == MEMBER {
-            let (_, node) = self.node()?;
-            if !matches!(node, Node::Scalar(scalar) if node_tag(scalar) == "!!str") {
+            let node = self.tree.nodes.get(self.tree.target(self.id));
+            if !matches!(node, Some(Node::Scalar(scalar)) if node_tag(scalar) == "!!str") {
                 return Err(ReadError::Decode("expected a string".to_owned()));
             }
         }

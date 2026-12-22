@@ -213,7 +213,15 @@ fn convert(raw: &yaml_event_t) -> Result<Option<Marked>, Error> {
     let event = match raw.type_ {
         yaml_event_type_t::YAML_STREAM_START_EVENT => Event::StreamStart,
         yaml_event_type_t::YAML_STREAM_END_EVENT => Event::StreamEnd,
-        yaml_event_type_t::YAML_DOCUMENT_START_EVENT => Event::DocumentStart,
+        yaml_event_type_t::YAML_DOCUMENT_START_EVENT => {
+            // SAFETY: the type says which member of the union the library filled
+            let document = unsafe { raw.data.document_start };
+            // SAFETY: the version of a document start is null or points to one the event owns
+            let version = unsafe { document.version_directive.as_ref() };
+            Event::DocumentStart {
+                version: version.map(|version| (version.major, version.minor)),
+            }
+        }
         yaml_event_type_t::YAML_DOCUMENT_END_EVENT => Event::DocumentEnd,
         yaml_event_type_t::YAML_ALIAS_EVENT => {
             // SAFETY: the type says which member of the union the library filled

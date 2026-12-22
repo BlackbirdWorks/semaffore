@@ -58,6 +58,7 @@ def cases():
         "whole null": "null",
     }.items():
         out.append((name, text, "a/b" if "a\\" in text else "real"))
+    out.append(("key tag with a nul", '{"apiKeys":[!!null%%00x k],%s}' % FLAGS, "k"))
     base = "apiKeys: [real]\nflags:\n  - key: f.yaml\n"
     for name, tail in {
         "second document": "---\nb: 1\n", "second empty": "---\n", "second bad": "---\n[\n",

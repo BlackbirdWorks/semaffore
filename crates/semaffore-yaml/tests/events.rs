@@ -40,7 +40,7 @@ fn short(event: &Event) -> String {
     match event {
         Event::StreamStart => "+S".to_owned(),
         Event::StreamEnd => "-S".to_owned(),
-        Event::DocumentStart => "+D".to_owned(),
+        Event::DocumentStart { .. } => "+D".to_owned(),
         Event::DocumentEnd => "-D".to_owned(),
         Event::Alias { anchor } => format!("*{anchor}"),
         Event::Scalar {
