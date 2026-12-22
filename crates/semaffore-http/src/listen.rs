@@ -414,9 +414,11 @@ where
                         peer,
                         service.clone(),
                         entry.clone().zip(slot.take()),
-                        Arc::clone(&flight),
-                        limits,
-                        drained.clone(),
+                        Served {
+                            flight: Arc::clone(&flight),
+                            limits,
+                            drained: drained.clone(),
+                        },
                     ));
                 }
                 Err(error) => {
@@ -473,16 +475,14 @@ async fn connection<S>(
     peer: SocketAddr,
     service: S,
     entry: Option<(Arc<Entry>, OwnedSemaphorePermit)>,
-    flight: Arc<Flight>,
-    limits: Limits,
-    drained: watch::Receiver<bool>,
+    served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
     match entry {
         None => {
-            let builder = if limits.h2c {
+            let builder = if served.limits.h2c {
                 builder(Builder::new(TokioExecutor::new()))
             } else {
                 builder(Builder::new(TokioExecutor::new())).http1_only()
@@ -492,7 +492,7 @@ async fn connection<S>(
                 peer,
                 h2: None,
             };
-            run(builder, conn, service, flight, limits, drained).await;
+            run(builder, conn, service, served).await;
         }
         Some((entry, slot)) => {
             let handshake = entry.accept(stream).await;
@@ -512,7 +512,7 @@ async fn connection<S>(
                 peer,
                 h2: Some(h2),
             };
-            run(builder, conn, service, flight, limits, drained).await;
+            run(builder, conn, service, served).await;
         }
     }
 }
@@ -942,19 +942,25 @@ struct Conn<I> {
     h2: Option<bool>,
 }
 
-async fn run<I, S>(
-    builder: Builder<TokioExecutor>,
-    conn: Conn<I>,
-    service: S,
+/// What every accepted connection of a listener shares.
+struct Served {
     flight: Arc<Flight>,
     limits: Limits,
-    mut drained: watch::Receiver<bool>,
-) where
+    drained: watch::Receiver<bool>,
+}
+
+async fn run<I, S>(builder: Builder<TokioExecutor>, conn: Conn<I>, service: S, served: Served)
+where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
     let Conn { stream, peer, h2 } = conn;
+    let Served {
+        flight,
+        limits,
+        mut drained,
+    } = served;
     let active = Arc::new(Requests::new());
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
