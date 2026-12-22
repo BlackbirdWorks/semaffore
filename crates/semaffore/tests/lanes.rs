@@ -1567,3 +1567,59 @@ async fn a_refusal_of_another_set_does_not_hide_the_taken_over_content() {
         rig.stopped().await;
     }
 }
+
+/// The unknown fields go with the content that is taken over: they are not told as cleared while they are served.
+#[tokio::test]
+async fn unknown_fields_go_with_what_is_taken_over() {
+    struct Case {
+        name: &'static str,
+        /// The flag file and the flag set file change while the sources change.
+        change: &'static [(&'static str, &'static str)],
+        /// How many lines say that the unknown fields are cleared.
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "an unchanged file",
+            change: &[],
+            want: 0,
+        },
+        Case {
+            name: "a flag set file that is not usable at the new place",
+            change: &[("sets/x.yaml", "{")],
+            want: 0,
+        },
+        Case {
+            name: "the field leaves the file",
+            change: &[("f.yaml", ONE)],
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let logs = capture_logs();
+        let double = Double::new(SET, &format!("{ONE}  nope: 1\n"));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(
+            logs.lines_with("unknown fields in flag files"),
+            1,
+            "{}: told",
+            case.name
+        );
+        for (key, text) in case.change {
+            double.put(key, text);
+        }
+        let before = rig.status.passes();
+        rig.respell();
+        rig.passes(before.saturating_add(2)).await;
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(3)).await;
+        assert_eq!(
+            logs.lines_with("unknown fields cleared"),
+            case.want,
+            "{}: cleared",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}

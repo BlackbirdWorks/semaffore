@@ -603,11 +603,13 @@ impl Gather {
     /// an object that two flag sets name counts once.
     fn tell_unknown(slots: &mut Slots) {
         let mut names: BTreeSet<&str> = BTreeSet::new();
+        // what is held is served, so its fields are still there
         let objects = slots
             .outs
             .iter()
             .flatten()
             .flat_map(|out| &out.entries)
+            .chain(slots.held.iter().flatten().map(|(entry, _)| entry))
             .filter(|entry| names.insert(entry.name.as_str()))
             .flat_map(|entry| &entry.unknown)
             .map(|object| (object.name(), object))

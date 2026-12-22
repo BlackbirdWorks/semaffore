@@ -612,6 +612,8 @@ impl RebuiltSets {
 pub struct FileCopy {
     id: ObjectId,
     content: Copied,
+    /// The unknown fields of the content: a file that is not read again has no other source of them.
+    unknown: Option<UnknownFields>,
 }
 
 #[derive(Debug, Clone)]
@@ -2471,7 +2473,15 @@ impl Loader {
             return;
         };
         let copies = copies.to_vec();
-        for FileCopy { id, content } in copies {
+        for FileCopy {
+            id,
+            content,
+            unknown,
+        } in copies
+        {
+            if let Some(unknown) = unknown {
+                self.unknown_fields.entry(id.clone()).or_insert(unknown);
+            }
             match content {
                 Copied::Flags(cached) => match self.flag_files.entry(id) {
                     std::collections::hash_map::Entry::Vacant(free) => {
@@ -3301,6 +3311,7 @@ impl Loader {
             Some(FileCopy {
                 id: id.clone(),
                 content: Copied::Flags(cached),
+                unknown: self.unknown_fields.get(id).cloned(),
             })
         });
         let segments = ids.iter().filter_map(|&id| {
@@ -3309,6 +3320,7 @@ impl Loader {
             Some(FileCopy {
                 id: id.clone(),
                 content: Copied::Segments(version.clone(), Arc::clone(doc), body),
+                unknown: self.unknown_fields.get(id).cloned(),
             })
         });
         flags.chain(segments).collect()
