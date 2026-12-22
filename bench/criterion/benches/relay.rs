@@ -42,8 +42,7 @@ fn state(keyed: bool) -> AppState {
     let set = FlagSetState::new(
         "bench".to_owned(),
         api_keys,
-        flags,
-        queries,
+        (flags, queries),
         "bench".to_owned(),
         Arc::default(),
     );

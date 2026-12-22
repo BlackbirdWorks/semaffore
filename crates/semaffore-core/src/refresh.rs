@@ -506,8 +506,7 @@ impl BoundedCheck {
     pub fn new(
         places: Arc<Places>,
         bound: Duration,
-        timer: Arc<dyn Waiter>,
-        slot_timer: Arc<dyn Waiter>,
+        (timer, slot_timer): (Arc<dyn Waiter>, Arc<dyn Waiter>),
         clock: Arc<dyn Elapsed>,
         interval: Duration,
     ) -> Self {

@@ -325,6 +325,42 @@ fn named_flags<'a>(keys: impl Iterator<Item = &'a str>) -> String {
     format!("{}{tail}", named.join(", "))
 }
 
+/// A file that a flag set file names: what it holds, for its label, and the object.
+struct Child<'a> {
+    of: &'a str,
+    id: &'a ObjectId,
+}
+
+impl<'a> Child<'a> {
+    const fn flags(id: &'a ObjectId) -> Self {
+        Self { of: "flags", id }
+    }
+
+    const fn segments(id: &'a ObjectId) -> Self {
+        Self { of: "segments", id }
+    }
+}
+
+/// A flag set file that was read and refused: the version the listing gave and the one read, why, the last good
+/// content and the file when only its API keys are refused.
+struct RefusedSet<'a> {
+    id: ObjectId,
+    listed: &'a Version,
+    read: Version,
+    reason: String,
+    previous: Option<Arc<SetFile>>,
+    claims_only: Option<Arc<SetFile>>,
+}
+
+/// What one round built of a flag set: whether the request limit cut it, whether a file had a problem, and the
+/// objects it read.
+struct Built<'a> {
+    state: FlagSetState,
+    cut: bool,
+    had_problem: bool,
+    touched: &'a BTreeSet<ObjectId>,
+}
+
 type SetParsed = (Result<SetFile, String>, Option<Arc<SetFile>>);
 
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
@@ -1604,13 +1640,12 @@ impl Loader {
     fn note_child(
         &mut self,
         owner: &Owner<'_>,
-        kind: &str,
-        id: &ObjectId,
+        Child { of, id }: Child<'_>,
         problem: (ProblemKind, String),
         kept: bool,
     ) {
         self.note(
-            child_label(owner, kind, id),
+            child_label(owner, of, id),
             Problem {
                 kind: problem.0,
                 reason: problem.1,
@@ -1836,9 +1871,11 @@ impl Loader {
         let kept = self.served.contains_key(set);
         self.note_child(
             owner,
-            "connection",
-            &id,
-            (ProblemKind::Invalid, reason),
+            Child {
+                of: "connection",
+                id: &id,
+            },
+            invalid(reason),
             kept,
         );
         true
@@ -1853,9 +1890,11 @@ impl Loader {
         let kept = self.served.contains_key(set);
         self.note_child(
             owner,
-            "connection",
-            &id,
-            (ProblemKind::Invalid, reason),
+            Child {
+                of: "connection",
+                id: &id,
+            },
+            invalid(reason),
             kept,
         );
     }
@@ -1906,7 +1945,7 @@ impl Loader {
         if self.segment_refused.get(&id) == Some(&info.version)
             && let Some(reason) = self.refusals.get(&id).cloned()
         {
-            self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
+            self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             self.lacks.segments |= !kept;
             return previous;
         }
@@ -1914,13 +1953,13 @@ impl Loader {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
-                self.note_child(owner, "segments", &id, problem, kept);
+                self.note_child(owner, Child::segments(&id), problem, kept);
                 self.lacks.segments |= !kept;
                 return previous;
             }
             Err(SourceError::Empty) => {
                 let problem = (ProblemKind::Empty, "the object is empty".to_owned());
-                self.note_child(owner, "segments", &id, problem, kept);
+                self.note_child(owner, Child::segments(&id), problem, kept);
                 self.lacks.segments |= !kept;
                 return previous;
             }
@@ -1930,7 +1969,7 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
-                self.note_child(owner, "segments", &id, problem, kept);
+                self.note_child(owner, Child::segments(&id), problem, kept);
                 self.lacks.segments |= !kept;
                 return previous;
             }
@@ -1969,7 +2008,7 @@ impl Loader {
                 self.refusals.insert(id.clone(), reason.clone());
                 self.segment_refused
                     .insert(id.clone(), info.version.clone());
-                self.note_child(owner, "segments", &id, (ProblemKind::Invalid, reason), kept);
+                self.note_child(owner, Child::segments(&id), invalid(reason), kept);
                 self.lacks.segments |= !kept;
                 previous
             }
@@ -2245,10 +2284,14 @@ impl Loader {
                 Some(file)
             }
             Err(reason) => self.refuse_set_file(
-                id,
-                (&info.version, object.version),
-                reason,
-                (previous, claims_only),
+                RefusedSet {
+                    id,
+                    listed: &info.version,
+                    read: object.version,
+                    reason,
+                    previous,
+                    claims_only,
+                },
                 failures,
             ),
         }
@@ -2257,12 +2300,17 @@ impl Loader {
     /// Note a flag set file that was read and refused, and what stands for it.
     fn refuse_set_file(
         &mut self,
-        id: ObjectId,
-        (listed, read): (&Version, Version),
-        reason: String,
-        (previous, claims_only): (Option<Arc<SetFile>>, Option<Arc<SetFile>>),
+        refused: RefusedSet<'_>,
         failures: &mut usize,
     ) -> Option<Arc<SetFile>> {
+        let RefusedSet {
+            id,
+            listed,
+            read,
+            reason,
+            previous,
+            claims_only,
+        } = refused;
         let kept = previous.is_some();
         let first = self
             .set_files
@@ -2308,7 +2356,7 @@ impl Loader {
             let refused = self.refusals.get(&id).cloned();
             let fresh = refused.is_none();
             if let Some(reason) = refused {
-                self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), good);
+                self.note_child(owner, Child::flags(&id), invalid(reason), good);
             }
             // a file that never loaded and was refused is left out, and is not read again until it changes
             return good.then_some((file, fresh, content));
@@ -2324,12 +2372,12 @@ impl Loader {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
-                self.note_child(owner, "flags", &id, problem, kept);
+                self.note_child(owner, Child::flags(&id), problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
             Err(SourceError::Empty) => {
                 let problem = (ProblemKind::Empty, "the object is empty".to_owned());
-                self.note_child(owner, "flags", &id, problem, kept);
+                self.note_child(owner, Child::flags(&id), problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
             Err(err) => {
@@ -2338,7 +2386,7 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
-                self.note_child(owner, "flags", &id, problem, kept);
+                self.note_child(owner, Child::flags(&id), problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
         };
@@ -2389,7 +2437,7 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 self.refusals.insert(id.clone(), reason.clone());
-                self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), kept);
+                self.note_child(owner, Child::flags(&id), invalid(reason), kept);
                 self.remember_refused_flags(id, &info.version, object.version);
                 previous.map(|(file, content)| (file, false, content))
             }
@@ -2608,7 +2656,7 @@ impl Loader {
                 "the object could not be listed".to_owned(),
             )
         };
-        self.note_child(owner, "flags", &file_id, problem, previous.is_some());
+        self.note_child(owner, Child::flags(&file_id), problem, previous.is_some());
         previous
     }
 
@@ -2946,7 +2994,7 @@ impl Loader {
             .get(&id)
             .map(|(version, doc)| (Arc::clone(doc), version.clone()));
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
-        self.note_child(owner, "segments", &id, problem, previous.is_some());
+        self.note_child(owner, Child::segments(&id), problem, previous.is_some());
         self.lacks.segments |= previous.is_none();
         previous
     }
@@ -3508,14 +3556,13 @@ impl Loader {
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
-    fn settle(
-        &mut self,
-        def: &SetDef,
-        state: FlagSetState,
-        (cut, had_problem): (bool, bool),
-        touched: &BTreeSet<ObjectId>,
-        entries: &mut Vec<LaneEntry>,
-    ) {
+    fn settle(&mut self, def: &SetDef, built: Built<'_>, entries: &mut Vec<LaneEntry>) {
+        let Built {
+            state,
+            cut,
+            had_problem,
+            touched,
+        } = built;
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
@@ -3748,7 +3795,13 @@ impl Loader {
             self.restored_records.remove(&def.name);
             self.taken.remove(&def.name);
         }
-        self.settle(def, state, (cut, had_problem), &files, entries);
+        let built = Built {
+            state,
+            cut,
+            had_problem,
+            touched: &files,
+        };
+        self.settle(def, built, entries);
         // every way of settling a flag set pushes exactly one entry
         if let Some(entry) = entries.last_mut() {
             entry.unknown = unknown;

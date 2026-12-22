@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
+use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
 use semaffore_core::report::RequestLimit;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
@@ -182,9 +182,11 @@ impl Relay {
         );
         let task = tokio::spawn(run_lanes(
             loader,
-            PollSettings::default(),
-            waits,
-            Spread::new(7),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
             stopped,
             None,
             None,

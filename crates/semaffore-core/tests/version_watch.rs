@@ -54,8 +54,7 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
     let set = FlagSetState::new(
         "set".to_owned(),
         Vec::new(),
-        BTreeMap::new(),
-        Queries::default(),
+        (BTreeMap::new(), Queries::default()),
         "v".to_owned(),
         Arc::new(AtomicU64::new(0)),
     )
@@ -69,8 +68,7 @@ fn republish(registry: &Registry, segments: &Arc<Segments>) {
     let set = FlagSetState::new(
         "set".to_owned(),
         Vec::new(),
-        BTreeMap::new(),
-        Queries::default(),
+        (BTreeMap::new(), Queries::default()),
         "v".to_owned(),
         Arc::new(AtomicU64::new(0)),
     )
@@ -281,8 +279,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
             FlagSetState::new(
                 format!("set{at}"),
                 Vec::new(),
-                BTreeMap::new(),
-                Queries::default(),
+                (BTreeMap::new(), Queries::default()),
                 "v".to_owned(),
                 Arc::new(AtomicU64::new(0)),
             )

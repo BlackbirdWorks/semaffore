@@ -277,8 +277,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
             FlagSetState::new(
                 "set".to_owned(),
                 Vec::new(),
-                BTreeMap::new(),
-                Queries::default(),
+                (BTreeMap::new(), Queries::default()),
                 "v".to_owned(),
                 Arc::new(AtomicU64::new(0)),
             )
@@ -328,8 +327,7 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
             FlagSetState::new(
                 format!("set{at}"),
                 Vec::new(),
-                BTreeMap::new(),
-                Queries::default(),
+                (BTreeMap::new(), Queries::default()),
                 "v".to_owned(),
                 Arc::new(AtomicU64::new(0)),
             )
@@ -392,8 +390,7 @@ impl Watched {
                 FlagSetState::new(
                     format!("set{at}"),
                     Vec::new(),
-                    BTreeMap::new(),
-                    Queries::default(),
+                    (BTreeMap::new(), Queries::default()),
                     "v".to_owned(),
                     Arc::new(AtomicU64::new(0)),
                 )

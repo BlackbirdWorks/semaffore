@@ -1056,8 +1056,7 @@ fn config_check(
     Arc::new(BoundedCheck::new(
         Arc::clone(places),
         WAIT,
-        Arc::new(TimerWaiter),
-        Arc::new(TimerWaiter),
+        (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
         clock,
         interval,
     ))

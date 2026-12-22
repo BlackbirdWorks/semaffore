@@ -80,8 +80,7 @@ impl FlagSetState {
     pub fn new(
         name: String,
         api_keys: Vec<ApiKey>,
-        flags: BTreeMap<String, Flag>,
-        queries: Queries,
+        (flags, queries): (BTreeMap<String, Flag>, Queries),
         version: String,
         counter: Arc<AtomicU64>,
     ) -> Self {

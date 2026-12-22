@@ -406,8 +406,7 @@ fn gate(interval: Duration) -> Gate {
     let check = Arc::new(semaffore_core::refresh::BoundedCheck::new(
         Arc::clone(&places),
         Duration::from_secs(2),
-        bound.clone(),
-        slots.clone(),
+        (bound.clone(), slots.clone()),
         clock_port,
         interval,
     ));
