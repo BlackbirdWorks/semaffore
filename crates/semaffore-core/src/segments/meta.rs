@@ -440,7 +440,7 @@ impl Segments {
         if let Some(every) = watch.plan.snapshots {
             let unloaded = now >= watch.retry_next
                 && self.snapshots.values().any(|snap| {
-                    snap.spec.connection == connection && !*lock(&snap.loaded)
+                    snap.spec.connection == connection && !snap.loaded.load(Ordering::Acquire)
                 });
             if now >= watch.snap_next || unloaded {
                 due.snapshots = true;
@@ -904,7 +904,7 @@ impl Segments {
                 return Refresh::Pull(None);
             }
         };
-        if *lock(&snap.loaded) && *lock(&snap.seen_version) == token {
+        if snap.loaded.load(Ordering::Acquire) && *lock(&snap.seen_version) == token {
             Refresh::Current
         } else {
             Refresh::Pull(token)
