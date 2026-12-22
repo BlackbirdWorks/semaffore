@@ -1,0 +1,6 @@
+apiVersion: semaphore/v1
+kind: FlagSet
+flagSets:
+  - name: s
+    sources:
+      - f-9646d8b9dc59-f8184f37

@@ -1,0 +1,108 @@
+{
+  "flagSources": {
+    "lastPass": "2026-12-22T03:01:02.66644538Z",
+    "contentChecksum": "7d2b2d9046ee54af936bd5ed54c92a03130cd0b7c4fcdc4bf45520392f82433c",
+    "objects": [
+      {
+        "name": "f-9646d8b9dc59-02ead8e3",
+        "kind": "flags",
+        "connection": "control",
+        "key": "f.yaml",
+        "checksum": "02ead8e3422b625dbaca3aa37fdd3fe2881d50a78120647c823467a57ed7fc0c",
+        "size": 68
+      },
+      {
+        "name": "s-1ee3cd6fad4f",
+        "kind": "flagSets",
+        "connection": "control",
+        "key": "flagsets/1ee3cd6fad4f.yaml",
+        "checksum": "3dd982c73a9818d1b6a432533297c13ce88a9beaab2b4d872930a51a7b5c85f4",
+        "size": 135
+      }
+    ],
+    "invalid": [
+      {
+        "file": "control/flagsets/s.yaml",
+        "reason": "flags control/f.yaml: the object is not a valid document: decode error at line 1",
+        "keptPrevious": true
+      }
+    ],
+    "generation": 2,
+    "passes": 10,
+    "failures": 0,
+    "passesSeen": 10,
+    "flagSets": 1,
+    "flags": 1
+  },
+  "reloads": {
+    "applied": 2,
+    "ignored": 1,
+    "rejected": 0
+  },
+  "staleness": {
+    "lastConfirmed": "2026-12-22T03:01:02.66644538Z",
+    "lastSuccessfulReload": "2026-12-22T03:00:56.670830269Z",
+    "ageSeconds": 0.824347812
+  },
+  "lastReload": {
+    "at": "2026-12-22T03:00:56.670830269Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 2
+  },
+  "lastApplied": {
+    "at": "2026-12-22T03:00:56.670830269Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 2
+  },
+  "flagSets": [
+    {
+      "name": "s",
+      "state": "ready",
+      "problems": [],
+      "flags": 1,
+      "apiKeys": 1,
+      "rejected": 0
+    }
+  ],
+  "objects": [
+    {
+      "name": "f-9646d8b9dc59-02ead8e3",
+      "kind": "flags",
+      "state": "ok",
+      "checksumHeld": "02ead8e3422b625dbaca3aa37fdd3fe2881d50a78120647c823467a57ed7fc0c",
+      "checksumListed": "02ead8e3422b625dbaca3aa37fdd3fe2881d50a78120647c823467a57ed7fc0c",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    },
+    {
+      "name": "s-1ee3cd6fad4f",
+      "kind": "flagSets",
+      "state": "ok",
+      "checksumHeld": "3dd982c73a9818d1b6a432533297c13ce88a9beaab2b4d872930a51a7b5c85f4",
+      "checksumListed": "3dd982c73a9818d1b6a432533297c13ce88a9beaab2b4d872930a51a7b5c85f4",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    }
+  ],
+  "withdrawn": [],
+  "pendingRestart": [],
+  "public": {
+    "sets": [],
+    "flags": 0,
+    "present": false
+  },
+  "state": {
+    "lastSaveError": "",
+    "saves": 0,
+    "saveErrors": 0,
+    "keptFlags": 0,
+    "enabled": false
+  },
+  "disabledAdminKeys": 0,
+  "generation": 2,
+  "snapshot": 2
+}

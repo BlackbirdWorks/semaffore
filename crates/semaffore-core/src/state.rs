@@ -8,13 +8,15 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use arc_swap::ArcSwap;
 use semaffore_config::{ApiKey, Flag, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
+use crate::cache::SetRecord;
+use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
 use tokio::sync::watch;
@@ -44,6 +46,8 @@ pub struct FlagSetState {
     pub flag_segments: BTreeMap<String, SegmentsHandle>,
     /// The rules of the flags that failed to evaluate and were told about, until this flag set is loaded again.
     pub failures: Arc<RuleFailureLog>,
+    /// What it was built from, kept only when the relay has a cache directory.
+    pub record: Option<Arc<SetRecord>>,
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
@@ -104,6 +108,7 @@ impl FlagSetState {
             segments: None,
             flag_segments: BTreeMap::new(),
             failures,
+            record: None,
         }
     }
 
@@ -203,6 +208,7 @@ impl Snapshot {
             segments: None,
             flag_segments,
             failures: Arc::new(RuleFailureLog::new(set.flags.iter(), counter)),
+            record: None,
         }
     }
 
@@ -241,6 +247,7 @@ impl Snapshot {
             segments: None,
             flag_segments,
             failures,
+            record: None,
         }
     }
 
@@ -278,8 +285,8 @@ impl Snapshot {
     }
 
     /// The flag sets that lost a key to the admin keys, and how many admin keys are disabled.
-    fn collisions(&self) -> (BTreeSet<String>, usize) {
-        let mut names = BTreeSet::new();
+    fn collisions(&self) -> Collisions {
+        let mut lost_keys: BTreeMap<String, usize> = BTreeMap::new();
         let mut disabled = 0_usize;
         for admin in self.admin.iter() {
             let lost: Vec<_> = self
@@ -288,9 +295,15 @@ impl Snapshot {
                 .filter(|set| set.api_keys.contains(admin))
                 .collect();
             disabled = disabled.saturating_add(usize::from(!lost.is_empty()));
-            names.extend(lost.into_iter().map(|set| set.name.clone()));
+            for set in lost {
+                let count = lost_keys.entry(set.name.clone()).or_default();
+                *count = count.saturating_add(1);
+            }
         }
-        (names, disabled)
+        Collisions {
+            lost_keys,
+            disabled_admin_keys: disabled,
+        }
     }
 
     /// The flags that need no key.
@@ -416,9 +429,11 @@ impl Registry {
 
     /// One error when a collision is new (semaphore `logCollisions`): flag set names and a count, never a key.
     fn tell_collisions(&self, told: &mut (BTreeSet<String>, usize), snapshot: &Snapshot) {
-        let (names, disabled) = snapshot.collisions();
+        let collisions = snapshot.collisions();
+        let disabled = collisions.disabled_admin_keys;
+        let names: BTreeSet<String> = collisions.lost_keys.keys().cloned().collect();
         if let Some(status) = &self.status {
-            status.collided(disabled > 0);
+            status.collided(collisions);
         }
         if !names.is_subset(&told.0) || disabled > told.1 {
             let flagsets = names.iter().cloned().collect::<Vec<_>>().join(",");
@@ -447,18 +462,47 @@ pub enum Readiness {
     NotReady(&'static str),
 }
 
+/// The keys that are both an admin key and a flag set key, in what is served (semaphore `deriveRouting`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Collisions {
+    /// How many API keys each flag set lost, by name.
+    pub lost_keys: BTreeMap<String, usize>,
+    /// How many admin keys are disabled.
+    pub disabled_admin_keys: usize,
+}
+
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
-    collided: AtomicBool,
+    collisions: ArcSwap<Collisions>,
     shutting_down: AtomicBool,
     waiting: AtomicBool,
     empty: AtomicBool,
     passes: AtomicU64,
     passes_tx: watch::Sender<u64>,
+    report: ArcSwap<LoadReport>,
+    limits: OnceLock<Vec<RequestLimit>>,
+    cache_dir: AtomicBool,
+    saves: AtomicU64,
+    save_errors: AtomicU64,
+    save_failed: AtomicBool,
+    pending_restart: ArcSwap<Vec<&'static str>>,
+}
+
+/// How the cache directory is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheState {
+    /// The relay has one.
+    pub enabled: bool,
+    /// Saves that worked.
+    pub saves: u64,
+    /// Saves that failed.
+    pub save_errors: u64,
+    /// The last save failed.
+    pub last_failed: bool,
 }
 
 impl Default for Status {
@@ -467,12 +511,19 @@ impl Default for Status {
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
-            collided: AtomicBool::new(false),
+            collisions: ArcSwap::default(),
             shutting_down: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             empty: AtomicBool::new(true),
             passes: AtomicU64::new(0),
             passes_tx: watch::channel(0).0,
+            report: ArcSwap::default(),
+            limits: OnceLock::new(),
+            cache_dir: AtomicBool::new(false),
+            saves: AtomicU64::new(0),
+            save_errors: AtomicU64::new(0),
+            save_failed: AtomicBool::new(false),
+            pending_restart: ArcSwap::default(),
         }
     }
 }
@@ -484,9 +535,75 @@ impl Status {
         Self::default()
     }
 
+    /// The admin keys that are disabled in what is served, and the flag sets that lost a key to them.
+    #[must_use]
+    pub fn collisions(&self) -> Arc<Collisions> {
+        self.collisions.load_full()
+    }
+
+    /// What the loader counted and serves, as of its last pass.
+    #[must_use]
+    pub fn report(&self) -> Arc<LoadReport> {
+        self.report.load_full()
+    }
+
+    /// Publish what the loader counted and serves.
+    pub fn publish_report(&self, report: LoadReport) {
+        self.report.store(Arc::new(report));
+    }
+
+    /// The request limits of the connections; set once, at the start.
+    pub fn set_request_limits(&self, limits: Vec<RequestLimit>) {
+        let _ = self.limits.set(limits);
+    }
+
+    /// The request limits of the connections.
+    #[must_use]
+    pub fn request_limits(&self) -> &[RequestLimit] {
+        self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The bootstrap settings that changed and wait for a restart (names, never values).
+    #[must_use]
+    pub fn pending_restart(&self) -> Arc<Vec<&'static str>> {
+        self.pending_restart.load_full()
+    }
+
+    /// Publish what the last accepted bootstrap file leaves for a restart.
+    pub fn set_pending_restart(&self, settings: Vec<&'static str>) {
+        self.pending_restart.store(Arc::new(settings));
+    }
+
+    /// The relay has a cache directory.
+    pub fn cache_in_use(&self) {
+        self.cache_dir.store(true, Ordering::Release);
+    }
+
+    /// Record the end of a save of the cache directory.
+    pub fn saved(&self, worked: bool) {
+        let counter = if worked {
+            &self.saves
+        } else {
+            &self.save_errors
+        };
+        counter.fetch_add(1, Ordering::AcqRel);
+        self.save_failed.store(!worked, Ordering::Release);
+    }
+
+    /// How the cache directory is doing.
+    #[must_use]
+    pub fn cache_state(&self) -> CacheState {
+        CacheState {
+            enabled: self.cache_dir.load(Ordering::Acquire),
+            saves: self.saves.load(Ordering::Acquire),
+            save_errors: self.save_errors.load(Ordering::Acquire),
+            last_failed: self.save_failed.load(Ordering::Acquire),
+        }
+    }
+
     /// Some API key is both an admin key and a flag set key.
-    fn collided(&self, any: bool) {
-        self.collided.store(any, Ordering::Release);
+    fn collided(&self, collisions: Collisions) {
+        self.collisions.store(Arc::new(collisions));
     }
 
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
@@ -549,7 +666,9 @@ impl Status {
         }
         if self.empty.load(Ordering::Acquire) {
             Readiness::Ready("empty")
-        } else if self.degraded.load(Ordering::Acquire) || self.collided.load(Ordering::Acquire) {
+        } else if self.degraded.load(Ordering::Acquire)
+            || self.collisions.load().disabled_admin_keys > 0
+        {
             Readiness::Ready("degraded")
         } else {
             Readiness::Ready("serving")

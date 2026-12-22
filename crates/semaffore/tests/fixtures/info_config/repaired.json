@@ -1,0 +1,102 @@
+{
+  "flagSources": {
+    "lastPass": "2026-12-22T03:01:06.669396649Z",
+    "contentChecksum": "3e1af4e515231c677e572df83363e38402433226d0e4b3b9226324f02a988498",
+    "objects": [
+      {
+        "name": "f-9646d8b9dc59-efbff5a8",
+        "kind": "flags",
+        "connection": "control",
+        "key": "f.yaml",
+        "checksum": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+        "size": 68
+      },
+      {
+        "name": "s-1ee3cd6fad4f",
+        "kind": "flagSets",
+        "connection": "control",
+        "key": "flagsets/1ee3cd6fad4f.yaml",
+        "checksum": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+        "size": 135
+      }
+    ],
+    "invalid": [],
+    "generation": 3,
+    "passes": 14,
+    "failures": 0,
+    "passesSeen": 14,
+    "flagSets": 1,
+    "flags": 1
+  },
+  "reloads": {
+    "applied": 3,
+    "ignored": 1,
+    "rejected": 0
+  },
+  "staleness": {
+    "lastConfirmed": "2026-12-22T03:01:06.669396649Z",
+    "lastSuccessfulReload": "2026-12-22T03:01:03.668021713Z",
+    "ageSeconds": 0.322307111
+  },
+  "lastReload": {
+    "at": "2026-12-22T03:01:03.668021713Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 3
+  },
+  "lastApplied": {
+    "at": "2026-12-22T03:01:03.668021713Z",
+    "outcome": "applied",
+    "code": "applied",
+    "generation": 3
+  },
+  "flagSets": [
+    {
+      "name": "s",
+      "state": "ready",
+      "problems": [],
+      "flags": 1,
+      "apiKeys": 1,
+      "rejected": 0
+    }
+  ],
+  "objects": [
+    {
+      "name": "f-9646d8b9dc59-efbff5a8",
+      "kind": "flags",
+      "state": "ok",
+      "checksumHeld": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+      "checksumListed": "efbff5a8dba422462f55d13993003a14fd21dfc1fabbad544832c01cdc023809",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    },
+    {
+      "name": "s-1ee3cd6fad4f",
+      "kind": "flagSets",
+      "state": "ok",
+      "checksumHeld": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+      "checksumListed": "21380a0d37a2835853ee2b0eff7d7bae12e5ae195b98788b032a1fa7039acb6b",
+      "flags": 1,
+      "rejected": 0,
+      "kept": 0
+    }
+  ],
+  "withdrawn": [],
+  "pendingRestart": [],
+  "public": {
+    "sets": [],
+    "flags": 0,
+    "present": false
+  },
+  "state": {
+    "lastSaveError": "",
+    "saves": 0,
+    "saveErrors": 0,
+    "keptFlags": 0,
+    "enabled": false
+  },
+  "disabledAdminKeys": 0,
+  "generation": 3,
+  "snapshot": 3
+}

@@ -93,7 +93,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
             "  k: {type: kinesis, region: r, stream: s}\n  d: {type: dynamodb, region: r}\n",
             &["connections.d.type", "connections.k.type"],
         ),
-        case("cache dir", "cacheDir: /c\n", &["cacheDir"]),
+        case("cache dir is applied", "cacheDir: /c\n", &[]),
         // read for the key collision rule, so not ignored
         case("admin keys", "auth: {adminKeys: [{fromEnv: PATH}]}\n", &[]),
         case("notifiers", "notifiers: {a: {kind: slack}}\n", &["notifiers"]),
@@ -161,9 +161,9 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
             parts: [
-                "keys=cacheDir,connections.v.client.k100,",
+                "keys=connections.v.client.k100,",
                 "connections.v.client.k124",
-                "total=26",
+                "total=25",
                 "more=0",
             ],
         },
@@ -172,9 +172,9 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             keys: 205,
             parts: [
                 "connections.v.client.k100,",
-                "connections.v.client.k298 ",
-                "total=206",
-                "more=6",
+                "connections.v.client.k299 ",
+                "total=205",
+                "more=5",
             ],
         },
     ];
@@ -183,7 +183,7 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             .map(|n| format!("k{n}: value-{n}"))
             .collect();
         let input = format!(
-            "{HEAD}{VALKEY}, client: {{{}}}}}\ncacheDir: /c\nauth: {{adminKeys: [{{fromEnv: PATH}}]}}\n",
+            "{HEAD}{VALKEY}, client: {{{}}}}}\nauth: {{adminKeys: [{{fromEnv: PATH}}]}}\n",
             client.join(", ")
         );
         let log = capture_logs();

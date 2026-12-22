@@ -5,21 +5,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
-    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener,
+    Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
 use semaffore_core::flush::{
     FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
 };
-use semaffore_core::loader::{DefaultSet, LoaderConfig, SetSource};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
+use semaffore_core::report::RequestLimit;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::Source;
 use semaffore_core::usage::UsageLedger;
-use semaffore_file::FileSource;
+use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::Settings;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -43,6 +44,9 @@ pub enum WireError {
     /// A connection kind whose source is not built yet.
     #[error("connection {0:?}: this kind of source is not built yet")]
     SourceNotBuilt(String),
+    /// A `file` connection whose path is not a directory now.
+    #[error("connection {0:?}: the root directory is missing or not a directory")]
+    NoRoot(String),
     /// A `file` connection without a path.
     #[error("connection {0:?}: a file connection needs a path")]
     NoPath(String),
@@ -86,6 +90,10 @@ pub enum WireError {
 pub struct Parts {
     /// What the loader reads.
     pub loader: LoaderConfig,
+    /// `cacheDir`: where what is served is saved, none when unset or empty.
+    pub cache_dir: Option<String>,
+    /// The connections that have `maxRequestsPerSecond`, by name.
+    pub request_limits: Vec<RequestLimit>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
     /// The poll schedule.
@@ -162,20 +170,34 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
         )
 }
 
-fn file_source(name: &str, file: &FileConnection) -> Result<Arc<dyn Source>, WireError> {
-    let path = file
-        .path
-        .clone()
-        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
-    let source = FileSource::new(path);
-    let limit = file
-        .max_requests_per_second
-        .filter(|l| *l > 0)
-        .map(|l| u32::try_from(l).unwrap_or(u32::MAX));
-    Ok(match limit {
-        Some(limit) => Arc::new(Limited::new(source, limit, Monotonic::start())),
-        None => Arc::new(source),
+/// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
+fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
+    let per_second = configured
+        .filter(|limit| *limit > 0)
+        .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
+    Some(RequestLimit {
+        connection: name.to_owned(),
+        max_per_second: per_second,
+        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
     })
+}
+
+/// Look at the root of every `file` connection, as the start of the relay does.
+///
+/// # Errors
+/// [`WireError::NoRoot`] for a root that is missing or not a directory.
+pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
+    for (name, connection) in &bootstrap.connections {
+        if let Connection::File(file) = connection
+            && let Some(path) = &file.path
+        {
+            FileSource::new(path)
+                .check_root()
+                .await
+                .map_err(|_| WireError::NoRoot(name.clone()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Make the parts of a relay from a bootstrap file.
@@ -190,21 +212,32 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
+    let mut limits: Vec<RequestLimit> = Vec::new();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
-                sources.insert(name.clone(), file_source(name, file)?);
+                let path = file
+                    .path
+                    .clone()
+                    .ok_or_else(|| WireError::NoPath(name.clone()))?;
+                let source = FileSource::new(path);
+                match request_limit(name, file.max_requests_per_second) {
+                    Some(limit) => {
+                        let limited = Limited::behind(source, Arc::clone(&limit.limit));
+                        sources.insert(name.clone(), Arc::new(limited));
+                        limits.push(limit);
+                    }
+                    None => {
+                        sources.insert(name.clone(), Arc::new(source));
+                    }
+                }
             }
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3).await?;
                 // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = s3
-                    .max_requests_per_second
-                    .filter(|l| *l > 0)
-                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
-                {
-                    source = source
-                        .with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
+                if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
+                    source = source.with_limit(Arc::clone(&limit.limit));
+                    limits.push(limit);
                 }
                 sources.insert(name.clone(), Arc::new(source));
             }
@@ -243,6 +276,8 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
             speaks_h2c(bootstrap, Role::Ops),
         ),
         loader,
+        cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
+        request_limits: limits,
         sources,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         config_sync_interval: config_sync_interval(bootstrap),
@@ -269,9 +304,9 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     })
 }
 
-/// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let set_sources = bootstrap
+/// The set sources of the `flagSets` block, in order.
+pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
+    bootstrap
         .flag_sets
         .iter()
         .flat_map(|block| block.sources.iter())
@@ -280,7 +315,24 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
             prefix: s.prefix.clone(),
             key: s.key.clone(),
         })
-        .collect();
+        .collect()
+}
+
+/// The loader with the cache directory of the bootstrap file, when it names one.
+#[must_use]
+pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
+    match dir {
+        Some(dir) => loader.with_cache(Box::new(StateDir::new(
+            dir,
+            Arc::new(crate::app::WallClock),
+        ))),
+        None => loader,
+    }
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let set_sources = set_sources(bootstrap);
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
         segments: flags
             .segments

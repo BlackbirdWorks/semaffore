@@ -9,6 +9,9 @@ license.workspace = true
 
 [dependencies]
 jiff.workspace = true
+reqwest = { version = "0.13", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 tokio = { version = "1", features = ["sync", "rt", "net", "io-util", "time"] }

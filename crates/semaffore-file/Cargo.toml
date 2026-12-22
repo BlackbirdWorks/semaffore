@@ -9,11 +9,22 @@ license.workspace = true
 
 [dependencies]
 semaffore-core = { path = "../semaffore-core" }
-tokio = { version = "1", features = ["fs"] }
-
-[dev-dependencies]
-# the doc example runs a source on a runtime of its own
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["fs", "io-util"] }
+base64 = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
+semaffore-config = { path = "../semaffore-config" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_norway = { workspace = true }
+sha2 = "0.11"
+tracing = "0.1"
+cap-std = "3"
+# constants only (open flags and error numbers), no unsafe: std and cap-std expose neither, and std itself is built on this crate
+libc = "0.2.192"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
