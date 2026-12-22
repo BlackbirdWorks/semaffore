@@ -112,6 +112,7 @@ struct Rig {
 fn rig_over(mem: &Arc<Mem>) -> Rig {
     let source: Arc<dyn Source> = mem.clone();
     let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
             prefix: Some("sets/".to_owned()),

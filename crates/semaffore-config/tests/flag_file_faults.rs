@@ -26,6 +26,10 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
             row["go"].as_str().unwrap_or_default(),
         );
         count += 1;
+        // Miri reads YAML thousands of times slower: a spread sample of the rows
+        if cfg!(miri) && count % 8 != 1 {
+            continue;
+        }
         match Flags::from_yaml(input) {
             Err(ConfigError::Read(fault)) if told(&fault) == want => {}
             // a syntax error carries the line of the reader of the text
@@ -47,6 +51,10 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
 /// Files the Go relay serves, with what it serves: a `!!binary` rule name is read as its decoded text, and 2,000 plain
 /// maps in one merge list are no alias expansion.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     let flag = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
     let named = format!(

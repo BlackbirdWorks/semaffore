@@ -104,7 +104,8 @@ pub fn unquote(literal: &str) -> Option<Vec<u8>> {
 
 /// Run `work` on a thread with the given stack and wait at most `limit` for it.
 ///
-/// A hang fails the test with a message instead of stalling the run.
+/// A hang fails the test with a message instead of stalling the run. Under Miri the bound is 100 times `limit`: the
+/// interpreter runs thousands of times slower, so a bound of a plain run fails work that ends.
 ///
 /// # Panics
 /// When `work` gives no answer within `limit` or no thread can be started; a panic of `work` is passed on to the caller.
@@ -118,6 +119,11 @@ pub fn bounded<T: Send + 'static>(
     stack: usize,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
+    let limit = if cfg!(miri) {
+        limit.saturating_mul(100)
+    } else {
+        limit
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = std::thread::Builder::new()
         .stack_size(stack)

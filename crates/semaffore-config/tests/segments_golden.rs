@@ -44,8 +44,15 @@ fn definition(seg: &SegmentDefinition) -> Value {
 fn the_segments_reader_answers_as_the_go_reader() {
     let known: BTreeMap<&str, &str> = PARSER_LEVEL.iter().copied().collect();
     let mut wrong = Vec::new();
-    let mut rows = 0_usize;
-    for line in include_str!("golden/segments_reader.jsonl").lines() {
+    let text = include_str!("golden/segments_reader.jsonl");
+    // Miri reads YAML thousands of times slower: a spread sample of the rows
+    let lines = if cfg!(miri) {
+        semaffore_testhelpers::spread_lines(text, 4)
+    } else {
+        text.lines().collect()
+    };
+    let rows = lines.len();
+    for line in lines {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let doc = row["doc"].as_str().unwrap();
@@ -56,13 +63,12 @@ fn the_segments_reader_answers_as_the_go_reader() {
             .as_bool()
             .unwrap()
             .then(|| row["segments"].as_array().cloned().unwrap_or_default());
-        rows += 1;
         // a listed row that starts to agree fails too
         if (read != want) != known.contains_key(name) {
             wrong.push(format!("{name}: {doc:?} go {want:?} rust {read:?}"));
         }
     }
-    assert!(rows > 300, "{rows} rows");
+    assert!(cfg!(miri) || rows > 300, "{rows} rows");
     assert!(
         wrong.is_empty(),
         "{} rows\n{}",
@@ -74,6 +80,10 @@ fn the_segments_reader_answers_as_the_go_reader() {
 /// The header is read by a walk of the nodes (`headerOf`), which the alias ratio of `yaml.v3` does not count, so it
 /// refuses nothing that the decode took. Go accepts and refuses these sizes.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
     struct Case {
         name: &'static str,
@@ -105,6 +115,10 @@ fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
 /// The members of one static segment are bounded by their bytes too (`MaxSegmentMemberBytes`, 4 MiB); the document is
 /// too large for the fixture.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn members_of_more_than_four_mebibytes_are_refused() {
     struct Case {
         name: &'static str,

@@ -10,6 +10,10 @@ fn aliases(count: usize) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn aliases_count_against_the_ratio_as_in_semaphore() {
     struct Case {
         name: &'static str,

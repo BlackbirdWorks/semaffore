@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use semaffore_config::{Bootstrap, ConfigError, FlagSets, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
 
 use crate::app::RunError;
 
@@ -19,6 +19,17 @@ pub enum Outcome {
     NeedsRestart(Vec<&'static str>),
 }
 
+/// A file read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reread {
+    /// What it changes.
+    pub outcome: Outcome,
+    /// The keys of it that this relay ignores.
+    pub ignored: Vec<IgnoredKey>,
+    /// The admin keys of the file that was read.
+    pub admin_keys: Vec<semaffore_config::ApiKey>,
+}
+
 /// Read the file again with the same variables as the start, and check it against what runs.
 ///
 /// ```no_run
@@ -27,7 +38,7 @@ pub enum Outcome {
 ///
 /// # async fn check(running: &Bootstrap) {
 /// let outcome = read_again(std::path::Path::new("bootstrap.yaml"), &Overrides::default(), running).await;
-/// if let Ok(Outcome::NeedsRestart(settings)) = outcome {
+/// if let Ok(Outcome::NeedsRestart(settings)) = outcome.map(|read| read.outcome) {
 ///     assert!(!settings.is_empty());
 /// }
 /// # }
@@ -40,7 +51,7 @@ pub async fn read_again(
     config: &Path,
     overrides: &Overrides,
     running: &Bootstrap,
-) -> Result<Outcome, RunError> {
+) -> Result<Reread, RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     // the parse is CPU bound: off the runtime, so requests are served while it runs
     let overrides = overrides.clone();
@@ -63,11 +74,16 @@ pub async fn read_again(
         }
     }
     let pending = pending_restart(running, &next);
-    if pending.is_empty() {
-        Ok(Outcome::Unchanged)
+    let outcome = if pending.is_empty() {
+        Outcome::Unchanged
     } else {
-        Ok(Outcome::NeedsRestart(pending))
-    }
+        Outcome::NeedsRestart(pending)
+    };
+    Ok(Reread {
+        admin_keys: crate::wire::admin_keys(&next).await?,
+        outcome,
+        ignored: next.ignored,
+    })
 }
 
 /// The settings of `next` that differ from the ones the process started with (semaphore `pendingRestart`), sorted.
@@ -79,7 +95,7 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
         _ => false,
     };
     let on = |value: Option<bool>| value.unwrap_or(true);
-    let rows: [(&'static str, bool); 24] = [
+    let rows: [(&'static str, bool); 23] = [
         ("version", base.version != next.version),
         ("server.listeners", b.listeners != n.listeners),
         (
@@ -103,10 +119,6 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
             on(b.allow_context_date_time) != on(n.allow_context_date_time),
         ),
         ("server.configSync", b.config_sync != n.config_sync),
-        (
-            "server.inProcessEvaluation",
-            b.in_process_evaluation != n.in_process_evaluation,
-        ),
         ("connections", base.connections != next.connections),
         (
             "cacheDir",

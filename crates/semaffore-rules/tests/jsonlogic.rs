@@ -120,7 +120,9 @@ fn load_errors() {
 
 #[test]
 fn hostile_documents_do_not_blow_the_stack() {
-    for depth in [10_usize, 60, 100, 120, 1000, 100_000] {
+    // under Miri the deepest document is 1,000 levels: past every depth limit, without megabytes to read
+    let deepest = if cfg!(miri) { 1000 } else { 100_000 };
+    for depth in [10_usize, 60, 100, 120, 1000, deepest] {
         let doc = format!("{}1{}", r#"{"!":["#.repeat(depth), "]}".repeat(depth));
         // either it compiles within the depth limit or it is refused; it never overflows
         let _ = Query::parse(&doc);
@@ -130,7 +132,8 @@ fn hostile_documents_do_not_blow_the_stack() {
         Query::parse(&deep),
         Err(ParseError::JsonLogic(JsonLogicError::Limit(_)))
     ));
-    let long = format!("{{\"and\":[{}]}}", vec!["true"; 200_000].join(","));
+    let elements = if cfg!(miri) { 10_001 } else { 200_000 };
+    let long = format!("{{\"and\":[{}]}}", vec!["true"; elements].join(","));
     assert!(
         matches!(
             Query::parse(&long),
@@ -532,6 +535,10 @@ fn segment_term_errors() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
 fn work_is_bounded_with_a_typed_error() {
     // the Go library has no limit: 100 000 steps of array operators per evaluation here
     let attrs = attributes(&json!({"n": 1}));
@@ -621,6 +628,10 @@ fn a_text_over_the_document_limit_is_refused_before_it_is_read() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
 fn hostile_shapes_end_in_the_limit_after_bounded_work() {
     let ones = |n: usize| many("1", n);
     let big_text = "x".repeat(600_000);
@@ -709,6 +720,10 @@ fn hostile_shapes_end_in_the_limit_after_bounded_work() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
 fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
     // a stored value is charged: a few copies of a long list are refused before they are kept
     let doc = format!(
@@ -729,6 +744,10 @@ fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
 fn the_document_has_its_own_bounds() {
     let nodes = format!(r#"{{"and":[{}]}}"#, many("true", MAX_JSONLOGIC_NODES + 1));
     assert!(matches!(

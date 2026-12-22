@@ -21,7 +21,8 @@ struct Row {
 fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
     let mut read = 0;
     let mut differing = Vec::new();
-    for line in ROWS.lines() {
+    let lines = semaffore_testhelpers::sample(ROWS.lines().collect(), 20);
+    for line in &lines {
         let row: Result<Row, _> = serde_json::from_str(line);
         assert!(row.is_ok(), "a row does not read");
         let Ok(row) = row else { continue };
@@ -37,7 +38,8 @@ fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
             differing.push((row.reader, row.name, row.accept));
         }
     }
-    assert_eq!(read, ROWS.lines().count());
+    assert_eq!(read, lines.len());
+    assert!(cfg!(miri) || read > 150, "{read} rows");
     assert_eq!(differing, Vec::<(String, String, bool)>::new());
 }
 

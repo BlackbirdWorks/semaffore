@@ -4,8 +4,11 @@ Working rules of this repository.
 
 - Strict lints from `[workspace.lints]`; each crate has `[lints] workspace = true`. Fix the code. No crate-level or
   module-level `#![allow]`; a single item may carry `#[expect(clippy::x, reason = "...")]` with a specific reason.
-- Reading a document: unknown keys are errors where semaphore's reader is strict; a known key that semaffore does not
-  implement is `ConfigError::NotSupported`, never ignored.
+- Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
+  and semaffore does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same: what
+  the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection with
+  no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`); a flag set file or a segment definition
+  that names such a connection keeps its flag set from being served, with an `error` line.
 - UTC everywhere: a zone-less time is UTC, internal times and output are UTC.
 - No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
   decodes it; logs never carry keys, ids or user data.

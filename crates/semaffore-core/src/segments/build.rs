@@ -72,7 +72,10 @@ impl SegmentSetup {
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
-        for def in definitions {
+        // the later definition of a name stands, whatever the two are
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        for def in effective.into_values() {
             self.add(&mut segments, def);
         }
         segments
@@ -84,11 +87,9 @@ impl SegmentSetup {
             return;
         };
         // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
-        // `onError` says nothing
+        // `onError` says nothing; the loader warns of it
         if !self.stores.contains_key(connection) {
-            tracing::warn!(
-                "dynamic segment definitions rejected: the connections cannot serve them, the others are applied"
-            );
+            segments.add_rejected(&def.name, connection);
             return;
         }
         let layout = def.layout.unwrap_or(Layout::Set);

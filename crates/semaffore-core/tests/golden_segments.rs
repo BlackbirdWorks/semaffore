@@ -98,6 +98,7 @@ async fn segment_rules_agree_with_semaphore() {
             SegmentStatus::None => "",
             SegmentStatus::Healthy => "HEALTHY",
             SegmentStatus::Stale => "STALE",
+            SegmentStatus::NotConfigured => "NOT_CONFIGURED",
             SegmentStatus::StoreError => "STORE_ERROR",
         };
         reached += usize::from(got.segment_status != SegmentStatus::None);

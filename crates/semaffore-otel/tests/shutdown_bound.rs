@@ -14,7 +14,7 @@ use semaffore_otel::{
     OtelTracer, RuntimeMetrics, Settings, ShutdownError, ShutdownOutcome, Variables,
     shutdown_bounded, shutdown_pair,
 };
-use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::{ManualWaiter, scaled};
 
 #[derive(Default)]
 struct TestClock(AtomicU64);
@@ -38,6 +38,15 @@ impl Elapsed for PanickingClock {
     fn elapsed(&self) -> Duration {
         std::panic::resume_unwind(Box::new("simulated worker panic"))
     }
+}
+
+/// The SDK counts its deadlines on the wall clock: this one is so far away that only the injected waiter, never a
+/// stalled machine, can end a shutdown against the silent collector.
+const NEVER: Duration = Duration::from_hours(1);
+
+/// How long a test waits for an event before it says the event never comes.
+fn ceiling() -> Duration {
+    scaled(Duration::from_secs(60))
 }
 
 fn settings(endpoint: Option<String>) -> Settings {
@@ -208,7 +217,13 @@ async fn run_silent_case(
     waiter: Arc<ManualWaiter>,
 ) -> ShutdownOutcome {
     let (endpoint, accepted_rx, release_tx, handle) = silent_collector();
-    let cfg = settings(Some(endpoint));
+    let cfg = Settings {
+        // the exporter's own timeout (ten seconds by default) must not end the shutdown either
+        variables: Variables::read(|name| {
+            (name == "OTEL_EXPORTER_OTLP_TIMEOUT").then(|| NEVER.as_millis().to_string())
+        }),
+        ..settings(Some(endpoint))
+    };
     let rt_handle = tokio::runtime::Handle::current();
     let (tracer, metrics) = tokio::task::spawn_blocking(move || {
         let tracer = Arc::new(OtelTracer::otlp(&cfg).unwrap());
@@ -229,19 +244,21 @@ async fn run_silent_case(
         )
         .await
     });
-    let accepted =
-        tokio::task::spawn_blocking(move || accepted_rx.recv_timeout(Duration::from_secs(10)))
-            .await;
+    let accepted = tokio::task::spawn_blocking(move || accepted_rx.recv_timeout(ceiling())).await;
     assert!(
         matches!(accepted, Ok(Ok(()))),
         "{name}: silent collector never received a connection"
     );
-    while waiter.waits() < 1 {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(ceiling(), async {
+        while waiter.waits() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown_bounded never waited on the injected waiter");
     assert_eq!(waiter.delays(), vec![bound], "{name}");
     waiter.tick();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), task)
+    let outcome = tokio::time::timeout(ceiling(), task)
         .await
         .expect("shutdown_bounded did not end at injected bound")
         .unwrap();
@@ -295,7 +312,7 @@ async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector() {
     for case in cases {
         let clock: Arc<dyn Elapsed> = Arc::new(TestClock::default());
         let waiter = Arc::new(ManualWaiter::new());
-        let bound = Duration::from_secs(3);
+        let bound = NEVER;
         match case.mode {
             Mode::SilentTracesOnly | Mode::SilentTracesAndMetrics => {
                 let with_metrics = matches!(case.mode, Mode::SilentTracesAndMetrics);
@@ -317,7 +334,7 @@ async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector() {
                 .unwrap();
                 drop(tracer.background(Component::FlagSource, "poll"));
                 let outcome = tokio::time::timeout(
-                    Duration::from_secs(5),
+                    ceiling(),
                     shutdown_bounded(Some(tracer), Some(metrics), bound, clock, waiter.as_ref()),
                 )
                 .await
@@ -327,7 +344,7 @@ async fn shutdown_bounded_ends_at_injected_bound_against_silent_collector() {
             Mode::WorkerPanics => {
                 let panic_clock: Arc<dyn Elapsed> = Arc::new(PanickingClock);
                 let outcome = tokio::time::timeout(
-                    Duration::from_secs(5),
+                    ceiling(),
                     shutdown_bounded(None, None, bound, panic_clock, waiter.as_ref()),
                 )
                 .await

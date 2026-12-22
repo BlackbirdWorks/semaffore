@@ -200,6 +200,7 @@ impl Rig {
             })
             .collect();
         let cfg = LoaderConfig {
+            unusable: BTreeMap::default(),
             set_sources: which
                 .iter()
                 .map(|i| SetSource {

@@ -7,7 +7,8 @@ use semaffore_rules::{EvalContext, ParseError, Query};
 use serde_json::{Map, Value, json};
 
 const SMALL_STACK: usize = 256 * 1024;
-const TERMS: usize = 12_000;
+// Miri runs each term thousands of times slower; the recursion the rows look for is the same at any length
+const TERMS: usize = if cfg!(miri) { 100 } else { 12_000 };
 const TRUE_TERM: &str = "a eq 1";
 const FALSE_TERM: &str = "a eq 2";
 
@@ -116,6 +117,10 @@ fn a_chain_of_12000_terms_evaluates_like_go_on_a_small_stack() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; this crate forbids unsafe code; runs in normal CI"
+)]
 fn the_token_limit_counts_every_token_and_blank_as_go_does() {
     struct Case {
         name: &'static str,

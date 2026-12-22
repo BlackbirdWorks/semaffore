@@ -9,7 +9,7 @@ pub enum ConfigError {
     /// A flag file that does not read, told as far as the operator log may tell it (no value of the file).
     #[error("{0}")]
     Read(ReadFault),
-    /// A known key of semaphore that semaffore does not implement.
+    /// A setting of semaphore that semaffore does not implement and cannot run without.
     #[error("{key}: not supported by semaffore")]
     NotSupported {
         /// Dotted path of the key.

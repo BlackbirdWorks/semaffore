@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -158,6 +158,8 @@ pub struct ValkeyUsageSink {
     sequence: AtomicU64,
     attempts: Mutex<HashMap<u64, Attempt>>,
     markers: Mutex<MarkerState>,
+    /// True until the retentions note is written (Go `Engine.announce`).
+    announce: AtomicBool,
 }
 
 /// One transaction whose answer was lost: the key and id of its marker and when it was sent (Go `attempt`).
@@ -255,6 +257,7 @@ impl ValkeyUsageSink {
             sequence: AtomicU64::new(0),
             attempts: Mutex::new(HashMap::new()),
             markers: Mutex::new(MarkerState::default()),
+            announce: AtomicBool::new(true),
         }
     }
 
@@ -376,6 +379,33 @@ impl ValkeyUsageSink {
 }
 
 impl ValkeyUsageSink {
+    /// Writes the retentions note before the first chunk, so that a reader learns the retentions from the store (Go
+    /// `announceOnce`): one `SET` with no expiry. A refusal is told once and never repeated. A store that was not reached
+    /// leaves the note due: Go asks the store before it writes the note and stops there when nothing answers.
+    async fn announce(&self, now: i64) {
+        if !self.announce.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let Ok(stamp) = Timestamp::from_second(now) else {
+            return;
+        };
+        let note = format!(
+            r#"{{"updatedAt":"{stamp}","hourlySeconds":{},"dailySeconds":{},"lastUsedSeconds":{},"version":1}}"#,
+            secs(self.retention.hourly),
+            secs(self.retention.daily),
+            secs(self.retention.last_used),
+        );
+        match self.store.set(&self.layout.retention_key(), &note).await {
+            Ok(()) => {}
+            Err(WriteError::Owed | WriteError::Lost) => {
+                self.announce.store(true, Ordering::Relaxed);
+            }
+            Err(WriteError::ReadOnly | WriteError::Refused { .. }) => tracing::warn!(
+                "the usage exporter cannot write its retentions note: readers use their own defaults"
+            ),
+        }
+    }
+
     /// A marker for chunk `index` of `flag_set`: a unique id on a key of its own; chunk 0 keeps the key of an unchunked
     /// set, the others add `-<index>` (Go `newMarker`).
     fn new_marker(&self, flag_set: &str, index: usize) -> Marker {
@@ -475,6 +505,7 @@ impl UsageSink for ValkeyUsageSink {
                 return Ok(());
             };
             let now = (self.now)();
+            self.announce(now).await;
             let mut marker = self
                 .marker_due(now)
                 .then(|| self.new_marker(&first.flag_set, index));

@@ -56,7 +56,8 @@ fn served(text: &str) -> Option<Vec<String>> {
 #[test]
 fn the_same_keys_open_a_set_file_as_in_semaphore() {
     let mut differing = Vec::new();
-    for line in ROWS.lines() {
+    let lines = semaffore_testhelpers::sample(ROWS.lines().collect(), 20);
+    for line in &lines {
         let row: Result<Row, _> = serde_json::from_str(line);
         assert!(row.is_ok(), "a row does not read");
         let Ok(row) = row else { continue };
@@ -79,5 +80,13 @@ fn the_same_keys_open_a_set_file_as_in_semaphore() {
         }
     }
     let known: Vec<&str> = KNOWN_DIFFERENCES.iter().map(|(name, _)| *name).collect();
-    assert_eq!(differing, known);
+    // a sample under Miri may miss a known row, never add one
+    if cfg!(miri) {
+        assert!(
+            differing.iter().all(|name| known.contains(&name.as_str())),
+            "{differing:?}"
+        );
+    } else {
+        assert_eq!(differing, known);
+    }
 }

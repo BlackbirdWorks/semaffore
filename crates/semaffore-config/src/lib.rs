@@ -6,6 +6,7 @@ mod bootstrap;
 mod date;
 mod error;
 mod flags;
+mod ignored;
 mod overrides;
 pub mod rules;
 mod scalar;
@@ -26,6 +27,7 @@ pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
     ScheduledStep, UnknownKeys,
 };
+pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{

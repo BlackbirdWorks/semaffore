@@ -63,6 +63,10 @@ fn refused_for_depth(reader: Reader, error: &ConfigError) -> bool {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn flow_nesting_is_bounded_at_ten_thousand_levels() {
     struct Case {
         levels: usize,
@@ -101,6 +105,10 @@ fn flow_nesting_is_bounded_at_ten_thousand_levels() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
 fn a_long_run_of_openers_is_refused_early() {
     struct Case {
         name: &'static str,

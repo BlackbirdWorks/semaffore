@@ -107,6 +107,9 @@ const ROW_START: &str = r#"{"name":""#;
 /// that the cut found the same rows.
 fn read_rows() -> Option<(Vec<Value>, usize)> {
     let body = ROWS.trim().strip_prefix('[')?.strip_suffix(']')?;
+    if let Some(keep) = sample() {
+        return read_spread(body, keep);
+    }
     let pieces: Vec<&str> = body.split(format!("}},{ROW_START}").as_str()).collect();
     let last = pieces.len().checked_sub(1)?;
     let rows = pieces
@@ -120,6 +123,30 @@ fn read_rows() -> Option<(Vec<Value>, usize)> {
         })
         .collect::<Option<Vec<Value>>>()?;
     Some((rows, pieces.len()))
+}
+
+/// About `keep` rows spread over `body` by position, and their number. Only those rows are searched for and parsed:
+/// under Miri, splitting the whole file alone takes minutes.
+fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
+    let boundary = format!("}},{ROW_START}");
+    let gap = body.len().div_ceil(keep).max(1);
+    let rows = (0..body.len())
+        .step_by(gap)
+        .filter_map(|at| {
+            let rest = body.get(body.ceil_char_boundary(at)..)?;
+            // the first row starts the file, every later one follows a boundary
+            let rest = match at {
+                0 => rest,
+                _ => rest.get(rest.find(&boundary)?.checked_add(2)?..)?,
+            };
+            let row = rest
+                .find(&boundary)
+                .map_or(Some(rest), |end| rest.get(..=end))?;
+            Some(serde_json::from_str(row).ok())
+        })
+        .collect::<Option<Vec<Value>>>()?;
+    let read = rows.len();
+    Some((rows, read))
 }
 
 #[test]

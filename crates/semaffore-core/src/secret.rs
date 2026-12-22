@@ -24,6 +24,15 @@ fn strip_padding(text: &str) -> Option<&str> {
 ///
 /// The standard or URL-safe alphabet, padded or not, blanks and line breaks ignored anywhere, and trailing CR and LF of
 /// the decoded text removed. `None` for anything else.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::secret::decode_base64;
+///
+/// assert_eq!(decode_base64("aGVsbG8=").as_deref(), Some("hello"));
+/// assert_eq!(decode_base64("!!!"), None);
+/// ```
 #[must_use]
 pub fn decode_base64(text: &str) -> Option<String> {
     let clean: String = text
