@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
-use crate::loader::{DefaultSet, SetSource};
+use crate::loader::{DefaultSet, SetSource, ToldUnknown, UnknownFields, tell_unknown};
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
@@ -28,6 +28,8 @@ pub struct LaneEntry {
     /// The connection and key of the flag set file, none for the flag set `default`: it tells which place takes the
     /// flag set over when the sources change.
     pub file: Option<(String, String)>,
+    /// The unknown fields of the files of this flag set.
+    pub unknown: Vec<UnknownFields>,
 }
 
 impl LaneEntry {
@@ -39,6 +41,7 @@ impl LaneEntry {
             claim: keys.to_vec(),
             state: None,
             file: None,
+            unknown: Vec::new(),
         }
     }
 
@@ -46,6 +49,13 @@ impl LaneEntry {
     #[must_use]
     pub fn from_file(mut self, file: Option<(String, String)>) -> Self {
         self.file = file;
+        self
+    }
+
+    /// The same entry with the unknown fields of its files.
+    #[must_use]
+    pub fn with_unknown(mut self, unknown: Vec<UnknownFields>) -> Self {
+        self.unknown = unknown;
         self
     }
 
@@ -100,6 +110,8 @@ struct Slots {
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
     counter: Counter,
+    /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).
+    told_unknown: ToldUnknown,
 }
 
 /// Whether the flag set file `file` is one that the source looks at.
@@ -168,6 +180,7 @@ impl Gather {
                 outs,
                 held,
                 counter: Counter::default(),
+                told_unknown: ToldUnknown::new(),
             }),
         }
     }
@@ -267,11 +280,13 @@ impl Gather {
             }
         }
         let counter = std::mem::take(&mut slots.counter);
+        let told_unknown = std::mem::take(&mut slots.told_unknown);
         *slots = Slots {
             order,
             outs,
             held,
             counter,
+            told_unknown,
         };
         self.store(&mut slots);
         drop(slots);
@@ -303,6 +318,14 @@ impl Gather {
             .iter()
             .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
         self.status.pass_done(unread, degraded, snapshot.1);
+        // against a read of every place only; a place that failed later keeps what it read last
+        if slots
+            .outs
+            .iter()
+            .all(|slot| slot.as_ref().is_some_and(|out| !out.unread))
+        {
+            Self::tell_unknown(slots);
+        }
     }
 
     fn now(&self) -> Option<jiff::Timestamp> {
@@ -322,6 +345,22 @@ impl Gather {
         let now = self.now();
         let report = slots.counter.serve(snapshot, place, now);
         self.status.publish_report(report);
+    }
+
+    /// One report over the flag sets that are merged: a flag set whose name an earlier place took is not counted, and
+    /// an object that two flag sets name counts once.
+    fn tell_unknown(slots: &mut Slots) {
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let objects = slots
+            .outs
+            .iter()
+            .flatten()
+            .flat_map(|out| &out.entries)
+            .filter(|entry| names.insert(entry.name.as_str()))
+            .flat_map(|entry| &entry.unknown)
+            .map(|object| (object.name(), object))
+            .collect();
+        tell_unknown(&objects, &mut slots.told_unknown);
     }
 
     /// The snapshot the answers make, the place of each flag set, and whether nothing is served by a complete read.
