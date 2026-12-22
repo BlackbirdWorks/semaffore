@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, signal_target};
 
 const BOUND: Duration = Duration::from_secs(20);
 const SOCKET: Duration = Duration::from_secs(2);
@@ -159,12 +159,13 @@ impl Relay {
 
     /// Stop with SIGTERM and wait for the exit.
     fn stop(mut self) {
+        let target = signal_target(self.child.id()).expect("no thread of the relay waits");
         let status = Command::new("kill")
-            .arg(self.child.id().to_string())
+            .arg(target.to_string())
             .status()
             .unwrap();
         assert!(status.success(), "kill");
-        assert!(until(|| self.child.try_wait().unwrap().is_some()), "exit");
+        self.child.wait().unwrap();
     }
 }
 
