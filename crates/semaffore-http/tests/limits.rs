@@ -481,19 +481,26 @@ mod rows {
             }),
         );
         let bound = Duration::from_millis(300);
+        // only how long to wait before an event is called missing; below the server's write timeout, which would drop
+        // the handler by itself
+        let ceiling = Duration::from_secs(30);
         let server = start_with(router, Limits::api(true, bound)).await;
         let url = format!("http://{}/held", server.address);
-        let client = http_client(true);
+        // no client timeout: one would reset the stream and drop the handler with no help from the stop
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .expect("client");
         let request = tokio::spawn(async move { client.get(&url).send().await });
-        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(ceiling, entered.notified())
             .await
             .expect("the handler runs");
         let _ = server.stop.send(());
-        tokio::time::timeout(Duration::from_secs(5), server.task)
+        tokio::time::timeout(ceiling, server.task)
             .await
             .expect("the listener ends at the bound")
             .expect("task");
-        tokio::time::timeout(Duration::from_secs(5), gone)
+        tokio::time::timeout(ceiling, gone)
             .await
             .expect("the handler future is dropped with the connection")
             .expect("signalled");

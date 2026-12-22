@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker};
@@ -129,6 +130,17 @@ fn is_lookup(words: &[String]) -> bool {
     )
 }
 
+/// The connection is made in the background: the rows start once the server has answered.
+async fn connected(store: Arc<ValkeyStore>) -> Arc<ValkeyStore> {
+    assert!(
+        store
+            .wait_up(semaffore_testhelpers::scaled(Duration::from_secs(60)))
+            .await,
+        "the fake server never answered"
+    );
+    store
+}
+
 /// `CLUSTER SLOTS` of a cluster of one node that owns all the slots.
 fn slots_of(port: u16) -> String {
     format!(
@@ -220,9 +232,13 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     }
 }
 
+/// The lookup, connect and request timeouts of every store here: far above what a loaded machine needs, so the outcome
+/// of a lookup comes from the reply of the server, never from a clock. A minute is the largest `io` accepted.
+const TIMEOUTS: &str = "lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
+
 async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -237,7 +253,7 @@ async fn store(port: u16, extra: &str) -> Arc<ValkeyStore> {
 
 async fn store_in_cluster(port: u16, extra: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
@@ -340,7 +356,7 @@ async fn an_error_reply_is_never_an_answer() {
             ("EXEC", ", atomic: true"),
         ] {
             let fake = Fake::start().await;
-            let segments = segments(store(fake.port, extra).await);
+            let segments = segments(connected(store(fake.port, extra).await).await);
             let raw = raw.to_owned();
             fake.set(match place {
                 "command alone" => Script {
@@ -414,7 +430,7 @@ async fn a_reply_of_the_wrong_shape_fails_the_whole_call() {
     for row in rows {
         for extra in [", atomic: false", ", atomic: true"] {
             let fake = Fake::start().await;
-            let segments = segments(store(fake.port, extra).await);
+            let segments = segments(connected(store(fake.port, extra).await).await);
             fake.set(Script {
                 element: Some(row.element.to_owned()),
                 ..Script::default()
@@ -451,7 +467,7 @@ async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call() {
     let wanted = [("beta", "alice"), ("gamma", "alice")];
     for extra in [", atomic: false", ", atomic: true"] {
         let fake = Fake::start_as(true).await;
-        let segments = segments(store_in_cluster(fake.port, extra).await);
+        let segments = segments(connected(store_in_cluster(fake.port, extra).await).await);
         fake.set(Script {
             element: Some("+OK\r\n".to_owned()),
             only_key: Some("beta"),
