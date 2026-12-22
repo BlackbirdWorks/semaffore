@@ -23,18 +23,21 @@ opentelemetry-semantic-conventions = { version = "=0.33.1", features = ["semconv
 # Percent-decoding for OTEL_RESOURCE_ATTRIBUTES values
 percent-encoding = "2"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+# Linux /proc/self/stat and /proc/self/status parsing for runtime CPU and memory metrics
+procfs = { version = "0.18", default-features = false }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 thiserror.workspace = true
-tokio = { version = "1", default-features = false, features = ["rt"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
 tracing = "0.1"
 
 [dev-dependencies]
 base64.workspace = true
-# property tests for OTLP headers, resource attributes, and propagator parsers
-proptest = { version = "1", default-features = false, features = ["std"] }
+# property tests for OTLP headers, resource attributes, propagators, and /proc/self/stat framing
+proptest.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = "0.23"
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "testing"] }

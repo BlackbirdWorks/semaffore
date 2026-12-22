@@ -12,7 +12,7 @@ mod sampler;
 mod tracer;
 mod variables;
 
-pub use metrics::{RuntimeMetrics, metrics_enabled};
+pub use metrics::{RuntimeMetrics, metrics_enabled, parse_cpu_seconds, ticks_to_f64};
 pub use propagator::{build_propagator, propagator_fields};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;
@@ -211,4 +211,134 @@ pub(crate) fn http_client(
         export_state::ObservingClient::new(client, observed.clone()),
         observed,
     ))
+}
+
+/// Why shutting down a telemetry signal failed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ShutdownError {
+    /// Flushing or stopping the OpenTelemetry SDK provider failed.
+    #[error("{0}")]
+    Provider(String),
+}
+
+/// Outcome of [`shutdown_bounded`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    /// Both signals finished shutting down within the bound.
+    Completed {
+        /// Result of shutting down the tracer, when enabled.
+        traces: SignalShutdown,
+        /// Result of shutting down the meter provider, when enabled.
+        metrics: SignalShutdown,
+    },
+    /// The bound expired before shutdown finished.
+    TimedOut,
+    /// The shutdown worker exited without reporting a result, for example after a panic.
+    WorkerFailed,
+    /// No OS thread could be spawned to run the blocking SDK shutdown.
+    NoThread,
+}
+
+/// Result of shutting down a single telemetry signal (`None` when that signal was not enabled).
+pub type SignalShutdown = Option<Result<(), ShutdownError>>;
+
+/// Run trace and metric shutdowns sequentially, sharing one `bound` measured by `clock`.
+///
+/// Metrics receive whatever remains of `bound` after traces finish. Both closures run even if
+/// trace shutdown returns an error.
+///
+/// ```
+/// use std::time::Duration;
+/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_otel::shutdown_pair;
+///
+/// let clock = Monotonic::start();
+/// let (traces, metrics) = shutdown_pair(
+///     Some(|_left| Ok(())),
+///     Some(|_left| Ok(())),
+///     Duration::from_secs(3),
+///     &clock,
+/// );
+/// assert_eq!(traces, Some(Ok(())));
+/// assert_eq!(metrics, Some(Ok(())));
+/// ```
+#[must_use]
+pub fn shutdown_pair<T, M>(
+    traces: Option<T>,
+    metrics: Option<M>,
+    bound: std::time::Duration,
+    clock: &dyn semaffore_core::ratelimit::Elapsed,
+) -> (SignalShutdown, SignalShutdown)
+where
+    T: FnOnce(std::time::Duration) -> Result<(), ShutdownError>,
+    M: FnOnce(std::time::Duration) -> Result<(), ShutdownError>,
+{
+    let started = clock.elapsed();
+    let traces = traces.map(|stop| stop(bound));
+    let spent = clock.elapsed().saturating_sub(started);
+    let metrics = metrics.map(|stop| stop(bound.saturating_sub(spent)));
+    (traces, metrics)
+}
+
+/// Flush and stop the OpenTelemetry providers on a dedicated thread within `bound`.
+///
+/// The SDK does not strictly hold its own deadline when a collector accepts a connection and stays
+/// silent, so shutdown runs off the async runtime and is abandoned once `waiter` reaches `bound`.
+///
+/// ```
+/// # let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # rt.block_on(async {
+/// use std::sync::Arc;
+/// use std::time::Duration;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_otel::{ShutdownOutcome, shutdown_bounded};
+///
+/// let outcome = shutdown_bounded(
+///     None,
+///     None,
+///     Duration::from_secs(1),
+///     Arc::new(Monotonic::start()),
+///     &TimerWaiter,
+/// )
+/// .await;
+/// assert_eq!(
+///     outcome,
+///     ShutdownOutcome::Completed {
+///         traces: None,
+///         metrics: None,
+///     }
+/// );
+/// # });
+/// ```
+pub async fn shutdown_bounded(
+    traces: Option<std::sync::Arc<OtelTracer>>,
+    metrics: Option<RuntimeMetrics>,
+    bound: std::time::Duration,
+    clock: std::sync::Arc<dyn semaffore_core::ratelimit::Elapsed>,
+    waiter: &dyn semaffore_core::poll::Waiter,
+) -> ShutdownOutcome {
+    let (done, ended) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("telemetry-shutdown".to_owned())
+        .spawn(move || {
+            let outcome = shutdown_pair(
+                traces.map(|otel| move |left| otel.shutdown(left).map_err(ShutdownError::Provider)),
+                metrics.map(|provider| {
+                    move |left| provider.shutdown(left).map_err(ShutdownError::Provider)
+                }),
+                bound,
+                clock.as_ref(),
+            );
+            let _ = done.send(outcome);
+        });
+    if spawned.is_err() {
+        return ShutdownOutcome::NoThread;
+    }
+    tokio::select! {
+        result = ended => result.map_or(ShutdownOutcome::WorkerFailed, |(traces, metrics)| {
+            ShutdownOutcome::Completed { traces, metrics }
+        }),
+        () = waiter.wait(bound) => ShutdownOutcome::TimedOut,
+    }
 }
