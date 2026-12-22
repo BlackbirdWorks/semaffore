@@ -11,10 +11,20 @@ use serde::Deserialize;
 const ROWS: &str = include_str!("golden/set_file_rows.jsonl");
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
+const NULL: &str = "owner's decision: follow GO Feature Flag, a null entry in apiKeys never makes a set public; semaphore issue filed";
 const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
-const KNOWN_DIFFERENCES: [(&str, &str); 4] = [
+const KNOWN_DIFFERENCES: [(&str, &str); 13] = [
     ("key escape slash", SLASH),
     ("key and another escape slash", SLASH),
+    ("key null", NULL),
+    ("key and another null", NULL),
+    ("keys two nulls", NULL),
+    ("yaml key '~'", NULL),
+    ("yaml key 'null'", NULL),
+    ("yaml key 'Null'", NULL),
+    ("yaml key 'NULL'", NULL),
+    ("yaml key ''", NULL),
+    ("yaml key '!!null \"\"'", NULL),
     ("escaped slash key", SLASH),
     (
         "key tag with a nul",

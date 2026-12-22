@@ -694,7 +694,7 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
                 ("f.yaml", flag_file(1)),
             ],
             want: vec![
-                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: is empty",
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: apiKeys holds an empty entry",
             ],
         },
     ];

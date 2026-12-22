@@ -113,6 +113,8 @@ type EntryIdentity = (String, Option<String>, Option<String>);
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
 const MAX_PROBLEMS: usize = 20;
 
+/// The problem of an empty or null entry in `apiKeys`: the one refusal of a flag set file that is told as an error.
+const EMPTY_KEY: &str = "apiKeys holds an empty entry";
 const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
     "flag data: more flag set files are not usable than this log names; /info lists the first ones";
@@ -400,7 +402,7 @@ fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
         let text = api_key.expose();
         let path = format!("documents[0].flagSets[0].apiKeys[{at}]");
         if text.is_empty() {
-            problems.push(format!("{path}: is empty"));
+            problems.push(format!("{path}: {EMPTY_KEY}"));
         } else if let Some(first) = first_at.get(text) {
             problems.push(format!(
                 "{path}: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
@@ -2544,6 +2546,15 @@ fn tell(file: &str, problem: &Problem) {
             keptPrevious = problem.kept,
             serving = problem.serving(),
             flagSet = %flag_set,
+            "{MSG_NOT_USABLE}"
+        );
+    } else if problem.reason.contains(EMPTY_KEY) {
+        // a key lost its value, for example in a template: the operator has to act
+        tracing::error!(
+            file = %file,
+            reason = %problem.reason,
+            keptPrevious = problem.kept,
+            serving = problem.serving(),
             "{MSG_NOT_USABLE}"
         );
     } else {

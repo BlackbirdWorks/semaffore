@@ -23,7 +23,7 @@ pub struct Entry {
 pub struct SetFile {
     /// Name; defaults to the file name without its extension.
     pub name: Option<String>,
-    /// Plain API keys; none means public.
+    /// Plain API keys; none means public. A null entry is an empty key.
     #[serde(default, deserialize_with = "written_keys")]
     pub api_keys: Vec<ApiKey>,
     /// Flag files.
@@ -34,13 +34,13 @@ pub struct SetFile {
     pub segments: Vec<Entry>,
 }
 
-/// The keys as `yaml.v3` decodes them into a list of strings: a number, a boolean or a date is its written text and an
-/// empty entry is left out, so a list of empty entries only is no key at all (a public flag set).
+/// The keys as `yaml.v3` decodes them into a list of strings: a number, a boolean or a date is its written text. An
+/// empty entry becomes an empty key, which the loader refuses. semaphore drops it, so a list of empty entries only is
+/// public there: a key that lost its value must not publish the set (as with GO Feature Flag, nobody reads it).
 fn written_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ApiKey>, D::Error> {
     Ok(Vec::<Option<String>>::deserialize(deserializer)?
         .into_iter()
-        .flatten()
-        .map(ApiKey::from)
+        .map(|key| ApiKey::from(key.unwrap_or_default()))
         .collect())
 }
 
