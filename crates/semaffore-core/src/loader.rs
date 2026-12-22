@@ -1651,9 +1651,9 @@ impl Loader {
             let prefix = spec.prefix.as_deref()?;
             Some(format!("{}/{prefix}", spec.connection))
         });
-        let Some(source) = prefix.filter(|_| {
-            files > self.max_objects || objects.len() > self.max_objects.saturating_mul(2)
-        }) else {
+        let max_keys = self.max_objects.saturating_mul(2);
+        let Some(source) = prefix.filter(|_| files > self.max_objects || objects.len() > max_keys)
+        else {
             return false;
         };
         self.listing = Listing::Failed;
@@ -1662,10 +1662,11 @@ impl Loader {
             source,
             code: "over-budget",
         });
-        self.listing_failures.push(format!(
-            "{files} flag set files, the limit is {}",
-            self.max_objects
-        ));
+        self.listing_failures.push(if files > self.max_objects {
+            format!("{files} flag set files, the limit is {}", self.max_objects)
+        } else {
+            format!("{} keys, the limit is {max_keys}", objects.len())
+        });
         true
     }
 

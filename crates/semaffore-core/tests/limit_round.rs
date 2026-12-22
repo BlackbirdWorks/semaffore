@@ -580,3 +580,58 @@ async fn the_warning_of_a_long_round_says_the_place_the_limit_and_what_is_left()
     );
     assert!(!lines[0].contains("set-"), "{text}");
 }
+
+/// A place is refused for too many flag set files or for too many keys (semaphore `discover`): the warning names the
+/// limit that was passed.
+#[tokio::test]
+async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
+    struct Case {
+        name: &'static str,
+        sets: usize,
+        others: usize,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "too many flag set files",
+            sets: 11,
+            others: 0,
+            want: "11 flag set files, the limit is 10",
+        },
+        Case {
+            name: "too many keys",
+            sets: 3,
+            others: 25,
+            want: "28 keys, the limit is 20",
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let files = Arc::new(Files::default());
+        for i in 0..case.sets {
+            files.put(&format!("flagsets/s{i:02}.yaml"), "flags: []\n");
+        }
+        for i in 0..case.others {
+            files.put(&format!("flagsets/other{i:02}.txt"), "x");
+        }
+        let config = LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![SetSource {
+                connection: "flags".to_owned(),
+                prefix: Some("flagsets/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        };
+        let source: Arc<dyn Source> = Arc::new(Shared(files));
+        let mut loader = Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::new(Registry::new()),
+            Arc::new(Status::new()),
+        )
+        .with_max_objects(Some(10));
+        loader.pass().await;
+        assert_eq!(log.lines_with(case.want), 1, "{}", case.name);
+    }
+}
