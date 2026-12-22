@@ -259,7 +259,7 @@ fn an_otlp_export_logs_no_header_value() {
     if let Some(pipe) = child.stderr.take() {
         readers.push(drain(pipe, out.clone()));
     }
-    let request = rx.recv_timeout(Duration::from_secs(60));
+    let request = rx.recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(60)));
     let _ = child.kill();
     let _ = child.wait();
     for reader in readers {
@@ -288,6 +288,7 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
         trusted_caller: false,
         version: "test".to_owned(),
         ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
     };
     let tracer = semaffore_otel::OtelTracer::otlp(&settings).unwrap();
     drop(semaffore_core::trace::Tracer::background(

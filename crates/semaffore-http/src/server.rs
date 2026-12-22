@@ -21,6 +21,7 @@ use tower_service::Service;
 
 use crate::cors;
 use crate::ofrep;
+use crate::otel_info::OpenTelemetryInfo;
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -52,6 +53,8 @@ pub struct Settings {
     pub config_check: Option<Arc<dyn ConfigCheck>>,
     /// What `/info` says of the certificate of each TLS listener; empty when no listener serves TLS.
     pub certificates: Arc<CertRegistry>,
+    /// What `/info` says of OpenTelemetry; none: the field is left out.
+    pub open_telemetry: Option<Arc<OpenTelemetryInfo>>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -73,6 +76,7 @@ impl Default for Settings {
             usage: None,
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),
+            open_telemetry: None,
         }
     }
 }
@@ -459,14 +463,16 @@ async fn ops_headers_layer(
     response
 }
 
-/// What `/info` says of the flag sets: semaphore `model.InfoResponse` `cacheRefresh` and `flagsets`. This relay keeps no
-/// config generation or OpenTelemetry facts; `listeners` says what each TLS listener serves, so those fields are left out (all are optional there).
+/// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `openTelemetry` and `listeners` are
+/// served; `config` is left out (all fields are optional there): this relay keeps no round, generation or reload counters.
 #[derive(Serialize)]
-struct Info {
+struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
     cache_refresh: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     flagsets: BTreeMap<String, String>,
+    #[serde(rename = "openTelemetry", skip_serializing_if = "Option::is_none")]
+    open_telemetry: Option<&'a OpenTelemetryInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     listeners: Vec<ListenerInfo>,
 }
@@ -487,6 +493,7 @@ async fn info(State(state): State<AppState>) -> Response {
             .iter()
             .map(|(name, at)| (name.clone(), at.to_string()))
             .collect(),
+        open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
