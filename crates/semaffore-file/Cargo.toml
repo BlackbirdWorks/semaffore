@@ -17,6 +17,8 @@ serde_json = { workspace = true }
 serde_norway = { workspace = true }
 sha2 = "0.11"
 tracing = "0.1"
+cap-std = "3"
+libc = "0.2.192"
 
 [lints]
 workspace = true

@@ -5,8 +5,12 @@ mod cache;
 
 pub use cache::StateDir;
 
+use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, Metadata};
 
 use semaffore_core::source::{
     BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
@@ -25,43 +29,201 @@ impl FileSource {
         Self { root: root.into() }
     }
 
-    fn resolve(&self, key: &str) -> Result<PathBuf, SourceError> {
-        let relative = Path::new(key);
-        if key.is_empty()
-            || !relative
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        {
+    /// Whether the root is a directory now (semaphore `filestore.New`): a relay does not start with a root that is not
+    /// there. One that goes away later is a failed listing, not an empty one.
+    ///
+    /// # Errors
+    /// [`SourceError::RootUnavailable`].
+    pub async fn check_root(&self) -> Result<(), SourceError> {
+        match tokio::fs::metadata(&self.root).await {
+            Ok(meta) if meta.is_dir() => Ok(()),
+            Ok(_) | Err(_) => Err(SourceError::RootUnavailable),
+        }
+    }
+
+    fn check_key(key: &str) -> Result<(), SourceError> {
+        let plain = Path::new(key)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if key.is_empty() || !plain {
             return Err(SourceError::BadKey);
         }
-        Ok(self.root.join(relative))
+        Ok(())
     }
 }
 
+/// What a failed file operation means (semaphore `classifyFileError`).
 fn failure(err: &std::io::Error) -> SourceError {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        SourceError::NotFound
-    } else {
-        SourceError::Failed(err.kind().to_string())
+    match err.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => SourceError::NotFound,
+        // permissions, a link that leaves the root (cap-std) and a link loop: no retry changes them
+        ErrorKind::PermissionDenied => SourceError::Denied,
+        _ if err.raw_os_error() == Some(libc::ELOOP) => SourceError::Denied,
+        kind => SourceError::Failed(kind.to_string()),
     }
 }
 
-fn stamp(meta: &std::fs::Metadata) -> Version {
-    let nanos = meta
-        .modified()
-        .ok()
+/// The root directory, opened for this one call, so that a replaced mount is followed. Every key is resolved below it
+/// and cannot leave it (semaphore `os.Root`): a relative link inside the root is followed, an absolute one is not.
+fn open_root(root: &Path) -> Result<Dir, SourceError> {
+    Dir::open_ambient_dir(root, ambient_authority())
+        // the root has to be readable, not only searchable
+        .and_then(|dir| dir.entries().map(|_| dir))
+        .map_err(|_| SourceError::RootUnavailable)
+}
+
+/// semaphore opens each directory of a path for reading: one that is only searchable refuses what is below it.
+fn readable_parents(dir: &Dir, key: &Path) -> std::io::Result<()> {
+    let parents = key.ancestors().skip(1);
+    for parent in parents.filter(|p| !p.as_os_str().is_empty()) {
+        dir.read_dir(parent)?;
+    }
+    Ok(())
+}
+
+fn stamp(meta: &Metadata) -> Version {
+    let nanos = modified(meta)
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     Version::new(format!("{nanos}-{}", meta.len()))
 }
 
-fn object_info(key: String, meta: &std::fs::Metadata) -> ObjectInfo {
+fn modified(meta: &Metadata) -> Option<SystemTime> {
+    meta.modified()
+        .ok()
+        .map(cap_std::time::SystemTime::into_std)
+}
+
+fn object_info(key: String, meta: &Metadata) -> ObjectInfo {
     ObjectInfo {
         key,
         version: stamp(meta),
         size: Some(meta.len()),
-        modified: meta.modified().ok().and_then(whole_seconds),
+        modified: modified(meta).and_then(whole_seconds),
     }
+}
+
+/// The entry of a file: a link is described by what it points to, a link to a directory is left out, and one that
+/// cannot be resolved is listed so that a read refuses it by name (semaphore `describeInfo`).
+fn describe(dir: &Dir, path: &Path, key: String, meta: &Metadata) -> Option<ObjectInfo> {
+    if !meta.is_symlink() {
+        return Some(object_info(key, meta));
+    }
+    match dir.metadata(path) {
+        Ok(target) => (!target.is_dir()).then(|| object_info(key, &target)),
+        Err(_) => Some(ObjectInfo {
+            key,
+            version: Version::new("unresolved-link"),
+            size: None,
+            modified: None,
+        }),
+    }
+}
+
+/// The files below the directory part of `prefix` whose key starts with it. A missing directory, or a file in its
+/// place, lists nothing; a root that cannot be opened and a directory that cannot be read are failures.
+fn list_files(root: &Path, start: &Path, prefix: &str) -> Result<Vec<ObjectInfo>, SourceError> {
+    let dir = open_root(root)?;
+    let gone =
+        |err: &std::io::Error| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+    let here = Path::new(".");
+    let first = if start.as_os_str().is_empty() {
+        here
+    } else {
+        start
+    };
+    match readable_parents(&dir, first).and_then(|()| dir.metadata(first)) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(err) if gone(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(failure(&err)),
+    }
+    let mut found = Vec::new();
+    let mut pending = vec![start.to_path_buf()];
+    while let Some(below) = pending.pop() {
+        let entries = if below.as_os_str().is_empty() {
+            dir.entries()
+        } else {
+            dir.read_dir(&below)
+        };
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(err) if gone(&err) => continue,
+            Err(err) => return Err(failure(&err)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| failure(&e))?;
+            let path = below.join(entry.file_name());
+            let meta = entry.metadata().map_err(|e| failure(&e))?;
+            if meta.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let key = path
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if key.starts_with(prefix) {
+                found.extend(describe(&dir, &path, key, &meta));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(found)
+}
+
+fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
+    let dir = open_root(root)?;
+    let path = Path::new(key);
+    // the entry itself, not followed: what the walk of `list` reads for it
+    match readable_parents(&dir, path).and_then(|()| dir.symlink_metadata(path)) {
+        Ok(meta) if !meta.is_dir() => Ok(describe(&dir, path, key.to_owned(), &meta)
+            .into_iter()
+            .collect()),
+        Ok(_) => Ok(Vec::new()),
+        Err(err) => match failure(&err) {
+            SourceError::NotFound => Ok(Vec::new()),
+            other => Err(other),
+        },
+    }
+}
+
+fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
+    let dir = open_root(root)?;
+    let path = Path::new(key);
+    readable_parents(&dir, path).map_err(|e| failure(&e))?;
+    // looked at before the open, which would wait for the writer of a FIFO
+    let meta = dir.metadata(path).map_err(|e| failure(&e))?;
+    if !meta.is_file() {
+        return Err(SourceError::Denied);
+    }
+    if meta.len() > MAX_OBJECT_BYTES {
+        return Err(SourceError::TooLarge);
+    }
+    let mut body = Vec::new();
+    dir.open(path)
+        .map_err(|e| failure(&e))?
+        .take(MAX_OBJECT_BYTES.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| failure(&e))?;
+    // the stamp is taken after the read, from the file as it is now: a write between the two makes the next look read
+    // again, never a stale stamp on new bytes
+    let after = dir.metadata(path).map_err(|e| failure(&e))?;
+    Ok(Object {
+        key: key.to_owned(),
+        version: stamp(&after),
+        body,
+    })
+}
+
+/// File system calls block: they run beside the runtime.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, SourceError> + Send + 'static,
+) -> Result<T, SourceError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| SourceError::Failed("interrupted".to_owned()))?
 }
 
 impl Source for FileSource {
@@ -69,79 +231,28 @@ impl Source for FileSource {
         Box::pin(async move {
             // the directory part of the prefix is walked, the rest filters the keys
             let dir_part = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let start = if dir_part.is_empty() {
-                self.root.clone()
-            } else {
-                self.resolve(dir_part)?
-            };
-            let mut found = Vec::new();
-            let mut pending = vec![start];
-            while let Some(dir) = pending.pop() {
-                let mut entries = match tokio::fs::read_dir(&dir).await {
-                    Ok(entries) => entries,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(failure(&err)),
-                };
-                while let Some(entry) = entries.next_entry().await.map_err(|e| failure(&e))? {
-                    let path = entry.path();
-                    let meta = entry.metadata().await.map_err(|e| failure(&e))?;
-                    if meta.is_dir() {
-                        pending.push(path);
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&self.root) else {
-                        continue;
-                    };
-                    let key = relative
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    if key.starts_with(prefix) {
-                        found.push(object_info(key, &meta));
-                    }
-                }
+            if !dir_part.is_empty() {
+                Self::check_key(dir_part)?;
             }
-            found.sort_by(|a, b| a.key.cmp(&b.key));
-            Ok(found)
+            let (root, start) = (self.root.clone(), PathBuf::from(dir_part));
+            let prefix = prefix.to_owned();
+            blocking(move || list_files(&root, &start, &prefix)).await
         })
     }
 
     fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            // the entry itself, not followed: what the walk of `list` reads for it
-            match tokio::fs::symlink_metadata(self.resolve(key)?).await {
-                Ok(meta) if !meta.is_dir() => Ok(vec![object_info(key.to_owned(), &meta)]),
-                Ok(_) => Ok(Vec::new()),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    Ok(Vec::new())
-                }
-                Err(err) => Err(failure(&err)),
-            }
+            Self::check_key(key)?;
+            let (root, key) = (self.root.clone(), key.to_owned());
+            blocking(move || head_file(&root, &key)).await
         })
     }
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            let path = self.resolve(key)?;
-            let meta = tokio::fs::metadata(&path).await.map_err(|e| failure(&e))?;
-            if meta.len() > MAX_OBJECT_BYTES {
-                return Err(SourceError::TooLarge);
-            }
-            let body = tokio::fs::read(&path).await.map_err(|e| failure(&e))?;
-            // the stamp is taken after the read, from the file as it is now: a write between the two makes the next
-            // look read again, never a stale stamp on new bytes
-            let after = tokio::fs::metadata(&path).await.map_err(|e| failure(&e))?;
-            Ok(Object {
-                key: key.to_owned(),
-                version: stamp(&after),
-                body,
-            })
+            Self::check_key(key)?;
+            let (root, key) = (self.root.clone(), key.to_owned());
+            blocking(move || read_file(&root, &key)).await
         })
     }
 }

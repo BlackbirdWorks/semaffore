@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, from_bootstrap, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -275,6 +275,8 @@ pub async fn run_with(
     logging(&bootstrap);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
+    // semaphore builds every file store at the start and refuses a root that is not a directory
+    check_roots(&bootstrap).await?;
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);

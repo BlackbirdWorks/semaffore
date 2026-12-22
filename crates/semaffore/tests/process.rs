@@ -451,7 +451,7 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
         },
         Case {
             name: "a source that cannot be listed",
-            sources: &["file/"],
+            sources: &["loop/"],
             want: (401, 401),
             ready: "degraded",
         },
@@ -464,8 +464,8 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
     ];
     let port = free_port();
     let site = Site::new(port, "");
-    // a file where a directory is asked for: the listing fails
-    std::fs::write(site.dir.path().join("file"), "").unwrap();
+    // a looping link where a directory is asked for: the listing fails
+    std::os::unix::fs::symlink("loop", site.dir.path().join("loop")).unwrap();
     for set in ["a", "b"] {
         let dir = site.dir.path().join(set);
         std::fs::create_dir(&dir).unwrap();
@@ -1318,4 +1318,51 @@ fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
             });
         assert_eq!(listeners, case.want_listeners, "{}", case.name);
     }
+}
+
+/// semaphore: a root that goes away is a failed listing, never the removal of its flag sets, and a relay does not
+/// start without it (`filestore.New`).
+#[test]
+fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let root = site.dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::rename(site.dir.path().join("flagsets"), root.join("flagsets")).unwrap();
+    std::fs::write(
+        root.join("flagsets").join("s.yaml"),
+        "apiKeys: [s]\nflags:\n  - key: f.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("f.yaml"),
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let cache = site.dir.path().join("cache");
+    site.write(&format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\ncacheDir: {}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+        root.display(),
+        cache.display()
+    ));
+    let config = site.config();
+    let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    let saved = || std::fs::read_dir(cache.join("objects")).map_or(0, Iterator::count);
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "not ready: {}", relay.output());
+    assert!(until(|| saved() == 2), "nothing saved");
+
+    std::fs::rename(&root, site.dir.path().join("away")).unwrap();
+    assert!(
+        relay.has_logged("could not be listed"),
+        "{}",
+        relay.output()
+    );
+    assert_eq!(evaluate(port, "s"), Some(200), "while running");
+    assert_eq!(saved(), 2, "the copy while running");
+    drop(relay);
+
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert_eq!(saved(), 2, "the copy after the failed start");
 }

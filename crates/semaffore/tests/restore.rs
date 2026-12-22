@@ -22,6 +22,9 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// In `down`: the root itself is gone.
+const ROOT: &str = "/";
+
 /// Files by key; a prefix in `down` cannot be listed.
 #[derive(Default)]
 struct Files {
@@ -32,6 +35,9 @@ struct Files {
 impl Source for Files {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            if lock(&self.down).contains(&ROOT) {
+                return Err(SourceError::RootUnavailable);
+            }
             if lock(&self.down).iter().any(|down| prefix.starts_with(down)) {
                 return Err(SourceError::Failed("down".to_owned()));
             }
@@ -81,6 +87,16 @@ impl SnapshotCache for Cache {
 
 /// Run a poll loop until every place was looked at once; the names of the served flag sets and of the saved ones.
 async fn run(files: &Arc<Files>, cache: &Cache, default_key: &str) -> (Vec<String>, Vec<String>) {
+    let (served, saved, _) = look(files, cache, default_key).await;
+    (served, saved)
+}
+
+/// As [`run`], with the generation the loader reports.
+async fn look(
+    files: &Arc<Files>,
+    cache: &Cache,
+    default_key: &str,
+) -> (Vec<String>, Vec<String>, u64) {
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     let source: Arc<dyn Source> = Arc::<Files>::clone(files);
     let default_set = (!default_key.is_empty()).then(|| {
@@ -147,7 +163,7 @@ async fn run(files: &Arc<Files>, cache: &Cache, default_key: &str) -> (Vec<Strin
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
-    (served, saved)
+    (served, saved, status.report().tally.generation)
 }
 
 fn source(both: bool) -> (Arc<Files>, Cache) {
@@ -226,6 +242,30 @@ async fn a_restored_flag_set_stays_only_while_its_connection_cannot_say_it_is_go
 }
 
 #[tokio::test]
+async fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
+    let (files, cache) = source(true);
+    run(&files, &cache, "").await;
+    lock(&files.down).push(ROOT);
+    for restart in ["first", "second"] {
+        let (served, saved) = run(&files, &cache, "").await;
+        assert_eq!(served, ["a:1", "b:1"], "{restart}: served");
+        assert_eq!(saved, ["a", "b"], "{restart}: saved");
+    }
+    lock(&files.down).clear();
+    let (served, _) = run(&files, &cache, "").await;
+    assert_eq!(served, ["a:1", "b:1"], "the root is back");
+}
+
+#[tokio::test]
+async fn an_empty_copy_counts_no_generation() {
+    let (files, cache) = source(true);
+    let (_, _, generation) = look(&files, &cache, "").await;
+    // the two places answer in turn, as they do without a copy
+    let (_, _, again) = look(&files, &Cache::default(), "").await;
+    assert_eq!((generation, again), (2, 2));
+}
+
+#[tokio::test]
 async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_cannot_give_them() {
     struct Case {
         name: &'static str,
@@ -271,6 +311,13 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
     }
 }
 
+struct Step {
+    name: &'static str,
+    change: fn(&Files),
+    want: &'static [&'static str],
+    readiness: Readiness,
+}
+
 #[tokio::test]
 async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
     let (files, _) = source(true);
@@ -310,12 +357,6 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
     ));
     let mut seen = status.subscribe();
 
-    struct Step {
-        name: &'static str,
-        change: fn(&Files),
-        want: &'static [&'static str],
-        readiness: Readiness,
-    }
     let steps = [
         Step {
             name: "both listed",

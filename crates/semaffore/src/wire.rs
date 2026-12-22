@@ -41,6 +41,9 @@ pub enum WireError {
     /// A connection kind whose source is not built yet.
     #[error("connection {0:?}: this kind of source is not built yet")]
     SourceNotBuilt(String),
+    /// A `file` connection whose path is not a directory now.
+    #[error("connection {0:?}: the root directory is missing or not a directory")]
+    NoRoot(String),
     /// A `file` connection without a path.
     #[error("connection {0:?}: a file connection needs a path")]
     NoPath(String),
@@ -151,6 +154,24 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
         max_per_second: per_second,
         limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
     })
+}
+
+/// Look at the root of every `file` connection, as the start of the relay does.
+///
+/// # Errors
+/// [`WireError::NoRoot`] for a root that is missing or not a directory.
+pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
+    for (name, connection) in &bootstrap.connections {
+        if let Connection::File(file) = connection
+            && let Some(path) = &file.path
+        {
+            FileSource::new(path)
+                .check_root()
+                .await
+                .map_err(|_| WireError::NoRoot(name.clone()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Make the parts of a relay from a bootstrap file.

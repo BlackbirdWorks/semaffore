@@ -269,6 +269,11 @@ impl StateDir {
         }
         let objects = self.dir.join(OBJECTS_DIR);
         private_dir(&objects).await?;
+        // `create` accepts a link to a directory: one planted since the start would take the writes and the deletions
+        // below out of the cache directory
+        if !tokio::fs::symlink_metadata(&objects).await?.is_dir() {
+            return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
+        }
         for (sum, body) in bodies {
             // an object of the right name and content is left as it is
             if read_regular(&objects.join(sum), MAX_OBJECT)
@@ -545,6 +550,7 @@ async fn open_owned(dir: &Path) -> Result<std::fs::File, &'static str> {
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(LOCK_FILE))
         .await
         .map_err(|_| UNSAFE)?
@@ -584,7 +590,10 @@ async fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut out = Vec::new();
-    tokio::fs::File::open(path)
+    tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
         .await?
         .take(limit)
         .read_to_end(&mut out)
