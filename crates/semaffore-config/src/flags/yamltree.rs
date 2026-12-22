@@ -1,5 +1,5 @@
 //! The flag file as `gopkg.in/yaml.v3` and semaphore's reader see it: one reader for the structure and for the values.
-//! The text is read once, as events (`saphyr-parser`, which keeps the tag, the style and the text of a scalar), into a
+//! The text is read once, as events (`libyaml-safer`, which keeps the tag, the style and the text of a scalar), into a
 //! tree whose aliases stay aliases (an anchor is known from the start of its node, so an alias may name a node that is
 //! still open, as in yaml.v3). The typed flag structs are then deserialized from that tree by [`Tree::deserializer`]:
 //! it follows an alias when it reaches one, expands a merge key as the walker of semaphore does (an explicit key wins,
@@ -13,12 +13,12 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
-use saphyr_parser::{Event, Parser, ScalarStyle, Tag};
 use serde::Deserialize;
 use serde::de::value::StrDeserializer;
 use serde::de::{self, IntoDeserializer, Visitor};
 use serde_norway::{Number, Value};
 
+use super::events::{Event, Events, Fault, ScalarStyle};
 use crate::MEMBER;
 use crate::error::{ConfigError, ReadFault};
 
@@ -31,8 +31,6 @@ const ALIAS_MIN_COUNT: usize = 100;
 const ALIAS_MIN_DECODES: usize = 1_000;
 /// The deepest nesting the Go reader walks.
 const MAX_DEPTH: usize = 200;
-/// The deepest nesting the parser of yaml.v3 reads (`max_flow_level`, `max_indents`); a deeper one is not a document.
-const MAX_PARSE_DEPTH: usize = 10_000;
 /// The struct name that tells the deserializer the values of the map are variation values.
 pub(super) const VARIATIONS: &str = "$variations";
 /// The struct name that tells the deserializer the values of the map are metadata: a timestamp stays a timestamp.
@@ -231,14 +229,24 @@ enum Named {
     Index(usize),
 }
 
-fn tag_text(tag: &Tag) -> String {
-    if tag.handle == "tag:yaml.org,2002:" {
-        return format!("!!{}", tag.suffix);
+/// The tag as `yaml.v3` shortens it.
+fn tag_text(tag: &str) -> String {
+    tag.strip_prefix("tag:yaml.org,2002:")
+        .map_or_else(|| tag.to_owned(), |core| format!("!!{core}"))
+}
+
+/// Why the events give no tree.
+enum Stop {
+    Refused(&'static str),
+}
+
+impl From<Fault> for Stop {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Syntax => Self::Refused(NOT_YAML),
+            Fault::TooDeep => Self::Refused(TOO_BIG),
+        }
     }
-    if let Some(core) = tag.suffix.strip_prefix("tag:yaml.org,2002:") {
-        return format!("!!{core}");
-    }
-    format!("{}{}", tag.handle, tag.suffix)
 }
 
 enum Frame {
@@ -266,7 +274,8 @@ impl Tree {
     pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
         check_characters(text)?;
         let mut refused_at = None;
-        let tree = Self::build(text, &mut refused_at).map_err(|reason| {
+        let tree = Self::build(text, &mut refused_at).map_err(|stop| {
+            let Stop::Refused(reason) = stop;
             // a syntax error keeps the line of the reader of the text, or the line the tree builder refused it at
             if reason == NOT_YAML {
                 if let Err(error) = serde_norway::from_str::<de::IgnoredAny>(text) {
@@ -289,41 +298,30 @@ impl Tree {
         Ok(tree)
     }
 
-    fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, &'static str> {
-        check_directives(text)?;
-        let mut parser = Parser::new_from_str(text).keep_tags(true);
+    fn build(text: &str, refused_at: &mut Option<usize>) -> Result<Self, Stop> {
+        check_directives(text).map_err(Stop::Refused)?;
         let mut tree = Self::empty();
         let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
         let mut stack: Vec<Frame> = Vec::new();
         let mut closed = false;
-        while let Some(event) = parser.next_event() {
-            let Ok((event, span)) = event else {
-                return Err(NOT_YAML);
-            };
-            if stack.len() > MAX_PARSE_DEPTH {
-                return Err(TOO_BIG);
-            }
+        Events::new(text).for_each(|event, line| {
             if closed {
-                match event {
-                    Event::DocumentStart(_) => {
-                        return Err("only one YAML document is allowed");
-                    }
-                    Event::StreamEnd => break,
-                    _ => continue,
-                }
+                return match event {
+                    Event::DocumentStart => Err(Stop::Refused("only one YAML document is allowed")),
+                    _ => Ok(true),
+                };
             }
-            let line = span.start.line();
             let done = match event {
                 Event::Scalar(text, style, anchor, tag) => {
                     // the scanner reads a block scalar header inside a flow collection as a plain scalar (`{m: | 1}`);
                     // a plain scalar cannot start with `|` or `>` and yaml.v3 refuses the text
                     if style == ScalarStyle::Plain && text.starts_with(['|', '>']) {
                         *refused_at = Some(line);
-                        return Err(NOT_YAML);
+                        return Err(Stop::Refused(NOT_YAML));
                     }
                     let id = tree.add(
                         Node::Scalar(Scalar {
-                            text: text.into_owned(),
+                            text,
                             style,
                             tag: tag.as_deref().map(tag_text),
                         }),
@@ -333,7 +331,9 @@ impl Tree {
                     Some(id)
                 }
                 Event::Alias(anchor) => {
-                    let target = *anchors.get(&anchor).ok_or("an alias names no anchor")?;
+                    let target = *anchors
+                        .get(&anchor)
+                        .ok_or(Stop::Refused("an alias names no anchor"))?;
                     Some(tree.add(Node::Alias(target), line))
                 }
                 Event::SequenceStart(anchor, tag) => {
@@ -362,19 +362,16 @@ impl Tree {
                         tree.fill(id, Node::Map(pairs, tag));
                         Some(id)
                     }
-                    None => return Err(NOT_YAML),
+                    None => return Err(Stop::Refused(NOT_YAML)),
                 },
                 Event::DocumentEnd => {
                     closed = true;
                     None
                 }
-                Event::Nothing
-                | Event::StreamStart
-                | Event::StreamEnd
-                | Event::DocumentStart(_) => None,
+                Event::StreamStart | Event::StreamEnd | Event::DocumentStart => None,
             };
             let Some(id) = done else {
-                continue;
+                return Ok(true);
             };
             match stack.last_mut() {
                 None => tree.root = Some(id),
@@ -384,7 +381,8 @@ impl Tree {
                     None => *pending = Some(id),
                 },
             }
-        }
+            Ok(true)
+        })?;
         Ok(tree)
     }
 

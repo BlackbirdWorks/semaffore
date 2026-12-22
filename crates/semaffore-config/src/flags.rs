@@ -10,6 +10,7 @@ use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::segments::SegmentsDocument;
+mod events;
 mod yamltree;
 
 /// What a rule does when its query fails.

@@ -9,11 +9,6 @@ use serde_json::{Value, json};
 /// Rows where the YAML event parser reads another text than `yaml.v3` does; open, only a parser can close them.
 const PARSER_LEVEL: &[(&str, &str)] = &[
     ("bom before segments", "a byte order mark inside the text"),
-    ("two boms", "a second byte order mark"),
-    ("leading end", "a document end marker before the document"),
-    ("nel", "U+0085 as a line break"),
-    ("ls", "U+2028 as a line break"),
-    ("ps", "U+2029 as a line break"),
     ("json escaped pair", "a JSON surrogate pair, read as YAML"),
     ("json lone surrogate", "a JSON lone surrogate, read as YAML"),
     (

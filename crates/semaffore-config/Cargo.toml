@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 jiff.workspace = true
-saphyr-parser.workspace = true
+libyaml-safer.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true
