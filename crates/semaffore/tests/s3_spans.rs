@@ -49,7 +49,7 @@ fn server(body: &'static str, seen: mpsc::Sender<Vec<u8>>) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_pass_exports_a_listing_span() {
+async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     let (exports, exported) = mpsc::channel();
     let collector = server("", exports);
     let (listings, _listed) = mpsc::channel();
@@ -69,18 +69,26 @@ async fn the_first_pass_exports_a_listing_span() {
     )
     .unwrap();
     let relay = tokio::spawn(async move { run(&config).await.map_err(|e| e.to_string()) });
-    // the exporter sends a batch on its own schedule: wait for the export that names the span
-    let found = tokio::task::spawn_blocking(move || {
-        let name = b"S3.ListObjectsV2";
+    // the exporter sends a batch on its own schedule: wait for the exports that name the listing span, and the
+    // attributes of the pass span with the configured place
+    let missing = tokio::task::spawn_blocking(move || {
+        let mut names = vec![
+            "S3.ListObjectsV2",
+            "semaphore.flagsource.connections",
+            "semaphore.flagsource.prefixes",
+            "semaphore.flagsource.result",
+            "semaphore.flagsource.incomplete",
+        ];
         while let Ok(request) = exported.recv_timeout(Duration::from_secs(30)) {
-            if request.windows(name.len()).any(|w| w == name) {
-                return true;
+            names.retain(|name| !request.windows(name.len()).any(|w| w == name.as_bytes()));
+            if names.is_empty() {
+                break;
             }
         }
-        false
+        names
     })
     .await
     .unwrap();
     relay.abort();
-    assert!(found, "no export named S3.ListObjectsV2");
+    assert_eq!(missing, Vec::<&str>::new(), "no export named these");
 }

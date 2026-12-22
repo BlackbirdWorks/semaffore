@@ -15,7 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::trace::{self, Component, SharedTracer};
+use crate::trace::{self, Attr, BackgroundSpan, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -653,6 +653,16 @@ struct Lacks {
 
 /// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
 const DEFAULT_MAX_OBJECTS: usize = 20_000;
+
+/// semaphore `place`: the prefix or the key of a source, with no query string or fragment (a key that is a path of a
+/// URL could carry a signed query).
+fn span_place(spec: &SetSource) -> String {
+    let text = [spec.prefix.as_deref(), spec.key.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<String>();
+    text.split(['?', '#']).next().unwrap_or_default().to_owned()
+}
 
 /// Loads flag sets and publishes them.
 pub struct Loader {
@@ -2811,15 +2821,43 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
-        let tracer = self.tracer.clone();
-        trace::traced(
-            tracer.as_ref(),
+        let mut span = BackgroundSpan::start(
+            self.tracer.as_ref(),
             Component::FlagSource,
             "poll",
-            Box::pin(self.pass_once(only)),
-            |report: &PassReport| report.failures > 0,
-        )
-        .await
+            "incomplete",
+        );
+        let report = Box::pin(self.pass_once(only)).await;
+        if span.is_recording() {
+            self.describe_pass(&mut span, only, report.failures > 0);
+        }
+        span.finish(report.failures > 0);
+        report
+    }
+
+    /// What semaphore puts on the span of a pass (`lane.endPass`): the configured places it looked at, how many it
+    /// could not list and the result.
+    fn describe_pass(&self, span: &mut BackgroundSpan, only: Option<usize>, failed: bool) {
+        let looked = self
+            .cfg
+            .set_sources
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| only.is_none_or(|place| place == *index));
+        let mut connections: Vec<String> = Vec::new();
+        let mut prefixes: Vec<String> = Vec::new();
+        for (_, spec) in looked {
+            if !connections.contains(&spec.connection) {
+                connections.push(spec.connection.clone());
+            }
+            prefixes.push(span_place(spec));
+        }
+        let result = if failed { "incomplete" } else { "ok" };
+        span.set("semaphore.flagsource.connections", Attr::Strs(connections));
+        span.set("semaphore.flagsource.prefixes", Attr::Strs(prefixes));
+        span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+        let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
+        span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
