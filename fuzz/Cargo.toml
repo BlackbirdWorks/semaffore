@@ -1,0 +1,106 @@
+[package]
+name = "semaffore-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "libFuzzer targets for outside-input parsers and decoders of semaffore"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+# libFuzzer runtime and fuzz_target! harness for cargo-fuzz
+libfuzzer-sys = "0.4"
+# structured fuzz inputs for rules, rollout shares, and HTTP headers
+arbitrary = { version = "1", features = ["derive"] }
+semaffore-config = { path = "../crates/semaffore-config" }
+semaffore-core = { path = "../crates/semaffore-core" }
+semaffore-eval = { path = "../crates/semaffore-eval" }
+semaffore-http = { path = "../crates/semaffore-http" }
+semaffore-otel = { path = "../crates/semaffore-otel" }
+semaffore-rules = { path = "../crates/semaffore-rules" }
+# build HTTP requests for the bulk route header fuzz target
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# collect response bodies in the bulk route header fuzz target
+http-body-util = "0.1"
+# timestamps for configsync and fixed clock in fuzz targets
+jiff = { version = "1", default-features = false, features = ["std"] }
+# evaluation context maps for rule_expression fuzz target
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# single-threaded runtime for the HTTP header fuzz target
+tokio = { version = "1", features = ["rt"] }
+# oneshot requests against the public axum router
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[[bin]]
+name = "bootstrap_yaml"
+path = "fuzz_targets/bootstrap_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flag_file"
+path = "fuzz_targets/flag_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "set_file"
+path = "fuzz_targets/set_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "segments_document"
+path = "fuzz_targets/segments_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rule_expression"
+path = "fuzz_targets/rule_expression.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eval_context_json"
+path = "fuzz_targets/eval_context_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_sync_query"
+path = "fuzz_targets/config_sync_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "if_none_match"
+path = "fuzz_targets/if_none_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "percentage_rollout"
+path = "fuzz_targets/percentage_rollout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "otel_parsers"
+path = "fuzz_targets/otel_parsers.rs"
+test = false
+doc = false
+bench = false
