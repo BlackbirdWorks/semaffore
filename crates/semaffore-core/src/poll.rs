@@ -621,22 +621,22 @@ struct Running {
 
 impl Running {
     /// A binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`). A pass
-    /// that is hung is logged once; returns whether it is.
+    /// that is hung is logged once; returns whether it is hung now (`checkHung`): progress ends the hang.
     fn hung(&mut self, connection: &str, now: Duration) -> bool {
         let done = self.progress.load(std::sync::atomic::Ordering::Relaxed);
         if done != self.seen {
             self.seen = done;
             self.since = now;
         }
-        if !self.warned && now.saturating_sub(self.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR)
-        {
+        let hung = now.saturating_sub(self.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR);
+        if hung && !self.warned {
             self.warned = true;
             tracing::warn!(
                 connection = %connection,
                 "a segment pass is hung: a store call does not return, its sets go stale"
             );
         }
-        self.warned
+        hung
     }
 }
 

@@ -682,7 +682,11 @@ impl Segments {
             return None;
         }
         let store = self.stores.get(connection)?;
-        let plan = self.plans().remove(connection)?;
+        let mut plan = self.plans().remove(connection)?;
+        // the retry schedule owns a denied metadata read (`probeMeta` returns at `metaOff`)
+        if self.states.of(connection).is_off() {
+            plan.meta_key = None;
+        }
         let answer = store.init(&plan).await?;
         self.states.of(connection).record(answer.is_ok());
         Self::note_probe(

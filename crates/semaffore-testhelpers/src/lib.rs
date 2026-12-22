@@ -54,6 +54,7 @@ pub struct MemoryStore {
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
     has_check: AtomicBool,
+    meta_denied: AtomicBool,
 }
 
 impl MemoryStore {
@@ -67,6 +68,11 @@ impl MemoryStore {
     pub fn script_init(&self, answers: impl IntoIterator<Item = Option<Result<(), InitError>>>) {
         self.has_check.store(true, Ordering::SeqCst);
         lock(&self.inits).extend(answers);
+    }
+
+    /// Leaves a refusal of the metadata read for [`Store::take_meta_denial`], as a check of the store does.
+    pub fn deny_meta_check(&self) {
+        self.meta_denied.store(true, Ordering::SeqCst);
     }
 
     /// The plan of every check asked so far.
@@ -155,6 +161,10 @@ impl Store for MemoryStore {
 
     fn checks_after_start(&self) -> bool {
         self.has_check.load(Ordering::SeqCst)
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::SeqCst)
     }
 
     fn init<'a>(&'a self, plan: &'a ProbePlan) -> BoxFuture<'a, Option<Result<(), InitError>>> {

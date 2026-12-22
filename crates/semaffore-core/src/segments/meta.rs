@@ -675,12 +675,13 @@ impl Segments {
             return 0;
         };
         let now = self.clock.elapsed();
+        // taken also while off: a refusal left behind would turn the following off again after it came back
         if !wants.meta.is_empty()
-            && !state.is_off()
             && self
                 .stores
                 .get(connection)
                 .is_some_and(|store| store.take_meta_denial())
+            && !state.is_off()
         {
             // the start check was refused the metadata read: the connection starts off (one warning, the retry schedule)
             state.observe(connection, true, false, now);
