@@ -91,6 +91,7 @@ const MAX_CLUSTER_CONCURRENCY: usize = 16;
 
 /// A Valkey connection that cannot be built.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ValkeyBuildError {
     /// A setting that this relay does not serve yet.
     #[error("connection {0:?}: {1} is not supported yet")]
@@ -590,6 +591,7 @@ fn reply_error(code: &str) -> StoreError {
 
 /// The reply of the server to a write or a single read, by its code (semaphore `exporter/kvusage` `judge.go`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteError {
     /// `READONLY`: the endpoint is a replica. The write is owed and not retried now (`readOnlyVerdict`).
     ReadOnly,
@@ -1641,9 +1643,9 @@ impl ValkeyStore {
         call: Call<'_>,
         node: Option<&shards::Shard<shards::GlideNode>>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
+        let Call { trace, deadline } = call;
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
-        let Call { trace, deadline } = call;
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
         self.sends.fetch_add(1, Ordering::Relaxed);
@@ -1700,9 +1702,9 @@ impl ValkeyStore {
         plain: bool,
         call: Call<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
+        let deadline = call.deadline;
         let slot = commands.first().map(|c| slot_of(key_of(c)));
         let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
-        let deadline = call.deadline;
         let mut last = Failure::Batch(StoreError::Unavailable);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
@@ -1751,9 +1753,9 @@ impl ValkeyStore {
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
+        let call = Call { trace, deadline };
         // which client serves the call is known once the connection is made; a failure to make it is told by the send
         let _ = self.phases.ready().await;
-        let call = Call { trace, deadline };
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
@@ -1814,12 +1816,12 @@ impl ValkeyStore {
             .collect();
         let mut span = client_span(call.trace, Some("valkey"), false, &all);
         let off = Trace::off();
-        let answers = futures::future::join_all(
-            groups
         let unspanned = Call {
             trace: &off,
             ..call
         };
+        let answers = futures::future::join_all(
+            groups
                 .into_iter()
                 .map(|indexes| self.group(commands, indexes, true, unspanned)),
         )
@@ -2168,8 +2170,6 @@ fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The places of the commands of one batch of a cluster call, and its replies.
-type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);
 /// What every batch of one lookup call shares.
 #[derive(Clone, Copy)]
 struct Call<'a> {
@@ -2179,6 +2179,8 @@ struct Call<'a> {
     deadline: tokio::time::Instant,
 }
 
+/// The places of the commands of one batch of a cluster call, and its replies.
+type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);
 
 /// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
 /// own indexes with its error (semaphore `fillAll`), a group that answered the wrong number of replies or sent a
