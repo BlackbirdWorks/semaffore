@@ -120,6 +120,7 @@ struct Looked {
     served: Vec<String>,
     saved: Vec<String>,
     generation: u64,
+    checksum: String,
     registry: Arc<Registry>,
     objects: Vec<String>,
 }
@@ -240,6 +241,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         served,
         saved,
         generation: status.report().tally.generation,
+        checksum: status.report().content_checksum.clone(),
         objects: status
             .report()
             .place
@@ -771,6 +773,20 @@ async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first
         assert_eq!(seen(&looked).1, want, "{restart}: served");
         assert_eq!(saved_keys(&cache), want, "{restart}: saved");
     }
+}
+
+#[tokio::test]
+async fn the_content_checksum_takes_nothing_from_the_api_keys() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let mut checksums = Vec::new();
+    for keys in [vec![old.clone()], vec![old, new]] {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&keys);
+        checksums.push(look(&files, &cache, "d/g.yaml").await.checksum);
+    }
+    assert_eq!(checksums.first(), checksums.last());
 }
 
 #[tokio::test]
