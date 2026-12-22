@@ -140,7 +140,7 @@ pub(crate) async fn run_writer(
             .collect();
         if now != saved {
             // as every background task: a panic is told and the writer goes on (the next try may work)
-            let worked = AssertUnwindSafe(cache.save(&now))
+            let worked = AssertUnwindSafe(async { cache.save(&now).await })
                 .catch_unwind()
                 .await
                 .unwrap_or_else(|_| {

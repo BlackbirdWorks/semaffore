@@ -1434,6 +1434,8 @@ async fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
 /// A copy whose restore or save panics; it counts the saves that were tried.
 struct Panics {
     restore: bool,
+    /// The save panics when it is called, before there is a future.
+    at_call: bool,
     saves: Arc<watch::Sender<usize>>,
 }
 
@@ -1448,6 +1450,7 @@ impl SnapshotCache for Panics {
     fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         self.saves
             .send_modify(|saves| *saves = saves.saturating_add(1));
+        assert!(!self.at_call, "the double panics at the call");
         Box::pin(async move {
             // the count is over zero by now: this panics on every call
             assert_eq!(*self.saves.borrow(), 0, "the double panics");
@@ -1461,15 +1464,23 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
     struct Case {
         name: &'static str,
         restore: bool,
+        at_call: bool,
     }
     let cases = [
         Case {
             name: "the save panics",
             restore: false,
+            at_call: false,
+        },
+        Case {
+            name: "the save panics when it is called",
+            restore: false,
+            at_call: true,
         },
         Case {
             name: "the restore panics",
             restore: true,
+            at_call: false,
         },
     ];
     for case in cases {
@@ -1479,6 +1490,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         let saves = Arc::new(watch::Sender::new(0));
         let loader = loader.with_cache(Box::new(Panics {
             restore: case.restore,
+            at_call: case.at_call,
             saves: Arc::clone(&saves),
         }));
         let (stop, stopped) = watch::channel(false);
@@ -1520,6 +1532,8 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         let joined = tokio::time::timeout(GUARD, task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
         assert_eq!(*saves.borrow() == 0, case.restore, "{}: saves", case.name);
+        let failed = status.cache_state().save_errors > 0;
+        assert_eq!(failed, !case.restore, "{}: counted as failed", case.name);
     }
 }
 
