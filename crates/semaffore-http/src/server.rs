@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -99,6 +99,7 @@ const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Or
 const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
+const CLOSE: HeaderValue = HeaderValue::from_static("close");
 const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-semaphore-version"),
     HeaderName::from_static("x-gofeatureflag-version"),
@@ -168,6 +169,16 @@ impl<S> MainService<S> {
     }
 }
 
+/// Whether an HTTP/1 request announces a body. HTTP/2 has no `Connection` header: its stream is reset.
+fn has_body(request: &Request) -> bool {
+    let headers = request.headers();
+    request.version() < Version::HTTP_2
+        && (headers.contains_key(header::TRANSFER_ENCODING)
+            || headers
+                .get(header::CONTENT_LENGTH)
+                .is_some_and(|length| length.as_bytes() != b"0"))
+}
+
 impl<S> Service<Request> for MainService<S>
 where
     S: Service<Request, Response = Response, Error = Infallible>,
@@ -185,6 +196,8 @@ where
         let health = HEALTH_PATHS.contains(&request.uri().path());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
+        // read before the request moves into the router
+        let unread_body = has_body(&request);
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
         let routed = match &cors {
@@ -205,7 +218,12 @@ where
                 }
                 (_, Routed::Skipped | Routed::Panicked) => panic_response(),
             };
+            let refused = response.status() == StatusCode::UNAUTHORIZED;
             let headers = response.headers_mut();
+            // semaphore `CloseUnreadBody`: a 401 does not read the body, so the connection is closed, not drained
+            if refused && unread_body {
+                headers.insert(header::CONNECTION, CLOSE);
+            }
             // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
             headers.remove(header::ALLOW);
             headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
