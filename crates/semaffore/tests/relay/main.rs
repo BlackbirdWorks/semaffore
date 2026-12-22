@@ -9,6 +9,8 @@ mod enrichment;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
+mod http_parity;
+#[cfg(test)]
 mod http_surface;
 #[cfg(test)]
 mod key_auth;

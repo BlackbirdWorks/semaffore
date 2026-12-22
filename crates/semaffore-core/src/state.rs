@@ -268,12 +268,6 @@ impl Snapshot {
         self.public.clone()
     }
 
-    /// Whether some flag set is protected by keys (otherwise requests need no key).
-    #[must_use]
-    pub fn auth_required(&self) -> bool {
-        !self.by_key.is_empty()
-    }
-
     /// Number of flag sets.
     #[must_use]
     pub fn set_count(&self) -> usize {
