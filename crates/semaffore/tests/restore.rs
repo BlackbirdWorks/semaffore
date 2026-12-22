@@ -17,7 +17,7 @@ use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_file::StateDir;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -47,6 +47,8 @@ struct Bucket {
     apart: AtomicBool,
     /// The API keys that the bootstrap file gives the flag set `default`.
     default_keys: Mutex<Vec<String>>,
+    /// Connections of a type that the loader cannot use, by name, with the type.
+    unusable: Mutex<BTreeMap<String, String>>,
     /// The segments store of connection `v`; it counts its round trips.
     store: Arc<MemoryStore>,
 }
@@ -172,7 +174,7 @@ fn loader(
     let unreachable: Arc<dyn Source> = unreachable;
     let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
     let cfg = LoaderConfig {
-        unusable: std::collections::BTreeMap::new(),
+        unusable: lock(&files.unusable).clone(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {
@@ -1379,4 +1381,52 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let state = status.cache_state();
     assert_eq!((state.enabled, state.save_errors), (false, 0));
+}
+
+/// As a first pass refuses it: a restored flag set with a segment connection that has no adapter is not served.
+#[tokio::test]
+async fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
+    struct Case {
+        name: &'static str,
+        /// The type that connection `v` has at the restart, none when it can be used.
+        kind: Option<&'static str>,
+        /// The flag sets served after the restart, and the lines that refuse one.
+        want: (&'static [&'static str], usize),
+    }
+    let cases = [
+        Case {
+            name: "the connection can be used",
+            kind: None,
+            want: (&["a:1"], 0),
+        },
+        Case {
+            name: "the connection has no adapter",
+            kind: Some("redis"),
+            want: (&[], 1),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v}\n"
+                .to_owned(),
+        );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run(&files, &cache, "").await;
+        if let Some(kind) = case.kind {
+            lock(&files.unusable).insert("v".to_owned(), kind.to_owned());
+        }
+        // only the copy can give the flag set
+        lock(&files.down).push("one/");
+        let logs = capture_logs();
+        let (served, _) = run(&files, &cache, "").await;
+        assert_eq!(served, case.want.0, "{}: served", case.name);
+        let told = logs.lines_with("of a type this relay cannot use");
+        assert_eq!(told, case.want.1, "{}: told", case.name);
+    }
 }

@@ -1283,6 +1283,32 @@ impl Loader {
             .collect()
     }
 
+    /// Whether a restored flag set needs a connection that has no adapter, as [`Loader::refuse_entries`] and
+    /// [`Loader::refuse_dynamic`] refuse it in a pass; the line that says so is written here.
+    fn refused_at_restore(&self, record: &SetRecord, definitions: &[SegmentDefinition]) -> bool {
+        // the later definition of a name stands
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let files = record.objects.iter().map(|o| &o.connection);
+        let dynamic = effective
+            .values()
+            .filter(|d| d.members.is_none())
+            .filter_map(|d| {
+                let connection = d.connection.as_ref()?;
+                let kind = self.cfg.unusable.get(connection)?;
+                semaphore_serves(kind, d).then_some(connection)
+            });
+        let Some((connection, kind)) = files
+            .filter(|connection| self.cfg.unusable.contains_key(*connection))
+            .chain(dynamic)
+            .find_map(|connection| Some((connection, self.cfg.unusable.get(connection)?)))
+        else {
+            return false;
+        };
+        tracing::error!(flag_set = %record.name, connection = %connection, kind = %kind, "a flag set needs a connection of a type this relay cannot use: it is not served");
+        true
+    }
+
     /// Build a saved flag set; none when one of its files does not load.
     async fn rebuild(
         &self,
@@ -1330,6 +1356,9 @@ impl Loader {
                 },
             ));
             parts.push((flags, queries));
+        }
+        if self.refused_at_restore(record, &definitions) {
+            return None;
         }
         let (flags, queries) = Self::merge_parts(parts);
         let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
