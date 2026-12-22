@@ -119,6 +119,40 @@ async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_sp
     drop(tracer);
 }
 
+/// A call that its caller gives up (the lookup bound of the core) is an error with an exception event.
+#[tokio::test]
+async fn a_cut_call_fails_the_client_span() {
+    let server = Server::start_as(false).await;
+    let (store, exporter, tracer) = connect(&server).await;
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let trace = root.trace();
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["a".to_owned()],
+    }];
+    assert!(store.round_trip(&commands).await.is_ok(), "connected");
+    // the server holds every command, so the caller's bound is what ends the call
+    server.cli(&["CLIENT", "PAUSE", "60000", "ALL"]);
+    let cut = tokio::time::timeout(
+        Duration::from_millis(100),
+        store.round_trip_traced(&commands, &trace),
+    )
+    .await;
+    assert!(cut.is_err(), "the paused server answered");
+    drop(root);
+    let spans = exporter.get_finished_spans().unwrap();
+    let client = spans
+        .iter()
+        .find(|span| span.span_kind == SpanKind::Client)
+        .unwrap();
+    assert!(
+        matches!(client.status, opentelemetry::trace::Status::Error { .. }),
+        "the cut call is an error"
+    );
+    assert_eq!(client.events.len(), 1);
+    assert_eq!(client.events[0].name, "exception");
+}
+
 /// An error reply of a command arrives inside the answer: the client span is an error, with a fixed text.
 #[tokio::test]
 async fn an_error_reply_in_the_answer_fails_the_client_span() {

@@ -384,6 +384,37 @@ impl Endpoint {
     }
 }
 
+/// The client span of a call that may be given up: dropped before the call ended (the lookup bound of the core, a
+/// client that left), it is an error as a call that timed out is (valkey-go records the context's end).
+struct Call {
+    span: Child,
+    ended: bool,
+}
+
+impl Call {
+    const fn new(span: Child) -> Self {
+        Self { span, ended: false }
+    }
+
+    fn failed(&mut self, exception: &str, description: &str) {
+        self.ended = true;
+        self.span.record_exception(exception, description);
+        self.span.fail(description);
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed(TIMED_OUT, "the call timed out");
+        }
+    }
+}
+
+/// The exception types of the Go client: a deadline, and any other failure.
+const TIMED_OUT: &str = "context.deadlineExceededError";
+const FAILED: &str = "valkey.Error";
+
 impl ValkeyStore {
     /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
     /// the connection has ended; one still dialling is cancelled.
@@ -1693,45 +1724,47 @@ impl ValkeyStore {
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
-        let mut span = client_span(trace, Some("valkey"), transaction, commands);
+        let mut call = Call::new(client_span(trace, Some("valkey"), transaction, commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
         let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await;
         match first {
             Ok(Ok(values)) => {
-                Self::settle(&mut span, &values);
+                call.ended = true;
+                Self::settle(&mut call.span, &values);
                 Ok(values)
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
             Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
-                span.fail("the transaction commands are not allowed");
-                drop(span);
+                call.failed(FAILED, "the transaction commands are not allowed");
+                drop(call);
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
-                let mut plain = client_span(trace, Some("valkey"), false, commands);
+                let mut plain = Call::new(client_span(trace, Some("valkey"), false, commands));
                 self.sends.fetch_add(1, Ordering::Relaxed);
                 match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await
                 {
                     Ok(Ok(values)) => {
-                        Self::settle(&mut plain, &values);
+                        plain.ended = true;
+                        Self::settle(&mut plain.span, &values);
                         Ok(values)
                     }
                     Ok(Err(err)) => {
-                        plain.fail("the call failed");
+                        plain.failed(FAILED, "the call failed");
                         Err(Failure::of(&err))
                     }
                     Err(_) => {
-                        plain.fail("the call timed out");
+                        plain.failed(TIMED_OUT, "the call timed out");
                         Err(Failure::Batch(StoreError::Timeout))
                     }
                 }
             }
             Ok(Err(err)) => {
-                span.fail("the call failed");
+                call.failed(FAILED, "the call failed");
                 Err(Failure::of(&err))
             }
             Err(_) => {
-                span.fail("the call timed out");
+                call.failed(TIMED_OUT, "the call timed out");
                 Err(Failure::Batch(StoreError::Timeout))
             }
         }
