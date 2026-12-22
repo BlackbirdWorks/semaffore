@@ -205,7 +205,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
 cargo test --locked -p semaffore --features emulator --test emulator          # Docker: S3 emulator, Valkey
 cargo test --locked -p semaffore-valkey --features emulator --test valkey
-cargo test --locked -p semaffore --features emulator --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
+cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 cargo test --locked -p semaffore --features emulator --test differential      # Docker: pinned Go relay image
 cargo deny --locked check
 .github/ci-scripts/test-release-scripts.sh

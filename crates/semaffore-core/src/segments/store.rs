@@ -111,6 +111,23 @@ pub enum StoreError {
     Protocol,
 }
 
+/// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one
+/// semaphore logs; it names a command, never a key, id or credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InitError {
+    /// A command that the segments need is not available to the user.
+    #[error("the command {0} is not available: valkey segment: store returned an error")]
+    Command(&'static str),
+    /// `atomic: true` and the user may not run `MULTI` or `EXEC`.
+    #[error(
+        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false): valkey segment: store returned an error"
+    )]
+    Transaction,
+    /// The store did not answer the check.
+    #[error("valkey segment: store unavailable")]
+    Unanswered,
+}
+
 /// A store of segment members.
 pub trait Store: Send + Sync {
     /// Is the endpoint known to be read-only (a replica with no primary)? It can turn true after the start: the look
@@ -133,6 +150,23 @@ pub trait Store: Send + Sync {
     /// `Provider.Init`). A store with no start check ignores it.
     fn declare(&self, plan: &super::ProbePlan) {
         let _ = plan;
+    }
+
+    /// Has the store a check to run after the start (semaphore: the provider is an `Initializer`)? A store without one
+    /// is never asked.
+    fn checks_after_start(&self) -> bool {
+        false
+    }
+
+    /// Checks that the store has what the segments of one flag set need (semaphore `Provider.Init`): the watcher asks
+    /// after the start, off the request path, at each tick until it passes. `None`: the store is not connected yet, so
+    /// nothing was asked. A store with no check passes.
+    fn init<'a>(
+        &'a self,
+        plan: &'a super::ProbePlan,
+    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        let _ = plan;
+        Box::pin(async { Some(Ok(())) })
     }
 
     /// Did the start check find that the user may not read the metadata (`HMGET`, semaphore `probeMeta`)? Answers true
