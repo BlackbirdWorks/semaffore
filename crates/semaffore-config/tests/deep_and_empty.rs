@@ -4,6 +4,10 @@ use semaffore_config::{ConfigError, Flags, ReadFault, SetFile};
 
 /// `yaml.v3` refuses flow nesting above 10,000 levels. The documents are closed, so only their depth can refuse them.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+)]
 fn deep_flow_nesting_is_refused() {
     struct Case {
         name: &'static str,

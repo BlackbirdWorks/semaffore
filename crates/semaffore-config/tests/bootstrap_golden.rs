@@ -115,8 +115,9 @@ fn sample() -> Option<usize> {
     let set = std::env::var("SEMAFFORE_SAMPLE")
         .ok()
         .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(30))
-        .filter(|rows| *rows > 0)
+    // a row is a whole bootstrap document: Miri reads a few of them, whatever the variable says
+    let set = if cfg!(miri) { Some(3) } else { set };
+    set.filter(|rows| *rows > 0)
 }
 
 /// Every row, or about `sample()` rows spread over the whole corpus.

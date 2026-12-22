@@ -173,20 +173,26 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// The status of `GET path` on `port`, none when nothing answers.
+///
+/// One request waits as long as any other wait: `ThreadSanitizer` stops the whole relay while it symbolizes its first
+/// report, a suppressed one included, which takes longer than a request normally needs.
 fn status(port: u16, path: &str) -> Option<u16> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
-        .ok()?;
+    stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
     text.split(' ').nth(1)?.parse().ok()
 }
 
+/// Whether `/readyz` answers 200 within [`BOUND`]; the answer that ends the wait is the one judged.
 fn ready(relay: &mut Relay, port: u16) -> bool {
-    until(|| relay.child.try_wait().unwrap().is_some() || status(port, "/readyz") == Some(200))
-        && status(port, "/readyz") == Some(200)
+    let mut ready = false;
+    until(|| {
+        ready = status(port, "/readyz") == Some(200);
+        ready || relay.child.try_wait().unwrap().is_some()
+    });
+    ready
 }
 
 #[test]

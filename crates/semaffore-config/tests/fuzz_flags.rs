@@ -102,6 +102,10 @@ fn explosive(levels: usize, fan: usize) -> String {
 
 /// Small expansions are read, large ones are refused: both reach the aliases.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+)]
 fn an_alias_explosion_is_expanded_up_to_a_bound() {
     struct Case {
         levels: usize,
@@ -191,12 +195,12 @@ proptest! {
     #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 
     #[test]
-    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
+    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..if cfg!(miri) { 40 } else { 300 })) {
         if let Ok(text) = String::from_utf8(bytes) {
             read(text);
         }
@@ -208,6 +212,7 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI")]
     fn an_alias_explosion_is_bounded(levels in 1usize..12, fan in 2usize..6) {
         read(explosive(levels, fan));
     }
@@ -226,6 +231,10 @@ proptest! {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+)]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
     texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));

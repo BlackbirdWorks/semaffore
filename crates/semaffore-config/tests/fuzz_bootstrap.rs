@@ -30,10 +30,11 @@ fn read(text: String) -> bool {
 
 /// The documents of the golden rows and the complete fixtures: valid or nearly valid bootstrap files.
 fn seeds() -> Vec<String> {
-    let mut out = vec![
-        include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned(),
-        include_str!("fixtures/bootstrap-full-refused.yaml").to_owned(),
-    ];
+    let mut out = vec![include_str!("fixtures/bootstrap-s3-valkey.yaml").to_owned()];
+    // Miri reads about a kilobyte of YAML in a minute: the fixture of 4 KB is left to normal CI
+    if !cfg!(miri) {
+        out.push(include_str!("fixtures/bootstrap-full-refused.yaml").to_owned());
+    }
     // Under Miri, cutting the lines of this file of megabytes alone takes minutes, and `bootstrap_golden` samples it
     let rows = if cfg!(miri) {
         ""
@@ -99,12 +100,12 @@ proptest! {
     #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 
     #[test]
-    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
+    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..if cfg!(miri) { 40 } else { 300 })) {
         if let Ok(text) = String::from_utf8(bytes) {
             read(text);
         }
@@ -135,7 +136,7 @@ fn the_seeds_and_the_regressions_never_panic() {
     );
     let accepted = texts.into_iter().filter(|text| read(text.clone())).count();
     assert!(
-        accepted >= 2,
+        accepted >= if cfg!(miri) { 1 } else { 2 },
         "the complete fixtures are valid: {accepted} accepted"
     );
 }
