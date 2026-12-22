@@ -83,6 +83,15 @@ impl SegmentSetup {
             segments.add_static(&def.name, def.members.iter().flatten().cloned());
             return;
         };
+        // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
+        // `onError` says nothing
+        if !self.stores.contains_key(connection) {
+            tracing::warn!(
+                segment = %def.name,
+                "dynamic segment definitions rejected: the connections cannot serve them, the others are applied"
+            );
+            return;
+        }
         let layout = def.layout.unwrap_or(Layout::Set);
         let prefix = self.prefixes.get(connection).map_or("", String::as_str);
         let key = def

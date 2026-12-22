@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_norway::Value;
 
+use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::segments::SegmentsDocument;
@@ -185,8 +186,18 @@ fn read_noting<T: serde::de::DeserializeOwned>(
 impl SegmentsDocument {
     /// The segments file read as a flag file is: one reading of the text for the typed fields, the merge keys and the
     /// unknown keys. It lives here because the reader is private to this module.
-    pub(crate) fn read_document(text: &str) -> Result<(Option<Self>, Vec<String>), ConfigError> {
-        read_noting(text)
+    pub(crate) fn read_document(
+        text: &str,
+    ) -> Result<(Option<Self>, Vec<String>, Header), ConfigError> {
+        let mut tree = yamltree::Tree::parse(text)?;
+        // semaphore walks a mapping or list tagged `!!null` as any other one
+        tree.keep_tagged_null_collections();
+        let doc = yamltree::read(&tree)?;
+        let header = [
+            tree.written_at_root("apiVersion"),
+            tree.written_at_root("kind"),
+        ];
+        Ok((doc, tree.unknown_fields(), header))
     }
 }
 
