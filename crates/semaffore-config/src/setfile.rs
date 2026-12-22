@@ -41,15 +41,13 @@ impl SetFile {
     /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
     /// a document.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
-        // in it (it then has no source to serve)
-        if text.trim_start_matches('\u{feff}').lines().all(|line| {
-            let line = line.trim();
-            line.is_empty() || line.starts_with('#')
-        }) {
+        let file = serde_norway::from_str::<Option<Self>>(text)?;
+        // `flagsource.DecodeSetFile`: no document at all is an empty file, a null document is a set file with nothing
+        // in it (it then has no source to serve). Only the latter has a scalar that reads as a string
+        if file.is_none() && serde_norway::from_str::<String>(text).is_err() {
             return Err(ConfigError::invalid("flag set file", "the file is empty"));
         }
-        Ok(serde_norway::from_str::<Option<Self>>(text)?.unwrap_or_default())
+        Ok(file.unwrap_or_default())
     }
 }
 

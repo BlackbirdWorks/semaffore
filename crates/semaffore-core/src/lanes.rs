@@ -41,7 +41,7 @@ impl LaneEntry {
 
     /// The same entry with the unknown fields of its files.
     #[must_use]
-    pub fn with_unknown(mut self, unknown: Vec<UnknownFields>) -> Self {
+    pub(crate) fn with_unknown(mut self, unknown: Vec<UnknownFields>) -> Self {
         self.unknown = unknown;
         self
     }
