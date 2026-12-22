@@ -1,7 +1,7 @@
 //! Plain scalars of a variation read as `gopkg.in/yaml.v3` reads them (rows run through semaphore's reader).
 
 use semaffore_config::{ConfigError, Flags};
-use serde_norway::Value;
+use yaml_serde::Value;
 
 enum Want {
     Int(i64),

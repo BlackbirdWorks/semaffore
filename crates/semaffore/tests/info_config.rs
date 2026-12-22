@@ -1,0 +1,686 @@
+//! The `config` object of `GET /info` against the objects the Go relay served in the same states
+//! (`fixtures/info_config`), and the counters behind it.
+
+#![cfg(test)]
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use jiff::Timestamp;
+use semaffore_config::ApiKey;
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
+use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
+use semaffore_core::report::RequestLimit;
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::state::{Registry, Status};
+use semaffore_eval::Clock;
+use semaffore_file::FileSource;
+use semaffore_http::server::{AppState, Settings, ops_router, router, serve};
+use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::read_json;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use tokio::net::TcpListener;
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
+const GUARD: Duration = Duration::from_secs(60);
+const FLAG_A: &str = "on:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n";
+const FLAG_B: &str = "on:\n  variations: {a: true, b: false}\n  defaultRule: {variation: b}\n";
+const OTHER: &str = "other:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: b}\n";
+
+/// The clock of the request limit, which stands still: no request is ever given back.
+struct Frozen;
+
+impl Elapsed for Frozen {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// A clock that moves one second at every read.
+#[derive(Default)]
+struct Stepping(AtomicI64);
+
+impl Clock for Stepping {
+    fn now(&self) -> Timestamp {
+        let second = self
+            .0
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1_700_000_000);
+        Timestamp::from_second(second).unwrap()
+    }
+}
+
+/// A directory source whose listing the test can make fail.
+struct Steered {
+    files: FileSource,
+    deny: Arc<AtomicBool>,
+}
+
+impl Source for Steered {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        if self.deny.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SourceError::Failed("denied".to_owned())) });
+        }
+        self.files.list(prefix)
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        self.files.read(key)
+    }
+}
+
+fn set_file(name: &str, key: &str, flags: &str) -> String {
+    let secret = String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+    format!("name: {name}\napiKeys: [{secret}]\nflags:\n  - {flags}\n")
+}
+
+fn write(root: &Path, key: &str, text: &str) {
+    let path = root.join(key);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+struct Relay {
+    dir: tempfile::TempDir,
+    status: Arc<Status>,
+    deny: Arc<AtomicBool>,
+    schedule: Arc<ManualWaiter>,
+    base: String,
+    api: String,
+    registry: Arc<Registry>,
+    lanes: u64,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+    _served: oneshot::Sender<()>,
+    _answered: oneshot::Sender<()>,
+}
+
+/// Serve the main port of `state`; its base URL, and what ends it when dropped.
+async fn listen(state: AppState) -> (String, oneshot::Sender<()>) {
+    let main = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", main.local_addr().unwrap());
+    let (answered, closed) = oneshot::channel::<()>();
+    tokio::spawn(serve(main, router(state), async move {
+        let _ = closed.await;
+    }));
+    (api, answered)
+}
+
+struct Setup {
+    two: bool,
+    limit: Option<u32>,
+    admin: Vec<ApiKey>,
+}
+
+impl Relay {
+    async fn start(setup: Setup) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "f.yaml", FLAG_A);
+        let key = STANDARD.encode("key-one");
+        write(
+            dir.path(),
+            "flagsets/s.yaml",
+            &set_file("s", &key, "{key: f.yaml}"),
+        );
+        let mut set_sources = vec![source("control", "flagsets/")];
+        if setup.two {
+            write(dir.path(), "g.yaml", OTHER);
+            let key = STANDARD.encode("key-two");
+            let text = set_file("t", &key, "{connection: second, key: g.yaml}");
+            write(dir.path(), "more/t.yaml", &text);
+            set_sources.push(source("second", "more/"));
+        }
+        let deny = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Status::new());
+        let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+        for name in ["control", "second"] {
+            let files = Steered {
+                files: FileSource::new(dir.path().to_path_buf()),
+                deny: Arc::clone(&deny),
+            };
+            match setup.limit.filter(|_| name == "control") {
+                Some(limit) => {
+                    let counted = Arc::new(Limit::new(limit, Arc::new(Frozen)));
+                    let limited = Limited::behind(files, Arc::clone(&counted));
+                    status.set_request_limits(vec![RequestLimit {
+                        connection: name.to_owned(),
+                        max_per_second: limit,
+                        limit: counted,
+                    }]);
+                    sources.insert(name.to_owned(), Arc::new(limited));
+                }
+                None => {
+                    sources.insert(name.to_owned(), Arc::new(files));
+                }
+            }
+        }
+        let registry = Arc::new(Registry::guarded(setup.admin, Arc::clone(&status)));
+        let clock = Arc::new(Stepping::default());
+        let lanes = u64::try_from(set_sources.len()).unwrap();
+        let config = LoaderConfig {
+            unusable: std::collections::BTreeMap::new(),
+            set_sources,
+            default_set: None,
+        };
+        let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status))
+            .with_clock(Arc::<Stepping>::clone(&clock));
+        let schedule = Arc::new(ManualWaiter::new());
+        let (stop, stopped) = watch::channel(false);
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&schedule),
+            Arc::new(ManualWaiter::new()),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let state = AppState {
+            registry: Arc::clone(&registry),
+            status: Arc::clone(&status),
+            clock,
+            settings: Arc::new(Settings::default()),
+        };
+        let (api, answered) = listen(state.clone()).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (served, ended) = oneshot::channel::<()>();
+        tokio::spawn(serve(listener, ops_router(state), async move {
+            let _ = ended.await;
+        }));
+        let relay = Self {
+            dir,
+            status,
+            deny,
+            schedule,
+            base,
+            api,
+            registry,
+            lanes,
+            stop,
+            task,
+            _served: served,
+            _answered: answered,
+        };
+        relay.passed(lanes).await;
+        relay
+    }
+
+    async fn passed(&self, count: u64) {
+        let mut seen = self.status.subscribe();
+        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(reached, "the pass did not end");
+    }
+
+    /// One pass of every lane after a change.
+    async fn pass(&self) {
+        // two rounds: a tick may release a lane that already passed in this round
+        for _ in 0..2 {
+            for _ in 0..self.lanes {
+                let next = self.status.passes().saturating_add(1);
+                self.schedule.tick();
+                self.passed(next).await;
+            }
+        }
+    }
+
+    async fn config(&self) -> Value {
+        let response = reqwest::get(format!("{}/info", self.base)).await.unwrap();
+        read_json::<Info>(response).await.unwrap().config
+    }
+
+    /// The status of an evaluation of the flag `on` asked with `key`.
+    async fn status_of(&self, key: &str) -> u16 {
+        reqwest::Client::new()
+            .post(format!("{}/ofrep/v1/evaluate/flags/on", self.api))
+            .bearer_auth(key)
+            .header("content-type", "application/json")
+            .body(r#"{"context":{"targetingKey":"u"}}"#)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    async fn stop(self) {
+        self.stop.send(true).unwrap();
+        tokio::time::timeout(GUARD, self.task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// What the tests read of `GET /info`: the `config` object, whose keys they compare one by one.
+#[derive(serde::Deserialize)]
+struct Info {
+    config: Value,
+}
+
+fn source(connection: &str, prefix: &str) -> SetSource {
+    SetSource {
+        connection: connection.to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    }
+}
+
+/// Replace what differs by run (times, pass counts) and by relay (the checksum of the content, the checksum and size
+/// of the document semaphore makes of a flag set file, the wording of a reason) with its type, when it has that type.
+fn comparable(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let set_document = map.get("kind").is_some_and(|kind| kind == "flagSets");
+            for (key, child) in map.iter_mut() {
+                let varies = match key.as_str() {
+                    "lastPass"
+                    | "lastConfirmed"
+                    | "lastSuccessfulReload"
+                    | "at"
+                    | "lastErrorAt" => {
+                        let text = child.as_str().unwrap();
+                        assert!(
+                            text.ends_with('Z') && text.parse::<Timestamp>().is_ok(),
+                            "{text}"
+                        );
+                        true
+                    }
+                    "ageSeconds" | "passes" | "passesSeen" => child.is_number(),
+                    "contentChecksum" | "reason" => child.is_string(),
+                    "checksum" | "checksumHeld" | "checksumListed" | "size" => set_document,
+                    _ => false,
+                };
+                if varies {
+                    *child = Value::from(if child.is_string() { "text" } else { "number" });
+                } else {
+                    comparable(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(comparable),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+#[track_caller]
+fn assert_as_semaphore(state: &str, got: &Value, fixture: &str) {
+    let mut got = got.clone();
+    let mut want: Value = serde_json::from_str(fixture).unwrap();
+    comparable(&mut got);
+    comparable(&mut want);
+    assert_eq!(got, want, "{state}");
+}
+
+fn time(config: &Value, group: &str, field: &str) -> Timestamp {
+    config[group][field].as_str().unwrap().parse().unwrap()
+}
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("fixtures/info_config/", $name, ".json"))
+    };
+}
+
+/// A state: its name, the file that leads to it with its new text (none: removed), and the Go object.
+type Step<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>, &'a str);
+
+#[tokio::test]
+async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    let flags = "f.yaml";
+    let set = "flagsets/s.yaml";
+    let secret = STANDARD.encode("key-one");
+    let good_set = set_file("s", &secret, "{key: f.yaml}");
+    let steps: [Step<'_>; 7] = [
+        ("fresh", None, fixture!("fresh")),
+        ("changed", Some((flags, Some(FLAG_B))), fixture!("changed")),
+        (
+            "invalid",
+            Some((flags, Some("on: [unclosed\n"))),
+            fixture!("invalid"),
+        ),
+        (
+            "repaired",
+            Some((flags, Some(FLAG_A))),
+            fixture!("repaired"),
+        ),
+        ("sighup", Some((set, Some(&good_set))), fixture!("sighup")),
+        (
+            "invalid_set",
+            Some((set, Some("name: [\n"))),
+            fixture!("invalid_set"),
+        ),
+        ("removed_set", Some((set, None)), fixture!("removed_set")),
+    ];
+    let mut confirmed = Timestamp::UNIX_EPOCH;
+    let mut reloaded = Timestamp::UNIX_EPOCH;
+    for (state, change, want) in steps {
+        match change {
+            Some((key, Some(text))) => write(relay.dir.path(), key, text),
+            Some((key, None)) => std::fs::remove_file(relay.dir.path().join(key)).unwrap(),
+            None => {}
+        }
+        if state != "fresh" {
+            relay.pass().await;
+        }
+        let got = relay.config().await;
+        assert_as_semaphore(state, &got, want);
+        let last = time(&got, "staleness", "lastConfirmed");
+        assert!(last >= confirmed, "{state}: lastConfirmed went back");
+        confirmed = last;
+        let last = time(&got, "staleness", "lastSuccessfulReload");
+        assert!(last >= reloaded, "{state}: lastSuccessfulReload went back");
+        reloaded = last;
+    }
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does() {
+    let cases = [
+        ("limit", false, Some(50), fixture!("limit")),
+        ("two", true, None, fixture!("two")),
+    ];
+    for (state, two, limit, want) in cases {
+        let relay = Relay::start(Setup {
+            two,
+            limit,
+            admin: Vec::new(),
+        })
+        .await;
+        assert_as_semaphore(state, &relay.config().await, want);
+        relay.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    let before = relay.config().await;
+    relay.deny.store(true, Ordering::SeqCst);
+    relay.pass().await;
+    let failed = relay.config().await;
+    let sources = &failed["flagSources"];
+    assert_eq!(sources["failures"], 2);
+    assert_eq!(sources["passes"], 1);
+    assert_eq!(sources["lastPass"], before["flagSources"]["lastPass"]);
+    assert_eq!(
+        sources["lastError"],
+        "polling: pass failed: cannot list control/flagsets/: unavailable"
+    );
+    assert!(sources["lastErrorAt"].is_string());
+    assert_eq!(
+        sources["incompleteSources"][0]["source"],
+        "control/flagsets/"
+    );
+    assert_eq!(sources["incompleteSources"][0]["reason"], "unavailable");
+    assert_eq!(failed["generation"], before["generation"]);
+    relay.deny.store(false, Ordering::SeqCst);
+    relay.pass().await;
+    let again = relay.config().await;
+    for field in ["lastError", "lastErrorAt", "incompleteSources"] {
+        assert_eq!(again["flagSources"].get(field), None, "{field}");
+    }
+    assert_eq!(again["flagSources"]["passes"], 3);
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn refused_requests_and_cache_saves_are_counted() {
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: Some(4),
+        admin: Vec::new(),
+    })
+    .await;
+    relay.pass().await;
+    let limited = relay.config().await;
+    assert_eq!(limited["requestLimits"][0]["maxPerSecond"], 4);
+    assert!(limited["requestLimits"][0]["refused"].as_u64().unwrap() > 0);
+    assert!(limited["flagSources"]["failures"].as_u64().unwrap() > 0);
+    assert_eq!(limited["generation"], 1);
+
+    relay.status.cache_in_use();
+    relay.status.saved(true);
+    relay.status.saved(false);
+    let want = serde_json::json!({
+        "lastSaveError": "save failed", "saves": 1, "saveErrors": 1, "keptFlags": 0, "enabled": true
+    });
+    assert_eq!(relay.config().await["state"], want);
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() {
+    let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
+    let admin = ApiKey::from(String::from_utf8(secret).unwrap());
+    let relay = Relay::start(Setup {
+        two: true,
+        limit: None,
+        admin: vec![admin],
+    })
+    .await;
+    let other = serde_json::json!({
+        "name": "t", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0
+    });
+    let collided = serde_json::json!([
+        {
+            "name": "s", "state": "degraded", "problems": [{"code": "admin-key-collision"}],
+            "flags": 1, "apiKeys": 0, "rejected": 0
+        },
+        other,
+    ]);
+    let got = relay.config().await;
+    assert_eq!(got["disabledAdminKeys"], 1, "collision");
+    assert_eq!(got["flagSets"], collided, "collision");
+
+    // the admin key is rotated away
+    relay.registry.set_admin_keys(Vec::new());
+    let clear = serde_json::json!([
+        {"name": "s", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0},
+        other,
+    ]);
+    let got = relay.config().await;
+    assert_eq!(got["disabledAdminKeys"], 0, "rotated");
+    assert_eq!(got["flagSets"], clear, "rotated");
+    relay.stop().await;
+}
+
+/// The checksums and sizes `/info` shows: the content checksum, then each object by its kind.
+fn sums(config: &Value) -> (Value, BTreeMap<String, [Value; 4]>) {
+    let held = config["objects"].as_array().unwrap();
+    let objects = config["flagSources"]["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|object| {
+            let state = held.iter().find(|o| o["name"] == object["name"]).unwrap();
+            let shown = [
+                object["checksum"].clone(),
+                object["size"].clone(),
+                state["checksumHeld"].clone(),
+                state["checksumListed"].clone(),
+            ];
+            (object["kind"].as_str().unwrap().to_owned(), shown)
+        })
+        .collect();
+    (config["flagSources"]["contentChecksum"].clone(), objects)
+}
+
+fn decoded(key: &str) -> String {
+    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
+}
+
+// "key-one"
+const FIRST: &str = "a2V5LW9uZQ==";
+// "key-rotated-longer"
+const ROTATED: &str = "a2V5LXJvdGF0ZWQtbG9uZ2Vy";
+
+struct Rotation {
+    name: &'static str,
+    /// The API key of the flag set file after the change, in base64.
+    key: &'static str,
+    flags: &'static str,
+    /// The kinds of the objects whose checksums change.
+    changed: &'static [&'static str],
+    /// The answer to the first key after the change.
+    first_key: u16,
+}
+async fn change_and_compare(relay: &Relay, case: &Rotation) {
+    let before = relay.config().await;
+    assert_eq!(relay.status_of(&decoded(FIRST)).await, 200, "{}", case.name);
+    write(relay.dir.path(), "f.yaml", case.flags);
+    write(
+        relay.dir.path(),
+        "flagsets/s.yaml",
+        &set_file("s", case.key, "{key: f.yaml}"),
+    );
+    relay.pass().await;
+    let after = relay.config().await;
+    let ((content, objects), (new_content, new_objects)) = (sums(&before), sums(&after));
+    assert_eq!(
+        content != new_content,
+        !case.changed.is_empty(),
+        "{}: contentChecksum",
+        case.name
+    );
+    let changed: Vec<&str> = objects
+        .iter()
+        .filter(|(kind, shown)| new_objects.get(*kind) != Some(*shown))
+        .map(|(kind, _)| kind.as_str())
+        .collect();
+    assert_eq!(changed, case.changed, "{}: objects", case.name);
+    assert_eq!(
+        after["generation"].as_u64(),
+        before["generation"].as_u64().map(|n| n.saturating_add(1)),
+        "{}: generation",
+        case.name
+    );
+    assert_eq!(
+        relay.status_of(&decoded(case.key)).await,
+        200,
+        "{}: the key of the file",
+        case.name
+    );
+    assert_eq!(
+        relay.status_of(&decoded(FIRST)).await,
+        case.first_key,
+        "{}: the first key",
+        case.name
+    );
+}
+
+/// Nothing `/info` shows comes from an API key; a change of a key still takes effect and is a new generation.
+#[tokio::test]
+async fn info_checksums_take_nothing_from_the_api_keys() {
+    let cases = [
+        Rotation {
+            name: "only the key changes, to one of another length",
+            key: ROTATED,
+            flags: FLAG_A,
+            changed: &[],
+            first_key: 401,
+        },
+        Rotation {
+            name: "only a flag value changes",
+            key: FIRST,
+            flags: FLAG_B,
+            changed: &["flags"],
+            first_key: 200,
+        },
+    ];
+    for case in cases {
+        let relay = Relay::start(Setup {
+            two: false,
+            limit: None,
+            admin: Vec::new(),
+        })
+        .await;
+        change_and_compare(&relay, &case).await;
+        relay.stop().await;
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    // "key-one"
+    let key = decoded("a2V5LW9uZQ==");
+    write(
+        relay.dir.path(),
+        "flagsets/s.yaml",
+        &format!("name: s\napiKeys: [{key}, {key}]\nflags:\n  - {{key: f.yaml}}\n"),
+    );
+    // a problem is told when a second complete pass finds it
+    relay.pass().await;
+    relay.pass().await;
+    let config = relay.config().await;
+    relay.stop().await;
+    let info = config.to_string();
+    let log = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        config["flagSources"]["invalid"][0]["reason"],
+        "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: duplicate of \
+         documents[0].flagSets[0].apiKeys[0]"
+    );
+    assert!(log.contains("duplicate of"), "{log}");
+    let digest = Sha256::digest(key.as_bytes());
+    let start = digest.first_chunk().copied().map(u32::from_be_bytes);
+    let hash = format!("{:08x}", start.unwrap());
+    for (place, text) in [("/info", info), ("the log", log)] {
+        assert!(!text.contains(&hash), "{place}: a hash of the key");
+        assert!(!text.contains(&key), "{place}: the key");
+    }
+}

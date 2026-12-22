@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
-use serde_norway::Value;
+use yaml_serde::Value;
 
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::poll::Waiter;
@@ -115,7 +116,9 @@ impl Refresher {
         if self.state().idle {
             return Ok(());
         }
-        let need = self.ask_in_turn().await?;
+        let Some(need) = self.ask_in_turn().await? else {
+            return Ok(());
+        };
         let mut progress = self.0.progress.subscribe();
         loop {
             {
@@ -125,6 +128,9 @@ impl Refresher {
                     // one (`lane.resultOf`)
                     let ok = state.results.get(&need).copied().unwrap_or(state.last_ok);
                     return if ok { Ok(()) } else { Err(RefreshError::Pass) };
+                }
+                if state.idle {
+                    return Ok(());
                 }
                 if state.stopped {
                     return Err(RefreshError::Stopped);
@@ -138,9 +144,10 @@ impl Refresher {
 
     /// `askInTurn`: ask now when no interval runs, else wait for its end and ask, or share the ask of a call that
     /// waited for the same end.
-    async fn ask_in_turn(&self) -> Result<u64, RefreshError> {
+    /// None when the place retired during the wait: there is nothing to ask.
+    async fn ask_in_turn(&self) -> Result<Option<u64>, RefreshError> {
         let slot = match self.ask_if_free()? {
-            Ok(need) => return Ok(need),
+            Ok(need) => return Ok(Some(need)),
             Err(slot) => slot,
         };
         let delay = slot.saturating_sub(self.0.clock.elapsed());
@@ -150,21 +157,32 @@ impl Refresher {
             tokio::select! {
                 () = &mut interval => break,
                 changed = progress.changed() => {
-                    if changed.is_err() || self.state().stopped {
+                    let (stopped, idle) = {
+                        let state = self.state();
+                        (state.stopped, state.idle)
+                    };
+                    // a retired place is stopped too: it is done, not failed
+                    if idle {
+                        return Ok(None);
+                    }
+                    if changed.is_err() || stopped {
                         return Err(RefreshError::Stopped);
                     }
                 }
             }
         }
         let mut state = self.state();
+        if state.idle {
+            return Ok(None);
+        }
         if state.stopped {
             return Err(RefreshError::Stopped);
         }
         if state.asked_at.is_none_or(|at| at < slot) {
             let now = self.0.clock.elapsed().max(slot);
-            return Ok(self.ask(&mut state, now));
+            return Ok(Some(self.ask(&mut state, now)));
         }
-        Ok(state.asked_need)
+        Ok(Some(state.asked_need))
     }
 
     /// `askFree`: ask now when no interval runs (the number of the pass), else the end of the interval.
@@ -242,6 +260,11 @@ impl Refresher {
         self.state().idle = true;
     }
 
+    fn retire_now(&self) {
+        self.retire();
+        self.0.progress.send_replace(());
+    }
+
     /// The poll loop stopped: waiting calls end with [`RefreshError::Stopped`].
     pub fn stop(&self) {
         self.state().stopped = true;
@@ -276,14 +299,18 @@ impl PlaceMap {
 
 /// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
 pub struct Places {
-    refreshers: Vec<Refresher>,
+    // by place number: a changed source list swaps the whole map, so a check reads it without a lock
+    refreshers: ArcSwap<BTreeMap<usize, Refresher>>,
+    interval: Duration,
+    clock: Arc<dyn Elapsed>,
+    waiter: Arc<dyn Waiter>,
     map: Arc<PlaceMap>,
 }
 
 impl std::fmt::Debug for Places {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Places")
-            .field("places", &self.refreshers.len())
+            .field("places", &self.refreshers.load().len())
             .finish_non_exhaustive()
     }
 }
@@ -299,10 +326,16 @@ impl Places {
     ) -> Self {
         // each place has its own wake: an ask for one place wakes the task of that place and no other
         let refreshers = (0..count)
-            .map(|_| Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter)))
+            .map(|place| {
+                let gate = Refresher::new(interval, Arc::clone(clock), Arc::clone(waiter));
+                (place, gate)
+            })
             .collect();
         Self {
-            refreshers,
+            refreshers: ArcSwap::from_pointee(refreshers),
+            interval,
+            clock: Arc::clone(clock),
+            waiter: Arc::clone(waiter),
             map: Arc::new(PlaceMap::default()),
         }
     }
@@ -315,16 +348,50 @@ impl Places {
 
     /// The gate of one place.
     #[must_use]
-    pub fn get(&self, place: usize) -> Option<&Refresher> {
-        self.refreshers.get(place)
+    pub fn get(&self, place: usize) -> Option<Refresher> {
+        self.refreshers.load().get(&place).cloned()
+    }
+
+    fn all(&self) -> Vec<(usize, Refresher)> {
+        self.refreshers
+            .load()
+            .iter()
+            .map(|(place, gate)| (*place, gate.clone()))
+            .collect()
+    }
+
+    /// A gate for a place that the sources gained.
+    pub fn add(&self, place: usize) {
+        let gate = Refresher::new(
+            self.interval,
+            Arc::clone(&self.clock),
+            Arc::clone(&self.waiter),
+        );
+        self.refreshers.rcu(|known| {
+            let mut next = BTreeMap::clone(known);
+            next.insert(place, gate.clone());
+            next
+        });
+    }
+
+    /// Drop the gate of a place that is gone; a call that waits on it is answered as done (semaphore: a retired lane
+    /// answers `Refresh` with no error).
+    pub fn remove(&self, place: usize) {
+        let before = self.refreshers.rcu(|known| {
+            let mut next = BTreeMap::clone(known);
+            next.remove(&place);
+            next
+        });
+        if let Some(gate) = before.get(&place) {
+            gate.retire_now();
+        }
     }
 
     /// The places with a pass that a call asked for and the poll loop has not begun.
     #[must_use]
     pub fn asked_places(&self) -> Vec<usize> {
-        self.refreshers
-            .iter()
-            .enumerate()
+        self.all()
+            .into_iter()
             .filter(|(_, refresher)| refresher.is_asked())
             .map(|(place, _)| place)
             .collect()
@@ -332,12 +399,12 @@ impl Places {
 
     /// A pass of every place begins.
     pub fn begin_all(&self) {
-        self.refreshers.iter().for_each(Refresher::begin);
+        self.all().iter().for_each(|(_, gate)| gate.begin());
     }
 
     /// A pass of every place ended; `failures` is the failures of each place.
     pub fn end_all(&self, failures: &[usize]) {
-        for (place, refresher) in self.refreshers.iter().enumerate() {
+        for (place, refresher) in self.all() {
             refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
         }
     }
@@ -358,7 +425,7 @@ impl Places {
 
     /// The poll loop stopped.
     pub fn stop(&self) {
-        self.refreshers.iter().for_each(Refresher::stop);
+        self.all().iter().for_each(|(_, gate)| gate.stop());
     }
 
     /// Ask the places of the flag sets for a pass each and wait for all of them (`RefreshFiles`); every place when
@@ -369,11 +436,11 @@ impl Places {
     pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
         let mut places = self.map.of(flag_sets);
         if places.is_empty() {
-            places = (0..self.refreshers.len()).collect();
+            places = self.refreshers.load().keys().copied().collect();
         }
         let mut calls = tokio::task::JoinSet::new();
         for place in places {
-            if let Some(refresher) = self.get(place).cloned() {
+            if let Some(refresher) = self.get(place) {
                 calls.spawn(async move { refresher.refresh().await });
             }
         }

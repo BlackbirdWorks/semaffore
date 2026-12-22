@@ -7,8 +7,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
@@ -83,6 +83,12 @@ impl Relay {
             "SEMAPHORE_SHUTDOWN_TIMEOUT",
         ] {
             command.env_remove(name);
+        }
+        // what the runner exports would change what `/info` says of OpenTelemetry
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|name| name.starts_with("OTEL_")) {
+                command.env_remove(name);
+            }
         }
         let child = command.envs(env.iter().copied()).spawn().unwrap();
         Self { child, log }
@@ -167,6 +173,7 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
+        // synchronous bounded poll for external child-process OS state (/readyz, /proc/*/wchan, exit, log file)
         std::thread::sleep(Duration::from_millis(20));
     }
     false
@@ -301,7 +308,7 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
-        let request = in_flight_request(port);
+        let mut request = in_flight_request(port);
         relay.signal("TERM");
         assert!(
             until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
@@ -323,7 +330,15 @@ fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
             case.name,
             relay.output()
         );
-        drop(request);
+        let mut answer = Vec::new();
+        // the end may be a close or a reset
+        let _ = request.read_to_end(&mut answer);
+        assert_eq!(
+            answer,
+            Vec::<u8>::new(),
+            "{}: nothing is answered",
+            case.name
+        );
     }
 }
 
@@ -362,8 +377,11 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
             logged: "nothing that needs a restart changed",
         },
         Case {
-            name: "other flag sources",
-            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
+            name: "another poll interval",
+            text: |site, port| {
+                site.bootstrap(port, "")
+                    .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
+            },
             logged: "bootstrap settings changed that need a restart",
         },
         Case {
@@ -422,6 +440,137 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
     }
 }
 
+/// The status of the evaluation of the flag `f` with `key`, none when nothing answers.
+fn evaluate(port: u16, key: &str) -> Option<u16> {
+    let body = r#"{"context":{"targetingKey":"u"}}"#;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(
+        stream,
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+#[test]
+fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
+    struct Case {
+        name: &'static str,
+        sources: &'static [&'static str],
+        /// The answer to the key of the flag set `a` and of the flag set `b`.
+        want: (u16, u16),
+        ready: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "another source",
+            sources: &["b/"],
+            want: (401, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "a source added",
+            sources: &["b/", "a/"],
+            want: (200, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "the same sources in another order",
+            sources: &["a/", "b/"],
+            want: (200, 200),
+            ready: "serving",
+        },
+        Case {
+            name: "a source removed",
+            sources: &["a/"],
+            want: (200, 401),
+            ready: "serving",
+        },
+        Case {
+            name: "a source that cannot be listed",
+            sources: &["loop/"],
+            want: (401, 401),
+            ready: "degraded",
+        },
+        Case {
+            name: "the first source again",
+            sources: &["a/"],
+            want: (200, 401),
+            ready: "serving",
+        },
+    ];
+    let port = free_port();
+    let site = Site::new(port, "");
+    // a looping link where a directory is asked for: the listing fails
+    std::os::unix::fs::symlink("loop", site.dir.path().join("loop")).unwrap();
+    for set in ["a", "b"] {
+        let dir = site.dir.path().join(set);
+        std::fs::create_dir(&dir).unwrap();
+        // a fake key that is only the name of the set
+        let text = format!("name: {set}\napiKeys: [{set}]\nflags:\n  - key: f.yaml\n");
+        std::fs::write(dir.join("set.yaml"), text).unwrap();
+    }
+    let flags = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    std::fs::write(site.dir.path().join("f.yaml"), flags).unwrap();
+    let listed = |sources: &[&str]| {
+        let lines: Vec<String> = sources
+            .iter()
+            .map(|prefix| format!("    - {{connection: control, prefix: {prefix}}}\n"))
+            .collect();
+        site.bootstrap(port, "").replace(
+            "    - {connection: control, prefix: flagsets/}\n",
+            &lines.concat(),
+        )
+    };
+    site.write(&listed(&["a/"]));
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "start: not ready");
+    assert_eq!(evaluate(port, "a"), Some(200), "start");
+    for case in cases {
+        site.write(&listed(case.sources));
+        relay.signal("HUP");
+        let state = format!("\"state\":\"{}\"", case.ready);
+        let mut got = (None, None, String::new());
+        let matched = until(|| {
+            got = (
+                evaluate(port, "a"),
+                evaluate(port, "b"),
+                body(port, "/readyz"),
+            );
+            got.0 == Some(case.want.0) && got.1 == Some(case.want.1) && got.2.contains(&state)
+        });
+        assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
+        assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+    }
+    assert!(
+        !relay.output().contains("need a restart"),
+        "{}",
+        relay.output()
+    );
+}
+
+/// The answer to `GET path`, empty when nothing answers.
+fn body(port: u16, path: &str) -> String {
+    let answer = || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text).ok()?;
+        Some(text)
+    };
+    answer().unwrap_or_default()
+}
+
 #[test]
 fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
     struct Case {
@@ -437,11 +586,6 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
                 site.bootstrap(port, "").replace(&port.to_string(), &moved)
             },
             settings: "\"settings\":\"server.listeners\"",
-        },
-        Case {
-            name: "other flag sources",
-            text: |site, port| site.bootstrap(port, "").replace("flagsets/", "other/"),
-            settings: "\"settings\":\"flagSets.sources\"",
         },
         Case {
             name: "a poll interval and a listener",
@@ -493,7 +637,10 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     let port = free_port();
     let site = Site::new(port, "");
     let config = site.config();
-    let first = format!("{}cacheDir: /c\n", site.bootstrap(port, ""));
+    let first = format!(
+        "{}segments: {{waitForStores: true}}\n",
+        site.bootstrap(port, "")
+    );
     site.write(&first);
     let mut relay = Relay::start(
         site.dir.path(),
@@ -507,7 +654,11 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     assert_eq!(lines(&relay), 1, "{}", relay.output());
     site.write(&format!("{first}notifiers: {{}}\n"));
     relay.signal("HUP");
-    assert!(relay.has_logged("cacheDir,notifiers"), "{}", relay.output());
+    assert!(
+        relay.has_logged("notifiers,segments.waitForStores"),
+        "{}",
+        relay.output()
+    );
     assert_eq!(lines(&relay), 2, "{}", relay.output());
 }
 
@@ -761,8 +912,9 @@ fn the_log_and_cache_variables_are_applied() {
             ..row("SEMAPHORE_LOG_LEVEL", p2)
         },
         Row {
-            env: vec![("SEMAPHORE_CACHE_DIR", "x".into())],
-            want_log: "cacheDir",
+            // not a directory, so the refusal shows that the variable reached the cache directory
+            env: vec![("SEMAPHORE_CACHE_DIR", "/dev/null".into())],
+            want_log: "cache directory refused",
             ..row("SEMAPHORE_CACHE_DIR", p3)
         },
     ]);
@@ -1005,7 +1157,7 @@ fn the_one_argument_is_version() {
 /// connections came. Dropping it stops the accept thread and the readers and joins them.
 struct Hung {
     address: String,
-    accepted: Arc<AtomicUsize>,
+    accepted: Arc<(Mutex<usize>, Condvar)>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1014,7 +1166,7 @@ impl Hung {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::new((Mutex::new(0_usize), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (count, stopping) = (Arc::clone(&accepted), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
@@ -1023,7 +1175,13 @@ impl Hung {
                 if stopping.load(Ordering::SeqCst) {
                     break;
                 }
-                count.fetch_add(1, Ordering::SeqCst);
+                let (lock, cvar) = &*count;
+                let mut seen = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *seen = (*seen).saturating_add(1);
+                cvar.notify_all();
+                drop(seen);
                 let held = stream.try_clone().unwrap();
                 // the connection is read until the peer goes away or this server closes it; nothing is answered
                 let reader = std::thread::spawn(move || {
@@ -1046,7 +1204,17 @@ impl Hung {
     }
 
     fn reached(&self) -> bool {
-        until(|| self.accepted.load(Ordering::SeqCst) > 0)
+        let (lock, cvar) = &*self.accepted;
+        let seen = *cvar
+            .wait_timeout_while(
+                lock.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                scaled(BOUND),
+                |count| *count == 0,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        seen > 0
     }
 }
 
@@ -1135,4 +1303,192 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
             relay.output()
         );
     }
+}
+
+/// The body of `GET /info` on `port`, none when nothing answers with 200.
+fn info(port: u16) -> Option<serde_json::Value> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream
+        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
+        .ok()?;
+    write!(stream, "GET /info HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    head.split(' ').nth(1).filter(|code| *code == "200")?;
+    serde_json::from_str(body).ok()
+}
+
+/// The `openTelemetry` and `listeners` of the answer of a running relay, as the Go relay gives them for the same file
+/// (one difference: the default service name is this relay's own).
+#[test]
+fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
+    struct Case {
+        name: &'static str,
+        api: &'static str,
+        observability: &'static str,
+        want_open_telemetry: serde_json::Value,
+        /// The name, source and names of each TLS listener.
+        want_listeners: serde_json::Value,
+    }
+    let signal = serde_json::json!({
+        "exporter": "otlp",
+        "protocol": "http/protobuf",
+        "endpoint": "127.0.0.1:9",
+        "source": "bootstrap",
+    });
+    let mut traces = signal.clone();
+    traces["sampler"] = "parentbased_always_on".into();
+    traces["samplerSource"] = "default".into();
+    let cases = [
+        Case {
+            name: "tracing and metrics on",
+            api: "",
+            observability: "observability:\n  tracing: {otlpEndpoint: \"http://127.0.0.1:9\"}\n",
+            want_open_telemetry: serde_json::json!({
+                "traces": traces,
+                "metrics": signal,
+                "serviceName": "semaffore",
+                "serviceNameSource": "default",
+                "propagators": ["baggage", "traceparent", "tracestate"],
+                "enabled": true,
+            }),
+            want_listeners: serde_json::Value::Null,
+        },
+        Case {
+            name: "a TLS listener",
+            api: ", tls: {selfSigned: {hosts: [localhost]}}",
+            observability: "",
+            want_open_telemetry: serde_json::json!({
+                "reason": "no endpoint or exporter configured",
+                "enabled": false,
+            }),
+            want_listeners: serde_json::json!([["api", "selfSigned", true]]),
+        },
+    ];
+    for case in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!(
+                "address: \"127.0.0.1:{port}\"{}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n{}",
+                case.api, case.observability
+            ),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
+        let got = info(ops).unwrap();
+        assert_eq!(
+            got["openTelemetry"], case.want_open_telemetry,
+            "{}",
+            case.name
+        );
+        let listeners = got
+            .get("listeners")
+            .and_then(serde_json::Value::as_array)
+            .map_or(serde_json::Value::Null, |listeners| {
+                listeners
+                    .iter()
+                    .map(|one| {
+                        let localhost = one["names"]
+                            .as_array()
+                            .is_some_and(|names| names.contains(&"localhost".into()));
+                        serde_json::json!([one["name"], one["source"], localhost])
+                    })
+                    .collect()
+            });
+        assert_eq!(listeners, case.want_listeners, "{}", case.name);
+    }
+}
+
+#[test]
+fn info_names_the_settings_that_wait_for_a_restart() {
+    let (port, ops) = (free_port(), free_port());
+    let site = Site::new(port, "");
+    let running = site.bootstrap(port, "").replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!(
+            "address: \"127.0.0.1:{port}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+        ),
+    );
+    site.write(&running);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, ops), "not ready: {}", relay.output());
+    let pending = || info(ops).map(|got| got["config"]["pendingRestart"].clone());
+    assert_eq!(pending(), Some(serde_json::json!([])));
+    for (text, want) in [
+        (
+            running.replace("server:\n", "server:\n  versionHeader: false\n"),
+            serde_json::json!(["server.versionHeader"]),
+        ),
+        (running.clone(), serde_json::json!([])),
+    ] {
+        site.write(&text);
+        relay.signal("HUP");
+        assert!(
+            until(|| pending().as_ref() == Some(&want)),
+            "want {want}, got {:?}: {}",
+            pending(),
+            relay.output()
+        );
+    }
+}
+
+/// semaphore: a root that goes away is a failed listing, never the removal of its flag sets, and a relay does not
+/// start without it (`filestore.New`).
+#[test]
+fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let root = site.dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::rename(site.dir.path().join("flagsets"), root.join("flagsets")).unwrap();
+    std::fs::write(
+        root.join("flagsets").join("s.yaml"),
+        "apiKeys: [s]\nflags:\n  - key: f.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("f.yaml"),
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let cache = site.dir.path().join("cache");
+    site.write(&format!(
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\ncacheDir: {}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+        root.display(),
+        cache.display()
+    ));
+    let config = site.config();
+    let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    let saved = || std::fs::read_dir(cache.join("objects")).map_or(0, Iterator::count);
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "not ready: {}", relay.output());
+    assert!(until(|| saved() == 2), "nothing saved");
+
+    std::fs::rename(&root, site.dir.path().join("away")).unwrap();
+    assert!(
+        relay.has_logged("could not be listed"),
+        "{}",
+        relay.output()
+    );
+    assert_eq!(evaluate(port, "s"), Some(200), "while running");
+    assert_eq!(saved(), 2, "the copy while running");
+    drop(relay);
+
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert_eq!(relay.code(), Some(1), "{}", relay.output());
+    assert_eq!(saved(), 2, "the copy after the failed start");
 }

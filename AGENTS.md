@@ -49,7 +49,7 @@ Public items are `pub` inside private modules where `unreachable_pub` and `clipp
 
 ## Rust rules
 
-Each rule: the rule, then how it is checked. Typed structs for known keys; `serde_norway::Value` or maps only for user
+Each rule: the rule, then how it is checked. Typed structs for known keys; `yaml_serde::Value` or maps only for user
 data (flag variations, metadata, evaluation context) and free-form `client` blocks.
 
 1. Make invalid states unrepresentable: enums with data, not flag fields or optional pairs; newtypes for identifiers
@@ -98,9 +98,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
     carry timeouts and panic catching. Check: review.
-21. Data shapes: typed structs for known keys, `serde_norway::Value` or maps only for user metadata and evaluation
-    context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; no git dependencies
-    (`unknown-git = "deny"`); a new crate must pass `cargo deny`. Check: `task deny`.
+21. Data shapes: typed structs for known keys, `yaml_serde::Value` or maps only for user metadata and evaluation
+    context. Dependencies: AWS access through the official AWS SDK, Valkey through `valkey-glide`; unknown git dependencies
+    are denied (`unknown-git = "deny"`, only the pinned `libyaml-rs` fork is allowlisted in `deny.toml`); a new crate must pass `cargo deny`. Check: `task deny`.
 22. Time: UTC everywhere. Code that waits or compares time takes the injected clock (`Clock`, `Ticker`, `Elapsed`, `Waiter`), not
     `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
@@ -150,8 +150,10 @@ meet the rule yet and new and changed code must.
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
   that reads it; `resolve_secret_with` and `slow_factor_from` take a lookup; today `crates/semaffore/src/wire.rs`,
-  `crates/semaffore/src/app.rs`, `resolve_secret` and `slow_factor` still read the environment directly), and no
-  fixed sleep in a test (`crates/semaffore/tests/process.rs` still has one; a sleep that stays says why in a
+  `resolve_secret` and `slow_factor` still read the environment directly), and no fixed sleep in a test (every
+  remaining sleep — virtual-clock advances in `crates/semaffore-http/tests/limits.rs`,
+  `crates/semaffore-valkey/tests/shards.rs` and `crates/semaffore/tests/shutdown_join.rs`, and the synchronous
+  child-process polls in `crates/semaffore/tests/process.rs` and `crates/semaffore/tests/cache.rs` — says why in a
   comment).
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
@@ -178,8 +180,8 @@ meet the rule yet and new and changed code must.
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
   struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
   force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel`, `s3`
-  and `valkey` follow this; in `core` `SourceError`, `UsageError` and `InitError` do, and `RefreshError` and the
-  `semaffore` crate do not yet (from now on).
+  and `valkey` follow this; in `core` `SourceError`, `UsageError` and `InitError` do, and in `semaffore` `RunError`
+  does; `RefreshError` and `WireError` do not yet (from now on).
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
   (none today).

@@ -8,6 +8,7 @@
 //! Go to Rust map: `internal/relay/flagsource` and `flagruntime` -> [`source`], [`loader`], [`poll`], [`state`];
 //! `modules/core/segment` and `resolver` -> [`segments`].
 
+pub mod cache;
 pub mod evaluation;
 pub mod flush;
 pub mod lanes;
@@ -15,6 +16,7 @@ pub mod loader;
 pub mod poll;
 pub mod ratelimit;
 pub mod refresh;
+pub mod report;
 pub mod round;
 pub mod rulefail;
 pub mod secret;

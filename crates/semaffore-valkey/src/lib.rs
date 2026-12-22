@@ -342,6 +342,8 @@ pub struct ValkeyStore {
 struct Endpoint {
     client: ArcSwap<Client>,
     read_only: AtomicBool,
+    #[cfg(feature = "emulator")]
+    read_only_tx: tokio::sync::watch::Sender<bool>,
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
     shards: shards::Shards,
@@ -375,6 +377,8 @@ impl Endpoint {
         };
         self.client.store(Arc::new(Client::Standalone(client)));
         self.read_only.store(true, Ordering::Relaxed);
+        #[cfg(feature = "emulator")]
+        self.read_only_tx.send_replace(true);
         tracing::info!(connection = %name, "the valkey connection is read-only: the endpoint has no primary");
         true
     }
@@ -952,6 +956,8 @@ impl ValkeyStore {
         let endpoint = Arc::new(Endpoint {
             client: ArcSwap::from_pointee(client),
             read_only: AtomicBool::new(read_only),
+            #[cfg(feature = "emulator")]
+            read_only_tx: tokio::sync::watch::Sender::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
             shards: shards::Shards::new(options.waiter()),
         });
@@ -1186,6 +1192,41 @@ impl ValkeyStore {
             }
         };
         tokio::time::timeout(limit, wait).await.is_ok()
+    }
+
+    /// Wait until the connector finishes dialing and reaches the connected phase, for at most `limit`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
+    /// let _connected = store.wait_connected(Duration::from_secs(5)).await;
+    /// # }
+    /// ```
+    #[cfg(feature = "emulator")]
+    pub async fn wait_connected(&self, limit: Duration) -> bool {
+        self.phases.wait_up(limit).await
+    }
+
+    /// Wait until the endpoint is discovered to be read-only (no primary found), for at most `limit`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
+    /// let _read_only = store.wait_read_only(Duration::from_secs(5)).await;
+    /// # }
+    /// ```
+    #[cfg(feature = "emulator")]
+    pub async fn wait_read_only(&self, limit: Duration) -> bool {
+        let mut rx = self.endpoint.read_only_tx.subscribe();
+        tokio::time::timeout(limit, rx.wait_for(|&ro| ro))
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 
     /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for

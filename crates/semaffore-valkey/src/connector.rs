@@ -93,6 +93,15 @@ impl Phases {
         }
     }
 
+    /// Waits until the connection reaches [`Phase::Up`], for at most `limit`.
+    #[cfg(feature = "emulator")]
+    pub(super) async fn wait_up(&self, limit: Duration) -> bool {
+        let mut rx = self.tx.subscribe();
+        tokio::time::timeout(limit, rx.wait_for(|p| *p == Phase::Up))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    }
+
     /// The rule of a request: `Ok` when the connection is made. While the first dial runs the request waits for it, one
     /// lookup timeout at most; a request that finds the wait spent, or the first dial failed, is refused at once.
     pub(super) async fn ready(&self) -> Result<(), GlideError> {

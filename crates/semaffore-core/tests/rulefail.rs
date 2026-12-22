@@ -61,6 +61,7 @@ fn load(yaml: &str, counter: &Arc<AtomicU64>) -> FlagSetState {
         segments: None,
         flag_segments: BTreeMap::new(),
         failures,
+        record: None,
     }
 }
 

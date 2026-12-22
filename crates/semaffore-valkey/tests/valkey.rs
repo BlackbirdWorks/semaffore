@@ -1,5 +1,5 @@
 //! Rows against real Valkey servers (the GLIDE adapter), run in Docker. Feature `emulator`; every server is
-//! started with `docker run --rm -d`, checked with a bounded `PING` loop and removed on drop.
+//! started with `docker run -d`, waits for its readiness log stream and removed on drop.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
@@ -19,7 +19,7 @@ use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::{capture_logs, wait_until};
+use semaffore_testhelpers::capture_logs;
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -37,7 +37,7 @@ fn docker(args: &[&str]) -> String {
     text
 }
 
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, scaled, wait_until};
 
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {
@@ -51,6 +51,83 @@ static STARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 
 /// Tries of a start that needs no particular port, each on fresh ports.
 const START_TRIES: u32 = 3;
+
+struct KillChild(std::process::Child);
+
+impl Drop for KillChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn wait_ready_log(server: &Server, tag: &str) -> Result<(), String> {
+    let mut logs = Process::new("docker")
+        .args(["logs", "-f", &server.id])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| format!("docker logs -f failed for {tag}: {err}"))?;
+    let stdout = logs
+        .stdout
+        .take()
+        .ok_or_else(|| format!("docker logs -f gave no stdout for {tag}"))?;
+    let kill = KillChild(logs);
+    let waited = tokio::time::timeout(
+        scaled(Duration::from_secs(60)),
+        tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return false,
+                    Ok(_) if line.contains("Ready to accept connections") => return true,
+                    Ok(_) => {}
+                }
+            }
+        }),
+    )
+    .await;
+    drop(kill);
+    let port = server.port;
+    match waited {
+        Ok(Ok(true)) => {
+            if server.cli(&["PING"]) != "PONG" {
+                let log = docker(&["logs", "--tail", "20", &server.id]);
+                return Err(format!(
+                    "valkey {tag} on port {port} logged ready but PING failed: {log}"
+                ));
+            }
+            Ok(())
+        }
+        Ok(Ok(false) | Err(_)) => {
+            let state = docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} exit {{.State.ExitCode}}",
+                &server.id,
+            ]);
+            let log = docker(&["logs", "--tail", "20", &server.id]);
+            Err(format!(
+                "valkey container {tag} on port {port} is not running ({state}): {log}"
+            ))
+        }
+        Err(_) => {
+            let state = docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} exit {{.State.ExitCode}}",
+                &server.id,
+            ]);
+            let log = docker(&["logs", "--tail", "20", &server.id]);
+            Err(format!(
+                "valkey {tag} on port {port} not ready in 60 s ({state}): {log}"
+            ))
+        }
+    }
+}
 
 impl Server {
     /// A server on a port of its own: a container that exits at once (a port taken by another process) is started
@@ -107,40 +184,7 @@ impl Server {
             port,
             tls: tls.then(|| "/tls/ca.crt".to_owned()),
         };
-        let mut exited = None;
-        let answered = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || {
-                if server.cli(&["PING"]) == "PONG" {
-                    return true;
-                }
-                let state = docker(&[
-                    "inspect",
-                    "-f",
-                    "{{.State.Status}} exit {{.State.ExitCode}}",
-                    &server.id,
-                ]);
-                if state.starts_with("running") {
-                    return false;
-                }
-                exited = Some(state);
-                true
-            },
-        )
-        .await;
-        if let Some(state) = exited {
-            let log = docker(&["logs", "--tail", "20", &server.id]);
-            return Err(format!(
-                "valkey container {tag} on port {port} is not running ({state}): {log}"
-            ));
-        }
-        if !answered {
-            let log = docker(&["logs", "--tail", "20", &server.id]);
-            return Err(format!(
-                "valkey {tag} on port {port} not ready in 60 s: {log}"
-            ));
-        }
+        wait_ready_log(&server, tag).await?;
         Ok(server)
     }
 
@@ -444,13 +488,13 @@ async fn store_goes_away_follows_on_error_and_recovers() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "dora",
     ]);
-    let done = wait_until(
+    let back_up = wait_until(
         Duration::from_millis(200),
         Duration::from_secs(20),
         async || state(&segments, "s", "dora").await == (SegmentState::Member, false),
     )
     .await;
-    assert!(done, "the store did not come back");
+    assert!(back_up, "the store did not come back");
 }
 
 #[tokio::test]
@@ -472,18 +516,14 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &[],
     )
     .await;
-    let done = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || {
-            replica
-                .cli(&["INFO", "replication"])
-                .contains("master_link_status:up")
-                && replica.cli(&["GET", "snap-version"]) == "1"
-        },
-    )
-    .await;
-    assert!(done, "replica did not sync");
+    wait_replicated(&primary, 30_000).await;
+    assert!(
+        replica
+            .cli(&["INFO", "replication"])
+            .contains("master_link_status:up"),
+        "replica link not up"
+    );
+    assert_eq!(replica.cli(&["GET", "snap-version"]), "1");
     // GLIDE standalone needs the primary among the seeds; reads go to the replica, writes to the primary
     let options = GlideOptions {
         cluster: false,
@@ -517,13 +557,8 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     let _ = replica.calls("smismember") - replica_before;
     // a write goes to the primary (never READONLY) and reaches the replica
     assert_eq!(store.command(&["SADD", &key, "dora"]).await, Ok(()));
-    let done = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(10),
-        async || replica.cli(&["SISMEMBER", &key, "dora"]) == "1",
-    )
-    .await;
-    assert!(done, "write did not replicate");
+    wait_replicated(&primary, 10_000).await;
+    assert_eq!(replica.cli(&["SISMEMBER", &key, "dora"]), "1");
 }
 
 fn glide_read_from() -> semaffore_valkey::ReadFrom {
@@ -574,7 +609,7 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     let out = first.cli(&create);
     assert!(out.contains("All 16384 slots covered"), "{out}");
     for server in &servers {
-        let done = wait_until(
+        let ok = wait_until(
             Duration::from_millis(200),
             Duration::from_secs(30),
             async || {
@@ -583,7 +618,7 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
             },
         )
         .await;
-        assert!(done, "cluster not ok");
+        assert!(ok, "cluster not ok");
     }
     (servers, nodes)
 }
@@ -852,27 +887,62 @@ async fn primary_and_replica(tag: &str) -> (Server, Server) {
         &[],
     )
     .await;
-    let done = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || {
-            replica
-                .cli(&["INFO", "replication"])
-                .contains("master_link_status:up")
-        },
-    )
-    .await;
-    assert!(done, "replica did not sync");
+    wait_replicated(&primary, 30_000).await;
+    assert!(
+        replica
+            .cli(&["INFO", "replication"])
+            .contains("master_link_status:up"),
+        "replica link not up"
+    );
     (primary, replica)
 }
 
-/// Waits until the replica has acknowledged every write so far (`WAIT`, bounded by the server).
-fn replicated(primary: &Server) {
-    assert_eq!(
-        primary.cli(&["WAIT", "1", "10000"]),
-        "1",
-        "replica did not acknowledge"
+/// Waits for `primary` to replicate a write barrier (`SET`, `DEL`, `WAIT 1 <timeout_ms>`) to one replica over a
+/// single `valkey-cli` session (honoring `Server::tls`) without polling.
+async fn wait_replicated(primary: &Server, timeout_ms: u64) {
+    const SYNC_KEY: &str = "__semaffore_wait_sync";
+    let bound = scaled(Duration::from_millis(timeout_ms));
+    let ms = u64::try_from(bound.as_millis()).unwrap_or(timeout_ms);
+    let id = primary.id.clone();
+    let port = primary.port.to_string();
+    let tls = primary.tls.clone();
+    let input = format!("SET {SYNC_KEY} 1\nDEL {SYNC_KEY}\nWAIT 1 {ms}\n");
+    let output = tokio::time::timeout(
+        bound.saturating_add(Duration::from_secs(5)),
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut args = vec!["exec", "-i", &id, "valkey-cli", "-p", &port];
+            if let Some(ca) = tls.as_deref() {
+                args.extend_from_slice(&["--tls", "--cacert", ca]);
+            }
+            let mut child = Process::new("docker")
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn valkey-cli WAIT barrier");
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(input.as_bytes())
+                    .expect("write WAIT barrier to valkey-cli");
+            }
+            child
+                .wait_with_output()
+                .expect("wait for valkey-cli WAIT barrier")
+        }),
+    )
+    .await
+    .expect("WAIT replication barrier timed out")
+    .expect("valkey-cli blocking task failed");
+    assert!(
+        output.status.success(),
+        "valkey-cli WAIT barrier failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
     );
+    let out = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    assert_eq!(lines, ["OK", "1", "1"], "WAIT barrier replies: {out:?}");
 }
 
 async fn read_only(replica: &Server) -> Arc<ValkeyStore> {
@@ -899,7 +969,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     let snap = default_key("", "snap", semaffore_config::Layout::Set);
     primary.cli(&["SADD", &snap, "alice"]);
     primary.cli(&["SET", "snap-version", "1"]);
-    replicated(&primary);
+    wait_replicated(&primary, 10_000).await;
     let store = read_only(&replica).await;
     let segments = segments(store.clone(), DEFS);
     // lookup, both layouts
@@ -926,7 +996,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
     primary.cli(&["SADD", &snap, "bob"]);
     primary.cli(&["SET", "snap-version", "2"]);
-    replicated(&primary);
+    wait_replicated(&primary, 10_000).await;
     tick_next(&segments).await;
     assert_eq!(
         state(&segments, "snap", "bob").await.0,
@@ -1087,26 +1157,16 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
         &[],
     )
     .await;
-    let done = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || replica.cli(&["SISMEMBER", &key, "alice"]) == "1",
-    )
-    .await;
-    assert!(done, "replica did not sync");
-    let mut recovered = SegmentState::Unknown;
-    let done = wait_until(
-        Duration::from_millis(200),
-        Duration::from_secs(30),
-        async || {
-            let (got, failed) = state(&segments, "s", "alice").await;
-            recovered = got;
-            !failed
-        },
-    )
-    .await;
-    assert!(done, "the lookups never recovered");
-    assert_eq!(recovered, SegmentState::Member);
+    wait_replicated(&main, 30_000).await;
+    assert_eq!(replica.cli(&["SISMEMBER", &key, "alice"]), "1");
+    assert!(
+        store.wait_connected(scaled(Duration::from_secs(30))).await,
+        "the lookups never recovered"
+    );
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
     assert!(store.read_only_endpoint());
 }
 
@@ -1183,13 +1243,8 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
         &[],
     )
     .await;
-    let done = wait_until(
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        async || replica.cli(&["SISMEMBER", &key, "alice"]) == "1",
-    )
-    .await;
-    assert!(done, "replica did not sync");
+    wait_replicated(&main, 30_000).await;
+    assert_eq!(replica.cli(&["SISMEMBER", &key, "alice"]), "1");
     // the raw client error of the seed: a Connection error with the pinned text
     let eager = glide::GlideClient::connect(glide::GlideClientConfiguration::with_address(
         "127.0.0.1".to_owned(),
@@ -1203,13 +1258,10 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     // the plain options: found, read-only, serving
     // (the look goes on beside the start, which never waits for it)
     let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
-    let done = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(30),
-        async || store.read_only_endpoint(),
-    )
-    .await;
-    assert!(done, "the endpoint was not found read-only");
+    assert!(
+        store.wait_read_only(scaled(Duration::from_secs(30))).await,
+        "the endpoint was not found read-only"
+    );
     let segments = segments(store.clone(), DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -1584,7 +1636,7 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
                 state(&segments, "s", &format!("x{n}")).await,
                 (SegmentState::NotMember, false)
             );
-            false
+            store.transaction_enabled()
         },
     )
     .await;
@@ -1657,24 +1709,33 @@ async fn the_first_lookups_after_an_outage_are_answered_at_once() {
         (SegmentState::Member, false)
     );
     docker(&["stop", &server.id]);
-    // the client keeps trying to reconnect meanwhile, so its backoff grows
-    // a fixed sleep on purpose: the length of the outage is the input of the test, there is no event to wait for
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    // Accept and immediately drop 6 reconnect attempts on the stopped server's port so GLIDE's backoff grows
+    {
+        let probe = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("bind outage reconnect probe");
+        let seen = tokio::time::timeout(scaled(Duration::from_secs(10)), async {
+            for _ in 0..6 {
+                let (conn, _) = probe.accept().await.expect("accept reconnect attempt");
+                drop(conn);
+            }
+        })
+        .await;
+        assert!(
+            matches!(seen, Ok(())),
+            "did not observe 6 reconnect attempts: {seen:?}"
+        );
+    }
     let back = Server::start_with("outage-back", port, &[], &[]).await;
     back.cli(&["SADD", &key, "dora"]);
     let began = tokio::time::Instant::now();
-    let mut got = (SegmentState::NotMember, true);
     let answered = wait_until(
         Duration::from_millis(50),
-        Duration::from_secs(10),
-        async || {
-            got = state(&segments, "s", "dora").await;
-            got == (SegmentState::Member, false)
-        },
+        Duration::from_secs(2),
+        async || state(&segments, "s", "dora").await == (SegmentState::Member, false),
     )
     .await;
     assert!(answered, "never answered");
-    assert_eq!(got, (SegmentState::Member, false), "never answered");
     // the bound the code holds: one lookup timeout (2 s of the fixture), far under the seconds of the library's wait
     assert!(
         began.elapsed() < Duration::from_secs(2),
@@ -1832,7 +1893,7 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "alice",
     ]);
-    replicated(&primary);
+    wait_replicated(&primary, 10_000).await;
     let gated = GatedFirst::start(replica.port).await;
     // the proxy holds the look until `release`: the start ends at the bound without it (a start that waited for the
     // look would never return), and the endpoint is not known to be read-only while the look is held
@@ -1845,13 +1906,10 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     assert!(!store.read_only_endpoint());
     // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
     gated.release();
-    let done = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(30),
-        async || store.read_only_endpoint(),
-    )
-    .await;
-    assert!(done, "never became read-only");
+    assert!(
+        store.wait_read_only(scaled(Duration::from_secs(30))).await,
+        "never became read-only"
+    );
     let segments = segments(store, DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -2833,7 +2891,7 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
         &GlideOptions::default(),
     )
     .await;
-    let segments = segments(store, ONE_SET);
+    let segments = segments(Arc::clone(&store), ONE_SET);
     let started = Instant::now();
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -2848,23 +2906,46 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
     let up = Instant::now();
-    let mut answer = (SegmentState::Unknown, true);
-    // the answer is compared below, with the last one seen as the failure text
-    let _ = wait_until(
-        Duration::from_millis(20),
-        Duration::from_secs(5),
-        async || {
-            answer = state(&segments, "s", "alice").await;
-            answer.0 == SegmentState::Member
-        },
-    )
-    .await;
-    assert_eq!(answer, (SegmentState::Member, false));
+    assert!(
+        store.wait_connected(scaled(Duration::from_secs(5))).await,
+        "the store did not connect"
+    );
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
     assert!(
         up.elapsed() < Duration::from_millis(2500),
         "the answer came {:?} after the store was up",
         up.elapsed()
     );
+}
+
+async fn wait_for_entry(rx: &mut tokio::sync::watch::Receiver<u64>) {
+    let entered = tokio::time::timeout(scaled(Duration::from_secs(10)), async {
+        rx.wait_for(|&count| count > 0).await.map(|_| ())
+    })
+    .await;
+    assert!(
+        matches!(entered, Ok(Ok(()))),
+        "the dial did not enter its retry wait: {entered:?}"
+    );
+}
+
+struct WatchedWaiter {
+    inner: semaffore_testhelpers::ManualWaiter,
+    entered: tokio::sync::watch::Sender<u64>,
+}
+
+impl Waiter for WatchedWaiter {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let held = self.inner.wait(delay);
+        let entered = self.entered.clone();
+        Box::pin(async move {
+            entered.send_modify(|n| *n = n.saturating_add(1));
+            held.await;
+        })
+    }
 }
 
 /// After the first dial of a store that never answers has ended (the connect timeout), the lookups still fail at once
@@ -2875,7 +2956,11 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
         .await
         .unwrap();
-    let waiter = Arc::new(semaffore_testhelpers::ManualWaiter::new());
+    let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0_u64);
+    let waiter = Arc::new(WatchedWaiter {
+        inner: semaffore_testhelpers::ManualWaiter::new(),
+        entered: entered_tx,
+    });
     let store = connect_timed(
         &[proxy.address()],
         "300ms",
@@ -2893,13 +2978,7 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         "first"
     );
     // the dial ends at its bound and waits for the retry tick, which the test holds back
-    let done = wait_until(
-        Duration::from_millis(10),
-        Duration::from_secs(10),
-        async || waiter.waits() > 0,
-    )
-    .await;
-    assert!(done, "the retry wait never began");
+    wait_for_entry(&mut entered_rx).await;
     let dials = proxy.accepted();
     for round in 0..5 {
         let started = Instant::now();
@@ -2915,7 +2994,7 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         );
     }
     assert_eq!(proxy.accepted(), dials, "no dial without the retry tick");
-    assert_eq!(waiter.delays(), vec![Duration::from_secs(1)]);
+    assert_eq!(waiter.inner.delays(), vec![Duration::from_secs(1)]);
 }
 
 /// A waiter whose first `left` waits panic, in the call of `wait` itself or in the future it returns; the later ones
@@ -2923,6 +3002,7 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
 struct Panics {
     left: std::sync::atomic::AtomicU32,
     in_call: bool,
+    ready: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Waiter for Panics {
@@ -2933,10 +3013,10 @@ impl Waiter for Panics {
             .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
             .is_ok();
         assert!(!(panics && self.in_call), "the call of wait panics");
+        let mut ready = self.ready.clone();
         Box::pin(async move {
             assert!(!panics, "the wait panics");
-            // a fixed sleep on purpose: this is the fake's own retry pace, not a wait for an event
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = ready.wait_for(|&ok| ok).await;
         })
     }
 }
@@ -2965,6 +3045,7 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
     ];
     for case in cases {
         let port = free_port();
+        let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
         let store = connect_timed(
             &[format!("127.0.0.1:{port}")],
             "2s",
@@ -2973,12 +3054,13 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
                 retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::new(Panics {
                     left: std::sync::atomic::AtomicU32::new(case.panics),
                     in_call: case.in_call,
+                    ready: ready_rx,
                 }))),
                 ..GlideOptions::default()
             },
         )
         .await;
-        let segments = segments(store, ONE_SET);
+        let segments = segments(Arc::clone(&store), ONE_SET);
         assert_eq!(
             state(&segments, "s", "alice").await,
             (SegmentState::Unknown, true),
@@ -2988,18 +3070,18 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
         let server = Server::start_with(case.name, port, &[], &[]).await;
         let key = default_key("", "s", semaffore_config::Layout::Set);
         assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
-        let mut answer = (SegmentState::Unknown, true);
-        // the answer is compared below, with the last one seen as the failure text
-        let _ = wait_until(
-            Duration::from_millis(20),
-            Duration::from_secs(10),
-            async || {
-                answer = state(&segments, "s", "alice").await;
-                answer.0 == SegmentState::Member
-            },
-        )
-        .await;
-        assert_eq!(answer, (SegmentState::Member, false), "{}", case.name);
+        ready_tx.send_replace(true);
+        assert!(
+            store.wait_connected(scaled(Duration::from_secs(10))).await,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Member, false),
+            "{}",
+            case.name
+        );
     }
 }
 
@@ -3064,25 +3146,22 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
         },
     )
     .await;
-    let segments = segments(store, ONE_SET);
-    let mut answer = (SegmentState::Unknown, true);
-    // the answer is compared below, with the last one seen as the failure text
-    let _ = wait_until(
-        Duration::from_millis(50),
-        Duration::from_secs(15),
-        async || {
-            answer = state(&segments, "s", "alice").await;
-            answer.0 == SegmentState::Member
-        },
-    )
-    .await;
-    assert_eq!(answer, (SegmentState::Member, false));
+    let segments = segments(Arc::clone(&store), ONE_SET);
+    assert!(
+        store.wait_connected(scaled(Duration::from_secs(15))).await,
+        "cluster did not connect"
+    );
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Member, false)
+    );
 }
 
 /// A waiter that parks like a held retry wait and counts the waits that were dropped before they ended.
 struct Parked {
     held: semaffore_testhelpers::ManualWaiter,
     dropped: Arc<std::sync::atomic::AtomicU64>,
+    entered: tokio::sync::watch::Sender<u64>,
 }
 
 struct CountDrop(Arc<std::sync::atomic::AtomicU64>);
@@ -3097,7 +3176,9 @@ impl Waiter for Parked {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
         let guard = CountDrop(Arc::clone(&self.dropped));
         let held = self.held.wait(delay);
+        let entered = self.entered.clone();
         Box::pin(async move {
+            entered.send_modify(|n| *n = n.saturating_add(1));
             held.await;
             drop(guard);
         })
@@ -3111,9 +3192,11 @@ async fn closing_the_store_ends_the_dial_task() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
         .await
         .unwrap();
+    let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0_u64);
     let waiter = Arc::new(Parked {
         held: semaffore_testhelpers::ManualWaiter::new(),
         dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        entered: entered_tx,
     });
     let store = connect_timed(
         &[proxy.address()],
@@ -3128,13 +3211,7 @@ async fn closing_the_store_ends_the_dial_task() {
     let segments = segments(Arc::clone(&store), ONE_SET);
     // a lookup starts the wait for the dial; the dial reached the proxy, ended at its bound and parked
     let _ = state(&segments, "s", "alice").await;
-    let done = wait_until(
-        Duration::from_millis(10),
-        Duration::from_secs(10),
-        async || waiter.held.waits() > 0,
-    )
-    .await;
-    assert!(done, "the retry wait never began");
+    wait_for_entry(&mut entered_rx).await;
     assert!(proxy.accepted() > 0, "the dial never reached the store");
     assert_eq!(waiter.dropped.load(std::sync::atomic::Ordering::SeqCst), 0);
     let closed = tokio::time::timeout(
@@ -3156,6 +3233,7 @@ struct PanicThenHold {
     proxy: Arc<semaffore_testhelpers::DelayProxy>,
     seen: std::sync::Mutex<Vec<u64>>,
     held: semaffore_testhelpers::ManualWaiter,
+    entered: tokio::sync::watch::Sender<u64>,
 }
 
 impl Waiter for PanicThenHold {
@@ -3171,7 +3249,12 @@ impl Waiter for PanicThenHold {
         if first {
             return Box::pin(async { panic!("the dial panics once") });
         }
-        self.held.wait(delay)
+        let held = self.held.wait(delay);
+        let entered = self.entered.clone();
+        Box::pin(async move {
+            entered.send_modify(|n| *n = n.saturating_add(1));
+            held.await;
+        })
     }
 }
 
@@ -3184,10 +3267,12 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
             .await
             .unwrap(),
     );
+    let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(0_u64);
     let waiter = Arc::new(PanicThenHold {
         proxy: Arc::clone(&proxy),
         seen: std::sync::Mutex::new(Vec::new()),
         held: semaffore_testhelpers::ManualWaiter::new(),
+        entered: entered_tx,
     });
     let store = connect_timed(
         &[proxy.address()],
@@ -3201,13 +3286,7 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
     .await;
     let segments = segments(store, ONE_SET);
     let _ = state(&segments, "s", "alice").await;
-    let done = wait_until(
-        Duration::from_millis(10),
-        Duration::from_secs(10),
-        async || waiter.held.waits() > 0,
-    )
-    .await;
-    assert!(done, "the retry wait never began");
+    wait_for_entry(&mut entered_rx).await;
     let seen = waiter
         .seen
         .lock()
