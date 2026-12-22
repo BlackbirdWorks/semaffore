@@ -119,7 +119,8 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
         );
         assert_eq!(
             *timer.0.lock().unwrap_or_else(PoisonError::into_inner),
-            [case.bound],
+            // the drop is a backstop: a store that keeps the bound itself has answered by then
+            [case.bound + Duration::from_millis(100)],
             "{}",
             case.name
         );

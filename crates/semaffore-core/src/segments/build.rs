@@ -24,12 +24,17 @@ const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 const DEFAULT_ENTRIES: usize = 10_000;
 
 /// Default bound of one lookup call (semaphore `resolver.DefaultCallTimeout`).
-const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long after the bound a call is dropped. A store that knows the bound ends by itself at it and keeps the replies
+/// it has; the drop is only for one that does not.
+const BACKSTOP_MARGIN: Duration = Duration::from_millis(100);
 
 /// The bounds of the lookup calls to a store.
 ///
 /// The breaker, and the time of one call (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
-/// still applies, so a call ends at the smaller of the two, as in semaphore.
+/// still applies, so a call ends at the smaller of the two, as in semaphore. The store is given the same smaller value
+/// as its own deadline, so that one silent node does not cost the replies of the others.
 #[derive(Clone)]
 pub struct CallBound {
     limit: Duration,
@@ -59,12 +64,12 @@ impl CallBound {
         self.breaker
     }
 
-    /// What `call` answers, or `None` when the bound passed first; the call is then dropped.
+    /// What `call` answers, or `None` when the bound and its margin passed first; the call is then dropped.
     pub(super) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
         tokio::select! {
             biased;
             out = call => Some(out),
-            () = self.waiter.wait(self.limit) => None,
+            () = self.waiter.wait(self.limit.saturating_add(BACKSTOP_MARGIN)) => None,
         }
     }
 }

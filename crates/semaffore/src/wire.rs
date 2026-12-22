@@ -18,7 +18,7 @@ use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
 use semaffore_core::segments::{
-    BreakerTuning, CallBound, ConnStates, SegmentSetup, Store, SystemTicker,
+    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
 };
 use semaffore_core::source::Source;
 use semaffore_core::trace::PassTrace;
@@ -266,7 +266,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 if bootstrap_reads_flags_from(bootstrap, name) {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
-                let store = valkey_store(name, valkey, &mut gates).await?;
+                let store = valkey_store(name, valkey, call_timeout(bootstrap), &mut gates).await?;
                 if store.read_only_endpoint() {
                     read_only.push(name.clone());
                 }
@@ -637,15 +637,8 @@ fn segment_setup(
 ) -> SegmentSetup {
     SegmentSetup {
         states: ConnStates::default(),
-        call: CallBound::new(
-            bootstrap
-                .segments
-                .and_then(|s| s.resolver)
-                .and_then(|r| r.call_timeout)
-                .map(semaffore_config::Duration::get),
-            Arc::new(TimerWaiter),
-        )
-        .with_breaker(breaker_tuning(bootstrap)),
+        call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
+            .with_breaker(breaker_tuning(bootstrap)),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),
@@ -657,6 +650,15 @@ fn segment_setup(
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0),
     }
+}
+
+/// `segments.resolver.callTimeout`, or its default.
+fn call_timeout(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.call_timeout)
+        .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
 }
 
 /// The breaker of `segments.resolver.default`; `None` with `noBreaker`.
@@ -686,9 +688,14 @@ struct Gates {
 async fn valkey_store(
     name: &str,
     valkey: &semaffore_config::ValkeyConnection,
+    call_timeout: Duration,
     gates: &mut Gates,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
-    let store = Arc::new(ValkeyStore::connect(name, valkey).await?);
+    let store = Arc::new(
+        ValkeyStore::connect(name, valkey)
+            .await?
+            .with_call_timeout(call_timeout),
+    );
     if valkey.startup == Some(Startup::Wait) {
         let awaited: Arc<dyn Awaited> = store.clone();
         gates.waits.push((name.to_owned(), awaited));

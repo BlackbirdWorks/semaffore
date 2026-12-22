@@ -832,6 +832,14 @@ impl Link {
 }
 
 impl ValkeyStore {
+    /// The bound of one lookup call (`segments.resolver.callTimeout`). The one deadline of a lookup is the smaller of
+    /// it and `lookupTimeout`, so each node group ends here and the replies of the others are kept.
+    #[must_use]
+    pub fn with_call_timeout(mut self, limit: Duration) -> Self {
+        self.lookup_timeout = self.lookup_timeout.min(limit);
+        self
+    }
+
     /// Make the store of a connection with the default deployment (standalone, primary reads). The connection is made lazily: a store that is down never fails this call.
     ///
     /// # Errors

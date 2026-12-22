@@ -640,3 +640,53 @@ async fn a_user_without_info_is_connected_as_semaphore_does() {
         relay.stop().await;
     }
 }
+
+/// A node that hangs costs only its own segments, whichever of `lookupTimeout` and `callTimeout` is the smaller:
+/// the store ends each node group itself at the smaller one and keeps the replies of the other groups.
+#[tokio::test]
+async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_bound() {
+    let nodes = cluster().await;
+    let healthy = name_in(0..=SEED_SLOTS_END, "healthy-", set_key);
+    let hung = name_in(10923..=16383, "hung-", set_key);
+    let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
+    for name in [&healthy, &hung] {
+        writeln!(
+            segments,
+            "  - {{name: {name}, connection: v, mode: lookup, lru: {{enabled: false}}}}"
+        )
+        .unwrap();
+        nodes
+            .first()
+            .unwrap()
+            .cli(&["-c", "SADD", &set_key(name), "alice"])
+            .await;
+    }
+    let flags = flags_of(&[&healthy, &hung]);
+    let mut relays = Vec::new();
+    for (name, lookup, call) in [
+        ("callTimeout below lookupTimeout", "30s", "1s"),
+        ("callTimeout above lookupTimeout", "1s", "30s"),
+    ] {
+        let connection = format!(
+            "{{type: valkey, addresses: [\"{}\"], lookupTimeout: {lookup}, timeouts: {{connect: 10s, io: 30s}}}}",
+            nodes.first().unwrap().address()
+        );
+        let more = format!("segments:\n  resolver: {{callTimeout: {call}}}\n");
+        let relay = Relay::with_documents(
+            &connection,
+            "tenant",
+            &more,
+            [flags.clone(), segments.clone()],
+        )
+        .await;
+        let up = relay.values("").await;
+        assert_eq!(up, format!("{healthy}=A {hung}=A"), "{name}: up");
+        relays.push((name, relay));
+    }
+    docker(&["pause", &nodes.last().unwrap().id]).await;
+    for (name, relay) in relays {
+        let got = relay.values("").await;
+        assert_eq!(got, format!("{healthy}=A {hung}=B"), "{name}");
+        relay.stop().await;
+    }
+}

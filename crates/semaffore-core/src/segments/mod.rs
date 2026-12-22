@@ -26,7 +26,7 @@ use serde_json::Value;
 use flight::{Flights, Lead, Part, Told};
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
-pub use build::{CallBound, SegmentSetup, SystemTicker};
+pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};

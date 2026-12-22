@@ -182,3 +182,84 @@ async fn a_waiter_takes_over_a_call_whose_evaluation_went_away() {
         (2, (Member, 1, 0, None))
     );
 }
+
+/// What a store tells when one node of its cluster is silent: the commands of segment `t` end at the deadline, the
+/// others are answered. The answer is told when the test lets it.
+struct HalfAnswering(Semaphore);
+
+impl Store for HalfAnswering {
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move {
+            let _open = self.0.acquire().await;
+            Ok(commands
+                .iter()
+                .map(|command| match command {
+                    Command::Members { key, ids } if !key.contains("{t}") => {
+                        Ok(Reply::Flags(vec![true; ids.len()]))
+                    }
+                    _ => Err(StoreError::Timeout),
+                })
+                .collect())
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// The part of an answer that the store gave reaches the caller and the waiters, and the segment that was answered is
+/// not counted as failed by its breaker.
+#[tokio::test]
+async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_segment() {
+    let gate = Arc::new(HalfAnswering(Semaphore::new(0)));
+    let dynamic: Arc<dyn Store> = gate.clone();
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::new(None, Arc::new(TimerWaiter)),
+    };
+    let yaml = "segments:\n  - {name: s, connection: c, mode: lookup, lru: {enabled: false, hold: false}}\n  - {name: t, connection: c, mode: lookup, onError: member, lru: {enabled: false, hold: false}}\n";
+    let definitions =
+        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+    let segments = setup.build(&definitions);
+    let ids = [("s", "u"), ("t", "u")];
+    let states = |got: &Prefetched| {
+        let id = serde_json::json!("u");
+        (got.state("s", Some(&id)), got.state("t", Some(&id)))
+    };
+
+    let mut first = pin!(segments.prefetch(&ids));
+    let mut second = pin!(segments.prefetch(&ids));
+    start(first.as_mut()).await;
+    start(second.as_mut()).await;
+    gate.0.add_permits(100);
+    assert_eq!(states(&first.await), (Member, Member), "the caller");
+    assert_eq!(states(&second.await), (Member, Member), "the waiter");
+
+    // past the five failures that open a breaker by default
+    for n in 0..8 {
+        let got = segments.prefetch(&ids).await;
+        assert_eq!(states(&got), (Member, Member), "evaluation {n}");
+    }
+    let got = segments.prefetch(&[("s", "u")]).await;
+    assert_eq!(
+        (got.tally().failed, got.tally().store_calls),
+        (false, 1),
+        "the answered segment is still asked"
+    );
+}
