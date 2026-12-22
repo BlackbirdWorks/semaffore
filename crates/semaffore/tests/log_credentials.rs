@@ -106,6 +106,20 @@ fn assert_clean(text: &str, words: &[&str]) {
     }
 }
 
+/// What the client sent: one read, and for an HTTP request as many as it takes to reach the end of the headers.
+fn request_of(stream: &mut impl Read) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut buf = vec![0_u8; 16 * 1024];
+    loop {
+        let n = stream.read(&mut buf).unwrap_or(0);
+        request.extend_from_slice(&buf[..n]);
+        let http = request.starts_with(b"GET ") || request.starts_with(b"POST ");
+        if n == 0 || !http || request.windows(4).any(|end| end == b"\r\n\r\n") {
+            return request;
+        }
+    }
+}
+
 /// A listener that answers every connection with `reply` after reading what the client sent; says so on `seen`.
 fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -113,11 +127,9 @@ fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
     std::thread::spawn(move || {
         for stream in socket.incoming() {
             let Ok(mut stream) = stream else { break };
-            let mut buf = vec![0_u8; 16 * 1024];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            buf.truncate(n);
+            let request = request_of(&mut stream);
             let _ = stream.write_all(reply);
-            let _ = seen.send(buf);
+            let _ = seen.send(request);
         }
     });
     address
@@ -153,6 +165,23 @@ fn drain<R: Read + Send + 'static>(mut pipe: R, mut sink: Log) -> std::thread::J
     })
 }
 
+/// The first request with bytes: a client, or the relay's own dial, may connect and send nothing.
+fn first_request(rx: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    let bound = semaffore_testhelpers::scaled(Duration::from_secs(30));
+    std::iter::from_fn(|| rx.recv_timeout(bound).ok())
+        .find(|seen| !seen.is_empty())
+        .expect("no request with bytes arrived")
+}
+
+/// `seconds` as the client timeouts of a bootstrap file take it, longer in a sanitized build: there a client that has
+/// the plain bound can give up before it has sent anything.
+fn client_timeout(seconds: u64) -> String {
+    format!(
+        "{}s",
+        semaffore_testhelpers::scaled(Duration::from_secs(seconds)).as_secs()
+    )
+}
+
 fn secret_file(word: &str) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), decode(word)).unwrap();
@@ -170,9 +199,11 @@ async fn an_s3_pass_logs_no_credential() {
     let key = secret_file(KEY_ID);
     let secret = secret_file(SECRET);
     let yaml = format!(
-        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
+        "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, timeouts: {{connect: {connect}, request: {request}}}, credentials: {{type: static, accessKeyId: {{fromFile: {}}}, secretAccessKey: {{fromFile: {}}}}}}}\nflagSets:\n  sources: [{{connection: s3, prefix: flagsets/}}]\n",
         key.path().display(),
-        secret.path().display()
+        secret.path().display(),
+        connect = client_timeout(10),
+        request = client_timeout(30),
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
@@ -180,9 +211,14 @@ async fn an_s3_pass_logs_no_credential() {
     };
     let source = S3Source::connect("s3", conn).await.unwrap();
     let _ = source.list("flagsets/").await;
-    let request = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    let request = first_request(&rx);
     // the request carries the credential: the row proves the client did sign with it
-    assert!(String::from_utf8_lossy(&request).contains(&decode(KEY_ID)));
+    assert!(
+        String::from_utf8_lossy(&request).contains(&decode(KEY_ID)),
+        "a request of {} bytes without the key id: {:?}",
+        request.len(),
+        String::from_utf8_lossy(&request)
+    );
     assert_clean(&log.text(), &[&decode(KEY_ID), &decode(SECRET)]);
 }
 
@@ -193,23 +229,22 @@ async fn a_valkey_connect_logs_no_password() {
     let address = listener(b"-ERR refused\r\n", tx);
     let password = secret_file(PASSWORD);
     let yaml = format!(
-        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: 2s, io: 2s}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{address}\"], username: {}, password: {{fromFile: {}}}, timeouts: {{connect: {bound}, io: {bound}}}}}\n{FLAG_CONNECTION}{FLAG_SECTION}",
         decode(USER),
-        password.path().display()
+        password.path().display(),
+        bound = client_timeout(2),
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         unreachable!()
     };
-    let made = tokio::time::timeout(Duration::from_secs(60), ValkeyStore::connect("v", conn)).await;
+    let bound = semaffore_testhelpers::scaled(Duration::from_secs(60));
+    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn)).await;
     // the start check dials and probes too, when the client could be made
     if let Ok(Ok(store)) = made {
-        let _ = tokio::time::timeout(Duration::from_secs(60), store.probe()).await;
+        let _ = tokio::time::timeout(bound, store.probe()).await;
     }
-    // the relay's own dial may connect first and send nothing: the request of the client is the first with bytes
-    let request = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(30)).ok())
-        .find(|seen| !seen.is_empty())
-        .unwrap();
+    let request = first_request(&rx);
     assert!(String::from_utf8_lossy(&request).contains(&decode(PASSWORD)));
     assert_clean(&log.text(), &[&decode(PASSWORD), &decode(USER)]);
 }
@@ -296,8 +331,12 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
         semaffore_core::trace::Component::FlagSource,
         "poll",
     ));
-    tracer.shutdown(Duration::from_secs(10)).unwrap();
-    let request = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    tracer
+        .shutdown(semaffore_testhelpers::scaled(Duration::from_secs(10)))
+        .unwrap();
+    let request = rx
+        .recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(10)))
+        .unwrap();
     assert!(!request.is_empty(), "the collector got the export");
     // the fixture does reach the library's warning: without the filter the collector text is in the log
     assert!(

@@ -160,7 +160,7 @@ fn damaged() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(200))]
 
     #[test]
     fn a_generated_rule_never_panics(text in rule(), ctx in context()) {
@@ -189,7 +189,7 @@ proptest! {
     }
 
     #[test]
-    fn deep_nesting_is_bounded_without_a_stack_overflow(depth in prop_oneof![0usize..260, 0usize..4000], close in any::<bool>(), list in any::<bool>()) {
+    fn deep_nesting_is_bounded_without_a_stack_overflow(depth in prop_oneof![0usize..if cfg!(miri) { 40 } else { 260 }, 0usize..if cfg!(miri) { 80 } else { 4000 }], close in any::<bool>(), list in any::<bool>()) {
         let (open, shut) = if list { ("[", "]") } else { ("(", ")") };
         let body = if list { "1" } else { "a eq 1" };
         let tail = if close { shut.repeat(depth) } else { String::new() };
@@ -202,7 +202,7 @@ proptest! {
     }
 
     #[test]
-    fn a_long_text_is_bounded(unit in prop::sample::select(vec!["a eq 1 and ", "x in [1,", "((", "\"", "not ", "segment(\"a\") or "]), reps in 0usize..30_000) {
+    fn a_long_text_is_bounded(unit in prop::sample::select(vec!["a eq 1 and ", "x in [1,", "((", "\"", "not ", "segment(\"a\") or "]), reps in 0usize..if cfg!(miri) { 40 } else { 30_000 }) {
         exercise(unit.repeat(reps), Map::new());
     }
 }
@@ -225,7 +225,8 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
     }
     for text in texts {
         exercise(text.clone(), Map::new());
-        for cut in 0..=text.len().min(300) {
+        // every cut natively, a few under Miri
+        for cut in (0..=text.len().min(300)).step_by(if cfg!(miri) { 97 } else { 1 }) {
             if text.is_char_boundary(cut) {
                 exercise(text[..cut].to_owned(), Map::new());
             }

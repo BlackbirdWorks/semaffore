@@ -94,10 +94,10 @@ fn damaged() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 

@@ -129,10 +129,10 @@ fn written(file: &SetFile) -> String {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 
@@ -143,7 +143,7 @@ proptest! {
 
     #[test]
     // the same depths as the flag file: the YAML scanner is quadratic in unclosed flow nesting
-    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..1500, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
+    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..if cfg!(miri) { 64 } else { 1500 }, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
         read(format!("flags: {}", open.repeat(depth)));
     }
 

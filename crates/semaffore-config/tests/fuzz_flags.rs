@@ -38,7 +38,8 @@ fn seeds() -> Vec<String> {
         (include_str!("fixtures/flag_file_rows.jsonl"), "yaml"),
         (include_str!("fixtures/flag_file_faults.jsonl"), "input"),
     ] {
-        for line in file.lines() {
+        // under Miri the two row tests sample these files; here they only seed the fuzzing
+        for line in file.lines().take(if cfg!(miri) { 3 } else { usize::MAX }) {
             let Ok(row) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
@@ -133,7 +134,7 @@ fn an_alias_explosion_is_expanded_up_to_a_bound() {
         levels,
         fan,
         accepted,
-    } in cases
+    } in semaffore_testhelpers::sample(Vec::from(cases), 2)
     {
         let text = explosive(levels, fan);
         assert_eq!(read(text.clone()), accepted, "{levels} levels of {fan}");
@@ -187,15 +188,15 @@ fn damaged() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
-    fn any_text_never_panics(text in "\\PC{0,300}") {
+    fn any_text_never_panics(text in if cfg!(miri) { "\\PC{0,40}" } else { "\\PC{0,300}" }) {
         read(text);
     }
 
     #[test]
-    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..300)) {
+    fn any_bytes_that_are_text_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..if cfg!(miri) { 40 } else { 300 })) {
         if let Ok(text) = String::from_utf8(bytes) {
             read(text);
         }
@@ -207,7 +208,7 @@ proptest! {
     }
 
     #[test]
-    fn an_alias_explosion_is_bounded(levels in 1usize..12, fan in 2usize..6) {
+    fn an_alias_explosion_is_bounded(levels in 1usize..if cfg!(miri) { 8 } else { 12 }, fan in 2usize..6) {
         read(explosive(levels, fan));
     }
 
@@ -219,7 +220,7 @@ proptest! {
     #[test]
     // depths up to 1500: the scanner of the YAML parser is quadratic in unclosed flow nesting (40000 openers take 8 s to
     // 19 s in a debug build); the bound of the test is the one that keeps the run short, the finding is in the pull request
-    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..1500, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
+    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..if cfg!(miri) { 64 } else { 1500 }, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
         read(format!("f: {}", open.repeat(depth)));
     }
 }

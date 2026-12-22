@@ -115,13 +115,17 @@ fn sample() -> Option<usize> {
     let set = std::env::var("SEMAFFORE_SAMPLE")
         .ok()
         .and_then(|rows| rows.parse().ok());
-    set.or_else(|| cfg!(miri).then_some(300))
-        .filter(|rows| *rows > 0)
+    // a row is a whole bootstrap document: Miri reads a few of them, whatever the variable says
+    let set = if cfg!(miri) { Some(3) } else { set };
+    set.filter(|rows| *rows > 0)
 }
 
-/// Every `step`th row, so that the sample spreads over the whole corpus.
-fn spread(total: usize) -> usize {
-    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+/// Every row, or about `sample()` rows spread over the whole corpus.
+fn corpus_rows(text: &'static str) -> Vec<&'static str> {
+    sample().map_or_else(
+        || text.lines().collect(),
+        |rows| semaffore_testhelpers::spread_lines(text, rows),
+    )
 }
 
 const GAPS: &str = include_str!("golden/bootstrap_gaps.txt");
@@ -139,8 +143,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
     let mut wrong = Vec::new();
     let mut wrong_paths = Vec::new();
     let mut compared = 0_usize;
-    let rows: Vec<&str> = ROWS.lines().collect();
-    for line in rows.iter().step_by(spread(rows.len())) {
+    for line in corpus_rows(ROWS) {
         let row: Value = serde_norway::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let go_accepts = row["go"].as_str() == Some("accept");
