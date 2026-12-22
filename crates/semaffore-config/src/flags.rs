@@ -6,9 +6,13 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_norway::Value;
 
+use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
+use crate::segments::SegmentsDocument;
 mod yamltree;
+
+pub use yamltree::UnknownKeys;
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -157,8 +161,55 @@ impl Flags {
     /// # Errors
     /// A YAML error when the text does not fit the model.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let tree = yamltree::Tree::parse(text)?;
-        Ok(yamltree::read(&tree)?.unwrap_or_else(|| Self(BTreeMap::new())))
+        Self::from_yaml_noting(text).map(|(flags, _)| flags)
+    }
+
+    /// As [`Flags::from_yaml`], with the keys that no flag field knows ([`UnknownKeys`]: their number and the first
+    /// paths, as `flag.targeting[0].key`, never a value). Such a key is not an error: the file is served without it.
+    ///
+    /// # Errors
+    /// A YAML error when the text does not fit the model.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  extra: 1\n";
+    /// let (flags, unknown) = Flags::from_yaml_noting(text)?;
+    /// assert!(flags.0.contains_key("f"));
+    /// assert_eq!(unknown.count(), 1);
+    /// assert_eq!(unknown.paths(), ["f.extra"]);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
+        let (flags, unknown) = read_noting::<Self>(text)?;
+        Ok((flags.unwrap_or_else(|| Self(BTreeMap::new())), unknown))
+    }
+}
+
+/// Read `T` from the first document of `text`, and the keys no field of `T` knows. `None` for a text without a
+/// document.
+fn read_noting<T: serde::de::DeserializeOwned>(
+    text: &str,
+) -> Result<(Option<T>, UnknownKeys), ConfigError> {
+    let tree = yamltree::Tree::parse(text)?;
+    let doc = yamltree::read(&tree)?;
+    Ok((doc, tree.unknown_keys()))
+}
+
+impl SegmentsDocument {
+    /// The segments file read as a flag file is: one reading of the text for the typed fields, the merge keys and the
+    /// unknown keys. It lives here because the reader is private to this module.
+    pub(crate) fn read_document(
+        text: &str,
+    ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
+        let mut tree = yamltree::Tree::parse(text)?;
+        // semaphore walks a mapping or list tagged `!!null` as any other one
+        tree.keep_tagged_null_collections();
+        let doc = yamltree::read(&tree)?;
+        let header = tree.written_at_root(["apiVersion", "kind"]);
+        Ok((doc, tree.unknown_keys(), header))
     }
 }
 

@@ -55,6 +55,25 @@ pub struct ProbePlan {
 impl ProbePlan {
     /// The plan of the segments of one connection: the probes of the namespaces, then the snapshot reads, within
     /// [`MAX_INIT_PROBES`] (`PlanProbes`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Layout, MissingKey};
+    /// use semaffore_core::segments::{ProbePlan, ProbeSegment};
+    ///
+    /// let plan = ProbePlan::of(&[ProbeSegment {
+    ///     name: "vip".to_owned(),
+    ///     layout: Layout::Set,
+    ///     key: "seg:vip".to_owned(),
+    ///     missing: MissingKey::NotMember,
+    ///     snapshot: false,
+    ///     version_key: None,
+    ///     meta_key: None,
+    /// }]);
+    /// assert!(plan.has_lookup_commands());
+    /// assert_eq!(plan.sets, vec![("seg:vip".to_owned(), false)]);
+    /// ```
     #[must_use]
     pub fn of(segments: &[ProbeSegment]) -> Self {
         let mut by_name: BTreeMap<&str, &ProbeSegment> = BTreeMap::new();

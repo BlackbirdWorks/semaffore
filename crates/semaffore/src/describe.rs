@@ -14,9 +14,10 @@ const SAMPLER_DEFAULT: &str = "parentbased_always_on";
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
-/// `traces` and `metrics` say which signal is on. This relay sends `traceparent` and `tracestate`; the sampler is the
-/// one the tracer runs, from the file or `OTEL_TRACES_SAMPLER`. The exporter is always OTLP over HTTP, which is the one
-/// this relay has, so an exporter variable that names another one is described as the OTLP exporter that runs.
+/// `traces` and `metrics` say which signal is on. The propagators follow `OTEL_PROPAGATORS` (W3C `tracecontext` and
+/// `baggage` by default); the sampler is the one the tracer runs, from the file or `OTEL_TRACES_SAMPLER`. The exporter
+/// is always OTLP over HTTP, which is the one this relay has, so an exporter variable that names another one is
+/// described as the OTLP exporter that runs.
 ///
 /// ```
 /// use semaffore::describe::describe;
@@ -40,7 +41,7 @@ pub fn describe(
     let (name, source) = service_of(configured, &env);
     let mut info = OpenTelemetryInfo::on(
         (name, source),
-        vec!["traceparent".to_owned(), "tracestate".to_owned()],
+        semaffore_otel::propagator_fields(variables.get("OTEL_PROPAGATORS")),
     );
     let endpoint = tracing.and_then(|t| t.otlp_endpoint.as_deref().filter(|e| !e.is_empty()));
     if traces {
@@ -92,13 +93,11 @@ fn off_reason(env: &dyn Fn(&str) -> Option<String>) -> &'static str {
 }
 
 fn service_from_attributes(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    env("OTEL_RESOURCE_ATTRIBUTES")?
-        .split(',')
-        .find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key.trim() == "service.name" && !value.trim().is_empty())
-                .then(|| value.trim().to_owned())
-        })
+    let raw = env("OTEL_RESOURCE_ATTRIBUTES")?;
+    semaffore_otel::parse_resource_attributes(&raw)
+        .into_iter()
+        .rev()
+        .find_map(|(key, value)| (key == "service.name" && !value.is_empty()).then_some(value))
 }
 
 fn signal_of(

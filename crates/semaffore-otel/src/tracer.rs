@@ -4,29 +4,40 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use opentelemetry::propagation::{Extractor, TextMapPropagator};
+use opentelemetry::metrics::{Histogram, MeterProvider as _};
+use opentelemetry::propagation::{Extractor, TextMapCompositePropagator, TextMapPropagator};
 use opentelemetry::trace::{
-    Link, SpanBuilder, SpanContext, SpanKind, Status, TraceContextExt, Tracer as _,
+    Link, SpanBuilder, SpanContext, SpanId, SpanKind, Status, TraceContextExt, TraceFlags, TraceId,
+    TraceState, Tracer as _,
 };
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
 use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{
     BatchSpanProcessor, Sampler as SdkSampler, SdkTracer, SdkTracerProvider, Span as SdkSpan,
     SpanExporter,
 };
 use semaffore_config::{Sampler, Tracing};
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::trace::{
-    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as CoreKind, Trace, Tracer,
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as CoreKind, SpanLink, Trace,
+    Tracer,
 };
 
 use crate::export_state::StateSpanExporter;
+use crate::propagator::build_propagator;
 use crate::sampler::SamplerChoice;
-use crate::{BUILD_FAILED, OtelError, Variables, http_client, resource, timeout_of};
+use crate::{
+    BUILD_FAILED, OtelError, Variables, export_headers, http_client, resource, timeout_of,
+};
 
 const WORK: &str = "semaphore.work";
 const COMPONENT: &str = "semaphore.component";
 const SCOPE: &str = "semaphore";
+const SERVER_SCOPE: &str = "github.com/blackbirdworks/huma-middleware/middleware/tracing";
+const HTTP_DURATION_BOUNDARIES: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+];
 
 /// What the tracer is built from.
 #[derive(Debug, Clone)]
@@ -140,12 +151,27 @@ impl SkipPaths {
 }
 
 /// The OTLP tracer.
-#[derive(Debug)]
 pub struct OtelTracer {
     provider: SdkTracerProvider,
     tracer: SdkTracer,
+    server_tracer: SdkTracer,
+    propagator: TextMapCompositePropagator,
+    export_timeout: Duration,
     trusted: bool,
     skip: SkipPaths,
+    http_duration: Option<Histogram<f64>>,
+    clock: Arc<dyn Elapsed>,
+}
+
+impl std::fmt::Debug for OtelTracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtelTracer")
+            .field("export_timeout", &self.export_timeout)
+            .field("trusted", &self.trusted)
+            .field("skip", &self.skip)
+            .field("http_duration", &self.http_duration.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 struct Carrier<'a> {
@@ -183,10 +209,16 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
-        let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout_of("TRACES"))?;
+        let timeout = timeout_of("TRACES", &settings.variables);
+        let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout)?;
         let mut builder = OtlpSpanExporter::builder()
             .with_http()
+            .with_timeout(timeout)
             .with_http_client(client);
+        let headers = export_headers("TRACES", &settings.variables);
+        if !headers.is_empty() {
+            builder = builder.with_headers(headers.into_iter().collect());
+        }
         if let Some(endpoint) = crate::signal_endpoint(
             settings.endpoint.as_deref(),
             ("TRACES", "v1/traces"),
@@ -197,10 +229,9 @@ impl OtelTracer {
         let exporter = builder
             .build()
             .map_err(|_| OtelError::Exporter(BUILD_FAILED.to_owned()))?;
-        Ok(Self::with_exporter(
-            settings,
-            StateSpanExporter::new(exporter, observed),
-        ))
+        let mut tracer = Self::with_exporter(settings, StateSpanExporter::new(exporter, observed));
+        tracer.export_timeout = timeout;
+        Ok(tracer)
     }
 
     /// The tracer on an exporter of the caller's choice (a test uses an in-memory one).
@@ -242,10 +273,134 @@ impl OtelTracer {
         use opentelemetry::trace::TracerProvider as _;
         Self {
             tracer: provider.tracer(SCOPE),
+            server_tracer: provider.tracer(SERVER_SCOPE),
             provider,
+            propagator: build_propagator(settings.variables.get("OTEL_PROPAGATORS")),
+            export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
             trusted: settings.trusted_caller,
             skip: SkipPaths::new(&settings.skip_paths),
+            http_duration: None,
+            clock: Arc::new(Monotonic::start()),
         }
+    }
+
+    /// Record `http.server.request.duration` histograms onto `provider` under the server middleware scope.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::SdkMeterProvider;
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let meters = SdkMeterProvider::default();
+    /// let _tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default())
+    ///     .with_meter_provider(&meters);
+    /// ```
+    #[must_use]
+    pub fn with_meter_provider(mut self, provider: &SdkMeterProvider) -> Self {
+        let histogram = provider
+            .meter(SERVER_SCOPE)
+            .f64_histogram("http.server.request.duration")
+            .with_unit("s")
+            .with_description("Duration of HTTP server requests.")
+            .with_boundaries(HTTP_DURATION_BOUNDARIES.to_vec())
+            .build();
+        self.http_duration = Some(histogram);
+        self
+    }
+
+    /// Override the monotonic clock used to measure HTTP server request durations.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_otel::{OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let _tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default())
+    ///     .with_clock(Arc::new(Monotonic::start()));
+    /// ```
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The export timeout configured on the tracer's OTLP client and exporter.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{DEFAULT_EXPORT_TIMEOUT, OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
+    /// assert_eq!(tracer.export_timeout(), DEFAULT_EXPORT_TIMEOUT);
+    /// ```
+    #[must_use]
+    pub const fn export_timeout(&self) -> Duration {
+        self.export_timeout
+    }
+
+    /// The sorted, deduplicated header field names of the configured propagator.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::trace::InMemorySpanExporter;
+    /// use semaffore_otel::{OtelTracer, Settings, Variables};
+    ///
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let tracer = OtelTracer::with_simple_exporter(&settings, InMemorySpanExporter::default());
+    /// assert_eq!(
+    ///     tracer.propagator_fields(),
+    ///     vec!["baggage", "traceparent", "tracestate"]
+    /// );
+    /// ```
+    #[must_use]
+    pub fn propagator_fields(&self) -> Vec<String> {
+        let mut fields: Vec<String> = self.propagator.fields().map(str::to_owned).collect();
+        fields.sort();
+        fields.dedup();
+        fields
     }
 
     /// Flush the spans that are queued and stop the exporter, within `bound`. Blocking: call it off the runtime, on a
@@ -260,18 +415,69 @@ impl OtelTracer {
     }
 }
 
+struct ServerMetric {
+    histogram: Histogram<f64>,
+    clock: Arc<dyn Elapsed>,
+    started: Duration,
+    method: String,
+    route: Option<String>,
+    http_version: String,
+}
+
+impl ServerMetric {
+    fn record(self, status: Option<u16>) {
+        let elapsed = self
+            .clock
+            .elapsed()
+            .saturating_sub(self.started)
+            .as_secs_f64();
+        let mut attrs = Vec::with_capacity(6);
+        attrs.push(KeyValue::new("http.request.method", self.method));
+        attrs.push(KeyValue::new("url.scheme", "http"));
+        attrs.push(KeyValue::new("network.protocol.version", self.http_version));
+        if let Some(route) = self.route {
+            attrs.push(KeyValue::new("http.route", route));
+        }
+        if let Some(code) = status {
+            attrs.push(KeyValue::new("http.response.status_code", i64::from(code)));
+            if code >= 500 || !(100..600).contains(&code) {
+                attrs.push(KeyValue::new("error.type", code.to_string()));
+            }
+        }
+        self.histogram.record(elapsed, &attrs);
+    }
+}
+
+fn span_link_of(cx: &Context) -> Option<SpanLink> {
+    let sc = cx.span().span_context().clone();
+    if !sc.is_valid() {
+        return None;
+    }
+    SpanLink::new(
+        sc.trace_id().to_bytes(),
+        sc.span_id().to_bytes(),
+        sc.trace_flags().to_u8(),
+    )
+}
+
 struct OtelSpan {
     tracer: SdkTracer,
     cx: Context,
     ended: bool,
+    server_metric: Option<ServerMetric>,
 }
 
 impl OtelSpan {
-    fn boxed(tracer: &SdkTracer, span: SdkSpan) -> Box<dyn Span> {
+    fn boxed(
+        tracer: &SdkTracer,
+        span: SdkSpan,
+        server_metric: Option<ServerMetric>,
+    ) -> Box<dyn Span> {
         Box::new(Self {
             tracer: tracer.clone(),
             cx: Context::new().with_span(span),
             ended: false,
+            server_metric,
         })
     }
 }
@@ -292,7 +498,11 @@ impl Parent for OtelParent {
                 CoreKind::Client => SpanKind::Client,
             });
         let span = self.tracer.build_with_context(builder, &self.cx);
-        OtelSpan::boxed(&self.tracer, span)
+        OtelSpan::boxed(&self.tracer, span, None)
+    }
+
+    fn link(&self) -> Option<SpanLink> {
+        span_link_of(&self.cx)
     }
 }
 
@@ -302,6 +512,9 @@ impl Span for OtelSpan {
             return;
         }
         self.ended = true;
+        if let Some(metric) = self.server_metric.take() {
+            metric.record(end.status);
+        }
         let span = self.cx.span();
         for (key, bytes) in [
             ("http.request.body.size", end.request_body),
@@ -365,6 +578,23 @@ impl Span for OtelSpan {
 
     fn ok(&mut self) {
         self.cx.span().set_status(Status::Ok);
+    }
+
+    fn link(&self) -> Option<SpanLink> {
+        span_link_of(&self.cx)
+    }
+
+    fn record_exception(&mut self, exception_type: &str, message: &str) {
+        if !self.cx.span().is_recording() {
+            return;
+        }
+        self.cx.span().add_event(
+            "exception",
+            vec![
+                KeyValue::new("exception.type", exception_type.to_owned()),
+                KeyValue::new("exception.message", message.to_owned()),
+            ],
+        );
     }
 }
 
@@ -471,12 +701,11 @@ impl Tracer for OtelTracer {
     }
 
     fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
-        let name = match (
-            standard_method(&start.method.to_ascii_uppercase()),
-            start.route,
-        ) {
-            (true, Some(route)) => format!("{} {route}", start.method.to_ascii_uppercase()),
-            (true, None) => start.method.to_ascii_uppercase(),
+        let upper = start.method.to_ascii_uppercase();
+        let is_standard = standard_method(&upper);
+        let name = match (is_standard, start.route) {
+            (true, Some(route)) => format!("{upper} {route}"),
+            (true, None) => upper.clone(),
             (false, Some(route)) => format!("HTTP {route}"),
             (false, None) => "HTTP".to_owned(),
         };
@@ -484,10 +713,10 @@ impl Tracer for OtelTracer {
             traceparent: start.traceparent,
             tracestate: start.tracestate,
         };
-        let remote = TraceContextPropagator::new().extract(&carrier);
+        let remote = self.propagator.extract(&carrier);
         let remote_context: SpanContext = remote.span().span_context().clone();
         let mut builder: SpanBuilder = self
-            .tracer
+            .server_tracer
             .span_builder(name)
             .with_kind(SpanKind::Server)
             .with_attributes(server_attributes(start));
@@ -500,12 +729,34 @@ impl Tracer for OtelTracer {
             }
             Context::new()
         };
-        let span = self.tracer.build_with_context(builder, &parent);
-        OtelSpan::boxed(&self.tracer, span)
+        let span = self.server_tracer.build_with_context(builder, &parent);
+        let server_metric = self.http_duration.clone().map(|histogram| ServerMetric {
+            histogram,
+            clock: Arc::clone(&self.clock),
+            started: self.clock.elapsed(),
+            method: if is_standard {
+                upper
+            } else {
+                "_OTHER".to_owned()
+            },
+            route: start.route.map(str::to_owned),
+            http_version: start.http_version.to_owned(),
+        });
+        // child spans started from this request span use the relay scope (`semaphore`), matching Go
+        OtelSpan::boxed(&self.tracer, span, server_metric)
     }
 
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
-        let builder = self
+        self.background_linked(component, operation, &[])
+    }
+
+    fn background_linked(
+        &self,
+        component: Component,
+        operation: &str,
+        links: &[SpanLink],
+    ) -> Box<dyn Span> {
+        let mut builder = self
             .tracer
             .span_builder(format!("{} {operation}", component.name()))
             .with_kind(SpanKind::Internal)
@@ -513,8 +764,23 @@ impl Tracer for OtelTracer {
                 KeyValue::new(WORK, "background"),
                 KeyValue::new(COMPONENT, component.name()),
             ]);
+        if !links.is_empty() {
+            let otel_links: Vec<Link> = links
+                .iter()
+                .map(|link| {
+                    Link::with_context(SpanContext::new(
+                        TraceId::from_bytes(link.trace_id()),
+                        SpanId::from_bytes(link.span_id()),
+                        TraceFlags::new(link.trace_flags()),
+                        false,
+                        TraceState::default(),
+                    ))
+                })
+                .collect();
+            builder = builder.with_links(otel_links);
+        }
         // a new root: the empty context carries no span, whatever request is running
         let span = self.tracer.build_with_context(builder, &Context::new());
-        OtelSpan::boxed(&self.tracer, span)
+        OtelSpan::boxed(&self.tracer, span, None)
     }
 }
