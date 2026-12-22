@@ -949,6 +949,16 @@ impl Loader {
             if !mine {
                 continue;
             }
+            // the bootstrap file is read before the copy: its keys replace the saved ones before anything is served
+            let mut record = Arc::clone(record);
+            if let LaneKey::Default(default) = &key
+                && record.api_keys != default.api_keys
+            {
+                Arc::make_mut(&mut record)
+                    .api_keys
+                    .clone_from(&default.api_keys);
+            }
+            let record = &record;
             let Some(state) = self.restored_state(record).await else {
                 continue;
             };

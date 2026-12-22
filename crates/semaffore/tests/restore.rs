@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
@@ -42,6 +44,8 @@ struct Bucket {
     fails: Mutex<BTreeMap<&'static str, Failure>>,
     /// The second set source is on a connection of its own that can never be listed and has nothing saved.
     apart: AtomicBool,
+    /// The API keys that the bootstrap file gives the flag set `default`.
+    default_keys: Mutex<Vec<String>>,
 }
 
 impl Source for Bucket {
@@ -137,7 +141,11 @@ fn loader(
         };
         DefaultSet {
             connection: "c".to_owned(),
-            api_keys: Vec::<ApiKey>::new(),
+            api_keys: lock(&files.default_keys)
+                .iter()
+                .cloned()
+                .map(ApiKey::from)
+                .collect(),
             segments: Vec::new(),
             sources: vec![Entry {
                 connection: None,
@@ -741,6 +749,27 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
         lock(&files.down).push("one/");
         let looked = look(&files, &cache, "").await;
         assert_eq!(seen(&looked).1, ["set-new"], "{}: restored", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.default_keys).clone_from(&vec![old]);
+    run(&files, &cache, "d/g.yaml").await;
+
+    lock(&files.default_keys).clone_from(&vec![new.clone()]);
+    // no pass of any place ends, so what answers is what was restored
+    lock(&files.down).push(PANICS);
+    let mut want = vec![new, "set-a".to_owned()];
+    want.sort();
+    for restart in ["first", "second"] {
+        let looked = look(&files, &cache, "d/g.yaml").await;
+        assert_eq!(seen(&looked).1, want, "{restart}: served");
+        assert_eq!(saved_keys(&cache), want, "{restart}: saved");
     }
 }
 
