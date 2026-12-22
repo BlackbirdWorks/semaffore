@@ -10,9 +10,9 @@ use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
 
-use crate::OtelError;
 use crate::tracer::Settings;
 use crate::{BUILD_FAILED, Variables, resource};
+use crate::{OtelError, ShutdownError};
 
 /// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]
@@ -323,10 +323,10 @@ impl RuntimeMetrics {
     /// Export what is queued and stop, within `bound`. Blocking: call it off the runtime.
     ///
     /// # Errors
-    /// The text of the SDK error.
-    pub fn shutdown(&self, bound: Duration) -> Result<(), String> {
+    /// [`ShutdownError::Provider`] with the text of the SDK error.
+    pub fn shutdown(&self, bound: Duration) -> Result<(), ShutdownError> {
         self.provider
             .shutdown_with_timeout(bound)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ShutdownError::Provider(error.to_string()))
     }
 }

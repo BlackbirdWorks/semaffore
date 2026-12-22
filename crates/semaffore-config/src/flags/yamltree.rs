@@ -100,7 +100,7 @@ impl ReadError {
     fn marked(self) -> Marked {
         match self {
             Self::Marked(marked) => *marked,
-            error => Marked {
+            error @ (Self::Reason(_) | Self::Decode(_)) => Marked {
                 error,
                 at: None,
                 path: Vec::new(),
@@ -212,6 +212,38 @@ enum Node {
     Seq(Vec<Id>, Option<String>),
     Map(Vec<(Id, Id)>, Option<String>),
     Alias(Id),
+}
+
+/// An event after the first document ended: whether to read on.
+fn after_close(
+    text: &str,
+    event: &Event,
+    loose_tail: bool,
+    second: &mut bool,
+) -> Result<bool, Stop> {
+    match *event {
+        Event::DocumentStart if !loose_tail => Err(Stop::Refused(SECOND_DOCUMENT)),
+        Event::DocumentStart => {
+            *second = true;
+            Ok(true)
+        }
+        Event::DocumentEnd(end) if *second => match read_ahead(text, end) {
+            Ok(()) => Err(Stop::Refused(SECOND_DOCUMENT)),
+            // `yaml.v3` can not read this one, so it does not count
+            Err(_) => Ok(false),
+        },
+        // an alias of no anchor cannot be read either
+        Event::Alias(0) if *second => Err(Stop::Refused(NOT_YAML)),
+        Event::Scalar(..)
+        | Event::Alias(_)
+        | Event::SequenceStart(..)
+        | Event::SequenceEnd
+        | Event::MappingStart(..)
+        | Event::MappingEnd
+        | Event::DocumentEnd(_)
+        | Event::StreamStart
+        | Event::StreamEnd => Ok(true),
+    }
 }
 
 /// The first document of a flag file.
@@ -369,21 +401,7 @@ impl Tree {
         let mut second = false;
         let read = Events::new(text).for_each(|event, at| {
             if closed.is_some() {
-                return match event {
-                    Event::DocumentStart if !loose_tail => Err(Stop::Refused(SECOND_DOCUMENT)),
-                    Event::DocumentStart => {
-                        second = true;
-                        Ok(true)
-                    }
-                    Event::DocumentEnd(end) if second => match read_ahead(text, end) {
-                        Ok(()) => Err(Stop::Refused(SECOND_DOCUMENT)),
-                        // `yaml.v3` can not read this one, so it does not count
-                        Err(_) => Ok(false),
-                    },
-                    // an alias of no anchor cannot be read either
-                    Event::Alias(0) if second => Err(Stop::Refused(NOT_YAML)),
-                    _ => Ok(true),
-                };
+                return after_close(text, &event, loose_tail, &mut second);
             }
             let done = match event {
                 Event::Scalar(text, style, anchor, tag) => {
@@ -728,7 +746,9 @@ impl Tree {
                 }
                 Ok(all)
             }
-            _ => Err(ReadError::Reason("a merge key needs a mapping")),
+            Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {
+                Err(ReadError::Reason("a merge key needs a mapping"))
+            }
         }
     }
 
@@ -749,7 +769,9 @@ impl Tree {
             Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => {
                 !self.tagged_null_collections_kept && tag == "!!null"
             }
-            _ => false,
+            Some(Node::Open | Node::Seq(_, None) | Node::Map(_, None) | Node::Alias(_)) | None => {
+                false
+            }
         }
     }
 }
@@ -901,10 +923,9 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
                 Err(ReadError::Decode("expected a string".to_owned()))
             }
             Node::Scalar(scalar) => visitor.visit_str(&text_of(scalar)?),
-            _ => Err(de::Error::invalid_type(
-                de::Unexpected::Other("a collection"),
-                &visitor,
-            )),
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => Err(
+                de::Error::invalid_type(de::Unexpected::Other("a collection"), &visitor),
+            ),
         }
     }
 
@@ -960,15 +981,18 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
                 ids: items.iter(),
                 next: 0,
             }),
-            _ if self.tree.is_null(id) => visitor.visit_seq(Items {
-                parent: self,
-                ids: [].iter(),
-                next: 0,
-            }),
-            _ => Err(de::Error::invalid_type(
-                de::Unexpected::Other("not a list"),
-                &visitor,
-            )),
+            Node::Open | Node::Scalar(_) | Node::Map(..) | Node::Alias(_)
+                if self.tree.is_null(id) =>
+            {
+                visitor.visit_seq(Items {
+                    parent: self,
+                    ids: [].iter(),
+                    next: 0,
+                })
+            }
+            Node::Open | Node::Scalar(_) | Node::Map(..) | Node::Alias(_) => Err(
+                de::Error::invalid_type(de::Unexpected::Other("not a list"), &visitor),
+            ),
         }
     }
 
@@ -983,10 +1007,9 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
             Node::Scalar(scalar) => visitor.visit_enum(
                 IntoDeserializer::<ReadError>::into_deserializer(text_of(scalar)?.as_str()),
             ),
-            _ => Err(de::Error::invalid_type(
-                de::Unexpected::Other("a collection"),
-                &visitor,
-            )),
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => Err(
+                de::Error::invalid_type(de::Unexpected::Other("a collection"), &visitor),
+            ),
         }
     }
 
@@ -1055,7 +1078,16 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
 fn fraction_of(scalar: &Scalar) -> Option<f64> {
     match scalar_value(scalar) {
         Ok(Resolved::Float(f)) => Some(f),
-        _ => None,
+        Ok(
+            Resolved::Null
+            | Resolved::Bool(_)
+            | Resolved::Str(_)
+            | Resolved::Int(_)
+            | Resolved::Unsigned(_)
+            | Resolved::Time(_)
+            | Resolved::Merge,
+        )
+        | Err(()) => None,
     }
 }
 
@@ -1124,16 +1156,19 @@ impl<'de> Reader<'de> {
         let (id, node) = self.node()?;
         match node {
             Node::Map(..) if !self.tree.is_null(id) => self.map(id, keys, top_values, visitor),
-            _ if self.tree.is_null(id) => visitor.visit_map(Entries {
-                parent: self,
-                pairs: Vec::new().into_iter(),
-                value: None,
-                top_values,
-            }),
-            _ => Err(de::Error::invalid_type(
-                de::Unexpected::Other("not a mapping"),
-                &visitor,
-            )),
+            Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Map(..) | Node::Alias(_)
+                if self.tree.is_null(id) =>
+            {
+                visitor.visit_map(Entries {
+                    parent: self,
+                    pairs: Vec::new().into_iter(),
+                    value: None,
+                    top_values,
+                })
+            }
+            Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => Err(
+                de::Error::invalid_type(de::Unexpected::Other("not a mapping"), &visitor),
+            ),
         }
     }
 }
@@ -1278,7 +1313,9 @@ impl ConfigError {
         let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
             // the reasons of the tree are no fault of a flag variation here
             Self::Invalid { reason, .. } => Self::Yaml(YamlError::new(&reason, None)),
-            other => other,
+            other @ (Self::Yaml(_) | Self::Read(_) | Self::NotSupported { .. } | Self::Many(_)) => {
+                other
+            }
         })?;
         tree.bootstrap = bootstrap;
         tree.deserializer()
@@ -1354,7 +1391,13 @@ fn resolve(tag: &str, text: &str) -> Result<(String, Resolved), ()> {
         (want, got) if want == got => Ok((rtag.to_owned(), value)),
         ("!!float", "!!int") => match value {
             Resolved::Int(n) => Ok(("!!float".to_owned(), Resolved::Float(float_of(n)))),
-            _ => Err(()),
+            Resolved::Null
+            | Resolved::Bool(_)
+            | Resolved::Str(_)
+            | Resolved::Unsigned(_)
+            | Resolved::Float(_)
+            | Resolved::Time(_)
+            | Resolved::Merge => Err(()),
         },
         _ => Err(()),
     }

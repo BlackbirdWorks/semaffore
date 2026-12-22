@@ -158,12 +158,7 @@ impl Snapshot {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
-        let mut public_flags: BTreeMap<String, Flag> = BTreeMap::new();
-        let mut public_queries = Queries::default();
-        let mut public_version = String::new();
-        let mut public_terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
-        let mut public_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
-        let mut has_public = false;
+        let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         // the merged public flag set counts into the counter of the flag sets it merges
         let counter = sets
             .first()
@@ -171,21 +166,7 @@ impl Snapshot {
         for set in sets {
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
-                has_public = true;
-                for (key, flag) in set.flags.iter() {
-                    if public_flags.contains_key(key) {
-                        continue;
-                    }
-                    public_flags.insert(key.clone(), flag.clone());
-                    if let Some(terms) = set.terms.get(key) {
-                        public_terms.insert(key.clone(), terms.clone());
-                        if let Some(handle) = &set.segments {
-                            public_segments.insert(key.clone(), handle.clone());
-                        }
-                    }
-                }
-                public_queries.merge(set.queries.as_ref());
-                public_version.push_str(&set.version);
+                keyless.push(Arc::clone(&set));
             }
             for key in &set.api_keys {
                 let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
@@ -195,21 +176,11 @@ impl Snapshot {
             }
             named.entry(set.name.clone()).or_insert(set);
         }
-        let public = has_public.then(|| {
-            let failures = Arc::new(RuleFailureLog::new(&public_flags, counter));
-            Arc::new(FlagSetState {
-                name: PUBLIC_NAME.to_owned(),
-                api_keys: Vec::new(),
-                flags: Arc::new(public_flags.into_iter().collect()),
-                queries: Arc::new(public_queries),
-                version: public_version,
-                terms: Arc::new(public_terms),
-                segments: None,
-                flag_segments: public_segments,
-                failures,
-                record: None,
-            })
-        });
+        let public = match keyless.as_slice() {
+            [] => None,
+            [only] => Some(Arc::new(Self::public_of_one(only, counter))),
+            several => Some(Arc::new(Self::public_of(several, counter))),
+        };
         Self {
             sets: named,
             by_key,
@@ -217,6 +188,67 @@ impl Snapshot {
             public,
             admin: Arc::default(),
             modified: BTreeMap::new(),
+        }
+    }
+
+    /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
+    fn public_of_one(set: &FlagSetState, counter: Arc<AtomicU64>) -> FlagSetState {
+        let flag_segments = set.segments.as_ref().map_or_else(BTreeMap::new, |handle| {
+            set.terms
+                .keys()
+                .map(|key| (key.clone(), handle.clone()))
+                .collect()
+        });
+        FlagSetState {
+            name: PUBLIC_NAME.to_owned(),
+            api_keys: Vec::new(),
+            flags: Arc::clone(&set.flags),
+            queries: Arc::clone(&set.queries),
+            version: set.version.clone(),
+            terms: Arc::clone(&set.terms),
+            segments: None,
+            flag_segments,
+            failures: Arc::new(RuleFailureLog::new(set.flags.iter(), counter)),
+            record: None,
+        }
+    }
+
+    /// The public flag set of several keyless sets: the first definition of a flag key wins.
+    fn public_of(sets: &[Arc<FlagSetState>], counter: Arc<AtomicU64>) -> FlagSetState {
+        let mut flags: BTreeMap<String, Flag> = BTreeMap::new();
+        let mut queries = Queries::default();
+        let mut version = String::new();
+        let mut terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
+        let mut flag_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
+        for set in sets {
+            for (key, flag) in set.flags.iter() {
+                if flags.contains_key(key) {
+                    continue;
+                }
+                flags.insert(key.clone(), flag.clone());
+                if let Some(found) = set.terms.get(key) {
+                    terms.insert(key.clone(), found.clone());
+                    if let Some(handle) = &set.segments {
+                        flag_segments.insert(key.clone(), handle.clone());
+                    }
+                }
+            }
+            queries.merge(set.queries.as_ref());
+            version.push_str(&set.version);
+        }
+        let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        FlagSetState {
+            name: PUBLIC_NAME.to_owned(),
+            api_keys: Vec::new(),
+            // a collect fills the map nodes that the inserts left half empty
+            flags: Arc::new(flags.into_iter().collect()),
+            queries: Arc::new(queries),
+            version,
+            terms: Arc::new(terms),
+            segments: None,
+            flag_segments,
+            failures,
+            record: None,
         }
     }
 

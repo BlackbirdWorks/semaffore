@@ -11,6 +11,7 @@ use crate::scalar::{DelayOrZero, Duration};
 /// One value from the environment, with the text that names where it came from, for the error of a
 /// bad value (`environment variable SEMAPHORE_LISTEN`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Given {
     /// The value as it was written.
     pub value: String,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, Queries, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, Queries, evaluate};
 use serde_json::{Map, Value};
 
 struct Fixed;
@@ -87,6 +87,7 @@ fn read_context(lines: &[&str], id: u64) -> Option<(String, Map<String, Value>)>
 fn golden_agrees_with_semaphore() {
     let flags = Flags::from_yaml(FLAGS).unwrap().0;
     let queries = Queries::for_flags(flags.values());
+    let inputs = EvalInputs::new(&Fixed, &queries, &NO);
     // the line number of a context is its id; a context is read when a row asks for it, so a sample parses few
     let context_lines: Vec<&str> = CONTEXTS.lines().collect();
     let mut contexts: BTreeMap<u64, (String, Map<String, Value>)> = BTreeMap::new();
@@ -121,7 +122,7 @@ fn golden_agrees_with_semaphore() {
             anonymous: attrs.get("anonymous") == Some(&Value::Bool(true)),
             attributes,
         };
-        let got = evaluate(&flags[&name], &name, &ctx, &Fixed, &queries, &NO);
+        let got = evaluate(&flags[&name], &name, &ctx, inputs);
         let want_metadata = want.get("metadata").cloned().unwrap_or(Value::Null);
         let want_rule = want_metadata
             .get("evaluatedRuleName")

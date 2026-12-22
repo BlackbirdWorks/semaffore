@@ -267,8 +267,10 @@ where
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
         let routed = match &cors {
             cors::Request::Preflight(_) => Routed::Skipped,
-            _ => std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
-                .map_or(Routed::Panicked, Routed::Future),
+            cors::Request::None | cors::Request::Simple => {
+                std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
+                    .map_or(Routed::Panicked, Routed::Future)
+            }
         };
         let shared = Arc::clone(&self.shared);
         Box::pin(async move {

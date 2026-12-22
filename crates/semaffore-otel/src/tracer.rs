@@ -28,7 +28,8 @@ use crate::export_state::StateSpanExporter;
 use crate::propagator::build_propagator;
 use crate::sampler::SamplerChoice;
 use crate::{
-    BUILD_FAILED, OtelError, Variables, export_headers, http_client, resource, timeout_of,
+    BUILD_FAILED, OtelError, ShutdownError, Variables, export_headers, http_client, resource,
+    timeout_of,
 };
 
 const WORK: &str = "semaphore.work";
@@ -407,11 +408,11 @@ impl OtelTracer {
     /// fresh bound, after the listeners drained.
     ///
     /// # Errors
-    /// The text of the SDK error (the flush ran out of time, or the exporter failed).
-    pub fn shutdown(&self, bound: Duration) -> Result<(), String> {
+    /// [`ShutdownError::Provider`]: the flush ran out of time, or the exporter failed.
+    pub fn shutdown(&self, bound: Duration) -> Result<(), ShutdownError> {
         self.provider
             .shutdown_with_timeout(bound)
-            .map_err(|error| error.to_string())
+            .map_err(|error| ShutdownError::Provider(error.to_string()))
     }
 }
 

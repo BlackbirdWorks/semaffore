@@ -1,12 +1,12 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
 
 /// One line of the flags or segments list of a flag set file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Entry {
     /// Connection of the bootstrap file; empty means the one of the flag set file.
@@ -44,7 +44,45 @@ fn written_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ApiKey
         .collect())
 }
 
+/// The fields of a [`SetFile`] that may be shown.
+#[derive(Serialize)]
+struct Keyless<'a> {
+    name: Option<&'a str>,
+    flags: &'a [Entry],
+    segments: &'a [Entry],
+}
+
 impl SetFile {
+    /// The definition as JSON, without the API keys: what a served checksum or size may be computed over. A hash of
+    /// the file itself would let a reader test guessed keys.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let set = SetFile::from_yaml("name: checkout\napiKeys: [example]\n")?;
+    /// assert!(!set.without_keys().contains("example"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn without_keys(&self) -> String {
+        // every field is named, so that a new one is placed on one side or the other
+        let Self {
+            name,
+            api_keys: _,
+            flags,
+            segments,
+        } = self;
+        let keyless = Keyless {
+            name: name.as_deref(),
+            flags,
+            segments,
+        };
+        // strings and lists only: serialising them does not fail
+        serde_json::to_string(&keyless).unwrap_or_default()
+    }
+
     /// Read a YAML flag set file.
     ///
     /// # Errors
@@ -73,6 +111,7 @@ impl SetFile {
 /// One flag set of a `kind: FlagSet` document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSet {
     /// Unique name.
     pub name: String,
@@ -90,6 +129,7 @@ pub struct FlagSet {
 /// The `kind: FlagSet` document of `flagspec`; forward compatible.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSetDocument {
     /// `semaphore/v1`.
     pub api_version: Option<String>,

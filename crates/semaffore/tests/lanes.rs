@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
@@ -863,6 +865,8 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
 async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
     struct Case {
         name: &'static str,
+        /// The `apiKeys` line of the flag set `x`: none makes it the only public flag set.
+        keys: &'static str,
         /// The prefix that the flag set `z` names and that cannot be listed.
         denied: &'static str,
         delete: bool,
@@ -872,25 +876,42 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
     let cases = [
         Case {
             name: "the file is deleted",
+            keys: "apiKeys: [set-x]\n",
             denied: "bad/",
             delete: true,
             want: None,
         },
         Case {
             name: "the file is there",
+            keys: "apiKeys: [set-x]\n",
             denied: "bad/",
             delete: false,
             want: Some(1),
         },
         Case {
             name: "what cannot be listed covers the deleted file",
+            keys: "apiKeys: [set-x]\n",
             denied: "sets/x",
             delete: true,
             want: Some(1),
         },
+        Case {
+            name: "the only keyless file is deleted",
+            keys: "",
+            denied: "bad/",
+            delete: true,
+            want: None,
+        },
+        Case {
+            name: "the only keyless file is there",
+            keys: "",
+            denied: "bad/",
+            delete: false,
+            want: Some(1),
+        },
     ];
     for case in cases {
-        let double = Double::new(&format!("{SET}apiKeys: [set-x]\n"), ONE);
+        let double = Double::new(&format!("{SET}{}", case.keys), ONE);
         double.put(
             "sets/z.yaml",
             &format!(
@@ -913,6 +934,9 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
         // one report of the change itself, one of the new place
         rig.passes(3).await;
         assert_eq!(rig.serves("x"), case.want, "{}", case.name);
+        let public = rig.registry.load().public().map(|set| set.flags.len());
+        let want_public = case.want.filter(|_| case.keys.is_empty());
+        assert_eq!(public, want_public, "{}: public", case.name);
         rig.stopped().await;
     }
 }
@@ -1060,6 +1084,69 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
         rig.schedule.tick();
         rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), Some(1), "{}: after a pass", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// What a place takes over stands in only for the flag set file it came from: another file that defines the same name
+/// never gives its API keys the flags of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
+    struct Case {
+        name: &'static str,
+        /// Another file that defines `x`, listed before the one that was served, with its API key in base64.
+        other: Option<&'static str>,
+        /// The API key that is asked with, in base64.
+        asked: &'static str,
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "another file of the same name takes over",
+            other: Some("bmV3LWtleQ=="),
+            asked: "bmV3LWtleQ==",
+            want: None,
+        },
+        Case {
+            name: "the same file under the new place",
+            other: None,
+            asked: "b2xkLWtleQ==",
+            want: Some(1),
+        },
+    ];
+    let decoded = |key: &str| String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+    let set = |key: &str| format!("{SET}apiKeys: [{}]\n", decoded(key));
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        double.files().remove("sets/x.yaml");
+        double.put("sets/z.yaml", &set("b2xkLWtleQ=="));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: served", case.name);
+        if let Some(key) = case.other {
+            double.put("sets/a.yaml", &set(key));
+        }
+        *double
+            .read_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(|| SourceError::Failed("down".to_owned()));
+        let before = rig.status.passes();
+        // another spelling of the prefix: a new place that covers the flag set file
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(1)).await;
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(2)).await;
+        let got = rig
+            .registry
+            .load()
+            .resolve(&decoded(case.asked))
+            .map(|set| set.flags.len());
+        assert_eq!(got, case.want, "{}", case.name);
         rig.stopped().await;
     }
 }

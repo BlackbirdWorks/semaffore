@@ -423,6 +423,33 @@ fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
+#[test]
+fn a_change_of_only_an_api_key_is_saved_and_restored() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let site = Site::new();
+    std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+    write_set(&site, "flagsets/a.yaml", &old);
+    let answer = ask(&site, "serving", &old);
+    assert!(answer.contains("\"value\":1"), "{answer}");
+    write_set(&site, "flagsets/a.yaml", &new);
+    let answer = ask(&site, "serving", &new);
+    assert!(answer.contains("\"value\":1"), "{answer}");
+
+    mode(&site.path("flagsets"), 0o000);
+    let relay = site.start();
+    let degraded = relay.readyz_says("degraded");
+    let answers = [relay.value_of(&new), relay.value_of(&old)];
+    relay.stop();
+    mode(&site.path("flagsets"), 0o700);
+    assert!(degraded, "{}", site.log());
+    assert!(answers[0].contains("\"value\":1"), "{}", answers[0]);
+    assert!(answers[1].starts_with("HTTP/1.1 401"), "{}", answers[1]);
+}
+
 /// A flag set file with the API key list `keys` (empty: a public set).
 fn write_set(site: &Site, path: &str, keys: &str) {
     let line = if keys.is_empty() {
