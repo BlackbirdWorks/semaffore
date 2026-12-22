@@ -194,9 +194,10 @@ async fn a_second_signal_ends_the_exporter_window() {
         );
         tokio::pin!(window);
         // the window is open: nothing ends it but the second signal
+        let timed_out = tokio::time::timeout(BOUND, &mut window).await;
         assert!(
-            tokio::time::timeout(BOUND, &mut window).await.is_err(),
-            "{}: the window ended by itself",
+            matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
+            "{}: the window ended by itself: {timed_out:?}",
             case.name
         );
         let _ = hard.send(true);
@@ -387,11 +388,10 @@ async fn a_second_signal_ends_the_core_stop_with_an_error_and_the_telemetry_stop
             tokio::spawn(async {}),
         );
         tokio::pin!(run);
+        let timed_out = tokio::time::timeout(Duration::from_secs(20), &mut run).await;
         assert!(
-            tokio::time::timeout(Duration::from_secs(20), &mut run)
-                .await
-                .is_err(),
-            "{}: the held stage ended by itself",
+            matches!(timed_out, Err(tokio::time::error::Elapsed { .. })),
+            "{}: the held stage ended by itself: {timed_out:?}",
             case.name
         );
         let _ = hard.send(true);
