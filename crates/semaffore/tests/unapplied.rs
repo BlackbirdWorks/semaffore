@@ -95,7 +95,8 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
             &["connections.d.type", "connections.k.type"],
         ),
         case("cache dir", "cacheDir: /c\n", &["cacheDir"]),
-        case("admin keys", "auth: {adminKeys: [{fromEnv: PATH}]}\n", &["auth.adminKeys"]),
+        // read for the key collision rule, so not ignored
+        case("admin keys", "auth: {adminKeys: [{fromEnv: PATH}]}\n", &[]),
         case("notifiers", "notifiers: {a: {kind: slack}}\n", &["notifiers"]),
         case(
             "flag set options",
@@ -161,9 +162,9 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
             parts: [
-                "keys=auth.adminKeys,cacheDir,connections.v.client.k100,",
+                "keys=cacheDir,connections.v.client.k100,",
                 "connections.v.client.k124",
-                "total=27",
+                "total=26",
                 "more=0",
             ],
         },
@@ -172,9 +173,9 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             keys: 205,
             parts: [
                 "connections.v.client.k100,",
-                "connections.v.client.k297 ",
-                "total=207",
-                "more=7",
+                "connections.v.client.k298 ",
+                "total=206",
+                "more=6",
             ],
         },
     ];

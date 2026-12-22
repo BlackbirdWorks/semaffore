@@ -12,10 +12,19 @@ use crate::source::{ObjectInfo, SourceError, Version};
 /// A round that needs more passes than this is told to the operator, once.
 const WARN_PASSES: u32 = 3;
 
+/// An answer about an object that gave no content: the loader has no cache for it.
+#[derive(Debug, Clone, Copy)]
+enum Unusable {
+    Missing,
+    Empty,
+    TooLarge,
+}
+
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
 #[derive(Debug, Default)]
 pub struct Round {
     lists: BTreeMap<(String, String), Vec<ObjectInfo>>,
+    answers: BTreeMap<(String, String), Unusable>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
     refused: usize,
@@ -52,6 +61,36 @@ impl Round {
         self.lists
             .get(&(connection.to_owned(), prefix.to_owned()))
             .cloned()
+    }
+
+    /// The answer the round already has for an object that gave no content.
+    #[must_use]
+    pub fn answer(&self, connection: &str, key: &str) -> Option<SourceError> {
+        let found = self.answers.get(&(connection.to_owned(), key.to_owned()))?;
+        Some(match found {
+            Unusable::Missing => SourceError::NotFound,
+            Unusable::Empty => SourceError::Empty,
+            Unusable::TooLarge => SourceError::TooLarge,
+        })
+    }
+
+    /// Keep an answer that gave no content: the reads of this relay come one after another, so an object asked again at
+    /// each cut pass would take the requests of the ones behind it for good (semaphore asks again, but with several
+    /// readers at once, so each object gets its turn).
+    pub fn keep_answer(&mut self, connection: &str, key: &str, error: &SourceError) {
+        let found = match error {
+            SourceError::NotFound => Unusable::Missing,
+            SourceError::Empty => Unusable::Empty,
+            SourceError::TooLarge => Unusable::TooLarge,
+            SourceError::BadKey | SourceError::Failed(_) => return,
+        };
+        self.answers
+            .insert((connection.to_owned(), key.to_owned()), found);
+    }
+
+    /// A call was answered in part: semaphore counts each page of a listing as a paid request.
+    pub const fn paid_part(&mut self) {
+        self.paid = true;
     }
 
     /// Keep a listing that ended.
@@ -114,6 +153,7 @@ impl Round {
 
     fn clear(&mut self) {
         self.lists.clear();
+        self.answers.clear();
         self.passes = 0;
         self.warned = false;
     }

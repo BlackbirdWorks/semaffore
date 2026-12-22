@@ -222,7 +222,11 @@ fn admins(
         files,
         state,
         asks,
-        logs: &["auth.adminKeys"],
+        logs: if state == "degraded" {
+            &["an admin key is disabled"]
+        } else {
+            &[]
+        },
     }
 }
 

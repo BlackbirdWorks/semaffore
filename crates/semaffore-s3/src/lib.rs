@@ -373,6 +373,67 @@ impl S3Source {
         self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
     }
 
+    /// The pages of a listing; `paged` is set once a page of this call was answered.
+    async fn pages(&self, prefix: &str, paged: &mut bool) -> Result<Vec<ObjectInfo>, SourceError> {
+        // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
+        let (mut token, mut found) = self
+            .partial
+            .lock()
+            .map_err(|_| SourceError::Failed("cache".to_owned()))?
+            .remove(prefix)
+            .unwrap_or_default();
+        loop {
+            if let Err(err) = self.take() {
+                if matches!(&err, SourceError::Failed(text) if text == REFUSED) {
+                    self.partial
+                        .lock()
+                        .map_err(|_| SourceError::Failed("cache".to_owned()))?
+                        .insert(prefix.to_owned(), (token, found));
+                }
+                return Err(err);
+            }
+            self.stats.lists.fetch_add(1, Ordering::AcqRel);
+            let page = self
+                .client
+                .list_objects_v2()
+                .bucket(&self.bucket)
+                .prefix(prefix)
+                .max_keys(i32::try_from(self.page_size).unwrap_or(1000))
+                .set_continuation_token(token.clone())
+                .send()
+                .await
+                .map_err(|e| {
+                    if status_of(&e) == Some(404) {
+                        SourceError::Failed("bucket not found".to_owned())
+                    } else {
+                        kind(&e)
+                    }
+                })?;
+            *paged = true;
+            for content in page.contents() {
+                let (Some(key), etag) = (content.key(), content.e_tag()) else {
+                    continue;
+                };
+                found.push(ObjectInfo {
+                    key: key.to_owned(),
+                    version: etag_of(etag.unwrap_or_default()),
+                    size: content.size().and_then(|size| u64::try_from(size).ok()),
+                    modified: content.last_modified().and_then(|at| {
+                        // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
+                        let seconds = u64::try_from(at.secs()).ok()?;
+                        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+                    }),
+                });
+            }
+            match page.next_continuation_token() {
+                Some(next) if token.as_deref() != Some(next) => token = Some(next.to_owned()),
+                _ => break,
+            }
+        }
+        found.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(found)
+    }
+
     /// The request counters.
     #[must_use]
     pub fn stats(&self) -> Arc<S3Stats> {
@@ -406,64 +467,17 @@ impl Source for S3Source {
     }
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move { self.pages(prefix, &mut false).await })
+    }
+
+    fn list_paged<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            // a listing the request limit stopped resumes after its last good page (semaphore keeps the same pages)
-            let (mut token, mut found) = self
-                .partial
-                .lock()
-                .map_err(|_| SourceError::Failed("cache".to_owned()))?
-                .remove(prefix)
-                .unwrap_or_default();
-            loop {
-                if let Err(err) = self.take() {
-                    if matches!(&err, SourceError::Failed(text) if text == REFUSED) {
-                        self.partial
-                            .lock()
-                            .map_err(|_| SourceError::Failed("cache".to_owned()))?
-                            .insert(prefix.to_owned(), (token, found));
-                    }
-                    return Err(err);
-                }
-                self.stats.lists.fetch_add(1, Ordering::AcqRel);
-                let page = self
-                    .client
-                    .list_objects_v2()
-                    .bucket(&self.bucket)
-                    .prefix(prefix)
-                    .max_keys(i32::try_from(self.page_size).unwrap_or(1000))
-                    .set_continuation_token(token.clone())
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        if status_of(&e) == Some(404) {
-                            SourceError::Failed("bucket not found".to_owned())
-                        } else {
-                            kind(&e)
-                        }
-                    })?;
-                for content in page.contents() {
-                    let (Some(key), etag) = (content.key(), content.e_tag()) else {
-                        continue;
-                    };
-                    found.push(ObjectInfo {
-                        key: key.to_owned(),
-                        version: etag_of(etag.unwrap_or_default()),
-                        size: content.size().and_then(|size| u64::try_from(size).ok()),
-                        modified: content.last_modified().and_then(|at| {
-                            // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
-                            let seconds = u64::try_from(at.secs()).ok()?;
-                            std::time::UNIX_EPOCH
-                                .checked_add(std::time::Duration::from_secs(seconds))
-                        }),
-                    });
-                }
-                match page.next_continuation_token() {
-                    Some(next) if token.as_deref() != Some(next) => token = Some(next.to_owned()),
-                    _ => break,
-                }
-            }
-            found.sort_by(|a, b| a.key.cmp(&b.key));
-            Ok(found)
+            let mut paged = false;
+            let found = self.pages(prefix, &mut paged).await;
+            (found, paged)
         })
     }
 

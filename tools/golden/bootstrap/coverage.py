@@ -19,13 +19,19 @@ structs = {}
 for m in re.finditer(r"pub struct (\w+) \{(.*?)\n\}", src, re.S):
     fields = []
     pending_rename = None
+    skipped = False
     for line in m.group(2).splitlines():
         line = line.strip()
+        # a field that serde never reads is no key of the file
+        if line == "#[serde(skip)]":
+            skipped = True
         r = re.match(r'#\[serde\(.*rename = "(\w+)"', line)
         if r:
             pending_rename = r.group(1)
         f = re.match(r"pub (\w+): (.+),$", line)
-        if f:
+        if f and skipped:
+            skipped = False
+        elif f:
             name = pending_rename or re.sub(r"_(\w)", lambda x: x.group(1).upper(), f.group(1))
             fields.append((name, f.group(2)))
             pending_rename = None
@@ -108,10 +114,9 @@ for extra in json.loads((root / "tools/golden/bootstrap/extra_rows.json").read_t
     present.add(prefix.lstrip("."))
 forms = {k for p in present for k in SECRET_FORMS if p.endswith("." + k)}
 free = {"connections.*.client", "evaluation.contextEnrichment"}
-# keys the reader refuses as NotSupported or ignores without reading them, and the list of the ignored ones, which is
-# no key of the file
+# keys the reader refuses as NotSupported or ignores without reading them
 refused = (
-    "ignored[]", "notifiers", "flagSets.eventAccelerator", "server.streams", "server.ofrepEventStream",
+    "notifiers", "flagSets.eventAccelerator", "server.streams", "server.ofrepEventStream",
     "server.validateFlags", "server.collector",
     "connections.*.sentinel", "server.inProcessEvaluation", "server.ops", "observability.tracing.spanAttributes",
     "server.unixSocketPath", "server.unixSocketMode",

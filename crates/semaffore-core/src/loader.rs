@@ -1180,7 +1180,10 @@ impl Loader {
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
-        let outcome = source.list(prefix).await;
+        let (outcome, paged) = source.list_paged(prefix).await;
+        if paged {
+            self.round.paid_part();
+        }
         self.round.note(&outcome);
         if let Ok(found) = &outcome {
             self.round.keep(connection, prefix, found);
@@ -1217,8 +1220,14 @@ impl Loader {
         limit: u64,
     ) -> Option<Result<Object, SourceError>> {
         let source = self.sources.get(connection)?;
+        if let Some(known) = self.round.answer(connection, &info.key) {
+            return Some(Err(known));
+        }
         let outcome = fetch(source.as_ref(), info, limit).await;
         self.round.note(&outcome);
+        if let Err(error) = &outcome {
+            self.round.keep_answer(connection, &info.key, error);
+        }
         if let Ok(object) = &outcome
             && object.version != info.version
         {
@@ -2208,6 +2217,10 @@ impl Loader {
     /// What this flag set served last, when it came from the place of the definition now: another place that defines
     /// the same name never receives the flags of this one.
     fn held_of(&self, def: &SetDef) -> Option<&FlagSetState> {
+        // a definition with keys that are not valid serves nothing, held content included
+        if def.standing == Standing::BadKeys {
+            return None;
+        }
         match self.served_place.get(&def.name) {
             Some(place) if *place == def.place => self.served.get(&def.name),
             _ => None,

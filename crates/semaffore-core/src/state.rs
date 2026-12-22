@@ -8,7 +8,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use arc_swap::ArcSwap;
 use semaffore_config::{ApiKey, Flag, constant_time_eq};
@@ -286,6 +286,14 @@ impl Snapshot {
     }
 }
 
+/// What only the publishers of snapshots touch.
+#[derive(Debug, Default)]
+struct Writer {
+    admin: Arc<Vec<ApiKey>>,
+    /// The collisions that were told.
+    told: (BTreeSet<String>, usize),
+}
+
 /// The current snapshot, swapped atomically.
 #[derive(Debug)]
 pub struct Registry {
@@ -293,9 +301,9 @@ pub struct Registry {
     rule_failures: Arc<AtomicU64>,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
-    admin: ArcSwap<Vec<ApiKey>>,
     status: Option<Arc<Status>>,
-    told: Mutex<(BTreeSet<String>, usize)>,
+    // every publication goes through this lock, so none carries an older admin policy or undoes another one
+    writer: Mutex<Writer>,
 }
 
 impl Default for Registry {
@@ -304,9 +312,8 @@ impl Default for Registry {
             current: ArcSwap::default(),
             rule_failures: Arc::default(),
             published: watch::channel(0).0,
-            admin: ArcSwap::default(),
             status: None,
-            told: Mutex::default(),
+            writer: Mutex::default(),
         }
     }
 }
@@ -323,20 +330,25 @@ impl Registry {
     #[must_use]
     pub fn guarded(admin: Vec<ApiKey>, status: Arc<Status>) -> Self {
         Self {
-            admin: ArcSwap::from_pointee(admin),
             status: Some(status),
+            writer: Mutex::new(Writer {
+                admin: Arc::new(admin),
+                told: (BTreeSet::new(), 0),
+            }),
             ..Self::default()
         }
     }
 
     /// The admin keys of a bootstrap file that was read again; the running snapshot follows at once.
     pub fn set_admin_keys(&self, admin: Vec<ApiKey>) {
-        if **self.admin.load() == admin {
+        let mut writer = self.writer();
+        if *writer.admin == admin {
             return;
         }
-        self.admin.store(Arc::new(admin));
+        writer.admin = Arc::new(admin);
         let running = Snapshot::clone(&self.load());
-        self.store(running);
+        self.publish(&mut writer, running);
+        drop(writer);
     }
 
     /// The counter of the evaluations of a rule that failed (it keeps counting across loads); give it to the log of each
@@ -359,24 +371,30 @@ impl Registry {
     }
 
     /// Publish a complete new snapshot.
-    pub fn store(&self, mut snapshot: Snapshot) {
-        snapshot.admin = self.admin.load_full();
-        self.tell_collisions(&snapshot);
+    pub fn store(&self, snapshot: Snapshot) {
+        self.publish(&mut self.writer(), snapshot);
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Writer> {
+        self.writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
+        snapshot.admin = Arc::clone(&writer.admin);
+        self.tell_collisions(&mut writer.told, &snapshot);
         self.current.store(Arc::new(snapshot));
         self.published
             .send_modify(|count| *count = count.saturating_add(1));
     }
 
     /// One error when a collision is new (semaphore `logCollisions`): flag set names and a count, never a key.
-    fn tell_collisions(&self, snapshot: &Snapshot) {
+    fn tell_collisions(&self, told: &mut (BTreeSet<String>, usize), snapshot: &Snapshot) {
         let (names, disabled) = snapshot.collisions();
         if let Some(status) = &self.status {
             status.collided(disabled > 0);
         }
-        let mut told = self
-            .told
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !names.is_subset(&told.0) || disabled > told.1 {
             let flagsets = names.iter().cloned().collect::<Vec<_>>().join(",");
             tracing::error!(

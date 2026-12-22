@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Registry, Status};
+use semaffore_testhelpers::{LogCapture, capture_logs};
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -91,13 +93,19 @@ struct Rig {
     files: Arc<Files>,
     clock: Arc<AtomicU64>,
     loader: Loader,
+    registry: Arc<Registry>,
 }
 
 #[cfg(test)]
 fn rig(limit: u32) -> Rig {
+    rig_of(limit, SETS)
+}
+
+#[cfg(test)]
+fn rig_of(limit: u32, sets: usize) -> Rig {
     let files = Arc::new(Files::default());
     files.put("f.yaml", FLAGS);
-    for i in 0..SETS {
+    for i in 0..sets {
         files.put(
             &format!("flagsets/s{i:02}.yaml"),
             // a key of its own: public sets may not share a flag key
@@ -110,6 +118,7 @@ fn rig(limit: u32) -> Rig {
         limit,
         TestClock(Arc::clone(&clock)),
     );
+    let registry = Arc::new(Registry::new());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -124,13 +133,14 @@ fn rig(limit: u32) -> Rig {
     let loader = Loader::new(
         config,
         sources,
-        Arc::new(Registry::new()),
+        Arc::clone(&registry),
         Arc::new(Status::new()),
     );
     Rig {
         files,
         clock,
         loader,
+        registry,
     }
 }
 
@@ -258,4 +268,222 @@ async fn a_set_of_several_files_is_served_only_whole() {
     }
     // the listings of the prefix, f.yaml and g.yaml, the set file, then the two flag files
     assert_eq!(served, [0, 0, 0, 0, 0, 1]);
+}
+
+#[tokio::test]
+async fn a_file_with_no_content_is_asked_once_in_a_round() {
+    struct Case {
+        name: &'static str,
+        // what the two files listed before the good one hold, none for a file that is deleted after the listing
+        before: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "empty files",
+            before: Some(""),
+        },
+        Case {
+            name: "files deleted after the listing",
+            before: None,
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(2, 1);
+        rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
+        rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
+        rig.files.put("d/c.yaml", FLAGS);
+        rig.files
+            .put("flagsets/s00.yaml", "name: s00\nflags:\n  - prefix: d/\n");
+        // the listing of the sets and the set file, then the listing of the folder
+        rig.pass().await;
+        rig.pass().await;
+        if case.before.is_none() {
+            let mut objects = rig.files.objects.lock().unwrap();
+            objects.remove("d/a.yaml");
+            objects.remove("d/b.yaml");
+        }
+        let mut served = 0;
+        let mut requests = 0;
+        for _ in 0..4 {
+            let (sets, made) = rig.pass().await;
+            requests = u64::saturating_add(requests, made);
+            served = sets;
+            if sets == 1 {
+                break;
+            }
+        }
+        // a.yaml was asked before the cut: then b.yaml once and c.yaml once
+        assert_eq!((served, requests), (1, 2), "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_set_with_keys_that_are_not_valid_serves_nothing_from_a_cut_pass() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+    }
+    let cases = [
+        Case {
+            name: "the pass is cut",
+            limit: 2,
+        },
+        Case {
+            name: "the pass is not cut",
+            limit: 100,
+        },
+    ];
+    // two keys, decoded so that no secret text is in the source
+    let old = decode_base64("b2xkLWtleQ==").unwrap();
+    let new = decode_base64("bmV3LWtleQ==").unwrap();
+    for case in cases {
+        let mut rig = rig_of(case.limit, 1);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            &format!("name: s00\napiKeys: [{old}]\nflags:\n  - key: f.yaml\n"),
+        );
+        while rig.pass().await.0 != 1 {}
+        rig.clock.fetch_add(100, Ordering::SeqCst);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            &format!("name: s00\napiKeys: [{new}, {new}]\nflags:\n  - key: f.yaml\n"),
+        );
+        rig.pass().await;
+        let snapshot = rig.registry.load();
+        assert!(snapshot.resolve(&new).is_none(), "{}", case.name);
+        assert!(snapshot.resolve(&old).is_none(), "{}", case.name);
+    }
+}
+
+#[cfg(test)]
+fn long_rounds(log: &LogCapture) -> usize {
+    log.text()
+        .lines()
+        .filter(|line| line.contains("a round of reads needs many polls"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_round_is_warned_of_after_its_third_cut_pass_that_has_more_to_do() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+        // requests are the sets plus three: two listings and the flag file
+        sets: usize,
+        want: (u32, usize),
+    }
+    let cases = [
+        Case {
+            name: "16 requests at 5: three cut passes, the fourth ends the round (semaphore `carry`)",
+            limit: 5,
+            sets: 13,
+            want: (4, 0),
+        },
+        Case {
+            name: "21 requests at 5: four cut passes",
+            limit: 5,
+            sets: 18,
+            want: (5, 1),
+        },
+        Case {
+            name: "16 requests at 16: one pass",
+            limit: 16,
+            sets: 13,
+            want: (1, 0),
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let mut rig = rig_of(case.limit, case.sets);
+        let mut passes = 1;
+        while rig.pass().await.0 != case.sets {
+            passes = u32::saturating_add(passes, 1);
+        }
+        assert_eq!((passes, long_rounds(&log)), case.want, "{}", case.name);
+    }
+}
+
+/// A listing of several pages, one of which the limit allows in each call.
+struct Paged {
+    pages: u32,
+    answered: AtomicU64,
+}
+
+#[cfg(test)]
+impl Source for Paged {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move { self.list_paged(prefix).await.0 })
+    }
+
+    fn list_paged<'a>(
+        &'a self,
+        _prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            let page = self
+                .answered
+                .fetch_add(1, Ordering::SeqCst)
+                .saturating_add(1);
+            if page < u64::from(self.pages) {
+                (Err(SourceError::Failed(REFUSED.to_owned())), true)
+            } else {
+                (Ok(Vec::new()), true)
+            }
+        })
+    }
+
+    fn read<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move { Err(SourceError::NotFound) })
+    }
+
+    fn request_limit(&self) -> Option<u32> {
+        Some(1)
+    }
+}
+
+#[tokio::test]
+async fn the_pages_of_a_listing_count_as_paid_passes() {
+    struct Case {
+        name: &'static str,
+        pages: u32,
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "three cut passes",
+            pages: 4,
+            want: 0,
+        },
+        Case {
+            name: "four cut passes",
+            pages: 5,
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let source: Arc<dyn Source> = Arc::new(Paged {
+            pages: case.pages,
+            answered: AtomicU64::new(0),
+        });
+        let config = LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![SetSource {
+                connection: "flags".to_owned(),
+                prefix: Some("flagsets/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        };
+        let mut loader = Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::new(Registry::new()),
+            Arc::new(Status::new()),
+        );
+        for _ in 0..case.pages {
+            loader.pass().await;
+        }
+        assert_eq!(long_rounds(&log), case.want, "{}", case.name);
+    }
 }

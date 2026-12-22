@@ -212,7 +212,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         }
     };
     note(file.cache_dir.is_some(), "cacheDir");
-    note(!file.auth.admin_keys.is_empty(), "auth.adminKeys");
     note(
         file.flag_sets
             .as_ref()
