@@ -178,6 +178,16 @@ enum Sent {
     Stop,
 }
 
+/// When [`Flusher::run`] ends, also by an abort at shutdown: what the ledger still holds becomes owed, so the total the
+/// shutdown reports counts it.
+struct KeepLedger<'a>(&'a Flusher);
+
+impl Drop for KeepLedger<'_> {
+    fn drop(&mut self) {
+        self.0.keep(&self.0.ledger.drain());
+    }
+}
+
 /// Hands the counts of the ledger to a sink.
 pub struct Flusher {
     name: String,
@@ -267,6 +277,7 @@ impl Flusher {
 
     /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
     pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
+        let _ledger = KeepLedger(self);
         loop {
             tokio::select! {
                 () = waiter.wait(self.settings.interval) => { self.flush(waiter).await; }
@@ -308,6 +319,20 @@ impl Flusher {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(records);
+    }
+
+    /// Keep records of the flush that runs: they leave the in-flight count under the lock that makes them owed, so a
+    /// concurrent [`Flusher::owed_count`] sees them once.
+    fn hand_back(&self, records: &[UsageRecord]) {
+        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        owed.extend_from_slice(records);
+        self.release(records);
+        drop(owed);
+    }
+
+    fn release(&self, records: &[UsageRecord]) {
+        let total = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
+        self.in_flight.fetch_sub(total, Ordering::Relaxed);
     }
 
     /// The chunks whose answer was lost in an earlier flush: ask the store before anything of their flag set is sent.
@@ -396,24 +421,15 @@ impl Flusher {
             Ordering::Relaxed,
         );
         for (position, chunk) in chunks.iter().enumerate() {
-            let settled = chunk
-                .records
-                .iter()
-                .map(|r| r.count)
-                .fold(0, i64::saturating_add);
             let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
             if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {
-                self.keep(&chunk.records);
-                self.in_flight.fetch_sub(settled, Ordering::Relaxed);
+                self.hand_back(&chunk.records);
                 continue;
             }
             match self.send(&chunk.records, chunk.index, waiter).await {
-                Sent::Done => {
-                    self.in_flight.fetch_sub(settled, Ordering::Relaxed);
-                }
+                Sent::Done => self.release(&chunk.records),
                 // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
                 Sent::Parked => {
-                    self.in_flight.fetch_sub(settled, Ordering::Relaxed);
                     failed = true;
                     blocked.extend(flag_set);
                 }
@@ -425,7 +441,7 @@ impl Flusher {
             }
         }
         for rest in chunks.iter().skip(stopped_at) {
-            self.keep(&rest.records);
+            self.hand_back(&rest.records);
         }
         self.in_flight.store(0, Ordering::Relaxed);
         failed || self.stats.dropped.load(Ordering::Relaxed) > dropped_before
@@ -438,17 +454,17 @@ impl Flusher {
             OnExhausted::Keep => {
                 if let Some(attempt) = lost {
                     let flag_set = chunk.first().map(|r| r.flag_set.clone());
-                    self.parked
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(Parked {
-                            attempt,
-                            flag_set: flag_set.unwrap_or_default(),
-                            records: chunk.to_vec(),
-                        });
+                    let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+                    parked.push(Parked {
+                        attempt,
+                        flag_set: flag_set.unwrap_or_default(),
+                        records: chunk.to_vec(),
+                    });
+                    self.release(chunk);
+                    drop(parked);
                     return Sent::Parked;
                 }
-                self.keep(chunk);
+                self.hand_back(chunk);
                 Sent::Stop
             }
             OnExhausted::Drop => {
@@ -507,7 +523,7 @@ impl Flusher {
                             "the usage exporter's connection points at a read-only endpoint (a replica): nothing is written; point the exporter's connection at a writable endpoint; counts stay owed until then"
                         );
                     }
-                    self.keep(chunk);
+                    self.hand_back(chunk);
                     return Sent::Stop;
                 }
                 UsageError::PartlyRefused(lost) => {

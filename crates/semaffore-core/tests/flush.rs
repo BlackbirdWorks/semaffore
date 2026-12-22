@@ -642,3 +642,32 @@ async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
         assert_eq!(got, case.want, "{}", case.name);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledger_holds() {
+    struct Case {
+        name: &'static str,
+        want: i64,
+    }
+    let cases = [Case {
+        name: "one use parked, two more counted, the store hangs",
+        want: 3,
+    }];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(LostAnswer::default());
+        let waiter = ManualWaiter::new();
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        ledger.count("s", "a", 100);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&waiter).await;
+        sink.hangs.store(true, Ordering::SeqCst);
+        ledger.count("s", "a", 101);
+        ledger.count("s", "a", 102);
+        let (stop, stopped) = watch::channel(false);
+        stop.send(true).unwrap();
+        flusher.run(&waiter, stopped).await;
+        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
+    }
+}

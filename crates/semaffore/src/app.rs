@@ -310,7 +310,8 @@ pub async fn run_with(
         failed_tx,
     );
     let checkers = spawn_checkers(parts.checks, &stop, &tally);
-    let flusher = start_flusher(parts.flusher.as_ref(), &stop);
+    // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
+    let flusher = start_flusher(parts.flusher, &stop);
     let state = AppState {
         registry,
         status: Arc::clone(&status),
@@ -682,8 +683,8 @@ struct Flushing {
     flusher: Arc<Flusher>,
 }
 
-fn start_flusher(flusher: Option<&Arc<Flusher>>, stop: &watch::Sender<bool>) -> Option<Flushing> {
-    let flusher = Arc::clone(flusher?);
+fn start_flusher(flusher: Option<Arc<Flusher>>, stop: &watch::Sender<bool>) -> Option<Flushing> {
+    let flusher = flusher?;
     let task = spawn_flusher(
         Arc::clone(&flusher),
         Arc::new(TimerWaiter),

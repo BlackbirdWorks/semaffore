@@ -164,6 +164,7 @@ async fn a_second_signal_ends_the_exporter_window() {
     for case in cases {
         let calls = Arc::new(AtomicUsize::new(0));
         let inside = Arc::new(Notify::new());
+        let gone = Arc::new(AtomicBool::new(false));
         let ledger = Arc::new(UsageLedger::new());
         let flusher = Arc::new(Flusher::new(
             "usage",
@@ -171,20 +172,26 @@ async fn a_second_signal_ends_the_exporter_window() {
             Arc::new(StuckSink {
                 calls,
                 inside: Arc::clone(&inside),
-                gone: Arc::new(AtomicBool::new(false)),
+                gone: Arc::clone(&gone),
             }),
-            FlushSettings::default(),
+            FlushSettings {
+                drain_timeout: case.bound,
+                ..FlushSettings::default()
+            },
         ));
         let waiter = Arc::new(ManualWaiter::new());
         let ticking: Arc<dyn Waiter> = waiter.clone();
         let (stop, stopped) = watch::channel(false);
         let (hard, mut hard_rx) = watch::channel(false);
         ledger.count("s", "a", 100);
-        let task = spawn_flusher(flusher, ticking, stopped);
+        let task = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
         waiter.tick();
         inside.notified().await;
         let _ = stop.send(true);
-        let window = cut_by_hard_stop(join_bounded(task, case.bound), &mut hard_rx);
+        let window = cut_by_hard_stop(
+            stop_tasks(Some((task, flusher)), Vec::new(), Vec::new(), case.bound),
+            &mut hard_rx,
+        );
         tokio::pin!(window);
         // the window is open: nothing ends it but the second signal
         assert!(
@@ -197,6 +204,13 @@ async fn a_second_signal_ends_the_exporter_window() {
             .await
             .expect("the second signal did not end the window");
         assert_eq!(ended, None, "{}: the stage was cut", case.name);
+        // the aborted task is queued ahead of this one: it is dropped by the time this one runs again
+        tokio::task::yield_now().await;
+        assert!(
+            gone.load(Ordering::SeqCst),
+            "{}: the store call was dropped at the cut",
+            case.name
+        );
     }
 }
 
