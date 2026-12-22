@@ -19,7 +19,7 @@ use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{capture_logs, wait_until};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -107,27 +107,39 @@ impl Server {
             port,
             tls: tls.then(|| "/tls/ca.crt".to_owned()),
         };
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        while server.cli(&["PING"]) != "PONG" {
-            let state = docker(&[
-                "inspect",
-                "-f",
-                "{{.State.Status}} exit {{.State.ExitCode}}",
-                &server.id,
-            ]);
-            if !state.starts_with("running") {
-                let log = docker(&["logs", "--tail", "20", &server.id]);
-                return Err(format!(
-                    "valkey container {tag} on port {port} is not running ({state}): {log}"
-                ));
-            }
-            if Instant::now() >= deadline {
-                let log = docker(&["logs", "--tail", "20", &server.id]);
-                return Err(format!(
-                    "valkey {tag} on port {port} not ready in 60 s ({state}): {log}"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut exited = None;
+        let answered = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || {
+                if server.cli(&["PING"]) == "PONG" {
+                    return true;
+                }
+                let state = docker(&[
+                    "inspect",
+                    "-f",
+                    "{{.State.Status}} exit {{.State.ExitCode}}",
+                    &server.id,
+                ]);
+                if state.starts_with("running") {
+                    return false;
+                }
+                exited = Some(state);
+                true
+            },
+        )
+        .await;
+        if let Some(state) = exited {
+            let log = docker(&["logs", "--tail", "20", &server.id]);
+            return Err(format!(
+                "valkey container {tag} on port {port} is not running ({state}): {log}"
+            ));
+        }
+        if !answered {
+            let log = docker(&["logs", "--tail", "20", &server.id]);
+            return Err(format!(
+                "valkey {tag} on port {port} not ready in 60 s: {log}"
+            ));
         }
         Ok(server)
     }
@@ -432,14 +444,13 @@ async fn store_goes_away_follows_on_error_and_recovers() {
         &default_key("", "s", semaffore_config::Layout::Set),
         "dora",
     ]);
-    let deadline = Instant::now().checked_add(Duration::from_secs(20)).unwrap();
-    loop {
-        if state(&segments, "s", "dora").await == (SegmentState::Member, false) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the store did not come back");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(20),
+        async || state(&segments, "s", "dora").await == (SegmentState::Member, false),
+    )
+    .await;
+    assert!(done, "the store did not come back");
 }
 
 #[tokio::test]
@@ -461,18 +472,18 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
         &[],
     )
     .await;
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !replica
-        .cli(&["INFO", "replication"])
-        .contains("master_link_status:up")
-    {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    while replica.cli(&["GET", "snap-version"]) != "1" {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("master_link_status:up")
+                && replica.cli(&["GET", "snap-version"]) == "1"
+        },
+    )
+    .await;
+    assert!(done, "replica did not sync");
     // GLIDE standalone needs the primary among the seeds; reads go to the replica, writes to the primary
     let options = GlideOptions {
         cluster: false,
@@ -506,11 +517,13 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     let _ = replica.calls("smismember") - replica_before;
     // a write goes to the primary (never READONLY) and reaches the replica
     assert_eq!(store.command(&["SADD", &key, "dora"]).await, Ok(()));
-    let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
-    while replica.cli(&["SISMEMBER", &key, "dora"]) != "1" {
-        assert!(Instant::now() < deadline, "write did not replicate");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(10),
+        async || replica.cli(&["SISMEMBER", &key, "dora"]) == "1",
+    )
+    .await;
+    assert!(done, "write did not replicate");
 }
 
 fn glide_read_from() -> semaffore_valkey::ReadFrom {
@@ -560,16 +573,17 @@ async fn cluster(tag: &str) -> (Vec<Server>, Vec<String>) {
     let first = servers.first().unwrap();
     let out = first.cli(&create);
     assert!(out.contains("All 16384 slots covered"), "{out}");
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     for server in &servers {
-        loop {
-            let info = server.cli(&["CLUSTER", "INFO"]);
-            if info.contains("cluster_state:ok") && info.contains("cluster_known_nodes:3") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "cluster not ok");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let done = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(30),
+            async || {
+                let info = server.cli(&["CLUSTER", "INFO"]);
+                info.contains("cluster_state:ok") && info.contains("cluster_known_nodes:3")
+            },
+        )
+        .await;
+        assert!(done, "cluster not ok");
     }
     (servers, nodes)
 }
@@ -838,14 +852,17 @@ async fn primary_and_replica(tag: &str) -> (Server, Server) {
         &[],
     )
     .await;
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !replica
-        .cli(&["INFO", "replication"])
-        .contains("master_link_status:up")
-    {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || {
+            replica
+                .cli(&["INFO", "replication"])
+                .contains("master_link_status:up")
+        },
+    )
+    .await;
+    assert!(done, "replica did not sync");
     (primary, replica)
 }
 
@@ -1070,21 +1087,26 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
         &[],
     )
     .await;
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    loop {
-        let (state, failed) = state(&segments, "s", "alice").await;
-        if !failed {
-            assert_eq!(state, SegmentState::Member);
-            break;
-        }
-        assert!(Instant::now() < deadline, "the lookups never recovered");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || replica.cli(&["SISMEMBER", &key, "alice"]) == "1",
+    )
+    .await;
+    assert!(done, "replica did not sync");
+    let mut recovered = SegmentState::Unknown;
+    let done = wait_until(
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+        async || {
+            let (got, failed) = state(&segments, "s", "alice").await;
+            recovered = got;
+            !failed
+        },
+    )
+    .await;
+    assert!(done, "the lookups never recovered");
+    assert_eq!(recovered, SegmentState::Member);
     assert!(store.read_only_endpoint());
 }
 
@@ -1161,11 +1183,13 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
         &[],
     )
     .await;
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while replica.cli(&["SISMEMBER", &key, "alice"]) != "1" {
-        assert!(Instant::now() < deadline, "replica did not sync");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || replica.cli(&["SISMEMBER", &key, "alice"]) == "1",
+    )
+    .await;
+    assert!(done, "replica did not sync");
     // the raw client error of the seed: a Connection error with the pinned text
     let eager = glide::GlideClient::connect(glide::GlideClientConfiguration::with_address(
         "127.0.0.1".to_owned(),
@@ -1179,14 +1203,13 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
     // the plain options: found, read-only, serving
     // (the look goes on beside the start, which never waits for it)
     let store = connect(&[replica.address()], "", &GlideOptions::default()).await;
-    let found = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !store.read_only_endpoint() {
-        assert!(
-            Instant::now() < found,
-            "the endpoint was not found read-only"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(30),
+        async || store.read_only_endpoint(),
+    )
+    .await;
+    assert!(done, "the endpoint was not found read-only");
     let segments = segments(store.clone(), DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -1548,20 +1571,24 @@ async fn a_refused_transaction_falls_back_to_one_plain_call_and_is_tried_again()
     assert_eq!(server.calls("multi"), multi);
     // the user may run MULTI again: a try in the background restores the transaction, no evaluation waits for it
     server.cli(&["ACL", "SETUSER", "default", "+multi", "+exec"]);
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     let mut n = 0_u32;
-    while !store.transaction_enabled() {
-        assert!(
-            Instant::now() < deadline,
-            "the transaction was not restored"
-        );
-        n += 1;
-        assert_eq!(
-            state(&segments, "s", &format!("x{n}")).await,
-            (SegmentState::NotMember, false)
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let restored = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(30),
+        async || {
+            if store.transaction_enabled() {
+                return true;
+            }
+            n += 1;
+            assert_eq!(
+                state(&segments, "s", &format!("x{n}")).await,
+                (SegmentState::NotMember, false)
+            );
+            false
+        },
+    )
+    .await;
+    assert!(restored, "the transaction was not restored");
     assert!(store.transaction_tries() >= 1);
     let (multi, exec) = (server.calls("multi"), server.calls("exec"));
     assert_eq!(
@@ -1631,18 +1658,22 @@ async fn the_first_lookups_after_an_outage_are_answered_at_once() {
     );
     docker(&["stop", &server.id]);
     // the client keeps trying to reconnect meanwhile, so its backoff grows
+    // a fixed sleep on purpose: the length of the outage is the input of the test, there is no event to wait for
     tokio::time::sleep(Duration::from_secs(4)).await;
     let back = Server::start_with("outage-back", port, &[], &[]).await;
     back.cli(&["SADD", &key, "dora"]);
     let began = tokio::time::Instant::now();
     let mut got = (SegmentState::NotMember, true);
-    for _ in 0..20 {
-        got = state(&segments, "s", "dora").await;
-        if got == (SegmentState::Member, false) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let answered = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(10),
+        async || {
+            got = state(&segments, "s", "dora").await;
+            got == (SegmentState::Member, false)
+        },
+    )
+    .await;
+    assert!(answered, "never answered");
     assert_eq!(got, (SegmentState::Member, false), "never answered");
     // the bound the code holds: one lookup timeout (2 s of the fixture), far under the seconds of the library's wait
     assert!(
@@ -1814,11 +1845,13 @@ async fn a_look_for_a_primary_slower_than_the_bound_never_decides_the_mode() {
     assert!(!store.read_only_endpoint());
     // released, the look goes on and reports no primary: the endpoint becomes read-only with no request at all
     gated.release();
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
-    while !store.read_only_endpoint() {
-        assert!(Instant::now() < deadline, "never became read-only");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(30),
+        async || store.read_only_endpoint(),
+    )
+    .await;
+    assert!(done, "never became read-only");
     let segments = segments(store, DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -2816,10 +2849,16 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
     let up = Instant::now();
     let mut answer = (SegmentState::Unknown, true);
-    while answer.0 != SegmentState::Member && up.elapsed() < Duration::from_secs(5) {
-        answer = state(&segments, "s", "alice").await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // the answer is compared below, with the last one seen as the failure text
+    let _ = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(5),
+        async || {
+            answer = state(&segments, "s", "alice").await;
+            answer.0 == SegmentState::Member
+        },
+    )
+    .await;
     assert_eq!(answer, (SegmentState::Member, false));
     assert!(
         up.elapsed() < Duration::from_millis(2500),
@@ -2854,9 +2893,13 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         "first"
     );
     // the dial ends at its bound and waits for the retry tick, which the test holds back
-    while waiter.waits() == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(10),
+        Duration::from_secs(10),
+        async || waiter.waits() > 0,
+    )
+    .await;
+    assert!(done, "the retry wait never began");
     let dials = proxy.accepted();
     for round in 0..5 {
         let started = Instant::now();
@@ -2892,6 +2935,7 @@ impl Waiter for Panics {
         assert!(!(panics && self.in_call), "the call of wait panics");
         Box::pin(async move {
             assert!(!panics, "the wait panics");
+            // a fixed sleep on purpose: this is the fake's own retry pace, not a wait for an event
             tokio::time::sleep(Duration::from_millis(20)).await;
         })
     }
@@ -2946,10 +2990,16 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
         assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
         let began = Instant::now();
         let mut answer = (SegmentState::Unknown, true);
-        while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(10) {
-            answer = state(&segments, "s", "alice").await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // the answer is compared below, with the last one seen as the failure text
+        let _ = wait_until(
+            Duration::from_millis(20),
+            Duration::from_secs(10),
+            async || {
+                answer = state(&segments, "s", "alice").await;
+                answer.0 == SegmentState::Member
+            },
+        )
+        .await;
         assert_eq!(answer, (SegmentState::Member, false), "{}", case.name);
     }
 }
@@ -3018,10 +3068,16 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     let segments = segments(store, ONE_SET);
     let began = Instant::now();
     let mut answer = (SegmentState::Unknown, true);
-    while answer.0 != SegmentState::Member && began.elapsed() < Duration::from_secs(15) {
-        answer = state(&segments, "s", "alice").await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // the answer is compared below, with the last one seen as the failure text
+    let _ = wait_until(
+        Duration::from_millis(50),
+        Duration::from_secs(15),
+        async || {
+            answer = state(&segments, "s", "alice").await;
+            answer.0 == SegmentState::Member
+        },
+    )
+    .await;
     assert_eq!(answer, (SegmentState::Member, false));
 }
 
@@ -3074,9 +3130,13 @@ async fn closing_the_store_ends_the_dial_task() {
     let segments = segments(Arc::clone(&store), ONE_SET);
     // a lookup starts the wait for the dial; the dial reached the proxy, ended at its bound and parked
     let _ = state(&segments, "s", "alice").await;
-    while waiter.held.waits() == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(10),
+        Duration::from_secs(10),
+        async || waiter.held.waits() > 0,
+    )
+    .await;
+    assert!(done, "the retry wait never began");
     assert!(proxy.accepted() > 0, "the dial never reached the store");
     assert_eq!(waiter.dropped.load(std::sync::atomic::Ordering::SeqCst), 0);
     let closed = tokio::time::timeout(
@@ -3143,9 +3203,13 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
     .await;
     let segments = segments(store, ONE_SET);
     let _ = state(&segments, "s", "alice").await;
-    while waiter.held.waits() == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let done = wait_until(
+        Duration::from_millis(10),
+        Duration::from_secs(10),
+        async || waiter.held.waits() > 0,
+    )
+    .await;
+    assert!(done, "the retry wait never began");
     let seen = waiter
         .seen
         .lock()
