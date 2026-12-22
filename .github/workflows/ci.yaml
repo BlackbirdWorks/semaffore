@@ -128,8 +128,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Pull the images
         run: |
-          # semaphore v1.11.0, gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:833e5fafbbff0e470da401bb8570e7eec3120aeb70c05331633d2f30f35e86b7
+          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays

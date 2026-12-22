@@ -119,7 +119,7 @@ fn the_go_corpus_and_seeds_serve_a_share() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(300))]
+    #![proptest_config(semaffore_testhelpers::proptest_config!(300))]
 
     #[test]
     fn a_bucket_is_below_the_modulus(flag in "\\PC{0,24}", key in "\\PC{0,24}", modulus in any::<u32>()) {
