@@ -324,7 +324,7 @@ struct SnapshotSegment {
     spec: SnapshotSpec,
     members: ArcSwap<Option<HashSet<String>>>,
     seen_version: Mutex<Option<String>>,
-    loaded: Mutex<bool>,
+    loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
     /// The last failure was about this set alone (semaphore `ClassSet`): it says nothing of the store.
@@ -596,6 +596,14 @@ fn resolve(on_error: OnError, state: SegmentState) -> SegmentState {
     }
 }
 
+/// The misses of one connection, to be asked in one round trip.
+struct Fetch<'a> {
+    connection: &'a str,
+    misses: &'a [Miss],
+    now: Duration,
+    trace: &'a Trace,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -707,7 +715,7 @@ impl Segments {
                     snapshot: true,
                     version_key: match &snap.spec.version {
                         SnapshotVersion::Key(key) => Some(key.clone()),
-                        _ => None,
+                        SnapshotVersion::Fixed | SnapshotVersion::Always => None,
                     },
                     meta_key: snap.spec.meta_key.clone(),
                 });
@@ -784,7 +792,9 @@ impl Segments {
             }
             let fails = snap.failing.load(Ordering::Acquire);
             // a set that the store answered about is not counted: one broken set is not a store that fails
-            if snap.broken.load(Ordering::Acquire) || (!fails && !*lock(&snap.loaded)) {
+            if snap.broken.load(Ordering::Acquire)
+                || (!fails && !snap.loaded.load(Ordering::Acquire))
+            {
                 continue;
             }
             failing = failing.saturating_add(usize::from(fails));
@@ -882,7 +892,7 @@ impl Segments {
                 spec,
                 members: ArcSwap::from_pointee(None),
                 seen_version: Mutex::new(None),
-                loaded: Mutex::new(false),
+                loaded: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
@@ -951,7 +961,9 @@ impl Segments {
     /// Is every snapshot loaded at least once?
     #[must_use]
     pub fn snapshots_ready(&self) -> bool {
-        self.snapshots.values().all(|snap| *lock(&snap.loaded))
+        self.snapshots
+            .values()
+            .all(|snap| snap.loaded.load(Ordering::Acquire))
     }
 
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -1014,18 +1026,18 @@ impl Segments {
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
     /// the set. Every later refresh is the watcher's ([`Segments::watch_pass`]).
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
-        if *lock(&snap.loaded) {
+        if snap.loaded.load(Ordering::Acquire) {
             return Ok(());
         }
-        let version = match (&snap.spec.version, &snap.spec.meta_key) {
-            (SnapshotVersion::Key(key), _) => {
+        let version = match &snap.spec.version {
+            SnapshotVersion::Key(key) => {
                 let Some(store) = self.stores.get(&snap.spec.connection) else {
                     return Err(StoreError::Unavailable);
                 };
                 store.version(key).await?
             }
-            (SnapshotVersion::Always, Some(_)) => self.meta_version(name)?,
-            _ => None,
+            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.meta_version(name)?,
+            SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
         self.load_snapshot(snap, version).await
     }
@@ -1056,7 +1068,7 @@ impl Segments {
         };
         snap.members.store(Arc::new(held));
         *lock(&snap.seen_version) = version;
-        *lock(&snap.loaded) = true;
+        snap.loaded.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
         snap.broken.store(false, Ordering::Release);
@@ -1149,7 +1161,13 @@ impl Segments {
             }
         }
         for (connection, misses) in by_connection {
-            self.fetch(connection, &misses, now, &mut out, trace).await;
+            let lookup = Fetch {
+                connection,
+                misses: &misses,
+                now,
+                trace,
+            };
+            self.fetch(lookup, &mut out).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -1174,7 +1192,7 @@ impl Segments {
         // store was "missing" (semaphore `answerNoSet`); one of a set that was never loaded, or whose refresh then
         // failed, holds no set to serve as stale data: a store error
         let failed = state == SegmentState::Unknown
-            && (!*lock(&snap.loaded) || snap.failing.load(Ordering::Acquire));
+            && (!snap.loaded.load(Ordering::Acquire) || snap.failing.load(Ordering::Acquire));
         let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
         Answer {
@@ -1308,11 +1326,13 @@ impl Segments {
 
     async fn fetch(
         &self,
-        connection: &str,
-        misses: &[Miss],
-        now: Duration,
+        Fetch {
+            connection,
+            misses,
+            now,
+            trace,
+        }: Fetch<'_>,
         out: &mut Prefetched,
-        trace: &Trace,
     ) {
         let (commands, slots) = self.plan(misses);
         let replies = match self.stores.get(connection) {
@@ -1359,7 +1379,7 @@ impl Segments {
                         let key_exists = if *exists {
                             match cursor.next() {
                                 Some(Ok(Reply::Exists(found))) => Some(*found),
-                                _ => None,
+                                Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
                             }
                         } else {
                             Some(true)

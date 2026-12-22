@@ -776,15 +776,14 @@ fn start_loop(
         backoff_max: poll_interval,
     };
     let task = tokio::spawn(async move {
-        semaffore_core::poll::run_refreshable(
+        let polling = semaffore_core::poll::Polling {
             loader,
             settings,
-            schedule_port,
-            semaffore_core::poll::Spread::new(1),
-            stopped,
-            Some(places_for_loop),
-        )
-        .await;
+            waiter: schedule_port,
+            spread: semaffore_core::poll::Spread::new(1),
+            stop: stopped,
+        };
+        semaffore_core::poll::run_refreshable(polling, Some(places_for_loop)).await;
     });
     LoopRig {
         places,
@@ -865,15 +864,14 @@ fn start_paused_loop(
         backoff_max: SECOND,
     };
     let task = tokio::spawn(async move {
-        semaffore_core::poll::run_refreshable(
+        let polling = semaffore_core::poll::Polling {
             loader,
             settings,
-            schedule_port,
-            semaffore_core::poll::Spread::new(1),
-            stopped,
-            Some(places_for_loop),
-        )
-        .await;
+            waiter: schedule_port,
+            spread: semaffore_core::poll::Spread::new(1),
+            stop: stopped,
+        };
+        semaffore_core::poll::run_refreshable(polling, Some(places_for_loop)).await;
     });
     (places, stop, task)
 }

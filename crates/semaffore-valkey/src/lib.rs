@@ -1349,7 +1349,13 @@ impl ValkeyStore {
                 Some(dial) => dial.class().await.unwrap_or(Class::Other),
                 None => Class::Other,
             },
-            class => class,
+            class @ (Class::Refused
+            | Class::Dns
+            | Class::Tls
+            | Class::Auth
+            | Class::Permission
+            | Class::Other
+            | Class::NotUsed) => class,
         }
     }
 
@@ -1675,10 +1681,10 @@ impl ValkeyStore {
         &self,
         commands: &[&Command],
         plain: bool,
-        trace: &Trace,
-        deadline: tokio::time::Instant,
+        call: Call<'_>,
         node: Option<&shards::Shard<shards::GlideNode>>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
+        let Call { trace, deadline } = call;
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
@@ -1735,18 +1741,15 @@ impl ValkeyStore {
         &self,
         commands: &[&Command],
         plain: bool,
-        trace: &Trace,
-        deadline: tokio::time::Instant,
+        call: Call<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
+        let deadline = call.deadline;
         let slot = commands.first().map(|c| slot_of(key_of(c)));
         let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
         let mut last = Failure::Batch(StoreError::Unavailable);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
-            match self
-                .once(commands, plain, trace, deadline, node.as_deref())
-                .await
-            {
+            match self.once(commands, plain, call, node.as_deref()).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1757,7 +1760,12 @@ impl ValkeyStore {
                     self.endpoint.shards.doubt();
                     last = Failure::Batch(StoreError::Unavailable);
                 }
-                Err(err) => return Err(err),
+                Err(
+                    err @ (Failure::Malformed
+                    | Failure::Batch(
+                        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType,
+                    )),
+                ) => return Err(err),
             }
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
@@ -1786,12 +1794,13 @@ impl ValkeyStore {
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
+        let call = Call { trace, deadline };
         // which client serves the call is known once the connection is made; a failure to make it is told by the send
         let _ = self.phases.ready().await;
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
-                .batch_retry(&all, false, trace, deadline)
+                .batch_retry(&all, false, call)
                 .await
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
@@ -1800,10 +1809,7 @@ impl ValkeyStore {
         let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
         let mut calls = Vec::with_capacity(checked.len());
         for indexes in checked {
-            calls.push(
-                self.group(commands, indexes, false, trace, deadline)
-                    .boxed(),
-            );
+            calls.push(self.group(commands, indexes, false, call).boxed());
         }
         // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
         // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
@@ -1812,7 +1818,7 @@ impl ValkeyStore {
             futures::stream::iter(calls)
                 .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
                 .collect(),
-            self.plain_groups(commands, plain, trace, deadline)
+            self.plain_groups(commands, plain, call)
         );
         answers.extend(rest);
         merge_groups(commands.len(), answers)
@@ -1824,11 +1830,10 @@ impl ValkeyStore {
         commands: &[Command],
         indexes: Vec<usize>,
         plain: bool,
-        trace: &Trace,
-        deadline: tokio::time::Instant,
+        call: Call<'_>,
     ) -> Group {
         let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-        let answer = self.batch_retry(&chosen, plain, trace, deadline).await;
+        let answer = self.batch_retry(&chosen, plain, call).await;
         (indexes, answer)
     }
 
@@ -1840,8 +1845,7 @@ impl ValkeyStore {
         &self,
         commands: &[Command],
         groups: Vec<Vec<usize>>,
-        trace: &Trace,
-        deadline: tokio::time::Instant,
+        call: Call<'_>,
     ) -> Vec<Group> {
         if groups.is_empty() {
             return Vec::new();
@@ -1851,12 +1855,16 @@ impl ValkeyStore {
             .flatten()
             .filter_map(|i| commands.get(*i))
             .collect();
-        let mut span = client_span(trace, Some("valkey"), false, &all);
+        let mut span = client_span(call.trace, Some("valkey"), false, &all);
         let off = Trace::off();
+        let unspanned = Call {
+            trace: &off,
+            ..call
+        };
         let answers = futures::future::join_all(
             groups
                 .into_iter()
-                .map(|indexes| self.group(commands, indexes, true, &off, deadline)),
+                .map(|indexes| self.group(commands, indexes, true, unspanned)),
         )
         .await;
         if answers.iter().any(|(_, answer)| answer.is_err()) {
@@ -2201,6 +2209,15 @@ fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
         .filter(|c| has("EXISTS", c.get(1)) && has("SMISMEMBER", c.get(1)))
         .cloned()
         .collect()
+}
+
+/// What every batch of one lookup call shares.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    /// Where the client span of a round trip goes.
+    trace: &'a Trace,
+    /// The one deadline of the call.
+    deadline: tokio::time::Instant,
 }
 
 /// The places of the commands of one batch of a cluster call, and its replies.

@@ -45,6 +45,7 @@ impl DelayProxy {
                 match target {
                     Some(target) => {
                         held.spawn(async move {
+                            // the latency of the stood-for link: an input of the test, not a wait of the test
                             tokio::time::sleep(delay).await;
                             if let Ok(mut server) = TcpStream::connect(("127.0.0.1", target)).await
                             {

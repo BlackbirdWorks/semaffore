@@ -10,7 +10,7 @@ use crate::{capture, decode};
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
-    Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Spread, StartGate, Waiter,
+    Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections,
 };
 use semaffore_core::ratelimit::REFUSED;
@@ -1037,15 +1037,14 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
             ticks: tokio::sync::Mutex::new(ticks),
             limit_ends: never,
         });
-        run_after_connections(
-            gate,
+        let polling = Polling {
             loader,
-            PollSettings::default(),
+            settings: PollSettings::default(),
             waiter,
-            Spread::new(7),
-            stopped,
-        )
-        .await
+            spread: Spread::new(7),
+            stop: stopped,
+        };
+        run_after_connections(gate, polling).await
     });
     Wired {
         status: Arc::clone(status),

@@ -7,7 +7,8 @@
 2. Run the `Release` workflow (Actions, "Run workflow") with "Use workflow from" set to `main`:
    - `bump`: `patch`, `minor` or `major`, applied to the highest stable `vX.Y.Z` tag. No stable tag yet: `v0.1.0`.
    - `dry_run`: on by default. A dry run prints the planned tag, builds the archives and the image for both
-     architectures and publishes nothing; it may run on any branch. Turn it off for a real release.
+     architectures, runs `goreleaser check`, checks that the amd64 image prints the planned version and publishes
+     nothing; it may run on any branch. Turn it off for a real release.
 3. A real run: `plan` computes the tag, `build` compiles, `create tag` tags the built commit, `release` pushes the image
    under a staging tag and creates a draft GitHub Release, `images` signs and attests the digest, `verify` checks
    everything (signatures, attestations, and that the image of each platform and the binary of each archive print the

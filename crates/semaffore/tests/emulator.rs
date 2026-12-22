@@ -224,17 +224,33 @@ async fn rig_with(endpoint: &str, bucket: &str, page: usize, extra: &str) -> Rig
 }
 
 async fn rig_sources(endpoint: &str, bucket: &str, page: usize, extra: &str, sources: &str) -> Rig {
-    Box::pin(rig_creds(endpoint, bucket, page, extra, sources, &word())).await
+    let setup = Setup {
+        endpoint,
+        bucket,
+        page,
+        extra,
+        sources,
+    };
+    Box::pin(rig_creds(setup, &word())).await
 }
 
-async fn rig_creds(
-    endpoint: &str,
-    bucket: &str,
+/// What a rig is built from, besides the secret of its credentials.
+struct Setup<'a> {
+    endpoint: &'a str,
+    bucket: &'a str,
     page: usize,
-    extra: &str,
-    sources: &str,
-    secret: &str,
-) -> Rig {
+    extra: &'a str,
+    sources: &'a str,
+}
+
+async fn rig_creds(setup: Setup<'_>, secret: &str) -> Rig {
+    let Setup {
+        endpoint,
+        bucket,
+        page,
+        extra,
+        sources,
+    } = setup;
     let file = credentials_file_with(secret);
     let bootstrap = bootstrap_with_sources(
         endpoint,
@@ -300,7 +316,7 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
 
 /// The variation `a` of the flag `f`, the value that [`flags`] writes.
 fn variation_a(flags: &BTreeMap<String, semaffore_config::Flag>) -> Option<i64> {
-    flags.get("f")?.variations.as_ref()?.get("a")?.as_i64()
+    flags.get("f")?.variations()?.get("a")?.as_i64()
 }
 
 fn served(rig: &Rig, i: usize) -> Option<String> {
@@ -822,15 +838,14 @@ async fn a_denied_pass_logs_no_credential_material() {
             .with_max_level(tracing::Level::INFO)
             .finish(),
     );
-    let mut denied = Box::pin(rig_creds(
-        &proxy,
-        "bucket-denylog",
-        2,
-        "",
-        "{connection: s3, prefix: sets/}",
-        &secret,
-    ))
-    .await;
+    let setup = Setup {
+        endpoint: &proxy,
+        bucket: "bucket-denylog",
+        page: 2,
+        extra: "",
+        sources: "{connection: s3, prefix: sets/}",
+    };
+    let mut denied = Box::pin(rig_creds(setup, &secret)).await;
     let report = denied.loader.pass().await;
     assert!(report.failures >= 1, "the denied listing is a failure");
     assert_eq!(

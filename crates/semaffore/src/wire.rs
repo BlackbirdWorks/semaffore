@@ -37,6 +37,7 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What the bootstrap file asks for that this relay cannot give yet.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum WireError {
     /// A key that semaphore applies and this relay cannot.
     #[error(transparent)]
@@ -513,7 +514,7 @@ fn flush_settings(
                 .map_or(base.max_elapsed, semaffore_config::Duration::get),
             on_exhausted: match retry.on_exhausted {
                 Some(semaffore_config::OnExhausted::Drop) => FlushOnExhausted::Drop,
-                _ => FlushOnExhausted::Keep,
+                Some(semaffore_config::OnExhausted::Keep) | None => FlushOnExhausted::Keep,
             },
         };
     }
