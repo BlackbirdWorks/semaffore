@@ -16,7 +16,7 @@ pub use delay_proxy::DelayProxy;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
 pub use sample::sample;
-pub use slow::{scaled, slow_factor};
+pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use wait::wait_until;
 

@@ -63,7 +63,11 @@ impl Store {
     }
 
     fn set(&self, name: &str, keys: &[String]) {
-        let entries: String = keys.iter().map(|k| format!("  - {{key: {k}}}\n")).collect();
+        let entries = keys
+            .iter()
+            .map(|k| format!("  - {{key: {k}}}\n"))
+            .collect::<Vec<_>>()
+            .concat();
         self.put(
             &format!("sets/{name}.yaml"),
             &format!("apiKeys: [key-{name}]\nflags:\n{entries}"),
@@ -440,10 +444,14 @@ async fn a_cut_folder_scan_goes_on_from_its_page() {
             store.set(&format!("s-{i:03}"), &[key]);
         }
         let mut rig = Rig::new(&store, Some(limit));
-        let (mut passes, mut made) = (0_u64, (0, 0, 0));
+        let (mut passes, mut made): (u64, Counts) = (0, (0, 0, 0));
         while rig.flags() < SETS && passes < 40 {
             let got = rig.pass().await;
-            made = (made.0 + got.0, made.1 + got.1, made.2 + got.2);
+            made = (
+                made.0.saturating_add(got.0),
+                made.1.saturating_add(got.1),
+                made.2.saturating_add(got.2),
+            );
             passes = passes.saturating_add(1);
         }
         assert_eq!(made, (3, 0, 8), "limit {limit}: each page once, no probe");
@@ -452,7 +460,7 @@ async fn a_cut_folder_scan_goes_on_from_its_page() {
             .registry
             .load()
             .sets()
-            .map(|set| set.name.clone().to_string())
+            .map(|set| format!("{:?}", set.name))
             .collect();
         assert_eq!(served.len(), SETS, "limit {limit}");
     }

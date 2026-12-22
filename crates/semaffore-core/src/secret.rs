@@ -53,12 +53,15 @@ pub fn decode_base64(text: &str) -> Option<String> {
 #[error("the secret cannot be resolved")]
 pub struct Unresolved;
 
-async fn secret_text(secret: &Secret) -> Result<Option<String>, Unresolved> {
+async fn secret_text(
+    secret: &Secret,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, Unresolved> {
     if let Some(name) = secret.from_env.as_deref().filter(|n| !n.is_empty()) {
-        return std::env::var(name).map(Some).map_err(|_| Unresolved);
+        return var(name).map(Some).ok_or(Unresolved);
     }
     if let Some(name) = secret.from_env_b64.as_deref().filter(|n| !n.is_empty()) {
-        let text = std::env::var(name).map_err(|_| Unresolved)?;
+        let text = var(name).ok_or(Unresolved)?;
         return decode_base64(&text).map(Some).ok_or(Unresolved);
     }
     let Some(path) = secret.from_file.as_deref().filter(|p| !p.is_empty()) else {
@@ -70,7 +73,16 @@ async fn secret_text(secret: &Secret) -> Result<Option<String>, Unresolved> {
     Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
 }
 
-/// The text of a secret reference, as semaphore `Secret.Resolve` reads it.
+/// [`resolve_secret_with`] the variables of the process.
+///
+/// # Errors
+/// [`Unresolved`], as [`resolve_secret_with`].
+pub async fn resolve_secret(secret: Option<&Secret>) -> Result<Option<String>, Unresolved> {
+    resolve_secret_with(secret, |name| std::env::var(name).ok()).await
+}
+
+/// The text of a secret reference, as semaphore `Secret.Resolve` reads it, with `var` giving the value of an
+/// environment variable (`None` when it is not set).
 ///
 /// `fromEnv` as it is, `fromEnvB64` decoded, `fromFile` without its trailing line break. `Ok(None)` when the key is
 /// absent or names no source. The text is never logged.
@@ -78,9 +90,23 @@ async fn secret_text(secret: &Secret) -> Result<Option<String>, Unresolved> {
 /// # Errors
 /// [`Unresolved`] when the reference is there and cannot be read: a variable that is not set, a value that is not
 /// base64, a file that is missing or unreadable (as `specCredentials` of semaphore, which fails the start).
-pub async fn resolve_secret(secret: Option<&Secret>) -> Result<Option<String>, Unresolved> {
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::secret::resolve_secret_with;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// assert_eq!(resolve_secret_with(None, |_| None).await, Ok(None));
+/// # }
+/// ```
+pub async fn resolve_secret_with(
+    secret: Option<&Secret>,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, Unresolved> {
     match secret {
-        Some(s) => secret_text(s).await,
+        Some(s) => secret_text(s, var).await,
         None => Ok(None),
     }
 }

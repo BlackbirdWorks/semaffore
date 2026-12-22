@@ -74,6 +74,7 @@ pub struct FolderPage {
 
 /// Why a source could not answer. The text never holds the content of an object.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceError {
     /// The object does not exist.
     #[error("object not found")]

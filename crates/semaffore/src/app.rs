@@ -15,8 +15,9 @@ use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, PollSettings, Spread, StartFailed, StartGate, Tally, TimerWaiter, Waiter,
-    run_after_connections_refreshable, run_check_counted, run_holder, run_meta_watch,
+    Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
+    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check_counted,
+    run_holder, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
@@ -94,7 +95,14 @@ impl RunError {
                     )
                 },
             ),
-            other => other.to_string(),
+            Self::Read(_)
+            | Self::Config(_)
+            | Self::Wire(_)
+            | Self::Listen { .. }
+            | Self::StartTimeout
+            | Self::ConnectionFailed(_)
+            | Self::HardStop
+            | Self::TasksNotStopped => self.to_string(),
         }
     }
 }
@@ -919,12 +927,16 @@ fn spawn_meta_watchers(
             // the spread of the first poll of a binding: random in [0, limit), as semaphore `RandomSpread`
             let mut spread = Spread::new(seed());
             tokio::spawn(async move {
-                run_meta_watch(
-                    &connection,
+                let watch = MetaWatch {
+                    connection,
                     registry,
+                    on_pass: Arc::new(|_| {}),
+                    tracer: None,
+                };
+                run_meta_watch(
+                    watch,
                     &TimerWaiter,
                     move |limit| limit.mul_f64(spread.next_unit()),
-                    Arc::new(|_| {}),
                     stop,
                 )
                 .await;
@@ -948,8 +960,12 @@ fn spawn_checkers(
             // (`storecheck.go`: `Bound: conn.dialBound + connectcheck.DefaultBound`)
             let bound = store.target().dial_bound.saturating_add(CHECK_BOUND);
             tokio::spawn(async move {
-                run_check_counted(&name, store.as_ref(), bound, &TimerWaiter, stopped, &tally)
-                    .await;
+                let checked = Checked {
+                    name: &name,
+                    store: store.as_ref(),
+                    bound,
+                };
+                run_check_counted(checked, &TimerWaiter, stopped, &tally).await;
             })
         })
         .collect()
@@ -1090,16 +1106,15 @@ fn spawn_poller(
     failed: tokio::sync::oneshot::Sender<StartFailed>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let started = run_after_connections_refreshable(
-            pass.gate,
-            pass.loader,
-            pass.poll,
-            Arc::new(TimerWaiter),
-            Spread::new(seed()),
-            stopped,
-            Some(pass.places),
-        )
-        .await;
+        let polling = Polling {
+            loader: pass.loader,
+            settings: pass.poll,
+            waiter: Arc::new(TimerWaiter),
+            spread: Spread::new(seed()),
+            stop: stopped,
+        };
+        let started =
+            run_after_connections_refreshable(pass.gate, polling, Some(pass.places)).await;
         if let Err(failure) = started {
             let _ = failed.send(failure);
         }

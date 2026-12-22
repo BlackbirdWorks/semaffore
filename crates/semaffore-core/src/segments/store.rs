@@ -134,6 +134,7 @@ impl StoreError {
 /// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one
 /// semaphore logs; it names a command, never a key, id or credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum InitError {
     /// A command that the segments need is not available to the user.
     #[error("the command {0} is not available: valkey segment: store returned an error")]

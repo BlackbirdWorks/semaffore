@@ -526,5 +526,62 @@ gate_case() { # name, missing functions, what ships
 gate_case "a profile that matches ships optimised" 0 fast
 gate_case "a profile that does not match ships plain, with a warning" 5000 plain
 
+# pgo-train.sh ship: each platform's optimised binary is taken on its own, amd64 before arm64 starts. Fake cargo, rustc,
+# python3 and llvm-profdata; the fake cargo fails the optimised build of $FAKE_FAIL, and at the arm64 one it notes what
+# amd64 holds by then.
+mkdir -p "$work/ship/bin" "$work/ship/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+cat > "$work/ship/bin/rustc" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$1" == --print ]]; then echo "$FAKE_SYSROOT"; else echo 'host: x86_64-unknown-linux-gnu'; fi
+FAKE
+cat > "$work/ship/bin/cargo" <<'FAKE'
+#!/usr/bin/env bash
+triple=
+while (($#)); do
+  if [[ "$1" == --target ]]; then triple="${2%%.*}"; fi
+  shift
+done
+[[ -n "$triple" ]] || exit 0
+if [[ "${RUSTFLAGS:-}" == *profile-use* ]]; then
+  if [[ "$triple" == aarch64-* ]]; then cp "$FAKE_PRE/x86_64-unknown-linux-gnu/semaffore" "$FAKE_PRE/../at-arm64"; fi
+  if [[ "$triple" == "$FAKE_FAIL" ]]; then exit 1; fi
+fi
+mkdir -p "$CARGO_TARGET_DIR/$triple/release"
+echo fast > "$CARGO_TARGET_DIR/$triple/release/semaffore"
+FAKE
+cat > "$work/ship/bin/python3" <<'FAKE'
+#!/usr/bin/env bash
+if [[ -n "${LLVM_PROFILE_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"
+  echo raw > "$(dirname "$LLVM_PROFILE_FILE")/x.profraw"
+fi
+FAKE
+cat > "$work/ship/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata" <<'FAKE'
+#!/usr/bin/env bash
+echo data > "$3"
+FAKE
+chmod +x "$work/ship/bin/"* "$work/ship/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"
+ship_case() { # name, failing triple, shipped amd64, arm64 waiting for its check (fast|none), amd64 when arm64 is built
+  local dir="$work/ship/case" arm=aarch64-unknown-linux-gnu x86=x86_64-unknown-linux-gnu amd held=none seen loud=yes
+  rm -rf "$dir"
+  mkdir -p "$dir/pre/$x86" "$dir/pre/$arm" "$dir/arm-raw"
+  echo plain > "$dir/pre/$x86/semaffore"; echo plain > "$dir/pre/$arm/semaffore"; echo raw > "$dir/arm-raw/a.profraw"
+  PATH="$work/ship/bin:$PATH" FAKE_FAIL="$2" FAKE_PRE="$dir/pre" FAKE_SYSROOT="$work/ship/sysroot" \
+    CARGO_TARGET_DIR="$dir/target" GITHUB_STEP_SUMMARY="$dir/summary" \
+    "$here/pgo-train.sh" ship "$dir/arm-raw" "$dir/pre" "$dir/unchecked" > "$dir/out" 2>&1 || true
+  amd=$(cat "$dir/pre/$x86/semaffore")
+  if [[ -s "$dir/unchecked/$arm/semaffore" ]]; then held=$(cat "$dir/unchecked/$arm/semaffore"); fi
+  seen=$(cat "$dir/at-arm64" 2> /dev/null || echo missing)
+  if [[ -n "$2" ]] && ! grep -q "::warning .*$2: the profile-optimised build failed" "$dir/out"; then loud=no; fi
+  if [[ "$amd $held $seen $loud" == "$3 $4 $5 yes" && "$(cat "$dir/pre/$arm/semaffore")" == plain ]]; then
+    ok "pgo ship: $1"
+  else
+    bad "pgo ship: $1 (amd64 '$amd', arm64 '$held', at arm64 '$seen', warned $loud: $(tail -n 1 "$dir/out"))"
+  fi
+}
+ship_case "both build: amd64 ships, arm64 waits for its check" "" fast fast fast
+ship_case "arm64 fails: amd64 ships optimised, arm64 plain" aarch64-unknown-linux-gnu fast none fast
+ship_case "amd64 fails: arm64 still waits for its check, amd64 plain" x86_64-unknown-linux-gnu plain fast plain
+
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]

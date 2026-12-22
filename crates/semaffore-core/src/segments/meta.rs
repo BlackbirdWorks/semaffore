@@ -70,6 +70,14 @@ enum Verdict {
     Read,
 }
 
+/// One reading of a connection: what is due, and whether the versions are part of it.
+struct Tick<'a> {
+    connection: &'a str,
+    due: Due,
+    versions: bool,
+    tracer: Option<&'a SharedTracer>,
+}
+
 impl ConnState {
     /// Keeps how the last call ended.
     pub(super) fn record(&self, ok: bool) {
@@ -431,10 +439,9 @@ impl Segments {
         let mut due = none;
         if let Some(every) = watch.plan.snapshots {
             let unloaded = now >= watch.retry_next
-                && self
-                    .snapshots
-                    .values()
-                    .any(|snap| snap.spec.connection == connection && !*lock(&snap.loaded));
+                && self.snapshots.values().any(|snap| {
+                    snap.spec.connection == connection && !snap.loaded.load(Ordering::Acquire)
+                });
             if now >= watch.snap_next || unloaded {
                 due.snapshots = true;
                 watch.snap_next = now.saturating_add(every);
@@ -566,8 +573,16 @@ impl Segments {
         for connection in self.meta_connections() {
             let mut lines = Vec::new();
             unread = unread.saturating_add(
-                self.read(&connection, Due::ALL, false, None, &mut lines)
-                    .await,
+                self.read(
+                    Tick {
+                        connection: &connection,
+                        due: Due::ALL,
+                        versions: false,
+                        tracer: None,
+                    },
+                    &mut lines,
+                )
+                .await,
             );
             for line in lines {
                 line.write(&connection, false);
@@ -614,7 +629,13 @@ impl Segments {
         tracer: Option<&SharedTracer>,
         lines: &mut Vec<PassLine>,
     ) -> usize {
-        self.read(connection, due, true, tracer, lines).await
+        let tick = Tick {
+            connection,
+            due,
+            versions: true,
+            tracer,
+        };
+        self.read(tick, lines).await
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -715,14 +736,13 @@ impl Segments {
         }
     }
 
-    async fn read(
-        &self,
-        connection: &str,
-        due: Due,
-        versions: bool,
-        tracer: Option<&SharedTracer>,
-        lines: &mut Vec<PassLine>,
-    ) -> usize {
+    async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> usize {
+        let Tick {
+            connection,
+            due,
+            versions,
+            tracer,
+        } = tick;
         let wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
         let Some(_gate) = Self::turn(&state, versions).await else {
@@ -885,7 +905,7 @@ impl Segments {
                 return Refresh::Pull(None);
             }
         };
-        if *lock(&snap.loaded) && *lock(&snap.seen_version) == token {
+        if snap.loaded.load(Ordering::Acquire) && *lock(&snap.seen_version) == token {
             Refresh::Current
         } else {
             Refresh::Pull(token)

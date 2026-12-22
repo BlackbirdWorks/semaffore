@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::run_meta_watch;
+use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
@@ -125,11 +125,14 @@ impl Run {
                 (Arc::clone(registry), Arc::clone(&waiter), passes.hook());
             tokio::spawn(async move {
                 run_meta_watch(
-                    "a",
-                    registry,
+                    MetaWatch {
+                        connection: "a".to_owned(),
+                        registry,
+                        on_pass: hook,
+                        tracer: None,
+                    },
                     waiter.as_ref(),
                     |_| Duration::ZERO,
-                    hook,
                     stopped,
                 )
                 .await;

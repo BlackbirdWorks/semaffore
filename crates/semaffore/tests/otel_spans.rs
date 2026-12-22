@@ -625,7 +625,7 @@ fn assert_segment_span(span: &SpanData, want_name: &str, want_error: bool) {
 }
 
 async fn run_one_meta_pass(registry: Arc<semaffore_core::state::Registry>, tracer: SharedTracer) {
-    use semaffore_core::poll::{MetaWatch, run_meta_watch_traced};
+    use semaffore_core::poll::{MetaWatch, run_meta_watch};
     use semaffore_testhelpers::{ManualWaiter, Passes};
     use std::time::Duration;
 
@@ -636,7 +636,7 @@ async fn run_one_meta_pass(registry: Arc<semaffore_core::state::Registry>, trace
         let waiter = Arc::clone(&waiter);
         let hook = passes.hook();
         tokio::spawn(async move {
-            run_meta_watch_traced(
+            run_meta_watch(
                 MetaWatch {
                     connection: "audiences".to_owned(),
                     registry,
