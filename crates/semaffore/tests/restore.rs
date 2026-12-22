@@ -417,6 +417,58 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
     }
 }
 
+/// A sender that is dropped without sending `true` is a stop too (semaphore: a context that ends).
+#[tokio::test]
+async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
+    struct Case {
+        name: &'static str,
+        stop: fn(watch::Sender<bool>),
+    }
+    let cases = [
+        Case {
+            name: "true is sent",
+            stop: |stop| {
+                stop.send_replace(true);
+            },
+        },
+        Case {
+            name: "the sender is dropped",
+            stop: drop,
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        // the first save fails, so a later one has to write the copy
+        cache.1.send_replace(1);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(&files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
+            (Arc::<ManualWaiter>::clone(&waiter), waiter);
+        let task = tokio::spawn(run_lanes(
+            loader,
+            PollSettings::default(),
+            waits,
+            Spread::new(7),
+            stopped,
+            None,
+            None,
+        ));
+        let mut failing = cache.1.subscribe();
+        let failed = tokio::time::timeout(GUARD, failing.wait_for(|left| *left == 0))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(failed, "{}: nothing was saved", case.name);
+
+        (case.stop)(stop);
+        let joined = tokio::time::timeout(GUARD, task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
+        let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+        assert_eq!(saved, ["a"], "{}", case.name);
+    }
+}
+
 struct Step {
     name: &'static str,
     change: fn(&Bucket),

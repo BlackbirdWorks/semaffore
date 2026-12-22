@@ -86,8 +86,10 @@ pub(crate) async fn run_writer(
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
+    // a dropped sender is a stop too: without this the wait below returns at once on every turn
+    let mut abandoned = false;
     loop {
-        let stopping = *stop.borrow();
+        let stopping = abandoned || *stop.borrow();
         published.mark_unchanged();
         passes.mark_unchanged();
         // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
@@ -114,7 +116,7 @@ pub(crate) async fn run_writer(
         tokio::select! {
             changed = published.changed() => if changed.is_err() { return },
             changed = passes.changed() => if changed.is_err() { return },
-            _ = stop.wait_for(|stopped| *stopped) => {}
+            stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
     }
 }
