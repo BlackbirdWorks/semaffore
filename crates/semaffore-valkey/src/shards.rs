@@ -1,0 +1,360 @@
+//! One client for each primary of a cluster.
+//!
+//! A node that does not answer then holds only its own lookups, as with the node connections of semaphore's library
+//! (`valkey-go`). The cluster client of GLIDE has one driver for all nodes and sends a refused transaction again on its
+//! own.
+//!
+//! A node client that has lost its connection holds a request until it has one again. So while a request waits, the
+//! node is dialled: a refused dial ends the request, and the node is down until a dial of its prober passes.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwapOption;
+use futures::future::BoxFuture;
+use glide::PipelineExt;
+use semaffore_core::poll::{Class, Waiter};
+
+use crate::{Client, GlideError, Link, ReadFrom, ValkeyStore, ValkeyValue, dial, pipe, reply_code};
+
+/// The least time between two reads of the slots.
+const REFRESH_PAUSE: Duration = Duration::from_secs(1);
+/// How long a request waits before its node is dialled.
+const DIAL_AFTER: Duration = Duration::from_millis(100);
+/// How often a node that is waited for, or is down, is dialled (semaphore `segmentstore.DefaultRetryInterval`).
+const PROBE_EVERY: Duration = Duration::from_secs(1);
+
+type Address = (String, u16);
+
+/// The connection to one node, as a [`Shard`] uses it.
+pub trait Node: Send + Sync + 'static {
+    /// Sends the pipeline once; the error reply of one command stays in the answer.
+    fn send<'a>(
+        &'a self,
+        pipeline: &'a glide::pipeline::Pipeline,
+    ) -> BoxFuture<'a, Result<Vec<ValkeyValue>, GlideError>>;
+
+    /// Is the node known to take no connection: the address refuses it, or its name does not resolve?
+    fn refused(&self) -> BoxFuture<'_, bool>;
+}
+
+/// What a [`Shard`] got for a request.
+#[derive(Debug)]
+pub enum Sent {
+    /// The answer of the node, or the failure of the call.
+    Answer(Result<Vec<ValkeyValue>, GlideError>),
+    /// The node said that the slot is elsewhere (`MOVED`, `ASK`): the request is for another node.
+    Redirected,
+}
+
+/// One primary: its connection, and whether it is down.
+pub struct Shard<N> {
+    node: Arc<N>,
+    down: Arc<AtomicBool>,
+    waiter: Arc<dyn Waiter>,
+    /// The task that dials a node that is down; ended with the shard.
+    prober: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl<N: Node> Shard<N> {
+    /// A shard over the connection; `waiter` paces the dials of a node that is down.
+    #[must_use]
+    pub fn new(node: N, waiter: Arc<dyn Waiter>) -> Self {
+        Self {
+            node: Arc::new(node),
+            down: Arc::new(AtomicBool::new(false)),
+            waiter,
+            prober: Mutex::new(None),
+        }
+    }
+
+    /// Is the node known to be down?
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::Acquire)
+    }
+
+    /// Sends the pipeline to the node. A node that is down, or that refuses a connection while the request waits,
+    /// fails the call at once. A node that does not answer holds the call until the caller's bound, or the client's.
+    pub async fn send(&self, pipeline: &glide::pipeline::Pipeline) -> Sent {
+        let refused = || Sent::Answer(Err(GlideError::Timeout("connection refused".to_owned())));
+        if self.is_down() {
+            return refused();
+        }
+        let watch = async {
+            tokio::time::sleep(DIAL_AFTER).await;
+            while !self.node.refused().await {
+                tokio::time::sleep(PROBE_EVERY).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            answer = self.node.send(pipeline) => {
+                if redirected(&answer) {
+                    Sent::Redirected
+                } else {
+                    Sent::Answer(answer)
+                }
+            }
+            () = watch => {
+                self.mark_down();
+                refused()
+            }
+        }
+    }
+
+    fn mark_down(&self) {
+        if self.down.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let node = Arc::clone(&self.node);
+        let down = Arc::clone(&self.down);
+        let waiter = Arc::clone(&self.waiter);
+        let task = tokio::spawn(async move {
+            loop {
+                waiter.wait(PROBE_EVERY).await;
+                if !node.refused().await {
+                    break;
+                }
+            }
+            down.store(false, Ordering::Release);
+        });
+        *self.prober.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+    }
+}
+
+impl<N> Drop for Shard<N> {
+    fn drop(&mut self) {
+        let task = self
+            .prober
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+}
+
+/// The node client of GLIDE, and the relay's own dial of its address.
+pub(super) struct GlideNode {
+    client: Client,
+    dial: Option<dial::Dial>,
+}
+
+impl Node for GlideNode {
+    fn send<'a>(
+        &'a self,
+        pipeline: &'a glide::pipeline::Pipeline,
+    ) -> BoxFuture<'a, Result<Vec<ValkeyValue>, GlideError>> {
+        Box::pin(ValkeyStore::run_on(&self.client, pipeline, true))
+    }
+
+    fn refused(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async {
+            let Some(dial) = &self.dial else {
+                return false;
+            };
+            matches!(dial.class().await, Some(Class::Refused | Class::Dns))
+        })
+    }
+}
+
+/// Which primary owns which slots, and the shard of each.
+struct Table {
+    ranges: Vec<(u16, u16, Address)>,
+    shards: HashMap<Address, Arc<Shard<GlideNode>>>,
+}
+
+/// The shards of a cluster connection. Empty on any other connection, when replicas are read, and until the slots are
+/// known: the lookups then go through the cluster client.
+pub(super) struct Shards {
+    table: ArcSwapOption<Table>,
+    stale: AtomicBool,
+    loading: AtomicBool,
+    loaded: Mutex<Option<Instant>>,
+    waiter: Arc<dyn Waiter>,
+}
+
+impl Shards {
+    pub(super) fn new(waiter: Arc<dyn Waiter>) -> Self {
+        Self {
+            waiter,
+            table: ArcSwapOption::empty(),
+            stale: AtomicBool::new(false),
+            loading: AtomicBool::new(false),
+            loaded: Mutex::new(None),
+        }
+    }
+
+    /// The shard of the primary that owns the slot.
+    pub(super) fn owner(&self, slot: u16) -> Option<Arc<Shard<GlideNode>>> {
+        let table = self.table.load();
+        let table = table.as_ref()?;
+        let (_, _, address) = table
+            .ranges
+            .iter()
+            .find(|(low, high, _)| (*low..=*high).contains(&slot))?;
+        table.shards.get(address).cloned()
+    }
+
+    /// The slots may have moved: a redirect, or a node that did not answer.
+    pub(super) fn doubt(&self) {
+        self.stale.store(true, Ordering::Relaxed);
+    }
+
+    /// Is a read of the slots due? The one caller that gets true makes it, with [`Self::load`].
+    pub(super) fn claim(&self) -> bool {
+        if !self.stale.load(Ordering::Relaxed) {
+            return false;
+        }
+        let recent = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|at| at.elapsed() < REFRESH_PAUSE);
+        !recent && !self.loading.swap(true, Ordering::AcqRel)
+    }
+
+    /// Reads the slots from the first that answers (the shards that are up, then the cluster client) and makes the
+    /// shards of new primaries; those of known ones are kept, with their connections. No answer leaves the table as it
+    /// was. Each send and each connect is bounded by `bound`.
+    pub(super) async fn load(&self, link: &Link, cluster: &Client, bound: Duration) {
+        if !matches!(link.read_from, ReadFrom::Primary) {
+            self.stale.store(false, Ordering::Relaxed);
+            self.loading.store(false, Ordering::Release);
+            return;
+        }
+        let previous = self.table.load_full();
+        if let Some(ranges) = Self::read(previous.as_deref(), cluster, bound).await {
+            let shards = self.shards(link, previous.as_deref(), &ranges, bound).await;
+            self.table.store(Some(Arc::new(Table { ranges, shards })));
+            self.stale.store(false, Ordering::Relaxed);
+        }
+        *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        self.loading.store(false, Ordering::Release);
+    }
+
+    async fn read(
+        previous: Option<&Table>,
+        cluster: &Client,
+        bound: Duration,
+    ) -> Option<Vec<(u16, u16, Address)>> {
+        let known = previous
+            .iter()
+            .flat_map(|table| table.shards.values())
+            .filter(|shard| !shard.is_down())
+            .map(|shard| &shard.node.client);
+        for client in known.chain([cluster]) {
+            if let Ok(Ok(found)) = tokio::time::timeout(bound, slots(client)).await
+                && !found.is_empty()
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    async fn shards(
+        &self,
+        link: &Link,
+        previous: Option<&Table>,
+        ranges: &[(u16, u16, Address)],
+        bound: Duration,
+    ) -> HashMap<Address, Arc<Shard<GlideNode>>> {
+        let mut addresses: Vec<Address> = ranges.iter().map(|(_, _, a)| a.clone()).collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        let made = futures::future::join_all(addresses.into_iter().map(|address| {
+            let kept = previous.and_then(|table| table.shards.get(&address).cloned());
+            async move {
+                if let Some(shard) = kept {
+                    return Some((address, shard));
+                }
+                let client = connect(link, &address, bound).await?;
+                let dial =
+                    dial::Dial::of(std::slice::from_ref(&address), None, link.connect_timeout);
+                let node = GlideNode { client, dial };
+                let shard = Shard::new(node, Arc::clone(&self.waiter));
+                Some((address, Arc::new(shard)))
+            }
+        }))
+        .await;
+        made.into_iter().flatten().collect()
+    }
+}
+
+/// The client of one node, the address trusted as given. A node that cannot be reached now gets a client that connects
+/// with its first request.
+async fn connect(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
+    let one = Link {
+        addresses: vec![node.clone()],
+        read_only_endpoint: true,
+        db: 0,
+        ..link.clone()
+    };
+    if let Ok(Ok(client)) =
+        tokio::time::timeout(bound, Box::pin(one.clone().standalone(false))).await
+    {
+        return Some(Client::Standalone(client));
+    }
+    Box::pin(one.standalone(true))
+        .await
+        .ok()
+        .map(Client::Standalone)
+}
+
+/// The slot ranges and their primaries, as `CLUSTER SLOTS` says them.
+async fn slots(client: &Client) -> Result<Vec<(u16, u16, Address)>, GlideError> {
+    let mut pipeline = pipe();
+    pipeline.cmd("CLUSTER").arg("SLOTS");
+    let replies: Vec<ValkeyValue> = match client {
+        Client::Standalone(client) => pipeline.query_async(client).await?,
+        Client::Cluster(client) => pipeline.query_async(client).await?,
+    };
+    let Some(ValkeyValue::Array(entries)) = replies.first() else {
+        return Ok(Vec::new());
+    };
+    Ok(entries.iter().filter_map(range).collect())
+}
+
+fn range(entry: &ValkeyValue) -> Option<(u16, u16, Address)> {
+    let ValkeyValue::Array(fields) = entry else {
+        return None;
+    };
+    let [
+        ValkeyValue::Int(low),
+        ValkeyValue::Int(high),
+        ValkeyValue::Array(primary),
+        ..,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    let [ValkeyValue::BulkString(host), ValkeyValue::Int(port), ..] = primary.as_slice() else {
+        return None;
+    };
+    let host = std::str::from_utf8(host).ok()?;
+    // a node that does not know its own address has no client of its own: the cluster client serves its slots
+    if host.is_empty() || host == "?" {
+        return None;
+    }
+    Some((
+        u16::try_from(*low).ok()?,
+        u16::try_from(*high).ok()?,
+        (host.to_owned(), u16::try_from(*port).ok()?),
+    ))
+}
+
+/// Did the node say that the slot is elsewhere?
+fn redirected(answer: &Result<Vec<ValkeyValue>, GlideError>) -> bool {
+    let moved = |code: &str| matches!(code, "MOVED" | "ASK");
+    match answer {
+        Ok(values) => values
+            .iter()
+            .any(|v| matches!(v, ValkeyValue::ServerError(e) if moved(e.err_code()))),
+        Err(err) => reply_code(err).as_deref().is_some_and(moved),
+    }
+}
