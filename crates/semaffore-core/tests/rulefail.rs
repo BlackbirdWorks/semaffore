@@ -133,3 +133,38 @@ async fn a_failing_rule_of_a_scheduled_step_is_told_once() {
         "{told}"
     );
 }
+
+#[tokio::test]
+async fn each_rule_of_each_flag_is_told_on_its_own() {
+    let log = capture_logs();
+    let counter = Arc::new(AtomicU64::new(0));
+    let ctx = Context {
+        key: "a-user-key".into(),
+        ..Context::default()
+    };
+    let yaml = r#"
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"%":[1]}', variation: off}
+    - {query: '{"%":[2]}', variation: off}
+  defaultRule: {variation: on}
+b:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: '{"%":[3]}', variation: off}
+  defaultRule: {variation: on}
+"#;
+    let set = load(yaml, &counter);
+    for _ in 0..2 {
+        evaluate_many(&set, &std::collections::BTreeSet::new(), &ctx, &Fixed).await;
+    }
+    assert_eq!(counter.load(Ordering::Relaxed), 6, "every failure counts");
+    let told = log.text();
+    assert_eq!(
+        told.matches("error while evaluating the jsonlogic query")
+            .count(),
+        3,
+        "{told}"
+    );
+}
