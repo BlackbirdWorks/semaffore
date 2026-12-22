@@ -3209,6 +3209,11 @@ async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
         dir.path().join("ca.crt").display()
     );
     let store = connect_timed(&[proxy.address()], "20s", &extra, &GlideOptions::default()).await;
+    // the dial takes three handshakes, longer than the bound of one lookup call (`segments.resolver.callTimeout`)
+    assert!(
+        store.wait_up(Duration::from_secs(30)).await,
+        "the slow handshake did not leave the client its connect timeout"
+    );
     let segments = segments(store, ONE_SET);
     assert_eq!(
         state(&segments, "s", "alice").await,
