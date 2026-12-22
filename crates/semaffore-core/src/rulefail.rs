@@ -30,7 +30,7 @@ impl RuleFailureLog {
     ) -> Self {
         let told = flags
             .into_iter()
-            .map(|(key, flag)| {
+            .filter_map(|(key, flag)| {
                 let steps = flag
                     .scheduled_rollout
                     .iter()
@@ -41,10 +41,11 @@ impl RuleFailureLog {
                     .as_ref()
                     .map_or(0, Vec::len)
                     .saturating_add(steps.sum());
-                (
-                    key.clone(),
-                    (0..rules).map(|_| AtomicBool::new(false)).collect(),
-                )
+                // a flag without rules cannot fail one: no entry, no copy of its key
+                (rules > 0).then(|| {
+                    let told = (0..rules).map(|_| AtomicBool::new(false)).collect();
+                    (key.clone(), told)
+                })
             })
             .collect();
         Self { told, counter }
