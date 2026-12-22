@@ -161,7 +161,12 @@ fn list_files(root: &Path, start: &Path, prefix: &str) -> Result<Vec<ObjectInfo>
         for entry in entries {
             let entry = entry.map_err(|e| failure(&e))?;
             let path = below.join(entry.file_name());
-            let meta = entry.metadata().map_err(|e| failure(&e))?;
+            // semaphore's `os.Root` listing does not fail for a file that goes while it looks: it is not listed
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(err) if gone(&err) => continue,
+                Err(err) => return Err(failure(&err)),
+            };
             if meta.is_dir() {
                 pending.push(path);
                 continue;

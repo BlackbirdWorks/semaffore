@@ -233,3 +233,54 @@ async fn a_link_planted_at_objects_is_neither_written_nor_cleared() {
         .collect();
     assert_eq!(left, [other]);
 }
+
+/// Semaphore `filestore.List` over `os.Root`: a file that goes between the read of the directory and the look at it is
+/// no failure of the listing. The files around it are listed, however often it comes and goes.
+#[tokio::test]
+async fn a_file_that_vanishes_during_a_listing_does_not_empty_the_source() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let base = tempfile::tempdir().unwrap();
+    // enough files that the look at one of them often comes after it has gone
+    let coming: Vec<_> = (0..64)
+        .map(|i| base.path().join(format!("b{i}.yaml")))
+        .collect();
+    for name in ["a.yaml", "c.yaml"] {
+        std::fs::write(base.path().join(name), "x").unwrap();
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let churn = std::thread::spawn({
+        let done = Arc::clone(&done);
+        move || {
+            while !done.load(Ordering::Relaxed) {
+                for path in &coming {
+                    std::fs::write(path, "x").unwrap();
+                }
+                for path in &coming {
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+    });
+    let source = FileSource::new(base.path());
+    let mut wrong = None;
+    for _ in 0..2000 {
+        match source.list("").await {
+            Ok(found) => {
+                let kept = found
+                    .iter()
+                    .filter(|o| o.key == "a.yaml" || o.key == "c.yaml");
+                if kept.count() != 2 {
+                    wrong = Some("a file that stayed is not listed".to_owned());
+                }
+            }
+            Err(err) => wrong = Some(err.to_string()),
+        }
+        if wrong.is_some() {
+            break;
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    churn.join().unwrap();
+    assert_eq!(wrong, None);
+}
