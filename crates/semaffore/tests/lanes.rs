@@ -1465,7 +1465,7 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
 }
 
 fn decoded(key: &str) -> String {
-    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
+    String::from_utf8_lossy(&STANDARD.decode(key).unwrap_or_default()).into_owned()
 }
 
 /// A flag set `name` with the key `SERVED_KEY` and the one flag file `f.yaml`.

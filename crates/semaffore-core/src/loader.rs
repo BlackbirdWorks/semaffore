@@ -740,8 +740,6 @@ struct Lacks {
     flag_file: bool,
     /// An entry could not be listed and nothing stands in for any file.
     unlisted: bool,
-    /// An entry could not be listed, so the files that the flag set names are not all known.
-    listing: bool,
 }
 
 /// Loads flag sets and publishes them.
@@ -799,6 +797,8 @@ pub struct Loader {
     // what the flag set that is being built read fresh, and whether a segments file never loaded
     build_fresh: usize,
     lacks: Lacks,
+    // an entry of the flag set that is being built could not be listed: the files it names are not all known
+    build_partial: bool,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
@@ -934,6 +934,7 @@ impl Loader {
             telling: Box::default(),
             build_fresh: 0,
             lacks: Lacks::default(),
+            build_partial: false,
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             round: Round::default(),
@@ -2248,30 +2249,24 @@ impl Loader {
         }
     }
 
-    /// The restored definition that stands in for a flag set file the place cannot give.
+    /// The restored definition that stands in for a flag set file the place cannot give. The problem of such a file
+    /// says that its flag set is served, also when what stands in is what was taken over for it.
     fn stand_in(&mut self, missing: bool, connection: &str, key: &str) -> Option<SetDef> {
-        let mut def = missing
-            .then(|| self.restored.get(&set_id(Some((connection, key)))).cloned())
-            .flatten()?;
+        if !missing {
+            return None;
+        }
+        let file = (connection.to_owned(), key.to_owned());
+        let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
+        let taken = self.taken.values().any(|(of, _)| *of == file);
+        if (restored.is_some() || taken)
+            && let Some(problem) = self.pass_problems.get_mut(&label(&file))
+        {
+            problem.kept = true;
+        }
+        let mut def = restored?;
         // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
         def.standing = Standing::Unreadable;
-        // the problem of the file says that the restored flag set is served
-        let file = label(&(connection.to_owned(), key.to_owned()));
-        if let Some(problem) = self.pass_problems.get_mut(&file) {
-            problem.kept = true;
-        }
         Some(def)
-    }
-
-    /// The problem of a flag set file that gives no flag set says that the one taken over for it is served.
-    fn note_taken_kept(&mut self, connection: &str, key: &str) {
-        let file = (connection.to_owned(), key.to_owned());
-        if !self.taken.values().any(|(of, _)| *of == file) {
-            return;
-        }
-        if let Some(problem) = self.pass_problems.get_mut(&label(&file)) {
-            problem.kept = true;
-        }
     }
 
     /// The flag set files a listing of the place found.
@@ -2358,9 +2353,6 @@ impl Loader {
                         let file = self.set_file(&spec.connection, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
-                        if file.is_none() {
-                            self.note_taken_kept(&spec.connection, &info.key);
-                        }
                         if let Some(file) = file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
@@ -2457,7 +2449,7 @@ impl Loader {
     /// names: what was taken over of any other file is dropped, also while the flag set has another problem.
     fn drop_left_copies(&mut self, def: &SetDef, files: &BTreeSet<ObjectId>) {
         // only the listings of this build count: what another flag set of the place cannot list says nothing here
-        if self.lacks.listing || def.standing != Standing::Current {
+        if self.build_partial || def.standing != Standing::Current {
             return;
         }
         if let Some((file, copies)) = self.taken.get_mut(&def.name)
@@ -2557,7 +2549,7 @@ impl Loader {
                     if !held.is_empty() {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
-                    self.lacks.listing = true;
+                    self.build_partial = true;
                     (held, false)
                 }
             };
@@ -2799,7 +2791,7 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    self.lacks.listing = true;
+                    self.build_partial = true;
                     if let Some((_, handle)) = self.built_segments.get(&def.name) {
                         // a listing that failed shows nothing about its files: their documents stay known
                         if let Some(ids) = self.segment_ids.get(&def.name) {
@@ -3451,6 +3443,7 @@ impl Loader {
         let events = self.problem_events;
         self.build_fresh = 0;
         self.lacks = Lacks::default();
+        self.build_partial = false;
         let failed_before = *failures;
         let cut_before = self.round.refused();
         let seen_before = std::mem::take(&mut self.touched);
