@@ -22,6 +22,7 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: OnError) -> L
         ttl: Duration::from_secs(30),
         negative_ttl: Duration::from_secs(5),
         max_entries: 10,
+        shards: 16,
         hold: false,
         meta_key: None,
         version_key: None,

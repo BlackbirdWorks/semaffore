@@ -24,6 +24,7 @@ use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
 use flight::{Flights, Lead, Part, Told};
+use lru::{DEFAULT_SHARDS, ShardedLru};
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
@@ -131,6 +132,9 @@ pub struct LookupSpec {
     pub negative_ttl: Duration,
     /// Entries of the cache (semaphore default 10000); 0 turns the cache off.
     pub max_entries: usize,
+    /// Locks of the cache and of the lookups in flight (`lru.shards`, semaphore default 16), never more than
+    /// `max_entries` for a cache that is on.
+    pub shards: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
     /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
@@ -264,17 +268,18 @@ fn bump(counter: &AtomicU64, by: usize) {
 
 struct LookupSegment {
     spec: LookupSpec,
-    cache: Mutex<Lru>,
+    cache: ShardedLru,
     held: ArcSwap<Option<HeldSet>>,
+    /// Also keeps a version change and the holder's apply apart; the request path never takes it.
     hold_due: Mutex<Option<Duration>>,
     /// The version token that was last applied from the metadata; `None` while the segment is not followed.
     followed: Mutex<Option<String>>,
     /// The generation of the cached answers: a change of version starts a new one (semaphore `segState.epoch`). It is
-    /// bumped and written under the lock of `cache`, so an answer that was asked in an older generation is told to its
+    /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
     /// `None` with `noBreaker`.
-    breaker: Option<Mutex<Breaker>>,
+    breaker: Option<Breaker>,
     flights: Arc<Flights>,
 }
 
@@ -282,7 +287,7 @@ struct LookupSegment {
 /// probe is free again.
 struct Permit<'a> {
     name: &'a str,
-    breaker: Option<&'a Mutex<Breaker>>,
+    breaker: Option<&'a Breaker>,
     /// `None`: refused.
     generation: Option<u64>,
     clock: &'a dyn Ticker,
@@ -291,7 +296,7 @@ struct Permit<'a> {
 impl Permit<'_> {
     fn record(&mut self, outcome: Outcome) {
         if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
-            lock(breaker).record(generation, outcome, self.clock.elapsed());
+            breaker.record(generation, outcome, self.clock.elapsed());
         }
     }
 }
@@ -952,12 +957,17 @@ impl Segments {
 
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
-        let cache = Mutex::new(Lru::new(spec.max_entries));
+        let cache = ShardedLru::new(spec.max_entries, spec.shards);
+        // a segment with no cache still coalesces its lookups
+        let flights = match spec.max_entries {
+            0 => spec.shards.min(DEFAULT_SHARDS),
+            entries => spec.shards.min(entries),
+        };
         self.lookups.insert(
             name.to_owned(),
             LookupSegment {
-                breaker: self.call.breaker().map(|t| Mutex::new(Breaker::new(t))),
-                flights: Arc::default(),
+                breaker: self.call.breaker().map(Breaker::new),
+                flights: Arc::new(Flights::new(flights)),
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
@@ -1099,12 +1109,12 @@ impl Segments {
         // a changed version (or a followed one that is gone) means a changed set: the answers are read again
         *followed = token;
         drop(followed);
-        let mut cache = lock(&seg.cache);
+        let mut due = lock(&seg.hold_due);
         seg.epoch.fetch_add(1, Ordering::AcqRel);
-        cache.clear();
+        seg.cache.clear();
         seg.held.store(Arc::new(None));
-        *lock(&seg.hold_due) = None;
-        drop(cache);
+        *due = None;
+        drop(due);
     }
 
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
@@ -1274,7 +1284,7 @@ impl Segments {
                 Part::Wait(waiting) => joined.push((miss, waiting)),
                 Part::Lead(lead) => {
                     // a call that ended between the first look and this one has filled the cache
-                    let cached = lock(&seg.cache).get(&miss.id, now);
+                    let cached = seg.cache.get(&miss.id, now);
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
@@ -1367,7 +1377,7 @@ impl Segments {
             bump(&self.stats.hits, 1);
             return Ok(Settled::Cached(state));
         }
-        let hit = lock(&seg.cache).get(&id, now);
+        let hit = seg.cache.get(&id, now);
         if let Some(state) = hit {
             bump(&self.stats.hits, 1);
             return Ok(Settled::Cached(state));
@@ -1421,14 +1431,14 @@ impl Segments {
             }
             let epoch = seg.epoch.load(Ordering::Acquire);
             let read = self.read_whole(seg).await;
-            // checked and applied under the lock of the cache, where `follow` starts a new generation: a version
+            // checked and applied under the lock of `hold_due`, where `follow` starts a new generation: a version
             // change while the set was read means what was read is older than the change; it is dropped and the set
             // is read again at the next step (`follow` cleared the due time)
-            let mut cache = lock(&seg.cache);
+            let mut due = lock(&seg.hold_due);
             if seg.epoch.load(Ordering::Acquire) != epoch {
                 continue;
             }
-            *lock(&seg.hold_due) = Some(now.saturating_add(seg.hold_period()));
+            *due = Some(now.saturating_add(seg.hold_period()));
             match read {
                 Err(_) => {
                     failed = failed.saturating_add(1);
@@ -1441,14 +1451,14 @@ impl Segments {
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
-                    cache.clear();
+                    seg.cache.clear();
                     seg.held.store(Arc::new(Some(HeldSet {
                         members,
                         read_at: now,
                     })));
                 }
             }
-            drop(cache);
+            drop(due);
         }
         failed
     }
@@ -1601,11 +1611,10 @@ impl Segments {
                 } else {
                     seg.spec.negative_ttl
                 };
-                let mut cache = lock(&seg.cache);
                 // a version change since the lookup began: the answer is for this evaluation only
-                if seg.epoch.load(Ordering::Acquire) == miss.epoch {
-                    cache.put(&miss.id, state, now, ttl);
-                }
+                seg.cache.put_if(&miss.id, state, (now, ttl), || {
+                    seg.epoch.load(Ordering::Acquire) == miss.epoch
+                });
             }
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
             let failed = state == SegmentState::Unknown
@@ -1650,7 +1659,7 @@ impl Segments {
                 permits.push(Permit {
                     name,
                     breaker,
-                    generation: breaker.and_then(|b| lock(b).allow(now)),
+                    generation: breaker.and_then(|b| b.allow(now)),
                     clock: self.clock.as_ref(),
                 });
             }

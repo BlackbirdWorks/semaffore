@@ -214,12 +214,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             out.push(IgnoredKey::Setting(path));
         }
     };
-    if let Some(segments) = &file.segments {
-        note(
-            segments.lru.is_some_and(|lru| given(lru.shards)),
-            "segments.lru.shards",
-        );
-    }
     // semaphore serves its metrics unless the block turns them off
     note(
         file.observability

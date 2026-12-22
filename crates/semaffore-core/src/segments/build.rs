@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
-    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
-    SegmentsDocument,
+    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru,
+    SegmentOnError as OnError, SegmentsDocument,
 };
 
 use crate::poll::{TimerWaiter, Waiter};
 
+use super::lru::DEFAULT_SHARDS;
 use super::{
     BreakerTuning, DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec,
     SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
@@ -246,6 +247,7 @@ impl SegmentSetup {
                     .or_else(|| base.and_then(|l| l.max_entries))
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(DEFAULT_ENTRIES);
+                let shards = shard_count(own, base);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
                 // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
@@ -267,6 +269,7 @@ impl SegmentSetup {
                         ttl,
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },
+                        shards,
                         hold,
                         meta_key,
                         version_key: def
@@ -280,4 +283,12 @@ impl SegmentSetup {
             }
         }
     }
+}
+
+/// `lru.shards` of the definition, then of the bootstrap file, then semaphore's default.
+fn shard_count(own: Option<SegmentLru>, base: Option<LruSettings>) -> usize {
+    own.and_then(|l| l.shards)
+        .or_else(|| base.and_then(|l| l.shards))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(DEFAULT_SHARDS)
 }

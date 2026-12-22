@@ -2,12 +2,13 @@
 //! call and starts none (semaphore `resolver/inflight.go`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use semaffore_rules::SegmentState;
 use tokio::sync::watch;
 
 use super::lock;
+use super::lru::Sharded;
 use crate::poll;
 
 /// What the call of a flight told of one lookup, before the segment's `onError`.
@@ -35,8 +36,8 @@ pub(super) type Waiting = watch::Receiver<Option<Told>>;
 
 /// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
 /// progress.
-#[derive(Debug, Default)]
-pub(super) struct Flights(Mutex<HashMap<String, (u64, Waiting)>>);
+#[derive(Debug)]
+pub(super) struct Flights(Sharded<HashMap<String, (u64, Waiting)>>);
 
 /// The part of the evaluation that makes the call. Dropped with nothing published (its request went away), the
 /// waiters see the channel close and one of them makes the call.
@@ -53,10 +54,14 @@ pub(super) enum Part {
 }
 
 impl Flights {
+    pub(super) fn new(shards: usize) -> Self {
+        Self(Sharded::new(shards, |_| HashMap::new()))
+    }
+
     /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
     /// is older than the change.
     pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {
-        let mut flights = lock(&self.0);
+        let mut flights = lock(self.0.of(id));
         if let Some((started, waiting)) = flights.get(id)
             && *started == epoch
         {
@@ -75,7 +80,7 @@ impl Flights {
 
 impl Lead {
     fn leave(&self) {
-        let mut flights = lock(&self.flights.0);
+        let mut flights = lock(self.flights.0.of(&self.id));
         let own = self.tx.subscribe();
         if flights
             .get(&self.id)

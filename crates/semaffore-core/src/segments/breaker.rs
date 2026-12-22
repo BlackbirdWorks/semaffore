@@ -2,7 +2,10 @@
 //! failed calls to the store and, once open, refuses calls until a cool-down has passed. Time is a monotonic offset
 //! given by the caller (an injected clock).
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use arc_swap::ArcSwap;
 
 /// Consecutive failed calls that open a breaker by default (semaphore `DefaultBreakerFailures`).
 const DEFAULT_FAILURES: u32 = 5;
@@ -68,7 +71,7 @@ pub enum Outcome {
 /// use std::time::Duration;
 /// use semaffore_core::segments::{Breaker, BreakerState, BreakerTuning, Outcome};
 ///
-/// let mut breaker = Breaker::new(BreakerTuning::new(Some(1), None));
+/// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
 /// let generation = breaker.allow(Duration::ZERO);
 /// if let Some(generation) = generation {
 ///     breaker.record(generation, Outcome::Failure, Duration::ZERO);
@@ -76,9 +79,19 @@ pub enum Outcome {
 /// assert_eq!(breaker.state(), BreakerState::Open);
 /// assert_eq!(breaker.allow(Duration::from_secs(9)), None);
 /// ```
-#[derive(Debug, Clone)]
+///
+/// It takes no lock: the whole state is one value that is swapped whole, a change is a compare and swap against the
+/// value it was made from, and is made again from the newer one when another task won. So of the tasks that meet the
+/// end of a cool-down together exactly one gets the probe.
+#[derive(Debug)]
 pub struct Breaker {
     tuning: BreakerTuning,
+    machine: ArcSwap<Machine>,
+}
+
+/// What a [`Breaker`] is at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Machine {
     state: BreakerState,
     opened_at: Duration,
     failures: u32,
@@ -89,40 +102,70 @@ pub struct Breaker {
 impl Breaker {
     /// A closed breaker.
     #[must_use]
-    pub const fn new(tuning: BreakerTuning) -> Self {
+    pub fn new(tuning: BreakerTuning) -> Self {
         Self {
             tuning,
-            state: BreakerState::Closed,
-            opened_at: Duration::ZERO,
-            failures: 0,
-            generation: 0,
-            probing: false,
+            machine: ArcSwap::from_pointee(Machine {
+                state: BreakerState::Closed,
+                opened_at: Duration::ZERO,
+                failures: 0,
+                generation: 0,
+                probing: false,
+            }),
         }
     }
 
     /// The state now.
     #[must_use]
-    pub const fn state(&self) -> BreakerState {
-        self.state
+    pub fn state(&self) -> BreakerState {
+        self.machine.load().state
     }
 
     /// The consecutive failures that a closed breaker has counted.
     #[must_use]
-    pub const fn failures(&self) -> u32 {
-        self.failures
+    pub fn failures(&self) -> u32 {
+        self.machine.load().failures
     }
 
-    const fn next_generation(&mut self) {
-        self.generation = self.generation.saturating_add(1);
+    // one step of the machine; a step that changes nothing writes nothing
+    fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> R {
+        let mut current = self.machine.load_full();
+        loop {
+            let mut next = *current;
+            let out = step(&mut next);
+            if next == *current {
+                return out;
+            }
+            let found = self.machine.compare_and_swap(&current, Arc::new(next));
+            if Arc::ptr_eq(&found, &current) {
+                return out;
+            }
+            current = Arc::clone(&found);
+        }
     }
 
     /// May a call go to the store at `now`? `Some` holds the generation to report the result with. An open breaker
     /// whose cool-down has passed lets exactly one call through, the probe.
-    pub fn allow(&mut self, now: Duration) -> Option<u64> {
+    pub fn allow(&self, now: Duration) -> Option<u64> {
+        self.change(|machine| machine.allow(now, self.tuning))
+    }
+
+    /// Report the result of a call that [`Breaker::allow`] let through.
+    pub fn record(&self, generation: u64, outcome: Outcome, now: Duration) {
+        self.change(|machine| machine.record(generation, outcome, now, self.tuning));
+    }
+}
+
+impl Machine {
+    const fn next_generation(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    fn allow(&mut self, now: Duration, tuning: BreakerTuning) -> Option<u64> {
         match self.state {
             BreakerState::Closed => {}
             BreakerState::Open => {
-                if now.saturating_sub(self.opened_at) < self.tuning.cooldown {
+                if now.saturating_sub(self.opened_at) < tuning.cooldown {
                     return None;
                 }
                 self.state = BreakerState::HalfOpen;
@@ -140,8 +183,13 @@ impl Breaker {
         Some(self.generation)
     }
 
-    /// Report the result of a call that [`Breaker::allow`] let through.
-    pub const fn record(&mut self, generation: u64, outcome: Outcome, now: Duration) {
+    const fn record(
+        &mut self,
+        generation: u64,
+        outcome: Outcome,
+        now: Duration,
+        tuning: BreakerTuning,
+    ) {
         if generation != self.generation {
             return;
         }
@@ -149,7 +197,7 @@ impl Breaker {
             (BreakerState::Closed, Outcome::Success) => self.failures = 0,
             (BreakerState::Closed, Outcome::Failure) => {
                 self.failures = self.failures.saturating_add(1);
-                if self.failures >= self.tuning.failures {
+                if self.failures >= tuning.failures {
                     self.open(now);
                 }
             }

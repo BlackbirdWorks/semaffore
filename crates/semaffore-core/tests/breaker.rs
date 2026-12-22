@@ -139,7 +139,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does() {
     use Step::{Allow, Record, Stale};
     let ms = Duration::from_millis;
     for (name, steps) in breaker_cases() {
-        let mut breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
+        let breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
         let mut generations: Vec<u64> = Vec::new();
         for (at, (step, state, failures)) in steps.into_iter().enumerate() {
             match step {
@@ -164,6 +164,27 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does() {
                 "{name}: step {at}"
             );
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
+    const TASKS: usize = 64;
+    for round in 0..50 {
+        let breaker = Arc::new(Breaker::new(BreakerTuning::new(Some(1), Some(COOLDOWN))));
+        let generation = breaker.allow(Duration::ZERO).unwrap();
+        breaker.record(generation, Failure, Duration::ZERO);
+        let start = Arc::new(tokio::sync::Barrier::new(TASKS));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..TASKS {
+            let (breaker, start) = (breaker.clone(), start.clone());
+            tasks.spawn(async move {
+                start.wait().await;
+                breaker.allow(COOLDOWN)
+            });
+        }
+        let probes = tasks.join_all().await.into_iter().flatten().count();
+        assert_eq!((probes, breaker.state()), (1, HalfOpen), "round {round}");
     }
 }
 
