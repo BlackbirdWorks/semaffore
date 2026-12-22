@@ -2480,6 +2480,70 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
 }
 
+/// A slot that moved to another primary after the slots were read: the first lookup is answered through the redirect,
+/// and so are the ones after it, with and without a transaction.
+#[tokio::test]
+async fn a_slot_that_moved_is_answered_by_its_new_primary() {
+    let (servers, nodes) = cluster("moved").await;
+    let (from, to) = (servers.first().unwrap(), servers.get(1).unwrap());
+    let (low, high) = slots_served(from, from.port);
+    let names: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| {
+            let slot = slot_of(&default_key("", n, semaffore_config::Layout::Set));
+            (low..=high).contains(&slot)
+        })
+        .take(2)
+        .collect();
+    let mut defs = String::from("segments:\n");
+    for (name, missing) in names.iter().zip(["", ", missingKey: unknown"]) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(from.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{missing}}}"
+        )
+        .unwrap();
+    }
+    let wanted: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "alice")).collect();
+    let mut stores = Vec::new();
+    for atomic in [", atomic: true", ", atomic: false"] {
+        let options = GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        };
+        let store = connect(&nodes, atomic, &options).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await, "{atomic}");
+        stores.push((atomic, segments(store, &defs)));
+    }
+    let id_of = |server: &Server| server.cli(&["CLUSTER", "MYID"]);
+    for name in &names {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        let slot = slot_of(&key).to_string();
+        to.cli(&["CLUSTER", "SETSLOT", &slot, "IMPORTING", &id_of(from)]);
+        from.cli(&["CLUSTER", "SETSLOT", &slot, "MIGRATING", &id_of(to)]);
+        let port = to.port.to_string();
+        from.cli(&["MIGRATE", "127.0.0.1", &port, &key, "0", "5000"]);
+        for server in &servers {
+            server.cli(&["CLUSTER", "SETSLOT", &slot, "NODE", &id_of(to)]);
+        }
+        assert_eq!(to.cli(&["SISMEMBER", &key, "alice"]), "1", "{name}: moved");
+    }
+    for (atomic, segments) in &stores {
+        for round in 0..2 {
+            let got = segments.prefetch(&wanted).await;
+            for (segment, id) in &wanted {
+                let subject = Value::String((*id).to_owned());
+                assert_eq!(
+                    got.state(segment, Some(&subject)),
+                    SegmentState::Member,
+                    "{atomic}: round {round}: {segment}"
+                );
+            }
+        }
+    }
+}
+
 /// After commands went to a hung node the healthy nodes still answer at once. Two rounds: after the node timeout of the
 /// cluster (15 s) the healthy nodes answer `CLUSTERDOWN`, to semaphore too.
 async fn healthy_stay_answered(

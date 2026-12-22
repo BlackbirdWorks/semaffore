@@ -3,8 +3,9 @@
 //!
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
 //! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
-//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot (semaphore
-//! sends them in one `DoMulti`, which answers each command; the client library here answers a request only as a whole).
+//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot. Each
+//! lookup goes to the client of the primary that owns its slot ([`shards`]), so a node that hangs or is down costs
+//! only its own lookups; a `MOVED` or `ASK` answer is sent once more by the cluster client and the slots are read again.
 //! Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
 //! and the batch has no transaction (`atomic: false`): valkey-go never sends `MULTI`/`EXEC` again. The count and the
