@@ -3,3 +3,5 @@
 /Plan.md
 /dist
 /release/THIRD_PARTY_LICENSES.txt
+/fuzz/target
+/fuzz/artifacts

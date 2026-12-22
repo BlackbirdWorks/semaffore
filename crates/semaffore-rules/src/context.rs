@@ -16,6 +16,18 @@ pub struct EvalContext<'a> {
 
 impl<'a> EvalContext<'a> {
     /// A context.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::EvalContext;
+    /// use serde_json::Map;
+    ///
+    /// let attrs = Map::new();
+    /// let ctx = EvalContext::new(&attrs, "user-1", false);
+    /// assert_eq!(ctx.key, "user-1");
+    /// assert!(!ctx.anonymous);
+    /// ```
     #[must_use]
     pub const fn new(attributes: &'a Map<String, Value>, key: &'a str, anonymous: bool) -> Self {
         Self {
