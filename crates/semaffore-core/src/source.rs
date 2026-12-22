@@ -64,6 +64,7 @@ pub struct Object {
 
 /// Why a source could not answer. The text never holds the content of an object.
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceError {
     /// The object does not exist.
     #[error("object not found")]
