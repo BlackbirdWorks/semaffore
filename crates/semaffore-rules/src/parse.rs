@@ -15,6 +15,7 @@ use crate::version::Version;
 
 /// A query that cannot be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ParseError {
     /// The query is empty.
     #[error("invalid rule: the query is empty")]

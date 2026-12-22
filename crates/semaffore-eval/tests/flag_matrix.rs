@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, Queries, Reason, evaluate, validate_flag_file};
+use semaffore_eval::{Clock, Context, EvalInputs, Queries, Reason, evaluate, validate_flag_file};
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
 
@@ -86,7 +86,12 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         anonymous: false,
         attributes,
     };
-    let got = evaluate(flags.0.get("f")?, name, &ctx, &Now, &queries, &NoSegments);
+    let got = evaluate(
+        flags.0.get("f")?,
+        name,
+        &ctx,
+        EvalInputs::new(&Now, &queries, &NoSegments),
+    );
     let error = got.reason == Reason::Error;
     let mut out = json!({
         "reason": match got.reason {

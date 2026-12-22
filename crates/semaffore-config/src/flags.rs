@@ -50,6 +50,7 @@ pub struct ProgressiveRollout {
 /// A targeting rule or the default rule.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Rule {
     /// Name.
     pub name: Option<String>,
@@ -80,6 +81,7 @@ pub struct Experimentation {
 /// Fields of a flag changed at a date.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ScheduledStep {
     /// When it applies.
     pub date: Option<UtcTime>,
@@ -109,6 +111,7 @@ pub struct ScheduledStep {
 /// Span attributes a flag adds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSpanAttributes {
     /// Request headers.
     #[serde(default)]
@@ -121,6 +124,7 @@ pub struct FlagSpanAttributes {
 /// One flag.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Flag {
     /// Track events.
     pub track_events: Option<bool>,
@@ -154,6 +158,7 @@ pub struct Flag {
 /// A flag file: flag key to flag, no header. Keys keep their source text (`on`, `123`, `2024-01-01`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(transparent)]
+#[non_exhaustive]
 pub struct Flags(pub BTreeMap<String, Flag>);
 
 impl Flags {
