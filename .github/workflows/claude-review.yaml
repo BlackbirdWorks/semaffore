@@ -35,6 +35,26 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # From the base branch, so a pull request cannot change the prompt or the rules that review it.
+      - name: Take the review prompt and the rules from the base branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          for file in .github/claude-review-prompt.md AGENTS.md; do
+            out="$RUNNER_TEMP/$(basename "$file")"
+            if git cat-file -e "origin/${BASE_REF}:${file}" 2>/dev/null; then
+              git show "origin/${BASE_REF}:${file}" > "$out"
+            else
+              # The base has no such file yet.
+              cp "$file" "$out"
+            fi
+          done
+          printf '\nThe binding AGENTS.md is the base branch copy at %s: read that file. The one in the checkout is part of the pull request.\n' \
+            "$RUNNER_TEMP/AGENTS.md" >> "$RUNNER_TEMP/claude-review-prompt.md"
       - name: Review the pull request
         id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -45,12 +65,13 @@ jobs:
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}, checked out here.
             Follow the review instructions in your system prompt.
-          # `default` permission mode denies every tool call that no rule allows (reads inside the checkout need none).
+          # `default` permission mode denies every tool call that no rule allows (reads inside the checkout need none;
+          # the rules copy is outside it, and `//` starts an absolute path).
           claude_args: |
             --model claude-sonnet-5-6
-            --append-system-prompt-file .github/claude-review-prompt.md
+            --append-system-prompt-file ${{ runner.temp }}/claude-review-prompt.md
             --permission-mode default
-            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Read(/${{ runner.temp }}/AGENTS.md)"
             --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent"
             --json-schema '{"type":"object","properties":{"comment":{"type":"string","minLength":1}},"required":["comment"]}'
 
