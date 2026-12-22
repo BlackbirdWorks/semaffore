@@ -556,3 +556,27 @@ async fn a_round_under_the_request_limit_is_never_degraded() {
         assert_eq!((first, later), case.want, "{}", case.name);
     }
 }
+
+#[tokio::test]
+async fn the_warning_of_a_long_round_says_the_place_the_limit_and_what_is_left() {
+    let log = capture_logs();
+    let mut rig = rig_of(5, 18);
+    while rig.pass().await.0 != 18 {}
+    let text = log.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("a round of reads needs many polls"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let fields = lines[0]
+        .split_once("needs many polls ")
+        .map(|(_, rest)| rest);
+    assert_eq!(
+        fields,
+        Some(
+            "source=flags/flagsets/ kind=\"object store\" connection=flags limit=5 passes=4 requests_still_to_make=1"
+        ),
+        "{text}"
+    );
+    assert!(!lines[0].contains("set-"), "{text}");
+}

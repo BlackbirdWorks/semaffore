@@ -1572,7 +1572,7 @@ impl Loader {
         if paged {
             self.round.paid_part();
         }
-        self.round.note(&outcome);
+        self.round.note(connection, prefix, &outcome);
         if let Ok(found) = &outcome {
             self.round.keep(connection, prefix, exact, found);
         }
@@ -1608,7 +1608,7 @@ impl Loader {
             return Some(Err(known));
         }
         let outcome = fetch(source.as_ref(), info, limit).await;
-        self.round.note(&outcome);
+        self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
         }

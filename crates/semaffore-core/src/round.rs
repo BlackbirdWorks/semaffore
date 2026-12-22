@@ -4,7 +4,7 @@
 //! pass ended is used by the next one with no request, and the files it read are held by the caches of the loader, so
 //! a round of R requests ends in ceil(R / limit) passes. A listing that was not ended resumes inside its source.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ratelimit::REFUSED;
 use crate::source::{ObjectInfo, SourceError, Version};
@@ -29,6 +29,8 @@ pub struct Round {
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
     refused: usize,
+    // what the refused requests of this pass asked for: one flag file that many flag sets name is one request to make
+    wanted: BTreeSet<(String, String)>,
     paid: bool,
     hard: bool,
     passes: u32,
@@ -40,7 +42,7 @@ pub struct Round {
 pub struct Long {
     /// Passes of the round that made a request.
     pub passes: u32,
-    /// Requests the last pass was refused: at least this many are still to make.
+    /// Objects and listings the last pass was refused: at least this many are still to make.
     pub to_make: usize,
 }
 
@@ -52,6 +54,7 @@ impl Round {
         }
         self.scope = scope;
         self.refused = 0;
+        self.wanted.clear();
         self.paid = false;
         self.hard = false;
     }
@@ -107,13 +110,14 @@ impl Round {
 
     /// The outcome of one request: an answer of the store is progress, a refusal of the limit cuts the pass, any
     /// other failure ends the round.
-    pub fn note<T>(&mut self, outcome: &Result<T, SourceError>) {
+    pub fn note<T>(&mut self, connection: &str, key: &str, outcome: &Result<T, SourceError>) {
         match outcome {
             Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
                 self.paid = true;
             }
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
+                self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
             Err(
                 SourceError::Failed(_)
@@ -164,7 +168,7 @@ impl Round {
         self.warned = true;
         Some(Long {
             passes: self.passes,
-            to_make: self.refused,
+            to_make: self.wanted.len(),
         })
     }
 
