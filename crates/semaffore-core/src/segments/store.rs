@@ -109,6 +109,10 @@ pub enum StoreError {
     /// The store answered something that is not the reply to the command.
     #[error("the segment store sent a malformed reply")]
     Protocol,
+    /// The key holds a value of another type: the store answered about that key alone. It reads as
+    /// [`StoreError::Protocol`] does.
+    #[error("the segment store sent a malformed reply")]
+    WrongType,
 }
 
 /// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one

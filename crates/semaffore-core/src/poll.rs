@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::loader::Loader;
 use crate::refresh::Places;
+use crate::segments::PassLine;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Snapshot, Status};
 pub use crate::supervisor::run_lanes;
@@ -576,15 +577,28 @@ pub async fn run_holder_traced(
 ) {
     loop {
         let snapshot = registry.load();
-        let mut failed = 0_usize;
+        // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
+        let (mut told, mut quiet) = (0_usize, 0_usize);
         for state in snapshot.sets() {
             if let Some(handle) = &state.segments {
-                failed = failed.saturating_add(handle.0.refresh_held_traced(tracer.as_ref()).await);
+                let failed = handle.0.refresh_held_by_connection(tracer.as_ref()).await;
+                for (connection, failed) in failed {
+                    if connection_down(&connection, &snapshot) {
+                        quiet = quiet.saturating_add(failed);
+                    } else {
+                        told = told.saturating_add(failed);
+                    }
+                }
             }
         }
-        if failed > 0 {
+        if told > 0 {
             tracing::warn!(
-                failed,
+                failed = told,
+                "held segment sets could not be read, the last set keeps answering until its ttl"
+            );
+        } else if quiet > 0 {
+            tracing::debug!(
+                failed = quiet,
                 "held segment sets could not be read, the last set keeps answering until its ttl"
             );
         }
@@ -749,38 +763,42 @@ pub async fn run_meta_watch_traced(
                     continue;
                 };
                 let due = handle.0.watch_due(&connection, now, &mut jitter);
-                let probe = handle.0.watch_probe(&connection, now, due);
-                if due.snapshots || due.lookups || probe {
-                    work.push((Arc::clone(&handle.0), due, probe));
+                let checks = handle.0.watch_probe(&connection, now);
+                if due.snapshots || due.lookups || !checks.is_empty() {
+                    work.push((Arc::clone(&handle.0), due, checks));
                 }
             }
             if !work.is_empty() {
                 on_pass(true);
                 let (name, done, pass_tracer) =
                     (connection.clone(), Arc::clone(&on_pass), tracer.clone());
+                let served = Arc::clone(&registry);
                 let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let alive = Arc::clone(&progress);
                 running = Some(Running {
                     work: Box::pin(async move {
-                        for (segments, due, probe) in work {
-                            // the check of the store first, then the reads, then its line (semaphore `poll`)
+                        let mut lines = Vec::new();
+                        for (segments, due, checks) in work {
+                            // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
-                                let failed = if probe {
-                                    segments.probe_store(&name).await
-                                } else {
-                                    None
-                                };
+                                let failed = segments.ask_store(&name, checks).await;
+                                lines.extend(failed.into_iter().map(PassLine::Check));
                                 segments
-                                    .watch_pass_traced(&name, due, pass_tracer.as_ref())
+                                    .watch_pass_lines(&name, due, pass_tracer.as_ref(), &mut lines)
                                     .await;
-                                if let Some(error) = failed {
-                                    segments.report_probe(&name, error);
-                                }
                             });
                             if read.catch_unwind().await.is_err() {
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        // the lines after every read of the pass, by the state of the whole connection
+                        // (semaphore `reportErrors`)
+                        if !lines.is_empty() {
+                            let down = connection_down(&name, &served.load());
+                            for line in lines {
+                                line.write(&name, down);
+                            }
                         }
                         done(false);
                     }),
