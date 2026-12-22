@@ -148,11 +148,11 @@ meet the rule yet and new and changed code must.
   `ManualWaiter`). The doubles live in `crates/semaffore-testhelpers`. Randomness (`Spread` seed) and the stores are
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
-  environment and the roots of the file system are passed in as values and not read as globals (today
-  `crates/semaffore-core/src/secret.rs`, `crates/semaffore/src/wire.rs`, `crates/semaffore/src/app.rs`,
-  `crates/semaffore/src/main.rs` and `crates/semaffore-testhelpers/src/slow.rs` read the environment directly), and no
-  fixed sleep in a test (`crates/semaffore-valkey/tests` and `crates/semaffore/tests/process.rs` still have some; a
-  sleep that stays says why in a comment).
+  environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
+  that reads it; `resolve_secret_with` and `slow_factor_from` take a lookup; today `crates/semaffore/src/wire.rs`,
+  `crates/semaffore/src/app.rs`, `resolve_secret` and `slow_factor` still read the environment directly), and no
+  fixed sleep in a test (`crates/semaffore/tests/process.rs` still has one; a sleep that stays says why in a
+  comment).
 - **Table tests.** One `#[test]` or `#[tokio::test]` for each behaviour, with a table of named cases: an array of a
   local `struct Case { name, input, want }`, the case name in every assertion message. The workspace does not depend on
   `rstest`, so none is used. Cases are independent and order-free. The expected value is written out as a `want` value
@@ -177,8 +177,9 @@ meet the rule yet and new and changed code must.
 - **`#[must_use]`** on a result that must not be dropped and on builders (the repository has it on constructors and
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
   struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
-  force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel` and `s3`
-  follow this; the `core`, `valkey` and `semaffore` crates have none yet (from now on).
+  force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel`, `s3`
+  and `valkey` follow this; in `core` `SourceError`, `UsageError` and `InitError` do, and `RefreshError` and the
+  `semaffore` crate do not yet (from now on).
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
   errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
   (none today).
