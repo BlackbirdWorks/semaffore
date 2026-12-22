@@ -403,7 +403,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
         Readiness::Ready(_) if state.settings.store_wait.holds(&state.registry.load()) => {
             Readiness::NotReady("waiting-for-segment-stores")
         }
-        other => other,
+        other @ (Readiness::Ready(_) | Readiness::NotReady(_)) => other,
     };
     match readiness {
         Readiness::Ready(word) => probe(
