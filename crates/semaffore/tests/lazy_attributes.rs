@@ -42,6 +42,7 @@ fn a_lazy_attribute_is_built_only_while_the_span_records() {
                 trusted_caller: false,
                 version: "test".to_owned(),
                 ca_pem: None,
+                variables: semaffore_otel::Variables::default(),
             },
             exporter,
         ));

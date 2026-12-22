@@ -26,6 +26,22 @@ const CONTEXTS: [&str; 2] = [r#"{"targetingKey":"u"}"#, r#"{"targetingKey":"u","
 const ROWS: &str = include_str!("golden/flag_matrix_rows.jsonl");
 const GAPS: &str = include_str!("golden/flag_matrix_gaps.jsonl");
 
+/// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
+/// the whole corpus finds no undefined behaviour that a spread sample does not, so under Miri a sample is the default
+/// (`SEMAFFORE_SAMPLE` changes the bound, zero reads everything); every other run reads all rows.
+fn sample() -> Option<usize> {
+    let set = std::env::var("SEMAFFORE_SAMPLE")
+        .ok()
+        .and_then(|rows| rows.parse().ok());
+    set.or_else(|| cfg!(miri).then_some(300))
+        .filter(|rows| *rows > 0)
+}
+
+/// Every `step`th row, so that the sample spreads over the whole corpus.
+fn step(total: usize) -> usize {
+    sample().map_or(1, |rows| total.div_ceil(rows).max(1))
+}
+
 /// The flag file as the loader keeps it, or `None` when it refuses the file.
 fn loaded(text: &str) -> Option<Flags> {
     Flags::from_yaml(text)
@@ -140,11 +156,12 @@ fn the_field_by_form_matrix_agrees_with_the_go_relay() {
     let mut unexpected = Vec::new();
     let mut closed = Vec::new();
     let mut count = 0usize;
-    for line in ROWS.lines() {
+    let rows: Vec<&str> = ROWS.lines().collect();
+    for (at, line) in rows.iter().enumerate().step_by(step(rows.len())) {
         let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
         let text = row["y"].as_str().unwrap_or_default();
-        let found = difference(&row, count - 1);
+        let found = difference(&row, at);
         match (found, gaps.contains_key(text)) {
             (Some(what), false) => unexpected.push(format!(
                 "ROW {}",
@@ -154,7 +171,7 @@ fn the_field_by_form_matrix_agrees_with_the_go_relay() {
             _ => {}
         }
     }
-    assert!(count > 2_000, "rows: {count}");
+    assert!(sample().is_some() || count > 2_000, "rows: {count}");
     assert!(closed.is_empty(), "gaps that closed: {closed:?}");
     assert!(
         unexpected.is_empty(),
