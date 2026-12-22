@@ -25,21 +25,20 @@ public is refused. Only when `publish` failed, re-run the failed job of the same
 
 ## How the release binary is built
 
-A release builds each binary with profile-guided optimisation (PGO); amd64 also gets BOLT. The profile comes from a
-fixed training workload against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
+A release builds each binary with profile-guided optimisation (PGO). The profile comes from a fixed training workload
+against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
 No profile is committed: each release gathers its own, on an x86_64 and on an arm64 runner
 (`.github/ci-scripts/pgo-train.sh`). The arm64 binary is cross-built with the arm64 profile.
 
-The plain build is made first. When a later step fails, the release goes on with the plain binary (amd64: PGO only when
-just BOLT fails) and the run says so in a warning and in its summary: read the summary of a release run. A dry run does
-the same steps and publishes nothing. The optimised binary is not bit-for-bit reproducible, because each profile run
-differs a little; signatures, attestations and SBOMs are made of the file that is published.
+The plain build is made first. When a later step fails, the release goes on with the plain binary and the run says so
+in a warning and in its summary: read the summary of a release run. A dry run does the same steps and publishes
+nothing. The optimised binary is not bit-for-bit reproducible, because each profile run differs a little; signatures,
+attestations and SBOMs are made of the file that is published.
 
 To build one yourself (Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 
 ```sh
-task pgo    # fresh profile and optimised binary for this machine in target/pgo; BOLT too when llvm-bolt is found
-task bolt   # the same, refused without llvm-bolt and merge-fdata
+task pgo    # fresh profile and optimised binary for this machine in target/pgo
 ```
 
 `cargo build --release`, CI and the tests need no profile.

@@ -14,19 +14,12 @@ tasks:
     cmds:
       - cargo build --locked --release -p semaffore
   pgo:
-    desc: Release binary optimised with a fresh profile into target/pgo (needs Docker, aws CLI, llvm-tools-preview; BOLT too when llvm-bolt is found)
+    desc: Release binary optimised with a fresh profile into target/pgo (needs Docker, aws CLI, llvm-tools-preview)
     cmds:
       - .github/ci-scripts/pgo-train.sh profile "{{.CARGO_TARGET_DIR}}/pgo/semaffore.profdata"
       - |
         host=$(rustc -vV | sed -n 's/^host: //p')
         .github/ci-scripts/pgo-train.sh optimize "$host" "{{.CARGO_TARGET_DIR}}/pgo/semaffore.profdata" "{{.CARGO_TARGET_DIR}}/pgo/semaffore"
-  bolt:
-    desc: task pgo, refused without llvm-bolt and merge-fdata (on PATH or in LLVM_BOLT and MERGE_FDATA)
-    preconditions:
-      - sh: command -v "${LLVM_BOLT:-llvm-bolt}" && command -v "${MERGE_FDATA:-merge-fdata}"
-        msg: llvm-bolt and merge-fdata are needed
-    cmds:
-      - task: pgo
   fmt-check:
     desc: Format check (CI job fmt)
     cmds:

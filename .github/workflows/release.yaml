@@ -13,7 +13,7 @@ name: Release
 # a repository setting) stops a run from any other ref before the job starts. Everything is also verified against the
 # signer identity `release.yaml@refs/heads/main`, so an artifact signed by a run on another ref fails the verification.
 # What a run publishes:
-#   - binaries built with a PGO profile (amd64 and arm64) and BOLT (amd64), gathered from the fixed training workload of
+#   - binaries built with a PGO profile (amd64 and arm64), gathered from the fixed training workload of
 #     bench/compare/train.py (.github/ci-scripts/pgo-train.sh). A target for which that fails ships the plain build and
 #     the run says so in a warning and in its summary,
 #   - GitHub Release with the archives (linux amd64 and arm64), the third-party licence notice, checksums, SBOMs and the
@@ -281,10 +281,6 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
-      - name: Install BOLT (without it the amd64 binary is PGO only, said in the next step)
-        continue-on-error: true
-        timeout-minutes: 5
-        run: .github/ci-scripts/install-release-tools.sh bolt
       - name: Download the arm64 profile
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -297,8 +293,6 @@ jobs:
         timeout-minutes: 60
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-          LLVM_BOLT: /usr/lib/llvm-18/bin/llvm-bolt
-          MERGE_FDATA: /usr/lib/llvm-18/bin/merge-fdata
         run: |
           .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
           rustup component add llvm-tools-preview
@@ -306,7 +300,7 @@ jobs:
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
         run: |
-          echo "::warning title=PGO/BOLT::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "::warning title=PGO::the profile step did not finish: a binary it did not replace is the PLAIN build"
           echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
       - name: List the artifacts
         run: |
@@ -362,10 +356,6 @@ jobs:
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
           .github/ci-scripts/export-binaries.sh prebuilt
-      - name: Install BOLT (without it the amd64 binary is PGO only, said in the next step)
-        continue-on-error: true
-        timeout-minutes: 5
-        run: .github/ci-scripts/install-release-tools.sh bolt
       - name: Download the arm64 profile
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -378,15 +368,13 @@ jobs:
         timeout-minutes: 60
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
-          LLVM_BOLT: /usr/lib/llvm-18/bin/llvm-bolt
-          MERGE_FDATA: /usr/lib/llvm-18/bin/merge-fdata
         run: |
           rustup component add llvm-tools-preview
           .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64/arm64.profdata" prebuilt
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
         run: |
-          echo "::warning title=PGO/BOLT::the profile step did not finish: a binary it did not replace is the PLAIN build"
+          echo "::warning title=PGO::the profile step did not finish: a binary it did not replace is the PLAIN build"
           echo "- WARNING: the profile step did not finish: a binary it did not replace is the PLAIN build" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the binaries and the licence notice
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

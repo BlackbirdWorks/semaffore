@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fixed training workload of the PGO and BOLT builds: `train.py RUN RELAY_BINARY LOADGEN_BINARY`.
+"""The fixed training workload of the PGO build: `train.py RUN RELAY_BINARY LOADGEN_BINARY`.
 
 It reuses the data and containers of `compare.py` (100 keyed flag sets, segment members in Valkey), adds one public
 flag set, starts the relay as a child process, sends the request counts of `MIX`, checks that every answer has the
