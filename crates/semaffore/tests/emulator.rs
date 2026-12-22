@@ -961,7 +961,9 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     let (emulator, _bucket, _) = Box::pin(seeded("round", 1)).await;
     emulator.put("bucket-round", "f.yaml", flags(1)).await;
     for i in 0..60 {
-        let body = format!("name: r{i:02}\nflags:\n  - key: f.yaml\n").into_bytes();
+        // a key of its own: public sets may not share a flag key
+        let body =
+            format!("name: r{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n").into_bytes();
         emulator
             .put("bucket-round", &format!("round/r{i:02}.yaml"), body)
             .await;
