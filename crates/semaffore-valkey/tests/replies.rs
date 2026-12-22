@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
-use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_valkey::{GlideOptions, ValkeyStore};
+use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -27,6 +27,10 @@ struct Script {
     exec: Option<String>,
     /// When set, `element` is the reply only of the lookups whose key holds this text.
     only_key: Option<&'static str>,
+    /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
+    slots: Option<String>,
+    /// The node never answers a lookup, nor anything that comes after it on that connection.
+    mute: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -148,6 +152,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
     let mut aborted = false;
+    let mut silent = false;
     let mut chunk = [0_u8; 4096];
     loop {
         let Ok(n) = socket.read(&mut chunk).await else {
@@ -166,8 +171,14 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             let name = words
                 .first()
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
+            silent |= script.mute && (name == "MULTI" || is_lookup(&words));
+            if silent {
+                continue;
+            }
             let reply = match name.as_str() {
-                "CLUSTER" if cluster.is_some() => cluster.map_or_else(String::new, slots_of),
+                "CLUSTER" if cluster.is_some() => script
+                    .slots
+                    .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
                 "HELLO" => {
                     let mode = if cluster.is_some() {
                         "$7\r\ncluster"
@@ -469,4 +480,61 @@ async fn a_malformed_reply_on_one_cluster_group_fails_the_whole_call() {
         );
         assert!(!failed, "{extra}: healed tally");
     }
+}
+
+/// `CLUSTER SLOTS` of two nodes: the first owns the slots up to `end`, the second the rest.
+fn split_slots(first: u16, second: u16, end: u16) -> String {
+    let range = |from: u16, to: u16, port: u16, id: char| {
+        format!(
+            "*3\r\n:{from}\r\n:{to}\r\n*4\r\n$9\r\n127.0.0.1\r\n:{port}\r\n$40\r\n{}\r\n*0\r\n",
+            id.to_string().repeat(40)
+        )
+    };
+    format!(
+        "*2\r\n{}{}",
+        range(0, end, first, '0'),
+        range(end.saturating_add(1), 16383, second, '1')
+    )
+}
+
+/// A group that is never answered holds no other back: with more slot groups than may be in flight at once, every
+/// other group and the plain one are still sent and answered inside the one `lookupTimeout`.
+#[tokio::test]
+async fn a_silent_group_does_not_keep_the_later_groups_from_being_sent() {
+    let mut keys: Vec<String> = (0..20).map(|n| format!("checked-{n}")).collect();
+    keys.sort_by_key(|key| slot_of(key));
+    // the groups are sent in the order of their slots: the first one is alone on the node that never answers
+    let end = slot_of(&keys[0]);
+    assert!(slot_of(&keys[1]) > end, "the first slot holds one key");
+    let plain = (0..1000)
+        .map(|n| format!("plain-{n}"))
+        .find(|key| slot_of(key) > end)
+        .unwrap();
+    let (silent, answering) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let slots = Some(split_slots(silent.port, answering.port, end));
+    silent.set(Script {
+        slots: slots.clone(),
+        mute: true,
+        ..Script::default()
+    });
+    answering.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let members = |key: &String| Command::Members {
+        key: key.clone(),
+        ids: vec!["alice".to_owned()],
+    };
+    let mut commands: Vec<Command> = keys
+        .iter()
+        .flat_map(|key| [Command::Exists { key: key.clone() }, members(key)])
+        .collect();
+    commands.push(members(&plain));
+    // the client library waits longer than the lookup: the silent group lasts the whole lookupTimeout
+    let store = store_in_cluster(answering.port, ", timeouts: {io: 30s}").await;
+    let got = store.round_trip(&commands).await.unwrap();
+    let answered: Vec<bool> = got.iter().map(Result::is_ok).collect();
+    let want: Vec<bool> = (0..commands.len()).map(|index| index >= 2).collect();
+    assert_eq!(answered, want, "{got:?}");
+    assert!(matches!(got.last(), Some(Ok(Reply::Flags(_)))), "{got:?}");
 }

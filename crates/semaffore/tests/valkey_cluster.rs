@@ -1,12 +1,11 @@
 //! The whole relay (bootstrap, wiring, loader, router, flusher) on a real Valkey cluster of three nodes (9.1 by
 //! digest): lookup segments whose keys lie on nodes other than the seed, and the usage export. The expected answers
 //! are those of the Go relay on the same data. Feature `emulator`; the containers are started by the test, bounded by
-//! `PING` loops, and removed on drop.
+//! `PING` polls, and removed on drop.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
 use std::fmt::Write as _;
-use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,9 +18,10 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, free_port};
+use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;
+use tokio::process::Command;
 
 // valkey 9.1
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
@@ -37,6 +37,8 @@ const MIXED: [&str; 5] = ["alpha", "bravo", "kalpha", "charlie", "kbravo"];
 const AT: i64 = 4_102_444_799;
 /// The API key of the flag set, base64 so that no secret-looking literal is in the file.
 const TENANT: &str = "dGVuYW50LWtleQ==";
+/// How often a container is asked whether it is ready.
+const POLL: Duration = Duration::from_millis(100);
 /// The password of the ACL users, base64 for the same reason.
 const PASSWORD: &str = "cGFzc3dvcmQ=";
 
@@ -51,8 +53,8 @@ fn api_key() -> String {
     decode(TENANT)
 }
 
-fn docker(args: &[&str]) -> String {
-    let out = Process::new("docker").args(args).output().unwrap();
+async fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().await.unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
@@ -100,21 +102,18 @@ impl Server {
                     "/tmp/nodes.conf",
                 ]);
             }
-            let id = docker(&args);
+            let id = docker(&args).await;
             assert!(!id.is_empty(), "docker run gave no container id");
             let server = Self {
                 id,
                 port: port.parse().unwrap(),
             };
-            let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-            while Instant::now() < deadline {
-                if server.cli(&["PING"]) == "PONG" {
-                    return server;
-                }
-                if docker(&["inspect", "-f", "{{.State.Running}}", &server.id]) != "true" {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            let settled = wait_until(POLL, Duration::from_secs(60), async || {
+                server.cli(&["PING"]).await == "PONG" || !server.running().await
+            })
+            .await;
+            if settled && server.running().await {
+                return server;
             }
         }
         panic!("no valkey server started");
@@ -124,16 +123,20 @@ impl Server {
         format!("127.0.0.1:{}", self.port)
     }
 
-    fn cli(&self, args: &[&str]) -> String {
+    async fn running(&self) -> bool {
+        docker(&["inspect", "-f", "{{.State.Running}}", &self.id]).await == "true"
+    }
+
+    async fn cli(&self, args: &[&str]) -> String {
         let port = self.port.to_string();
         let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
         all.extend_from_slice(args);
-        docker(&all)
+        docker(&all).await
     }
 
     /// Calls the server has counted for a command (`INFO commandstats`).
-    fn calls(&self, command: &str) -> u64 {
-        let info = self.cli(&["INFO", "commandstats"]);
+    async fn calls(&self, command: &str) -> u64 {
+        let info = self.cli(&["INFO", "commandstats"]).await;
         let prefix = format!("cmdstat_{command}:calls=");
         info.lines()
             .find_map(|l| l.strip_prefix(&prefix))
@@ -145,7 +148,10 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        docker(&["rm", "-f", "-v", &self.id]);
+        // a drop cannot await: the removal at the end of a test blocks
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", "-v", &self.id])
+            .output();
     }
 }
 
@@ -158,29 +164,31 @@ async fn cluster() -> Vec<Server> {
     let mut create = vec!["--cluster", "create"];
     create.extend(addresses.iter().map(String::as_str));
     create.push("--cluster-yes");
-    let out = nodes.first().unwrap().cli(&create);
+    let out = nodes.first().unwrap().cli(&create).await;
     assert!(out.contains("All 16384 slots covered"), "{out}");
-    let deadline = Instant::now().checked_add(Duration::from_secs(30)).unwrap();
     for node in &nodes {
-        while !node.cli(&["CLUSTER", "INFO"]).contains("cluster_state:ok") {
-            assert!(Instant::now() < deadline, "cluster not ok");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let formed = wait_until(POLL, Duration::from_secs(30), async || {
+            node.cli(&["CLUSTER", "INFO"])
+                .await
+                .contains("cluster_state:ok")
+        })
+        .await;
+        assert!(formed, "cluster not ok");
     }
     nodes
 }
 
 /// `alice` in every segment; `flags` go to `valkey-cli` before the command (`-c` follows a cluster's redirects).
-fn seed(server: &Server, flags: &[&str]) {
-    let run = |command: [&str; 3]| {
+async fn seed(server: &Server, flags: &[&str]) {
+    let run = async |command: [&str; 3]| {
         let args: Vec<&str> = flags.iter().copied().chain(command).collect();
-        server.cli(&args);
+        server.cli(&args).await;
     };
     for name in SETS {
-        run(["SADD", &format!("semaphore:segment:{{{name}}}"), "alice"]);
+        run(["SADD", &format!("semaphore:segment:{{{name}}}"), "alice"]).await;
     }
     for name in KEYS {
-        run(["SET", &format!("semaphore:segment:{name}:alice"), "1"]);
+        run(["SET", &format!("semaphore:segment:{name}:alice"), "1"]).await;
     }
 }
 
@@ -377,8 +385,8 @@ struct Case {
 async fn lookups_on_a_cluster_answer_as_semaphore_does() {
     let nodes = cluster().await;
     let alone = Server::start(false).await;
-    seed(nodes.first().unwrap(), &["-c"]);
-    seed(&alone, &[]);
+    seed(nodes.first().unwrap(), &["-c"]).await;
+    seed(&alone, &[]).await;
     for name in ["bravo", "delta", "echo"] {
         assert!(slot_of(&format!("semaphore:segment:{{{name}}}")) > SEED_SLOTS_END);
     }
@@ -446,11 +454,14 @@ async fn lookups_on_a_cluster_answer_as_semaphore_does() {
             c.extra
         );
         for node in &nodes {
-            node.cli(&["CONFIG", "RESETSTAT"]);
+            node.cli(&["CONFIG", "RESETSTAT"]).await;
         }
         let relay = Relay::start(&connection, "tenant", "").await;
         assert_eq!(relay.values("").await, every(c.bulk), "{}", c.name);
-        let transactions: u64 = nodes.iter().map(|n| n.calls("multi")).sum();
+        let mut transactions = 0_u64;
+        for node in &nodes {
+            transactions = transactions.saturating_add(node.calls("multi").await);
+        }
         // a transaction that a redirect broke is not counted the same way, so only the answered rows are
         if c.bulk == "A" {
             assert_eq!(transactions, c.transactions, "{}", c.name);
@@ -469,7 +480,7 @@ async fn lookups_on_a_cluster_answer_as_semaphore_does() {
 async fn usage_of_a_cluster_is_written_and_read() {
     let nodes = cluster().await;
     let seed_node = nodes.first().unwrap();
-    seed(seed_node, &["-c"]);
+    seed(seed_node, &["-c"]).await;
     // the keys of one flag set share a slot through its hash tag; the set is chosen off the seed node
     let set = ["tenant", "team", "shop", "mobile", "web"]
         .into_iter()
@@ -492,7 +503,7 @@ async fn usage_of_a_cluster_is_written_and_read() {
     flusher.flush(&NoWait).await;
     for bucket in ["h:2099-12-31T23", "d:2099-12-31"] {
         let key = format!("semaphore:usage:v1:{{{set}}}:{bucket}");
-        let fields = seed_node.cli(&["-c", "HGETALL", &key]);
+        let fields = seed_node.cli(&["-c", "HGETALL", &key]).await;
         assert!(
             fields.contains("bravo") && fields.ends_with('2'),
             "{bucket}: {fields:?}"
@@ -500,7 +511,7 @@ async fn usage_of_a_cluster_is_written_and_read() {
     }
     let last = format!("semaphore:usage:v1:{{{set}}}:last");
     assert_eq!(
-        seed_node.cli(&["-c", "ZSCORE", &last, "bravo"]),
+        seed_node.cli(&["-c", "ZSCORE", &last, "bravo"]).await,
         AT.to_string()
     );
     relay.stop().await;
@@ -549,7 +560,8 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
                 nodes
                     .first()
                     .unwrap()
-                    .cli(&["-c", write, &key(&name), value]);
+                    .cli(&["-c", write, &key(&name), value])
+                    .await;
                 names.push(name);
             }
         }
@@ -564,16 +576,15 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         let value = relay.values(&format!("/{name}")).await;
         assert_eq!(value, format!("{name}=A"), "up");
     }
-    docker(&["stop", "-t", "0", &nodes.last().unwrap().id]);
-    let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
+    docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
-        while !node
-            .cli(&["CLUSTER", "INFO"])
-            .contains("cluster_state:fail")
-        {
-            assert!(Instant::now() < deadline, "cluster not down");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let down = wait_until(POLL, Duration::from_secs(60), async || {
+            node.cli(&["CLUSTER", "INFO"])
+                .await
+                .contains("cluster_state:fail")
+        })
+        .await;
+        assert!(down, "cluster not down");
     }
     for name in &names {
         let asked = Instant::now();
@@ -594,8 +605,8 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
 async fn a_user_without_info_is_connected_as_semaphore_does() {
     let nodes = cluster().await;
     let alone = Server::start(false).await;
-    seed(nodes.first().unwrap(), &["-c"]);
-    seed(&alone, &[]);
+    seed(nodes.first().unwrap(), &["-c"]).await;
+    seed(&alone, &[]).await;
     let password = decode(PASSWORD);
     let secret = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(secret.path(), &password).unwrap();
@@ -608,7 +619,7 @@ async fn a_user_without_info_is_connected_as_semaphore_does() {
             let grant = format!(">{password}");
             let mut args = vec!["ACL", "SETUSER", user, "on", &grant, "~*", "&*", "+@all"];
             args.extend(denied);
-            assert_eq!(server.cli(&args), "OK");
+            assert_eq!(server.cli(&args).await, "OK");
         }
     }
     let cases = [

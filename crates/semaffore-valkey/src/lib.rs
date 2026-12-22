@@ -1374,7 +1374,7 @@ impl ValkeyStore {
     ///
     /// # Errors
     /// [`WriteError`] when the command fails.
-    pub async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
         let mut pipeline = pipe();
         pipeline.cmd("SET").arg(key).arg(value);
         match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
@@ -1634,23 +1634,23 @@ impl ValkeyStore {
         let mut calls = Vec::with_capacity(groups.len());
         for (plain, indexes) in &groups {
             let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            let plain = *plain;
+            let (plain, indexes) = (*plain, indexes.clone());
             calls.push(
-                async move { self.batch_retry(&chosen, plain, trace, deadline).await }.boxed(),
+                async move {
+                    let answer = self.batch_retry(&chosen, plain, trace, deadline).await;
+                    (indexes, answer)
+                }
+                .boxed(),
             );
         }
-        // at most this many at once, so a call with many slots never opens one batch for each together
+        // At most this many at once, so a call with many slots never opens one batch for each together. A batch that
+        // ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended, and
+        // the later groups would miss the deadline unsent): each answer carries its own indexes.
         let answers: Vec<_> = futures::stream::iter(calls)
-            .buffered(MAX_CLUSTER_CONCURRENCY)
+            .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
             .collect()
             .await;
-        merge_groups(
-            commands.len(),
-            groups
-                .iter()
-                .map(|(_, indexes)| indexes.clone())
-                .zip(answers),
-        )
+        merge_groups(commands.len(), answers)
     }
 
     /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
