@@ -4,6 +4,7 @@
 //! attributes) and the server span of the `huma-middleware` tracing package. The adapter crate `semaffore-otel`
 //! implements [`Tracer`]; with no tracer configured nobody holds a [`Tracer`] and nothing here is called.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -358,7 +359,8 @@ pub type SharedTracer = Arc<dyn Tracer>;
 /// The source port carries no [`Trace`] (Go passes `ctx`), so the calls of a store read it from here to be children of
 /// `flagsource poll`.
 ///
-/// One loader runs one pass at a time, so one value serves one loader. Outside a pass it holds [`Trace::off`].
+/// Passes of different places run at the same time, each in its own task, so the value is kept by task: a call reads
+/// the pass of the task that makes it. Outside a pass it is [`Trace::off`].
 ///
 /// # Examples
 ///
@@ -368,20 +370,18 @@ pub type SharedTracer = Arc<dyn Tracer>;
 /// assert!(!PassTrace::default().current().is_on());
 /// ```
 #[derive(Debug, Clone, Default)]
-pub struct PassTrace(Arc<Mutex<Trace>>);
+pub struct PassTrace(Arc<Mutex<HashMap<Option<tokio::task::Id>, Trace>>>);
 
 impl PassTrace {
-    /// The handle that starts children of the running pass.
+    /// The handle that starts children of the pass of this task.
     #[must_use]
     pub fn current(&self) -> Trace {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn put(&self, trace: Trace) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = trace;
+            .get(&tokio::task::try_id())
+            .cloned()
+            .unwrap_or_else(Trace::off)
     }
 
     /// `tracer` for the loader whose passes this value follows: the same spans, and the flag source root span is the
@@ -404,9 +404,15 @@ impl Following {
     fn hold(&self, component: Component, span: Box<dyn Span>) -> Box<dyn Span> {
         match component {
             Component::FlagSource => {
-                self.pass.put(span.trace());
+                let task = tokio::task::try_id();
+                self.pass
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(task, span.trace());
                 Box::new(PassSpan {
                     span,
+                    task,
                     pass: self.pass.clone(),
                 })
             }
@@ -446,12 +452,23 @@ impl Tracer for Following {
 /// The root span of a pass: ending or dropping it clears the [`PassTrace`].
 struct PassSpan {
     span: Box<dyn Span>,
+    task: Option<tokio::task::Id>,
     pass: PassTrace,
+}
+
+impl PassSpan {
+    fn clear(&self) {
+        self.pass
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.task);
+    }
 }
 
 impl Span for PassSpan {
     fn finish(&mut self, end: SpanEnd) {
-        self.pass.put(Trace::off());
+        self.clear();
         self.span.finish(end);
     }
 
@@ -486,7 +503,7 @@ impl Span for PassSpan {
 
 impl Drop for PassSpan {
     fn drop(&mut self) {
-        self.pass.put(Trace::off());
+        self.clear();
     }
 }
 

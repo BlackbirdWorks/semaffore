@@ -13,6 +13,7 @@ use semaffore_otel::{OtelTracer, Settings, Variables};
 use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 
 /// Answers one request per step, then closes the connection.
 async fn server(steps: Vec<(u16, &'static str)>) -> String {
@@ -180,4 +181,70 @@ async fn each_operation_of_a_pass_is_one_client_span() {
         let text = format!("{:?} {:?}", call.events, call.status);
         assert!(!text.contains("hidden"), "{}: {text}", case.name);
     }
+}
+
+/// Each flag source place is a lane in its own task, and the S3 sources share one [`PassTrace`]: two passes that run
+/// at the same time keep their own calls, also after the other one ended.
+#[tokio::test]
+async fn two_passes_at_once_keep_their_own_calls() {
+    const LISTING: &str = "<ListBucketResult></ListBucketResult>";
+    let secret_file = concat!(
+        env!("CARGO_TARGET_TMPDIR"),
+        "/s3-spans-two-lanes-credential"
+    );
+    std::fs::write(secret_file, "test").unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let pass = PassTrace::default();
+    let shared: SharedTracer = tracer(&exporter);
+    let followed = pass.follow(shared);
+    let steps = vec![(200, LISTING), (200, "hidden-content"), (200, LISTING)];
+    let store = Arc::new(
+        source(&server(steps).await, secret_file)
+            .await
+            .with_pass_trace(pass),
+    );
+    let turn = Arc::new(Barrier::new(2));
+
+    let (tracer_a, store_a, turn_a) = (followed.clone(), store.clone(), turn.clone());
+    // the exporter forgets its spans when the tracer is dropped, so one handle stays until they are read
+    let tracer_b = followed.clone();
+    let lists = tokio::spawn(async move {
+        let mut root = tracer_a.background(Component::FlagSource, "a");
+        turn_a.wait().await; // both passes are open
+        turn_a.wait().await;
+        drop(store_a.list("hidden-prefix").await);
+        turn_a.wait().await; // the other lane reads
+        turn_a.wait().await; // and its pass ends
+        drop(store_a.list("hidden-prefix").await);
+        root.finish(SpanEnd::default());
+    });
+    let reads = tokio::spawn(async move {
+        turn.wait().await;
+        let mut root = tracer_b.background(Component::FlagSource, "b");
+        turn.wait().await;
+        turn.wait().await;
+        drop(store.read("hidden-key").await);
+        root.finish(SpanEnd::default());
+        turn.wait().await;
+    });
+    lists.await.unwrap();
+    reads.await.unwrap();
+
+    let spans = exporter.get_finished_spans().unwrap();
+    let root = |name: &str| {
+        let found = spans.iter().find(|span| span.name == name);
+        found.unwrap().span_context.span_id()
+    };
+    let parents = |name: &str| -> Vec<_> {
+        spans
+            .iter()
+            .filter(|span| span.name == name)
+            .map(|span| span.parent_span_id)
+            .collect()
+    };
+    let (a, b) = (root("flagsource a"), root("flagsource b"));
+    assert_eq!(
+        (parents("S3.ListObjectsV2"), parents("S3.GetObject")),
+        (vec![a, a], vec![b])
+    );
 }
