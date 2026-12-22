@@ -17,6 +17,7 @@ use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Monotonic, REFUSED};
 use semaffore_core::refresh::Places;
+use semaffore_core::report::IncompleteSource;
 use semaffore_core::segments::{ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -1651,6 +1652,58 @@ async fn unknown_fields_go_with_what_is_taken_over() {
             logs.lines_with("unknown fields cleared"),
             case.want,
             "{}: cleared",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// A segments prefix that cannot be listed is told, in the log and on `/info`, as a flag prefix is.
+#[tokio::test]
+async fn a_segments_prefix_that_cannot_be_listed_is_told() {
+    struct Case {
+        name: &'static str,
+        /// The prefix is listed once before it fails.
+        built: bool,
+    }
+    let cases = [
+        Case {
+            name: "it never listed",
+            built: false,
+        },
+        Case {
+            name: "it fails after the flag set was built",
+            built: true,
+        },
+    ];
+    for case in cases {
+        let logs = capture_logs();
+        let double = Double::new(&format!("{SET}segments:\n  - prefix: seg/\n"), ONE);
+        double.put("seg/s.yaml", SEGMENTS);
+        let deny = || *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+        if !case.built {
+            deny();
+        }
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        if case.built {
+            deny();
+            rig.schedule.tick();
+            rig.passes(2).await;
+        }
+        assert_eq!(
+            rig.status.report().place.incomplete,
+            [IncompleteSource {
+                source: "c0/seg/".to_owned(),
+                code: "unavailable",
+            }],
+            "{}: /info",
+            case.name
+        );
+        assert_eq!(
+            logs.lines_with("a flag source could not be listed"),
+            1,
+            "{}: log",
             case.name
         );
         rig.stopped().await;

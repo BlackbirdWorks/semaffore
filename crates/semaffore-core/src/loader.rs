@@ -2795,9 +2795,10 @@ impl Loader {
             {
                 Ok(objects) => objects,
                 Err(SourceError::NotFound) => Vec::new(),
-                Err(_) => {
+                Err(err) => {
                     *failures = failures.saturating_add(1);
-                    self.incomplete = true;
+                    let part = entry.key.as_deref().or(entry.prefix.as_deref());
+                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     self.lacks.listing = true;
                     if let Some((_, handle)) = self.built_segments.get(&def.name) {
                         // a listing that failed shows nothing about its files: their documents stay known
