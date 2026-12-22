@@ -147,3 +147,38 @@ fn a_long_run_of_openers_is_refused_early() {
         }
     }
 }
+
+/// A difference from semaphore, which reads both: the time of the library's scanner grows with the events times the
+/// open flow levels, so their product is bounded. The texts are a list at the root, which the scanner reads fast, and
+/// no flag file: the one under the bound is refused for its shape.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
+)]
+fn a_text_both_deep_and_large_is_refused() {
+    struct Case {
+        name: &'static str,
+        input: usize,
+        want: bool,
+    }
+    let case = |name, input, want| Case { name, input, want };
+    let cases = [
+        case("900,000 items at 9,999 levels", 900_000, false),
+        case("1,100,000 items at 9,999 levels", 1_100_000, true),
+    ];
+    for Case { name, input, want } in cases {
+        let text = format!(
+            "{}{}{}",
+            "[".repeat(9_999),
+            "0,".repeat(input),
+            "]".repeat(9_999)
+        );
+        let error = Flags::from_yaml(&text).expect_err(name);
+        assert_eq!(
+            error.to_string().contains(TOO_DEEP),
+            want,
+            "{name}: {error}"
+        );
+    }
+}

@@ -13,6 +13,11 @@ use semaffore_yaml::{
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
 
+/// The most events times open flow levels of one text, a bound `yaml.v3` does not have. The scanner of libyaml walks
+/// the open flow levels for each token (`yaml.v3` keeps an index), so this product is its running time: without a
+/// bound a 16 MiB text takes minutes. No text of 1 MiB reaches it.
+const MAX_FLOW_WORK: u64 = 10_000_000_000;
+
 /// What `yaml.v3` says about a `%YAML` directive other than `1.1`; libyaml also takes `1.2`.
 const INCOMPATIBLE: &str = "found incompatible YAML document";
 
@@ -63,6 +68,7 @@ struct Levels {
     open: Vec<Option<&'static str>>,
     flow: usize,
     block: usize,
+    work: u64,
 }
 
 impl Levels {
@@ -75,6 +81,16 @@ impl Levels {
         };
         *level = level.saturating_add(1);
         if *level > MAX_LEVEL {
+            return Err(Fault::TooDeep);
+        }
+        Ok(())
+    }
+
+    /// Count one event against [`MAX_FLOW_WORK`].
+    fn event(&mut self) -> Result<(), Fault> {
+        let flow = u64::try_from(self.flow).unwrap_or(u64::MAX);
+        self.work = self.work.saturating_add(flow);
+        if self.work > MAX_FLOW_WORK {
             return Err(Fault::TooDeep);
         }
         Ok(())
@@ -138,6 +154,7 @@ impl<'a> Events<'a> {
         }) = parser.next_event().map_err(Fault::from)?
         {
             let at = place(start);
+            levels.event()?;
             // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes no flow level
             let pair = start.index == end.index;
             let event = match parsed {
