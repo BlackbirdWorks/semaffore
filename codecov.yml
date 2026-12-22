@@ -12,8 +12,6 @@ comment:
   layout: "condensed_header, diff, files"
 
 ignore:
-  - "crates/semaffore-bench"
-  - "crates/semaffore-loadgen"
   - "crates/semaffore-testhelpers"
   - "tools"
   - "bench"

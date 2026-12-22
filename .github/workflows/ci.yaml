@@ -399,7 +399,7 @@ jobs:
     env:
       CARGO_LLVM_COV_VERSION: "0.9.4"
       CARGO_LLVM_COV_SHA256: "bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267"
-      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -423,7 +423,7 @@ jobs:
       - name: Test with coverage
         run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --lcov --output-path lcov.info'
       - name: Upload coverage to Codecov
-        if: ${{ !cancelled() && env.CODECOV_TOKEN != '' }}
+        if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
