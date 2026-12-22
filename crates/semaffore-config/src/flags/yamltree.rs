@@ -17,7 +17,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde::de::value::StrDeserializer;
 use serde::de::{self, IntoDeserializer, Visitor};
-use serde_norway::{Number, Value};
+use yaml_serde::{Number, Value};
 
 mod json;
 
@@ -1556,8 +1556,8 @@ fn scalar_to_value(scalar: &Scalar, top: Values) -> Result<Value, &'static str> 
         Resolved::Float(f) => float_value(f),
         Resolved::Time(_) if top == Values::Variation => return Err(TIMESTAMP),
         Resolved::Time(Stamp(text)) if top == Values::Metadata => {
-            Value::Tagged(Box::new(serde_norway::value::TaggedValue {
-                tag: serde_norway::value::Tag::new("timestamp"),
+            Value::Tagged(Box::new(yaml_serde::value::TaggedValue {
+                tag: yaml_serde::value::Tag::new("timestamp"),
                 value: Value::String(text),
             }))
         }

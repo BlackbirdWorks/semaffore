@@ -313,7 +313,7 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
         created_at: generation.created,
         objects: objects.into_values().collect(),
     };
-    let snapshot = serde_norway::to_string(&document).map_err(io::Error::other)?;
+    let snapshot = yaml_serde::to_string(&document).map_err(io::Error::other)?;
     let refs: Vec<ObjectRef> = bodies
         .iter()
         .filter_map(|(sum, body)| {
@@ -486,7 +486,7 @@ fn verify(raw: &[u8]) -> Option<(Envelope, Document)> {
     {
         return None;
     }
-    let document: Document = serde_norway::from_slice(&snapshot).ok()?;
+    let document: Document = yaml_serde::from_slice(&snapshot).ok()?;
     (document.api_version == "semaphore/v1" && document.channel == "computed")
         .then_some((envelope, document))
 }
@@ -587,7 +587,7 @@ fn add_set(
     if sources.is_empty() {
         return Ok(());
     }
-    let body = serde_norway::to_string(&SetOut {
+    let body = yaml_serde::to_string(&SetOut {
         api_version: "semaphore/v1",
         kind: "FlagSet",
         flag_sets: [SetBody {

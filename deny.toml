@@ -48,4 +48,5 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# Pinned fork carrying the O(1)-amortized simple_keys scanner fix for #123 (upstream yaml/yaml-serde#1).
+allow-git = ["https://github.com/BlackbirdWorks/libyaml-rs"]

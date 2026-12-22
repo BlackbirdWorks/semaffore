@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use semaffore_config::{Bootstrap, ConfigError, FlagSetDocument, Flags, SegmentsDocument, SetFile};
-use serde_norway::Value;
+use yaml_serde::Value;
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -62,7 +62,7 @@ enum Kind {
 }
 
 fn classify(text: &str) -> Option<Kind> {
-    let Ok(Value::Mapping(map)) = serde_norway::from_str::<Value>(text) else {
+    let Ok(Value::Mapping(map)) = yaml_serde::from_str::<Value>(text) else {
         return None;
     };
     let has = |k: &str| map.get(k).is_some();
