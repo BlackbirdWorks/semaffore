@@ -46,7 +46,8 @@ pub struct ObjectInfo {
     /// Size in bytes as the listing says it, when the store tells: an object over [`MAX_OBJECT_BYTES`] is never
     /// requested.
     pub size: Option<u64>,
-    /// The modification time the store reports, whole seconds, none when it does not say (semaphore:
+    /// The modification time the store reports (a file system to the
+    /// nanosecond, an object store in whole seconds), none when it does not say (semaphore:
     /// `objectstore.Object.Modified`, zero). The date of a flag set is the newest of its files.
     pub modified: Option<std::time::SystemTime>,
 }

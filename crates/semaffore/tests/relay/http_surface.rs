@@ -373,6 +373,16 @@ async fn a_wrong_method_is_a_404_without_allow() {
 async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     let prepared = Rig::prepare(&super::standard_files(), "").await;
     let state = prepared.state.clone();
+    // semaphore reports the file system's time to the nanosecond, trailing zeros cut (`time.RFC3339Nano`)
+    let written = std::time::UNIX_EPOCH + std::time::Duration::new(1_767_323_045, 123_456_700);
+    for (name, _) in super::standard_files() {
+        std::fs::File::options()
+            .write(true)
+            .open(prepared.dir.path().join(name))
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
     let mut rig = prepared;
     rig.loader.pass().await;
     let main = rig.serve().await;
@@ -408,7 +418,10 @@ async fn the_ops_port_serves_probes_and_info_and_the_main_port_no_info() {
     assert_eq!(info.status().as_u16(), 200);
     assert!(info.headers().get("cache-control").is_none());
     let info: serde_json::Value = serde_json::from_str(&info.text().await.unwrap()).unwrap();
-    assert!(info["cacheRefresh"].is_string(), "{info}");
+    assert_eq!(
+        info["cacheRefresh"], "2026-01-02T03:04:05.1234567Z",
+        "{info}"
+    );
     assert!(
         info["flagsets"].as_object().is_some_and(|sets| !sets.is_empty()
             && sets.values().all(serde_json::Value::is_string)),

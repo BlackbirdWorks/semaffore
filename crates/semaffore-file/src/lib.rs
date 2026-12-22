@@ -121,7 +121,8 @@ fn object_info(key: String, meta: &Metadata) -> ObjectInfo {
         key,
         version: stamp(meta),
         size: Some(meta.len()),
-        modified: modified(meta).and_then(whole_seconds),
+        // the full precision the file system keeps (semaphore `info.ModTime().UTC()`)
+        modified: modified(meta),
     }
 }
 
@@ -328,10 +329,4 @@ impl Source for FileSource {
             blocking(move || read_file(&root, &key)).await
         })
     }
-}
-
-/// A modification time in whole seconds, as the contract of `ObjectInfo.modified` says; a time before the epoch is none.
-fn whole_seconds(time: std::time::SystemTime) -> Option<std::time::SystemTime> {
-    let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
-    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since.as_secs()))
 }
