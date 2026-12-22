@@ -257,6 +257,27 @@ pub struct ValkeyTimeouts {
     pub io: Option<Duration>,
 }
 
+/// Is the key of a Valkey `client` block one about the topology: the cluster options of valkey-go, and the options that
+/// semaphore refuses there because they change which node is asked? valkey-go takes each under its name or the name
+/// with a small first letter.
+fn topology_key(key: &str) -> bool {
+    [
+        "ClusterOption",
+        "ShuffleInit",
+        "Standalone",
+        "ReplicaOnly",
+        "SendToReplicas",
+        "ReplicaSelector",
+        "ReadNodeSelector",
+        "ForceSingleClient",
+        "InitAddress",
+        "Sentinel",
+        "SelectDB",
+    ]
+    .iter()
+    .any(|name| name.eq_ignore_ascii_case(key))
+}
+
 /// The `retry` block of a Valkey connection (semaphore `StoreRetry`).
 ///
 /// Both keys are checked as semaphore checks them,
@@ -1108,6 +1129,11 @@ impl Bootstrap {
                 if valkey.sentinel.is_some() {
                     return Err(ConfigError::not_supported(format!(
                         "connections.{name}.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses)"
+                    )));
+                }
+                if let Some(key) = valkey.client.keys().find(|key| topology_key(key)) {
+                    return Err(ConfigError::not_supported(format!(
+                        "connections.{name}.client.{key} (the GLIDE client finds and follows the topology itself)"
                     )));
                 }
                 if valkey.addresses.is_empty() && valkey.sentinel.is_none() {

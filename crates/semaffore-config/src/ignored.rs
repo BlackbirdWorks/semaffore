@@ -148,7 +148,6 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             Connection::Valkey(valkey) => {
                 note(valkey.pipelining == Some(Pipelining::Always), "pipelining");
                 note(given(valkey.blocking_pipeline), "blockingPipeline");
-                note(valkey.force_single_client, "forceSingleClient");
                 note(!valkey.flag_files.is_empty(), "flagFiles");
                 (&valkey.client, &[])
             }

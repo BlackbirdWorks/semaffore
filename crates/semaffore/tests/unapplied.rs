@@ -78,7 +78,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
             &[
                 "connections.v.pipelining",
                 "connections.v.blockingPipeline",
-                "connections.v.forceSingleClient",
                 "connections.v.flagFiles",
                 "connections.v.client.clientName",
                 "connections.v.client.pipelining",

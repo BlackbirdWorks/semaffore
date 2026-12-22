@@ -352,6 +352,62 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     relay.stop().await;
 }
 
+/// Every key with its type and whether it expires, sorted; the id of a delivery marker, random in both relays, is `<id>`.
+fn key_list(server: &Server) -> Vec<String> {
+    let mut list: Vec<String> = server
+        .cli(&["--scan"])
+        .lines()
+        .map(|key| {
+            let kind = server.cli(&["TYPE", key]);
+            let life = if server.cli(&["TTL", key]) == "-1" {
+                "kept"
+            } else {
+                "expires"
+            };
+            let name = key
+                .split_once(":m:")
+                .map_or_else(|| key.to_owned(), |(head, _)| format!("{head}:m:<id>"));
+            format!("{name} {kind} {life}")
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+/// The list semaphore leaves after the same traffic (its relay binary on a Valkey 9.1, `SCAN`, `TYPE`, `TTL`), with the
+/// retentions note of Go `announce`: written once for a connection, with no expiry.
+#[tokio::test]
+async fn the_keys_are_semaphores_keys_and_the_retentions_note_is_written_once() {
+    const NOTE_KEY: &str = "semaphore:usage:v1:retention";
+    let server = Server::start("primary", None).await;
+    let relay = Relay::start(server.port, AT).await;
+    relay.evaluate().await;
+    relay.flusher.flush(&NoWait).await;
+    assert_eq!(
+        key_list(&server),
+        [
+            "semaphore:usage:v1:retention string kept",
+            "semaphore:usage:v1:{tenant}:d:2099-12-31 hash expires",
+            "semaphore:usage:v1:{tenant}:h:2099-12-31T23 hash expires",
+            "semaphore:usage:v1:{tenant}:last zset expires",
+            "semaphore:usage:v1:{tenant}:m:<id> string expires",
+        ]
+    );
+    let note = server.cli(&["GET", NOTE_KEY]);
+    let (head, tail) = note.split_once("\",").unwrap();
+    assert!(head.starts_with("{\"updatedAt\":\""), "{note}");
+    assert!(head.ends_with('Z'), "UTC: {note}");
+    assert_eq!(
+        tail,
+        "\"hourlySeconds\":604800,\"dailySeconds\":2592000,\"lastUsedSeconds\":31536000,\"version\":1}"
+    );
+    assert_eq!(server.cli(&["DEL", NOTE_KEY]), "1");
+    relay.evaluate().await;
+    relay.flusher.flush(&NoWait).await;
+    assert_eq!(server.cli(&["EXISTS", NOTE_KEY]), "0", "once");
+    relay.stop().await;
+}
+
 /// semaphore names the merged public flag set `@public` (`flagruntime.PublicName`; its usage layout writes the name
 /// into the hash tag as it is, `{@public}`), so a request without an API key is counted under that tag.
 #[tokio::test]
@@ -424,6 +480,7 @@ async fn an_exporter_connection_on_a_replica_is_refused_told_once_and_the_relay_
         );
     }
     assert_eq!(relay.flusher.stats().written(), 0);
+    assert_eq!(log.lines_with("cannot write its retentions note"), 1);
     // the relay stays ready and keeps answering
     let ready = relay
         .http
@@ -473,14 +530,19 @@ async fn a_user_without_set_has_its_counts_written_without_markers_told_once() {
         assert_eq!(counts(&server, key, field), want, "{key} {field}");
     }
     assert!(markers(&server).is_empty(), "no marker");
-    assert_eq!(server.rejected("set"), 1, "the marker was tried once");
+    assert_eq!(
+        server.rejected("set"),
+        2,
+        "the retentions note and the marker were tried once each"
+    );
+    assert_eq!(log.lines_with("cannot write its retentions note"), 1);
     assert_eq!(log.lines_with("runs without delivery markers"), 1);
     // the next flush does not try the marker again (it is due again in ten minutes)
     relay.evaluate().await;
     relay.flusher.flush(&NoWait).await;
     assert_eq!(counts(&server, HOUR_KEY, "alpha"), "8");
     assert_eq!(counts(&server, DAY_KEY, "beta"), "4");
-    assert_eq!(server.rejected("set"), 1, "the marker was not tried again");
+    assert_eq!(server.rejected("set"), 2, "neither was tried again");
     assert_eq!(log.lines_with("runs without delivery markers"), 1);
     assert_eq!(relay.flusher.stats().dropped(), 0);
     relay.stop().await;
