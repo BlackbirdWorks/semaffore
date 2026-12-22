@@ -500,8 +500,8 @@ impl Passes {
 /// workflow `.github/workflows/ci.yaml` pulls the same digest (a test compares the two).
 pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302";
 
-/// The Go relay of the differential test: semaphore v1.11.0, by digest of the multi-arch index.
+/// The Go relay of the differential test: semaphore v1.13.0, by digest of the multi-arch index.
 ///
 /// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
 /// and the digest in the `differential` job of the workflow (a test compares the two).
-pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:833e5fafbbff0e470da401bb8570e7eec3120aeb70c05331633d2f30f35e86b7";
+pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d";
