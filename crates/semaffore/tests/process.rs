@@ -1216,3 +1216,106 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
         );
     }
 }
+
+/// The body of `GET /info` on `port`, none when nothing answers with 200.
+fn info(port: u16) -> Option<serde_json::Value> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream
+        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
+        .ok()?;
+    write!(stream, "GET /info HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    head.split(' ').nth(1).filter(|code| *code == "200")?;
+    serde_json::from_str(body).ok()
+}
+
+/// The `openTelemetry` and `listeners` of the answer of a running relay, as the Go relay gives them for the same file
+/// (two differences: no `baggage` runs here, and the default service name is this relay's own).
+#[test]
+fn info_of_a_running_relay_says_what_open_telemetry_and_the_listeners_do() {
+    struct Case {
+        name: &'static str,
+        api: &'static str,
+        observability: &'static str,
+        want_open_telemetry: serde_json::Value,
+        /// The name, source and names of each TLS listener.
+        want_listeners: serde_json::Value,
+    }
+    let signal = serde_json::json!({
+        "exporter": "otlp",
+        "protocol": "http/protobuf",
+        "endpoint": "127.0.0.1:9",
+        "source": "bootstrap",
+    });
+    let mut traces = signal.clone();
+    traces["sampler"] = "parentbased_always_on".into();
+    traces["samplerSource"] = "default".into();
+    let cases = [
+        Case {
+            name: "tracing and metrics on",
+            api: "",
+            observability: "observability:\n  tracing: {otlpEndpoint: \"http://127.0.0.1:9\"}\n",
+            want_open_telemetry: serde_json::json!({
+                "traces": traces,
+                "metrics": signal,
+                "serviceName": "semaffore",
+                "serviceNameSource": "default",
+                "propagators": ["traceparent", "tracestate"],
+                "enabled": true,
+            }),
+            want_listeners: serde_json::Value::Null,
+        },
+        Case {
+            name: "a TLS listener",
+            api: ", tls: {selfSigned: {hosts: [localhost]}}",
+            observability: "",
+            want_open_telemetry: serde_json::json!({
+                "reason": "no endpoint or exporter configured",
+                "enabled": false,
+            }),
+            want_listeners: serde_json::json!([["api", "selfSigned", true]]),
+        },
+    ];
+    for case in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!(
+                "address: \"127.0.0.1:{port}\"{}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n{}",
+                case.api, case.observability
+            ),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
+        let got = info(ops).unwrap();
+        assert_eq!(
+            got["openTelemetry"], case.want_open_telemetry,
+            "{}",
+            case.name
+        );
+        let listeners = got
+            .get("listeners")
+            .and_then(serde_json::Value::as_array)
+            .map_or(serde_json::Value::Null, |listeners| {
+                listeners
+                    .iter()
+                    .map(|one| {
+                        let localhost = one["names"]
+                            .as_array()
+                            .is_some_and(|names| names.contains(&"localhost".into()));
+                        serde_json::json!([one["name"], one["source"], localhost])
+                    })
+                    .collect()
+            });
+        assert_eq!(listeners, case.want_listeners, "{}", case.name);
+    }
+}
