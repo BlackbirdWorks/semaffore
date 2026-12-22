@@ -233,6 +233,11 @@ pub trait Awaited: Send + Sync {
 
     /// What the connection is, for the text of a failed start (`connectcheck.Target`).
     fn target(&self) -> Target;
+
+    /// Ends the tasks the connection owns and waits for them; the shutdown calls it once, within its bound.
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// What a connection is (semaphore `connectcheck.Target`).
