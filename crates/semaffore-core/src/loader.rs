@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, require_yaml, valid_name,
+    SetFile, UnknownKeys, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -389,25 +389,21 @@ fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
     format!("{} / {kind} {}", owner.set_label, label(id))
 }
 
-/// How many paths of unknown fields one object names, and how long a path is (semaphore: `flagruntime.MaxUnknownFieldPaths`,
-/// `MaxUnknownFieldPathBytes`), and how many all objects of one kind name together (`maxLoggedUnknownFields`).
+/// How many paths of unknown fields all objects of one kind name together (semaphore: `maxLoggedUnknownFields`).
 const MAX_UNKNOWN_PATHS: usize = 10;
-const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
-/// The unknown keys of one object that was read valid: the name semaphore gives the object, how many keys, and the
-/// capped paths (never a value).
+/// The unknown keys of one object that was read valid, under the name semaphore gives the object.
 #[derive(Debug, Clone)]
 struct UnknownFields {
     kind: &'static str,
     name: String,
-    count: usize,
-    paths: Vec<String>,
+    keys: UnknownKeys,
 }
 
 impl UnknownFields {
     /// `kind` is `flags` or `segments`. The name is the one semaphore gives an object (`flagdata.objectName`): a hash
     /// of its place and a hash of its content, so the order of the objects in the log is semaphore's.
-    fn of(kind: &'static str, id: &ObjectId, body: &[u8], found: &[String]) -> Self {
+    fn of(kind: &'static str, id: &ObjectId, body: &[u8], keys: UnknownKeys) -> Self {
         let place = Sha256::digest(format!("{kind}\0{}\0{}", id.0, id.1).as_bytes());
         let content = Sha256::digest(body);
         let name = format!(
@@ -415,31 +411,8 @@ impl UnknownFields {
             crate::text::hex(place.get(..6).unwrap_or_default()),
             crate::text::hex(content.get(..4).unwrap_or_default())
         );
-        let paths = found
-            .iter()
-            .take(MAX_UNKNOWN_PATHS)
-            .map(|path| sanitize_path(path))
-            .collect();
-        Self {
-            kind,
-            name,
-            count: found.len(),
-            paths,
-        }
+        Self { kind, name, keys }
     }
-}
-
-/// Control characters become spaces and the text is cut at a character boundary (`sanitizeUnknownFieldPath`).
-fn sanitize_path(path: &str) -> String {
-    let mut out = String::new();
-    for c in path.chars() {
-        let c = if c.is_control() { ' ' } else { c };
-        if out.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
-            break;
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
@@ -1130,15 +1103,15 @@ impl Loader {
         let mut objects: Vec<&UnknownFields> = self
             .unknown_fields
             .values()
-            .filter(|object| object.count > 0)
+            .filter(|object| object.keys.count() > 0)
             .collect();
         objects.sort_by(|a, b| a.name.cmp(&b.name));
         for kind in ["flags", "segments"] {
             let mut count = 0usize;
             let mut fields: Vec<String> = Vec::new();
             for object in objects.iter().filter(|object| object.kind == kind) {
-                count = count.saturating_add(object.count);
-                for path in &object.paths {
+                count = count.saturating_add(object.keys.count());
+                for path in object.keys.paths() {
                     if fields.len() >= MAX_UNKNOWN_PATHS {
                         break;
                     }
@@ -1258,7 +1231,7 @@ impl Loader {
             Ok((doc, unknown)) => {
                 self.unknown_fields.insert(
                     id.clone(),
-                    UnknownFields::of("segments", &id, &object.body, &unknown),
+                    UnknownFields::of("segments", &id, &object.body, unknown),
                 );
                 let doc = Arc::new(doc);
                 self.refusals.remove(&id);
@@ -1492,7 +1465,7 @@ impl Loader {
             Ok((flags, unknown)) => {
                 self.unknown_fields.insert(
                     id.clone(),
-                    UnknownFields::of("flags", &id, &object.body, &unknown),
+                    UnknownFields::of("flags", &id, &object.body, unknown),
                 );
                 let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(Queries::for_flags(kept.values()));
