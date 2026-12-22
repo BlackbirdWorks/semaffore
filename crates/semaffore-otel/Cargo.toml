@@ -14,6 +14,14 @@ async-trait = "0.1"
 bytes = "1"
 http = "1"
 opentelemetry-http = { version = "=0.33.1", default-features = false, features = ["reqwest-blocking"] }
+# W3C/B3 single- and multi-header trace context propagation for OTEL_PROPAGATORS
+opentelemetry-propagator-b3 = "=0.33.1"
+# Standard OpenTelemetry resource detectors (OS, host, container, process)
+opentelemetry-resource-detectors = "0.13.1"
+# Standard OpenTelemetry resource attribute key constants
+opentelemetry-semantic-conventions = { version = "=0.33.1", features = ["semconv_experimental"] }
+# Percent-decoding for OTEL_RESOURCE_ATTRIBUTES values
+percent-encoding = "2"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
@@ -22,8 +30,12 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
+base64.workspace = true
+# property tests for OTLP headers, resource attributes, and propagator parsers
+proptest = { version = "1", default-features = false, features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = "0.23"
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "testing"] }
 
