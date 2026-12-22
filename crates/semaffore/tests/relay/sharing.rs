@@ -257,3 +257,65 @@ async fn a_flag_file_is_held_while_a_flag_set_names_it() {
     }
     rig.stop().await;
 }
+
+#[tokio::test]
+async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        flag: &'static str,
+        kept: bool,
+        want: u64,
+    }
+    // semaphore `flagruntime/public.go` `buildPublic`: the same source sets, the same public view
+    let cases = [
+        Case {
+            name: "a keyed set changes",
+            file: "c.yaml",
+            flag: "h",
+            kept: true,
+            want: 1,
+        },
+        Case {
+            name: "a keyless set changes",
+            file: "a.yaml",
+            flag: "f",
+            kept: false,
+            want: 11,
+        },
+    ];
+    let files = [
+        ("flagsets/one.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        ("flagsets/two.yaml", "flags:\n  - key: b.yaml\n".to_owned()),
+        ("flagsets/keyed.yaml", set_of_files(KEY_ONE, &["c.yaml"])),
+        ("a.yaml", file_of("f", "1")),
+        ("b.yaml", file_of("g", "2")),
+        ("c.yaml", file_of("h", "3")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    for case in cases {
+        let before = rig.registry.load().public().unwrap();
+        std::fs::write(rig.dir.path().join(case.file), file_of(case.flag, "11")).unwrap();
+        rig.loader.pass().await;
+        let after = rig.registry.load().public().unwrap();
+        assert_eq!(
+            Arc::ptr_eq(&before.flags, &after.flags),
+            case.kept,
+            "{}",
+            case.name
+        );
+        assert_eq!(before.version == after.version, case.kept, "{}", case.name);
+        let keys: Vec<&str> = after.flags.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["f", "g"], "{}", case.name);
+        let value = after.flags["f"].variations().and_then(|all| all.get("a"));
+        let got = serde_json::json!(value).as_u64().unwrap();
+        assert_eq!(got, case.want, "{}", case.name);
+        // the failures told about are forgotten by every publication, as before
+        assert!(
+            !Arc::ptr_eq(&before.failures, &after.failures),
+            "{}",
+            case.name
+        );
+    }
+    rig.stop().await;
+}

@@ -3577,8 +3577,9 @@ impl Loader {
         failures: usize,
     ) {
         let sets = states.len();
-        self.registry
-            .store(Snapshot::new(states).with_modified(self.modified.clone()));
+        self.registry.store(
+            Snapshot::after(&self.registry.load(), states).with_modified(self.modified.clone()),
+        );
         if only.is_some() {
             return;
         }

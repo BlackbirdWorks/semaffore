@@ -153,6 +153,8 @@ pub struct Snapshot {
     by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
     hasher: RandomState,
     public: Option<Arc<FlagSetState>>,
+    /// The flag sets `public` was made from, in the order they were merged.
+    keyless: Vec<Arc<FlagSetState>>,
     admin: Arc<Vec<ApiKey>>,
     modified: BTreeMap<String, jiff::Timestamp>,
 }
@@ -162,6 +164,22 @@ impl Snapshot {
     /// public flag set, the first definition of a flag key wins.
     #[must_use]
     pub fn new(sets: Vec<FlagSetState>) -> Self {
+        Self::after(&Self::default(), sets)
+    }
+
+    /// [`Self::new`] for the snapshot that follows `previous`: while the keyless flag sets hold the same content, the
+    /// public flag set keeps the flags of `previous` and is not merged again (semaphore `buildPublic`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::state::Snapshot;
+    ///
+    /// let first = Snapshot::new(Vec::new());
+    /// assert!(Snapshot::after(&first, Vec::new()).public().is_none());
+    /// ```
+    #[must_use]
+    pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
@@ -183,18 +201,51 @@ impl Snapshot {
             }
             named.entry(set.name.clone()).or_insert(set);
         }
-        let public = match keyless.as_slice() {
-            [] => None,
-            [only] => Some(Arc::new(Self::public_of_one(only, counter))),
-            several => Some(Arc::new(Self::public_of(several, counter))),
+        let public = match (previous.public_from(&keyless), keyless.as_slice()) {
+            (_, []) => None,
+            (Some(kept), _) => Some(Arc::new(Self::public_again(kept, counter))),
+            (None, [only]) => Some(Arc::new(Self::public_of_one(only, counter))),
+            (None, several) => Some(Arc::new(Self::public_of(several, counter))),
         };
         Self {
             sets: named,
             by_key,
             hasher,
             public,
+            keyless,
             admin: Arc::default(),
             modified: BTreeMap::new(),
+        }
+    }
+
+    /// The public flag set, when it was made from the same content as `keyless` holds.
+    fn public_from(&self, keyless: &[Arc<FlagSetState>]) -> Option<&FlagSetState> {
+        let same = |old: &Arc<FlagSetState>, new: &Arc<FlagSetState>| {
+            Arc::ptr_eq(&old.flags, &new.flags)
+                && Arc::ptr_eq(&old.queries, &new.queries)
+                && Arc::ptr_eq(&old.terms, &new.terms)
+                && old.segments == new.segments
+                && old.version == new.version
+        };
+        let unchanged = self.keyless.len() == keyless.len()
+            && self
+                .keyless
+                .iter()
+                .zip(keyless)
+                .all(|(old, new)| same(old, new));
+        self.public.as_deref().filter(|_| unchanged)
+    }
+
+    /// The public flag set of a publication that changed no keyless set. It forgets the rule failures that were told
+    /// about, as one that is merged again does.
+    fn public_again(kept: &FlagSetState, counter: Arc<AtomicU64>) -> FlagSetState {
+        let failures = Arc::new(RuleFailureLog::new(
+            kept.flags.iter().map(|(key, flag)| (key, flag.as_ref())),
+            counter,
+        ));
+        FlagSetState {
+            failures,
+            ..kept.clone()
         }
     }
 
