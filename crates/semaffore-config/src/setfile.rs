@@ -73,6 +73,7 @@ impl SetFile {
 /// One flag set of a `kind: FlagSet` document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSet {
     /// Unique name.
     pub name: String,
@@ -90,6 +91,7 @@ pub struct FlagSet {
 /// The `kind: FlagSet` document of `flagspec`; forward compatible.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct FlagSetDocument {
     /// `semaphore/v1`.
     pub api_version: Option<String>,

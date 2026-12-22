@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use semaffore_eval::{Clock, Context, Outcome, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
@@ -126,9 +126,7 @@ pub async fn evaluate_one_in(
         flag,
         key,
         ctx,
-        clock,
-        &set.queries,
-        batches.lookup(set, key),
+        EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
     );
     set.failures.note(&set.name, key, &outcome.rule_failures);
     Some(outcome)
@@ -166,9 +164,7 @@ pub async fn evaluate_many_in<'a>(
                 flag,
                 key,
                 ctx,
-                clock,
-                &set.queries,
-                batches.lookup(set, key),
+                EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
             );
             set.failures.note(&set.name, key, &outcome.rule_failures);
             Some((key.as_str(), outcome))

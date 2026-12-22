@@ -10,7 +10,7 @@ pub mod schedule;
 pub mod validate;
 
 pub use engine::{
-    Clock, Context, ErrorCode, Outcome, Reason, RuleFailure, SegmentStatus, evaluate,
+    Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleFailure, SegmentStatus, evaluate,
 };
 pub use queries::Queries;
 pub use validate::{FindingKind, FlagFinding, validate_flag_file, validate_flags};
