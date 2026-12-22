@@ -40,15 +40,26 @@ struct Tally {
     codes: BTreeMap<String, u64>,
 }
 
-async fn drive(
+/// What every task of a run shares.
+#[derive(Clone)]
+struct Run {
     client: reqwest::Client,
     url: Arc<str>,
     plan: Arc<Vec<Item>>,
-    first: usize,
     stride: usize,
     warm_until: Instant,
     end: Instant,
-) -> Tally {
+}
+
+async fn drive(run: Run, first: usize) -> Tally {
+    let Run {
+        client,
+        url,
+        plan,
+        stride,
+        warm_until,
+        end,
+    } = run;
     let mut tally = Tally::default();
     let mut at = first;
     while Instant::now() < end {
@@ -124,18 +135,16 @@ async fn run() -> Result<(), Error> {
     let end = warm_until
         .checked_add(Duration::from_secs(seconds))
         .unwrap_or(warm_until);
+    let shared = Run {
+        client,
+        url,
+        plan,
+        stride: concurrency,
+        warm_until,
+        end,
+    };
     let tasks: Vec<_> = (0..concurrency)
-        .map(|first| {
-            tokio::spawn(drive(
-                client.clone(),
-                Arc::clone(&url),
-                Arc::clone(&plan),
-                first,
-                concurrency,
-                warm_until,
-                end,
-            ))
-        })
+        .map(|first| tokio::spawn(drive(shared.clone(), first)))
         .collect();
     let mut micros: Vec<u32> = Vec::new();
     let mut codes: BTreeMap<String, u64> = BTreeMap::new();
