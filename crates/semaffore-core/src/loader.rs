@@ -2455,6 +2455,8 @@ impl Loader {
                         if let Some(record) =
                             self.served.get(&def.name).and_then(|s| s.record.clone())
                         {
+                            // the served record has the segments files of every entry, also of the ones listed above
+                            self.build_records.retain(|o| !o.segments);
                             self.build_records
                                 .extend(record.objects.iter().filter(|o| o.segments).cloned());
                         }

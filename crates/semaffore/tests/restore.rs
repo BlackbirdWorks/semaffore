@@ -2,7 +2,7 @@
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -91,9 +91,13 @@ impl Source for Bucket {
     }
 }
 
-/// The saved flag sets, and the number of saves that fail from now on.
+/// The saved flag sets, the number of saves that fail from now on and the number that worked.
 #[derive(Clone, Default)]
-struct Cache(Arc<Mutex<Vec<Arc<SetRecord>>>>, Arc<watch::Sender<usize>>);
+struct Cache(
+    Arc<Mutex<Vec<Arc<SetRecord>>>>,
+    Arc<watch::Sender<usize>>,
+    Arc<AtomicUsize>,
+);
 
 impl SnapshotCache for Cache {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
@@ -107,6 +111,7 @@ impl SnapshotCache for Cache {
                 return false;
             }
             *lock(&self.0) = sets.to_vec();
+            self.2.fetch_add(1, Ordering::Relaxed);
             true
         })
     }
@@ -880,4 +885,40 @@ async fn a_first_pass_that_panics_keeps_the_restored_default_flag_set_in_the_cop
     let (served, saved) = run(&files, &cache, "d/g.yaml").await;
     assert_eq!(served, ["a:1", "default:1"], "served");
     assert_eq!(saved, ["a", "default"], "saved");
+}
+
+/// The files of every saved flag set, one line each.
+fn saved_files(cache: &Cache) -> Vec<String> {
+    lock(&cache.0)
+        .iter()
+        .flat_map(|set| {
+            set.objects
+                .iter()
+                .map(|object| format!("{}:{}", set.name, object.key))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_segments_listing_does_not_grow_the_copy() {
+    let (files, cache) = source(false);
+    let segments =
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
+    lock(&files.files).insert("seg/s.yaml".to_owned(), segments.to_owned());
+    lock(&files.files).insert("more/t.yaml".to_owned(), segments.replace("s,", "t,"));
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n  - key: more/t.yaml\n"
+            .to_owned(),
+    );
+    run(&files, &cache, "").await;
+    let want = ["a:f.yaml", "a:seg/s.yaml", "a:more/t.yaml"];
+    assert_eq!(saved_files(&cache), want);
+    let saves = cache.2.load(Ordering::Relaxed);
+    lock(&files.down).push("more/");
+    for restart in ["first", "second", "third"] {
+        run(&files, &cache, "").await;
+        assert_eq!(saved_files(&cache), want, "{restart}");
+        assert_eq!(cache.2.load(Ordering::Relaxed), saves, "{restart}: saves");
+    }
 }
