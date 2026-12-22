@@ -147,9 +147,24 @@ async fn check(case: Case) {
             case.name
         );
     }
-    let text = std::fs::read_to_string(&log).unwrap();
     for want in case.logs {
-        assert!(text.contains(want), "{}: no {want:?} in {text}", case.name);
+        logged(&log, case.name, want).await;
+    }
+}
+
+/// Wait for `want` in the log: a problem of content is told after a second pass.
+async fn logged(log: &Path, name: &str, want: &str) {
+    let began = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.contains(want) {
+            return;
+        }
+        assert!(
+            began.elapsed() < scaled(BOUND),
+            "{name}: no {want:?} in {text}"
+        );
+        tokio::task::yield_now().await;
     }
 }
 
@@ -402,11 +417,14 @@ async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
     ] {
         check(Case {
             name,
-            boot: ("", SETS.to_owned()),
+            boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
             files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
             state: "empty",
             asks: vec![("KEY_S", "alice", 401, "")],
-            logs: &[],
+            logs: &[
+                "\"level\":\"WARN\"",
+                "flag data: a flag set file is not usable",
+            ],
         })
         .await;
     }
@@ -491,5 +509,109 @@ async fn a_set_with_no_segments_document_reads_not_configured() {
             logs: &["the rule uses a segment that is not defined"],
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_all() {
+    let public = |name: &str, file: &str| format!("name: {name}\nflags: [{{key: {file}}}]\n");
+    let other = ONE.replace("one:", "two:");
+    check(Case {
+        name: "the later public file loses its other flags too",
+        boot: ("", SETS.to_owned()),
+        files: vec![
+            ("one.yaml", ONE.to_owned()),
+            ("both.yaml", format!("{ONE}{other}")),
+            ("sets/a.yaml", public("a", "one.yaml")),
+            ("sets/b.yaml", public("b", "both.yaml")),
+        ],
+        state: "serving",
+        asks: vec![("", "u", 200, "one=in:-")],
+        logs: &[
+            "\"level\":\"ERROR\"",
+            "flag data: a flag set file lost a name, API key or public flag key to another file",
+        ],
+    })
+    .await;
+}
+
+/// Wait until `key` answers `want`.
+async fn answers(port: u16, name: &str, want: (u16, &str)) {
+    let began = Instant::now();
+    loop {
+        let got = ask(port, "KEY_S", "u").await;
+        if got
+            .as_ref()
+            .is_some_and(|(status, flags)| (*status, flags.as_str()) == want)
+        {
+            return;
+        }
+        assert!(began.elapsed() < scaled(BOUND), "{name}: {got:?}");
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_broken_set_file_gives_its_key_to_a_readable_one_as_semaphore() {
+    let good = set_file("s", "KEY_S");
+    let other = "name: t\napiKeys: [KEY_S]\nflags: [{key: other.yaml}]\n";
+    for (name, broken, alone, claimed) in [
+        (
+            "not yaml",
+            "name: [\n".to_owned(),
+            (200, "one=in:-"),
+            (200, "two=in:-"),
+        ),
+        (
+            "an unknown field",
+            format!("{good}zzz: 1\n"),
+            (200, "one=in:-"),
+            (200, "two=in:-"),
+        ),
+        (
+            "a repeated key",
+            set_file("s", "KEY_T, KEY_T"),
+            (401, ""),
+            (200, "two=in:-"),
+        ),
+        (
+            "an entry of no connection",
+            format!("{good}segments: [{{connection: nowhere, key: a.yaml}}]\n"),
+            (200, "one=in:-"),
+            (200, "one=in:-"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let port = free_port();
+        let case = Case {
+            name,
+            boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
+            files: vec![
+                ("flags.yaml", ONE.to_owned()),
+                ("other.yaml", ONE.replace("one:", "two:")),
+                ("sets/s.yaml", good.clone()),
+            ],
+            state: "serving",
+            asks: vec![],
+            logs: &[],
+        };
+        write(dir.path(), &case, port);
+        let log = dir.path().join("relay.log");
+        let out = std::fs::File::create(&log).unwrap();
+        let _relay = Relay(
+            Command::new(env!("CARGO_BIN_EXE_semaffore"))
+                .env("SEMAPHORE_CONFIG", dir.path().join("bootstrap.yaml"))
+                .stdout(Stdio::from(out.try_clone().unwrap()))
+                .stderr(Stdio::from(out))
+                .spawn()
+                .unwrap(),
+        );
+        answers(port, name, (200, "one=in:-")).await;
+        std::fs::write(dir.path().join("sets/s.yaml"), keyed(&broken)).unwrap();
+        logged(&log, name, "flag data: a flag set file is not usable").await;
+        answers(port, name, alone).await;
+        std::fs::write(dir.path().join("sets/t.yaml"), keyed(other)).unwrap();
+        logged(&log, name, "flag data: a flag set file lost a name").await;
+        answers(port, name, claimed).await;
     }
 }
