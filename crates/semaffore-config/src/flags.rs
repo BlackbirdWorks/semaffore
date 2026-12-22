@@ -59,7 +59,7 @@ pub struct Rule {
     /// Percentages by variation.
     pub percentage: Option<BTreeMap<String, f64>>,
     /// Progressive rollout.
-    pub progressive_rollout: Option<ProgressiveRollout>,
+    pub progressive_rollout: Option<Box<ProgressiveRollout>>,
     /// Disabled rule.
     pub disable: Option<bool>,
     /// Query failure behaviour.
@@ -184,7 +184,9 @@ impl Flags {
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
         let (flags, unknown) = read_noting::<Self>(text)?;
-        Ok((flags.unwrap_or_else(|| Self(BTreeMap::new())), unknown))
+        // the reader inserts one by one, which leaves the map nodes half empty; a collect fills them
+        let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());
+        Ok((Self(flags), unknown))
     }
 }
 
@@ -216,8 +218,14 @@ impl SegmentsDocument {
 /// The rules of a list: a null item is no rule (the list of semaphore keeps no zero rule for it, a flag whose only rule is
 /// null has no rules).
 fn rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Rule>>, D::Error> {
-    Ok(Option::<Vec<Option<Rule>>>::deserialize(deserializer)?
-        .map(|items| items.into_iter().flatten().collect()))
+    Ok(
+        Option::<Vec<Option<Rule>>>::deserialize(deserializer)?.map(|items| {
+            let mut rules: Vec<Rule> = items.into_iter().flatten().collect();
+            // kept as long as the flag is served: one rule must not hold the room of four
+            rules.shrink_to_fit();
+            rules
+        }),
+    )
 }
 
 /// The variations of a flag: the deserializer reads each value as a variation value (see `yamltree::VARIATIONS`).
