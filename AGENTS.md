@@ -112,8 +112,9 @@ The span tree follows the Go relay. A request gets a server span; below it the e
 asked), and below that one client span for each real Valkey send (named after the commands sent, for example `MULTI
 SMISMEMBER EXEC`). The config-sync check of the bulk route runs inside the server span and starts no span of its own.
 Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
-trace, never under a request; the attribute `semaphore.work` tells the two apart. S3 calls have no client span yet:
-a new outgoing call adds one. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
+trace, never under a request; the attribute `semaphore.work` tells the two apart. Each S3 operation of a flag source pass is
+one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the
+S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
 evaluation context, targeting key, flag value, credential or error text.
 
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at

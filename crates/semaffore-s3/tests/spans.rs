@@ -1,0 +1,183 @@
+//! The client spans of the S3 calls of a flag source pass, against a scripted S3 server (Go `TestS3Store_Spans`).
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_config::{Bootstrap, Connection, Sampler};
+use semaffore_core::source::Source;
+use semaffore_core::trace::{Component, PassTrace, SharedTracer, SpanEnd};
+use semaffore_otel::{OtelTracer, Settings, Variables};
+use semaffore_s3::S3Source;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// Answers one request per step, then closes the connection.
+async fn server(steps: Vec<(u16, &'static str)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for (status, body) in steps {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let answer = format!(
+                "HTTP/1.1 {status} X\r\nETag: \"e\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    format!("http://{address}")
+}
+
+async fn source(endpoint: &str, secret_file: &str) -> S3Source {
+    let yaml = format!(
+        "version: 2\nconnections:\n  store:\n    type: s3\n    bucket: hidden-bucket\n    \
+         region: us-east-1\n    endpoint: {endpoint}\n    pathStyle: true\n    credentials:\n      type: static\n      \
+         accessKeyId: {{fromFile: {secret_file}}}\n      secretAccessKey: {{fromFile: {secret_file}}}\n\
+         flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: hidden.json}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
+        panic!("no S3 connection");
+    };
+    S3Source::connect("store", s3).await.unwrap()
+}
+
+fn tracer(exporter: &InMemorySpanExporter) -> Arc<OtelTracer> {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: Some(Sampler::AlwaysOn),
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    Arc::new(OtelTracer::with_simple_exporter(
+        &settings,
+        exporter.clone(),
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum Call {
+    List,
+    Read,
+}
+
+fn attributes(span: &SpanData) -> BTreeMap<String, String> {
+    span.attributes
+        .iter()
+        .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_operation_of_a_pass_is_one_client_span() {
+    struct Case {
+        name: &'static str,
+        call: Call,
+        steps: Vec<(u16, &'static str)>,
+        want: (&'static str, &'static str, Status),
+    }
+    const LISTING: &str = "<ListBucketResult></ListBucketResult>";
+    const DENIED: &str = "<Error><Code>AccessDenied</Code><Message>hidden-text</Message></Error>";
+    const INTERNAL: &str = "<Error><Code>InternalError</Code></Error>";
+    let cases = [
+        Case {
+            name: "GetObject",
+            call: Call::Read,
+            steps: vec![(200, "hidden-content")],
+            want: ("S3.GetObject", "GetObject", Status::Ok),
+        },
+        Case {
+            name: "GetObject retried once is still one span",
+            call: Call::Read,
+            steps: vec![(500, INTERNAL), (200, "hidden-content")],
+            want: ("S3.GetObject", "GetObject", Status::Ok),
+        },
+        Case {
+            name: "ListObjectsV2",
+            call: Call::List,
+            steps: vec![(200, LISTING)],
+            want: ("S3.ListObjectsV2", "ListObjectsV2", Status::Ok),
+        },
+        Case {
+            name: "a denied request ends its span with an error",
+            call: Call::Read,
+            steps: vec![(403, DENIED)],
+            want: ("S3.GetObject", "GetObject", Status::error("")),
+        },
+        Case {
+            name: "a denied listing ends its span with an error",
+            call: Call::List,
+            steps: vec![(403, DENIED)],
+            want: ("S3.ListObjectsV2", "ListObjectsV2", Status::error("")),
+        },
+    ];
+    // any value: the scripted server checks no signature
+    let secret_file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-spans-credential");
+    std::fs::write(secret_file, "test").unwrap();
+    for case in cases {
+        let exporter = InMemorySpanExporter::default();
+        let otel = tracer(&exporter);
+        let pass = PassTrace::default();
+        let shared: SharedTracer = otel.clone();
+        let followed = pass.follow(shared);
+        let store = source(&server(case.steps).await, secret_file)
+            .await
+            .with_pass_trace(pass.clone());
+
+        let mut root = followed.background(Component::FlagSource, "poll");
+        match case.call {
+            Call::List => drop(store.list("hidden-prefix").await),
+            Call::Read => drop(store.read("hidden-key").await),
+        }
+        root.finish(SpanEnd::default());
+        assert!(!pass.current().is_on(), "{}: the pass ended", case.name);
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let named = |name: &str| spans.iter().find(|span| span.name == name).cloned();
+        let root = named("flagsource poll").unwrap();
+        let (name, method, status) = case.want;
+        assert_eq!(spans.len(), 2, "{}: {spans:?}", case.name);
+        let call = named(name).unwrap_or_else(|| panic!("{}: no {name}", case.name));
+        assert_eq!(
+            (
+                call.span_kind.clone(),
+                call.parent_span_id,
+                call.span_context.trace_id(),
+                call.status.clone(),
+                attributes(&call),
+            ),
+            (
+                SpanKind::Client,
+                root.span_context.span_id(),
+                root.span_context.trace_id(),
+                status,
+                BTreeMap::from(
+                    [
+                        ("rpc.method", method),
+                        ("rpc.service", "S3"),
+                        ("rpc.system", "aws-api")
+                    ]
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                ),
+            ),
+            "{}",
+            case.name
+        );
+        let text = format!("{:?} {:?}", call.events, call.status);
+        assert!(!text.contains("hidden"), "{}: {text}", case.name);
+    }
+}

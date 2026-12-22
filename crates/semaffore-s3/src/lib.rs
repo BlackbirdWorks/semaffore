@@ -7,6 +7,9 @@
 //! such as IRSA, profile, container and instance roles), `static` (secret references), `assumeRole`, `webIdentity`.
 //! Timeouts and retries come from the connection (`timeouts.connect` 10 s, `timeouts.request` 30 s, `retry.maxAttempts`
 //! 3, `retry.maxBackoff` 20 s) and the SDK's standard retry mode.
+//!
+//! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
+//! names it, however many attempts it takes. It carries no bucket, key or error text.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +33,7 @@ use semaffore_core::secret::resolve_secret;
 use semaffore_core::source::{
     BoxFuture, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
+use semaffore_core::trace::{Attr, Child, PassTrace, SpanKind};
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -152,6 +156,7 @@ pub struct S3Source {
     stats: Arc<S3Stats>,
     limit: Option<Arc<Limit>>,
     partial: Mutex<HashMap<String, Partial>>,
+    pass: PassTrace,
 }
 
 impl std::fmt::Debug for S3Source {
@@ -269,6 +274,7 @@ impl S3Source {
             stats,
             limit: None,
             partial: Mutex::new(HashMap::new()),
+            pass: PassTrace::default(),
         })
     }
 
@@ -369,6 +375,22 @@ impl S3Source {
         self
     }
 
+    /// The same source with its client spans under the flag source pass that `pass` follows.
+    #[must_use]
+    pub fn with_pass_trace(mut self, pass: PassTrace) -> Self {
+        self.pass = pass;
+        self
+    }
+
+    /// The client span of one operation, with the name and attributes of the AWS SDK for Go.
+    fn span(&self, name: &str, method: &'static str) -> Child {
+        let mut span = self.pass.current().child(name, SpanKind::Client);
+        span.set_with("rpc.system", || Attr::Str("aws-api".to_owned()));
+        span.set_with("rpc.service", || Attr::Str("S3".to_owned()));
+        span.set_with("rpc.method", || Attr::Str(method.to_owned()));
+        span
+    }
+
     fn take(&self) -> Result<(), SourceError> {
         self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
     }
@@ -393,7 +415,8 @@ impl S3Source {
                 return Err(err);
             }
             self.stats.lists.fetch_add(1, Ordering::AcqRel);
-            let page = self
+            let span = self.span("S3.ListObjectsV2", "ListObjectsV2");
+            let sent = self
                 .client
                 .list_objects_v2()
                 .bucket(&self.bucket)
@@ -401,14 +424,15 @@ impl S3Source {
                 .max_keys(i32::try_from(self.page_size).unwrap_or(1000))
                 .set_continuation_token(token.clone())
                 .send()
-                .await
-                .map_err(|e| {
-                    if status_of(&e) == Some(404) {
-                        SourceError::Failed("bucket not found".to_owned())
-                    } else {
-                        kind(&e)
-                    }
-                })?;
+                .await;
+            end(span, sent.is_ok());
+            let page = sent.map_err(|e| {
+                if status_of(&e) == Some(404) {
+                    SourceError::Failed("bucket not found".to_owned())
+                } else {
+                    kind(&e)
+                }
+            })?;
             *paged = true;
             for content in page.contents() {
                 let (Some(key), etag) = (content.key(), content.e_tag()) else {
@@ -438,6 +462,15 @@ impl S3Source {
     #[must_use]
     pub fn stats(&self) -> Arc<S3Stats> {
         Arc::clone(&self.stats)
+    }
+}
+
+/// End the span of an operation; the status carries no description.
+fn end(mut span: Child, ok: bool) {
+    if ok {
+        span.ok();
+    } else {
+        span.fail("");
     }
 }
 
@@ -491,6 +524,7 @@ impl Source for S3Source {
                 .cloned();
             self.take()?;
             self.stats.gets.fetch_add(1, Ordering::AcqRel);
+            let span = self.span("S3.GetObject", "GetObject");
             let sent = self
                 .client
                 .get_object()
@@ -503,6 +537,8 @@ impl Source for S3Source {
                 )
                 .send()
                 .await;
+            // as the Go SDK: every error answer, a 304 too, is an error span, and it ends before the body is read
+            end(span, sent.is_ok());
             let mut output = match sent {
                 Ok(output) => output,
                 Err(err) => {
