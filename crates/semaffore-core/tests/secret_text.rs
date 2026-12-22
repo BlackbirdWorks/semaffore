@@ -1,7 +1,7 @@
 //! The reading of a secret: semaphore `decodeBase64` and the trim of `fromFile` (only trailing CR and LF).
 
 use semaffore_config::Secret;
-use semaffore_core::secret::{Unresolved, decode_base64, resolve_secret};
+use semaffore_core::secret::{Unresolved, decode_base64, resolve_secret, resolve_secret_with};
 
 #[test]
 fn a_base64_value_is_read_as_semaphore_reads_it() {
@@ -150,4 +150,54 @@ async fn a_reference_that_cannot_be_read_is_an_error_and_an_absent_key_is_not() 
         );
     }
     assert_eq!(resolve_secret(None).await, Ok(None), "key absent");
+}
+
+#[tokio::test]
+async fn a_variable_is_read_through_the_lookup() {
+    struct Case {
+        name: &'static str,
+        input: (Option<&'static str>, Option<&'static str>),
+        want: Result<Option<String>, Unresolved>,
+    }
+    let cases = [
+        Case {
+            name: "as it is",
+            input: (Some("PLAIN"), None),
+            want: Ok(Some("YWJj".to_owned())),
+        },
+        Case {
+            name: "base64",
+            input: (None, Some("PLAIN")),
+            want: Ok(Some("abc".to_owned())),
+        },
+        Case {
+            name: "not base64",
+            input: (None, Some("BROKEN")),
+            want: Err(Unresolved),
+        },
+        Case {
+            name: "not set",
+            input: (Some("OTHER"), None),
+            want: Err(Unresolved),
+        },
+    ];
+    let var = |name: &str| match name {
+        "PLAIN" => Some("YWJj".to_owned()),
+        "BROKEN" => Some("!".to_owned()),
+        _ => None,
+    };
+    for case in cases {
+        let (from_env, from_env_b64) = case.input;
+        let secret = Secret {
+            from_env: from_env.map(str::to_owned),
+            from_env_b64: from_env_b64.map(str::to_owned),
+            from_file: None,
+        };
+        assert_eq!(
+            resolve_secret_with(Some(&secret), var).await,
+            case.want,
+            "{}",
+            case.name
+        );
+    }
 }
