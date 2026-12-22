@@ -2988,7 +2988,6 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
         let server = Server::start_with(case.name, port, &[], &[]).await;
         let key = default_key("", "s", semaffore_config::Layout::Set);
         assert_eq!(server.cli(&["SADD", &key, "alice"]), "1", "{}", case.name);
-        let began = Instant::now();
         let mut answer = (SegmentState::Unknown, true);
         // the answer is compared below, with the last one seen as the failure text
         let _ = wait_until(
@@ -3066,7 +3065,6 @@ async fn a_dead_first_seed_does_not_hide_a_live_second_one() {
     )
     .await;
     let segments = segments(store, ONE_SET);
-    let began = Instant::now();
     let mut answer = (SegmentState::Unknown, true);
     // the answer is compared below, with the last one seen as the failure text
     let _ = wait_until(
