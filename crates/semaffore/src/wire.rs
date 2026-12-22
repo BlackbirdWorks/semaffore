@@ -22,7 +22,7 @@ use semaffore_core::source::Source;
 use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::server::Settings;
+use semaffore_http::server::{Settings, StoreWait};
 use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -394,23 +394,42 @@ fn settings_of(
         context_enrichment: enrichment_of(&bootstrap.evaluation)?,
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
+        store_wait: Arc::new(store_wait(bootstrap)),
         ..defaults
     })
 }
 
+/// `segments.waitForStores` (default true), bounded by the start bound.
+fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
+    let off = bootstrap
+        .segments
+        .as_ref()
+        .is_some_and(|segments| segments.wait_for_stores == Some(false));
+    if off {
+        return StoreWait::off();
+    }
+    StoreWait::new(
+        bootstrap
+            .start_timeout
+            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
+    )
+}
+
 /// `observability.tracing.spanAttributes`, empty when unset.
 fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
-    bootstrap
+    let lists = bootstrap
         .observability
         .tracing
         .as_ref()
-        .and_then(|tracing| tracing.span_attributes.as_ref())
-        .map(|lists| SpanEntries {
-            request_headers: lists.request_headers.clone(),
-            flag_metadata: lists.flag_metadata.clone(),
-            refused_headers: lists.refused_headers.clone(),
-        })
-        .unwrap_or_default()
+        .and_then(|tracing| tracing.span_attributes.as_ref());
+    let Some(lists) = lists else {
+        return SpanEntries::default();
+    };
+    SpanEntries {
+        request_headers: lists.request_headers.clone(),
+        flag_metadata: lists.flag_metadata.clone(),
+        refused_headers: lists.refused_headers.clone(),
+    }
 }
 
 /// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go

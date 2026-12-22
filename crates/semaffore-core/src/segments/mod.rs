@@ -674,6 +674,14 @@ impl Segments {
         self.call = call;
     }
 
+    /// Has a store that these segments need no outcome of its first dial yet?
+    #[must_use]
+    pub fn awaiting_first_dial(&self) -> bool {
+        self.plans()
+            .keys()
+            .any(|connection| self.stores.get(*connection).is_some_and(|s| s.dialing()))
+    }
+
     /// Give a connection its store.
     pub fn add_store(&mut self, connection: &str, store: Arc<dyn Store>) {
         self.stores.insert(connection.to_owned(), store);

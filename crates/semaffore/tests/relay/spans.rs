@@ -1,16 +1,21 @@
 //! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
 //! the store call, and the privacy scan of everything that was exported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_core::segments::{
+    Command, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+};
+use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
-use semaffore_http::server::{Settings as ServerSettings, router};
+use semaffore_http::server::{AppState, Settings as ServerSettings, StoreWait, router};
 use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
@@ -391,5 +396,131 @@ async fn span_attributes_of_the_bootstrap_and_the_flag() {
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
         assert_eq!(chosen(span), want, "{}", case.name);
+    }
+}
+
+/// A store whose first dial has no outcome while `dialing` is set.
+struct Undialled {
+    inner: MemoryStore,
+    dialing: AtomicBool,
+}
+
+impl Store for Undialled {
+    fn dialing(&self) -> bool {
+        self.dialing.load(Ordering::SeqCst)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.inner.round_trip(commands)
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        self.inner.members(key)
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        self.inner.size(key)
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        self.inner.metadata(keys)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+async fn readyz(state: &AppState) -> (u16, String) {
+    let request = Request::builder()
+        .uri("/readyz")
+        .header("host", "relay.local")
+        .body(Body::empty())
+        .unwrap();
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
+    struct Case {
+        name: &'static str,
+        wait: fn() -> StoreWait,
+        want: u16,
+    }
+    let cases = [
+        Case {
+            name: "waited for",
+            wait: || StoreWait::new(Duration::from_secs(3600)),
+            want: 503,
+        },
+        Case {
+            name: "waitForStores: false",
+            wait: StoreWait::off,
+            want: 200,
+        },
+        Case {
+            name: "the start bound has passed",
+            wait: || StoreWait::new(Duration::ZERO),
+            want: 200,
+        },
+    ];
+    for case in cases {
+        let store = Arc::new(Undialled {
+            inner: MemoryStore::new(),
+            dialing: AtomicBool::new(true),
+        });
+        let files = [
+            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", SEGMENTS.to_owned()),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+        stores.insert("mem".to_owned(), store.clone());
+        prepared.loader = prepared.loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            stores,
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            states: semaffore_core::segments::ConnStates::default(),
+            max_id: 0,
+        });
+        prepared.loader.pass().await;
+        prepared.state.settings = Arc::new(ServerSettings {
+            store_wait: Arc::new((case.wait)()),
+            ..ServerSettings::default()
+        });
+        let (status, body) = readyz(&prepared.state).await;
+        assert_eq!(status, case.want, "{}: {body}", case.name);
+        assert_eq!(
+            body.contains("waiting-for-segment-stores"),
+            case.want == 503,
+            "{}: {body}",
+            case.name
+        );
+        store.dialing.store(false, Ordering::SeqCst);
+        assert_eq!(
+            readyz(&prepared.state).await.0,
+            200,
+            "{}: dialled",
+            case.name
+        );
+        store.dialing.store(true, Ordering::SeqCst);
+        assert_eq!(readyz(&prepared.state).await.0, 200, "{}: stays", case.name);
     }
 }

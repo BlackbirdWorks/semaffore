@@ -6,7 +6,9 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -26,11 +28,61 @@ use crate::otel_info::OpenTelemetryInfo;
 use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::refresh::ConfigCheck;
+use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
+
+/// The wait of `/readyz` for the first dial of the segment stores (semaphore `segments.waitForStores`).
+///
+/// Only the stores that the served flag sets need are waited for. The wait ends for good once no store is waited for,
+/// or the bound of the start has passed.
+#[derive(Debug)]
+pub struct StoreWait {
+    until: tokio::time::Instant,
+    over: AtomicBool,
+}
+
+impl StoreWait {
+    /// A wait of at most `limit`, the start bound (`startTimeout`), from now.
+    #[must_use]
+    pub fn new(limit: Duration) -> Self {
+        let now = tokio::time::Instant::now();
+        Self {
+            until: now.checked_add(limit).unwrap_or(now),
+            over: AtomicBool::new(false),
+        }
+    }
+
+    /// No wait.
+    #[must_use]
+    pub fn off() -> Self {
+        Self {
+            until: tokio::time::Instant::now(),
+            over: AtomicBool::new(true),
+        }
+    }
+
+    fn holds(&self, snapshot: &Snapshot) -> bool {
+        if self.over.load(Ordering::Acquire) {
+            return false;
+        }
+        let public = snapshot.public();
+        let waited = tokio::time::Instant::now() < self.until
+            && snapshot.sets().chain(public.iter()).any(|set| {
+                set.segments
+                    .iter()
+                    .chain(set.flag_segments.values())
+                    .any(|handle| handle.0.awaiting_first_dial())
+            });
+        if !waited {
+            self.over.store(true, Ordering::Release);
+        }
+        waited
+    }
+}
 
 /// The settings of the server.
 #[derive(Debug, Clone)]
@@ -59,6 +111,8 @@ pub struct Settings {
     pub open_telemetry: Option<Arc<OpenTelemetryInfo>>,
     /// What `observability.tracing.spanAttributes` adds to the evaluation spans.
     pub span_entries: Arc<SpanEntries>,
+    /// Whether `/readyz` still waits for the segment stores.
+    pub store_wait: Arc<StoreWait>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -82,6 +136,7 @@ impl Default for Settings {
             certificates: Arc::new(CertRegistry::default()),
             open_telemetry: None,
             span_entries: Arc::new(SpanEntries::default()),
+            store_wait: Arc::new(StoreWait::off()),
         }
     }
 }
@@ -329,7 +384,13 @@ async fn livez(State(state): State<AppState>) -> Response {
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
-    match state.status.readiness() {
+    let readiness = match state.status.readiness() {
+        Readiness::Ready(_) if state.settings.store_wait.holds(&state.registry.load()) => {
+            Readiness::NotReady("waiting-for-segment-stores")
+        }
+        other => other,
+    };
+    match readiness {
         Readiness::Ready(word) => probe(
             StatusCode::OK,
             &ProbeBody {

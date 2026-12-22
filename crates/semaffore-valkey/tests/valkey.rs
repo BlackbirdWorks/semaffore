@@ -2685,7 +2685,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
         (low..=high).contains(&slot)
     };
-    let hung = (0..)
+    let hung = (0..1000)
         .map(|n| format!("n{n}"))
         .find(|n| on_victim(n))
         .unwrap();

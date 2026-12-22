@@ -540,9 +540,8 @@ pub struct SegmentResolver {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Segments {
-    /// Wait for the stores at start.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub wait_for_stores: bool,
+    /// Whether `/readyz` waits for the first dial of each segment store in use (default true).
+    pub wait_for_stores: Option<bool>,
     /// Cache defaults.
     pub lru: Option<LruSettings>,
     /// Resolver.

@@ -179,6 +179,11 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// Has the first dial of the store no outcome yet (semaphore `FirstDialPending`)?
+    fn dialing(&self) -> bool {
+        false
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

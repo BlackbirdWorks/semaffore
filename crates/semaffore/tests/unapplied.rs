@@ -51,7 +51,7 @@ async fn keys_that_ask_for_nothing_are_not_named() {
         valkey(
             "the values that ask for nothing",
             "pipelining: auto, blockingPipeline: 0, maxRequestsPerSecond: 0, retry: {backoff: 1s}",
-            "segments: {waitForStores: false, resolver: {default: {noBreaker: true}}}\n",
+            "segments: {resolver: {default: {noBreaker: true}}}\n",
             &[],
         ),
         case(
@@ -124,7 +124,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
             "segments",
             "segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breakerFailures: 2, breakerCooldown: 1s}}}\n",
             &[
-                "segments.waitForStores",
                 "segments.lru.shards",
                 "segments.resolver.maxOverdue",
                 "segments.resolver.shutdownGrace",

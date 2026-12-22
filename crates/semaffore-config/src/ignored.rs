@@ -215,7 +215,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         }
     };
     if let Some(segments) = &file.segments {
-        note(segments.wait_for_stores, "segments.waitForStores");
         note(
             segments.lru.is_some_and(|lru| given(lru.shards)),
             "segments.lru.shards",
