@@ -7,6 +7,7 @@ pub use cache::StateDir;
 
 use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_std::ambient_authority;
@@ -32,16 +33,59 @@ use semaffore_core::source::{
 /// assert!(matches!(outside, Err(SourceError::BadKey)));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FileSource {
     root: PathBuf,
+    read_hook: Option<ReadHook>,
+}
+
+/// What [`FileSource::with_read_hook`] takes.
+type ReadHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+impl std::fmt::Debug for FileSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileSource")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FileSource {
     /// A source of the files below `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            read_hook: None,
+        }
+    }
+
+    /// The same source that calls `hook` with the key each time it has read the bytes of a file, on the blocking thread
+    /// of the read: a test writes the file there, at the one moment that no timing can hit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    /// use semaffore_core::source::Source;
+    /// use semaffore_file::FileSource;
+    ///
+    /// let seen = Arc::new(Mutex::new(Vec::new()));
+    /// let told = Arc::clone(&seen);
+    /// let source = FileSource::new(env!("CARGO_MANIFEST_DIR")).with_read_hook(Arc::new(move |key: &str| {
+    ///     if let Ok(mut told) = told.lock() {
+    ///         told.push(key.to_owned());
+    ///     }
+    /// }));
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    /// runtime.block_on(source.read("Cargo.toml"))?;
+    /// assert_eq!(seen.lock().map(|seen| seen.len()).unwrap_or_default(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_read_hook(mut self, hook: ReadHook) -> Self {
+        self.read_hook = Some(hook);
+        self
     }
 
     /// Whether the root is a directory now (semaphore `filestore.New`): a relay does not start with a root that is not
@@ -216,7 +260,7 @@ fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
     }
 }
 
-fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
+fn read_file(root: &Path, key: &str, hook: Option<&ReadHook>) -> Result<Object, SourceError> {
     let dir = open_root(root)?;
     let path = Path::new(key);
     readable_parents(&dir, path).map_err(|e| failure(&e))?;
@@ -236,12 +280,14 @@ fn read_file(root: &Path, key: &str) -> Result<Object, SourceError> {
     file.take(MAX_OBJECT_BYTES.saturating_add(1))
         .read_to_end(&mut body)
         .map_err(|e| failure(&e))?;
-    // the stamp is taken after the read, from the file as it is now: a write between the two makes the next look read
-    // again, never a stale stamp on new bytes
-    let after = dir.metadata(path).map_err(|e| failure(&e))?;
+    if let Some(hook) = hook {
+        hook(key);
+    }
+    // the stamp of the open file from before the read: a write during the read changes it, so the next look reads
+    // again, never the new stamp on old bytes
     Ok(Object {
         key: key.to_owned(),
-        version: stamp(&after),
+        version: stamp(&meta),
         body,
     })
 }
@@ -286,7 +332,8 @@ impl Source for FileSource {
         Box::pin(async move {
             Self::check_key(key)?;
             let (root, key) = (self.root.clone(), key.to_owned());
-            blocking(move || read_file(&root, &key)).await
+            let hook = self.read_hook.clone();
+            blocking(move || read_file(&root, &key, hook.as_ref())).await
         })
     }
 }
