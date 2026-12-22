@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -40,11 +41,18 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// Known differences: (case name prefixes, the categories that differ, note). The first entry that has a prefix of the
 /// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
-const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[(
-    &["scope/goff-allflags"],
-    &["status", "body"],
-    "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
-)];
+const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
+    (
+        &["scope/goff-allflags"],
+        &["status", "body"],
+        "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
+    ),
+    (
+        &["protocol/control-byte"],
+        &["headers", "body"],
+        "a control byte in a header: Go answers 400 with `Content-Type: text/plain; charset=utf-8` and the body `400 Bad Request`; hyper answers 400 with no type and no body before any handler runs and has no hook to change it",
+    ),
+];
 
 fn decode(b64: &str) -> String {
     String::from_utf8(
@@ -248,6 +256,8 @@ struct Case {
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
     inm: Inm,
+    /// A header line written to the socket as it is: the client refuses to build a header with a control byte.
+    raw_header: Option<&'static [u8]>,
 }
 
 fn case(name: &str, method: &'static str, path: &str) -> Case {
@@ -258,6 +268,7 @@ fn case(name: &str, method: &'static str, path: &str) -> Case {
         headers: vec![],
         body: None,
         inm: Inm::No,
+        raw_header: None,
     }
 }
 
@@ -287,6 +298,10 @@ impl Case {
         self.headers
             .push(("Content-Type".into(), "application/json".into()));
         self.body = Some(body.to_vec());
+        self
+    }
+    fn raw_header(mut self, line: &'static [u8]) -> Self {
+        self.raw_header = Some(line);
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -616,6 +631,7 @@ fn corpus() -> Vec<Case> {
         case("auth/wrong-key-on-bulk", "POST", bulk)
             .key(&wrong)
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("protocol/control-byte-in-a-header", "GET", "/healthz").raw_header(b"X-A: a\x01b"),
         case("bulk/basic", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"alice","tier":"vip","size":20}}"#),
@@ -839,8 +855,47 @@ async fn fresh_tag(http: &reqwest::Client, base: &str, c: &Case) -> String {
     first.headers.get("etag").cloned().unwrap_or_default()
 }
 
+/// The answer to a bodiless request that carries `line`, read off the socket until the relay closes it.
+async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
+    let address = base.strip_prefix("http://").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut request =
+        format!("{} {} HTTP/1.1\r\nHost: {address}\r\n", c.method, c.path).into_bytes();
+    request.extend_from_slice(line);
+    request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+    stream.write_all(&request).await.unwrap();
+    let mut answer = vec![];
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let (head, body) = answer.split_at(end);
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.to_ascii_lowercase(), v.trim().to_owned()))
+        .filter(|(n, _)| IGNORED_HEADERS.iter().all(|(h, _)| h != n))
+        .collect();
+    Reply {
+        status,
+        headers,
+        body: body.get(4..).unwrap().to_vec(),
+    }
+}
+
 /// One relay's answer to a case, with the tag it gave for the same request when the case sends `If-None-Match`.
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
+    if let Some(line) = c.raw_header {
+        return send_raw(base, c, line).await;
+    }
     let tag = match c.inm {
         Inm::No => None,
         Inm::Star => Some("*".to_owned()),
