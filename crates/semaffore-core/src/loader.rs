@@ -3289,8 +3289,8 @@ impl Loader {
     /// A lane whose source cannot be listed keeps what it published after the last listing, and reads none of its
     /// files (semaphore `polling`: the pass failed, the previous state stays). None when the pass goes on: the listing
     /// worked, or there is nothing to keep yet.
-    async fn keep_published(&mut self, defs: &[SetDef], failures: usize) -> Option<PassReport> {
-        if self.lane.is_none() || self.listing != Listing::Failed || defs.iter().any(|d| d.cached) {
+    async fn keep_published(&mut self, failures: usize) -> Option<PassReport> {
+        if self.lane.is_none() || self.listing != Listing::Failed {
             return None;
         }
         let mut out = self.published.clone()?;
@@ -3363,7 +3363,7 @@ impl Loader {
         self.round.begin(only);
         let defs = Box::pin(self.discover(&mut failures, only)).await;
         let unlisted = self.nothing_listed();
-        if let Some(report) = self.keep_published(&defs, failures).await {
+        if let Some(report) = self.keep_published(failures).await {
             return report;
         }
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();

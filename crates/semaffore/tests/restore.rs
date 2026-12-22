@@ -1514,3 +1514,71 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
     }
 }
+
+/// Go keeps everything that a place published while the place cannot be listed, also when one of its flag sets is the
+/// restored one of a flag set file that is not usable.
+#[tokio::test]
+async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+    lock(&files.files).insert(
+        "one/c.yaml".to_owned(),
+        "apiKeys: [set-c]\nflags:\n  - key: g.yaml\n".to_owned(),
+    );
+    run(&files, &cache, "").await;
+    lock(&files.files).insert("one/a.yaml".to_owned(), "apiKeys: [".to_owned());
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, _) = loader(&files, &cache, "", &registry, &status);
+    let (stop, stopped) = watch::channel(false);
+    let schedule = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::<ManualWaiter>::clone(&schedule),
+        Arc::new(ManualWaiter::new()),
+    );
+    let task = tokio::spawn(run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        Spread::new(7),
+        stopped,
+        None,
+        None,
+    ));
+    let served = || {
+        let mut served: Vec<String> = registry
+            .load()
+            .sets()
+            .map(|set| format!("{}:{}", set.name, set.flags.len()))
+            .collect();
+        served.sort();
+        served
+    };
+    let mut seen = status.subscribe();
+    let mut passed = async |count: u64| {
+        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(reached, "pass {count} did not end");
+    };
+    // one pass of each of the two places
+    passed(2).await;
+    assert_eq!(served(), ["a:1", "c:1"], "restored and read");
+    lock(&files.down).push("one/");
+    let two = format!("{}{}", FLAG.replace("f:", "g:"), FLAG.replace("f:", "h:"));
+    lock(&files.files).insert("g.yaml".to_owned(), two);
+    // two ticks for each place: a tick may release a place that already passed in this round
+    for next in 3..=6 {
+        schedule.tick();
+        passed(next).await;
+    }
+    assert_eq!(served(), ["a:1", "c:1"], "unlistable");
+    lock(&files.down).clear();
+    for next in 7..=10 {
+        schedule.tick();
+        passed(next).await;
+    }
+    assert_eq!(served(), ["a:1", "c:2"], "listed again");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+}
