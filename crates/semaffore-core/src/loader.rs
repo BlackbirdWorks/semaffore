@@ -1482,11 +1482,8 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                // semaphore: a refused file whose last content stands in leaves the flag set `serving`
-                let restored = self
-                    .restored
-                    .contains_key(&set_id(Some((connection, &info.key))));
-                if (kept || restored) && err == SourceError::Denied {
+                // semaphore: a refused file leaves `/readyz` at `serving`, also one that was never read
+                if err == SourceError::Denied {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
@@ -1586,7 +1583,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                if err == SourceError::TooLarge || (kept && err == SourceError::Denied) {
+                if matches!(err, SourceError::TooLarge | SourceError::Denied) {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);

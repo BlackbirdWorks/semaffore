@@ -625,24 +625,22 @@ fn the_copy_of_either_relay_serves_the_same_after_a_removal() {
     }
 }
 
-#[test]
-fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
-    struct Case {
-        name: &'static str,
-        /// More of the bootstrap file.
-        more: &'static str,
-        /// What the flag set file `flagsets/s.yaml` holds.
-        set: &'static str,
-        unreadable: &'static str,
-        state: &'static str,
-        status: &'static str,
-        asks_with_key: bool,
-    }
-    if modes_are_not_enforced() {
-        return;
-    }
-    let cases = [
-        Case {
+struct Refusal {
+    name: &'static str,
+    /// More of the bootstrap file.
+    more: &'static str,
+    /// What the flag set file `flagsets/s.yaml` holds.
+    set: &'static str,
+    unreadable: &'static str,
+    state: &'static str,
+    status: &'static str,
+    asks_with_key: bool,
+    /// A second flag set that can be read.
+    beside: bool,
+}
+fn unreadable_cases() -> [Refusal; 6] {
+    [
+        Refusal {
             name: "the file of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
             set: "flags:\n  - key: f.yaml\n",
@@ -650,8 +648,9 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
             state: "serving",
             status: "401",
             asks_with_key: false,
+            beside: false,
         },
-        Case {
+        Refusal {
             name: "the prefix of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
             set: "flags:\n  - key: f.yaml\n",
@@ -659,8 +658,9 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
             state: "serving",
             status: "401",
             asks_with_key: false,
+            beside: false,
         },
-        Case {
+        Refusal {
             name: "the prefix of a flag set",
             more: "",
             set: "flags:\n  - prefix: d/\n",
@@ -668,9 +668,48 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
             state: "empty",
             status: "401",
             asks_with_key: true,
+            beside: false,
         },
-    ];
-    for case in cases {
+        // never read, so there is no last content to stand in
+        Refusal {
+            name: "the only flag file of a flag set",
+            more: "",
+            set: "flags:\n  - key: f.yaml\n",
+            unreadable: "f.yaml",
+            state: "empty",
+            status: "401",
+            asks_with_key: true,
+            beside: false,
+        },
+        Refusal {
+            name: "one of the flag files of a flag set",
+            more: "",
+            set: "flags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
+            unreadable: "f.yaml",
+            state: "serving",
+            status: "200",
+            asks_with_key: true,
+            beside: false,
+        },
+        Refusal {
+            name: "a flag set file beside another",
+            more: "",
+            set: "flags:\n  - key: f.yaml\n",
+            unreadable: "flagsets/s.yaml",
+            state: "serving",
+            status: "401",
+            asks_with_key: true,
+            beside: true,
+        },
+    ]
+}
+
+#[test]
+fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    for case in unreadable_cases() {
         let mut site = Site::new();
         site.more = case.more;
         std::fs::create_dir(site.path("d")).unwrap();
@@ -679,6 +718,10 @@ fn a_file_or_prefix_that_cannot_be_read_is_answered_as_semaphore_answers_it() {
         // the flag set `s` takes a key: without one, only the `flags` block could answer
         let text = format!("apiKeys: [{key}]\n{}", case.set);
         std::fs::write(site.path("flagsets/s.yaml"), text).unwrap();
+        if case.beside {
+            let other = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", key_of("b"));
+            std::fs::write(site.path("flagsets/t.yaml"), other).unwrap();
+        }
         let asked = if case.asks_with_key { &key } else { "" };
         mode(&site.path(case.unreadable), 0o000);
         let relay = site.start();
