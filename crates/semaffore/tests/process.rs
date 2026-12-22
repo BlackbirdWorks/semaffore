@@ -337,6 +337,86 @@ fn a_second_signal_cuts_a_request_that_the_drain_waits_for() {
     }
 }
 
+/// A request whose body never ends. The `100 Continue` answer proves that the relay is reading it.
+fn in_flight_request(port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    write!(
+        stream,
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.1\r\nHost: x\r\nX-API-Key: k1\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100 Continue\r\n\r\n");
+    stream
+}
+
+/// semaphore `TestShutdownContextEndedDuringTheHTTPDrain`.
+#[test]
+fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
+    struct Case {
+        name: &'static str,
+        second: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "term again",
+            second: "TERM",
+        },
+        Case {
+            name: "int",
+            second: "INT",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        // the timeout is longer than the bound of the wait for the exit: only the second signal ends the run in time
+        let site = Site::new(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
+        // the evaluation routes need a key: without one the body is never read
+        std::fs::write(
+            site.dir.path().join("flags.yaml"),
+            "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            site.dir.path().join("flagsets").join("s.yaml"),
+            "name: s\napiKeys: [k1]\nflags:\n  - key: flags.yaml\n",
+        )
+        .unwrap();
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let request = in_flight_request(port);
+        relay.signal("TERM");
+        assert!(
+            until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
+            "{}: the listener stayed open: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: did not wait for the request in flight: {}",
+            case.name,
+            relay.output()
+        );
+        relay.signal(case.second);
+        assert_eq!(relay.code(), Some(1), "{}: {}", case.name, relay.output());
+        assert!(
+            relay.output().contains("shutdown: stopped hard"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        drop(request);
+    }
+}
+
 #[test]
 fn a_single_signal_ends_after_the_drain_delay_with_code_0() {
     let port = free_port();

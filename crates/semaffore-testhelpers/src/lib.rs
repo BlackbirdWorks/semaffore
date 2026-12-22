@@ -53,6 +53,7 @@ pub struct MemoryStore {
     meta_calls: AtomicU64,
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
+    wrong_type: AtomicBool,
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
@@ -134,6 +135,11 @@ impl MemoryStore {
     /// Makes every following call fail (or work again).
     pub fn set_down(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Makes every read of a whole set answer that its key holds a value of another type.
+    pub fn set_wrong_type(&self, wrong: bool) {
+        self.wrong_type.store(wrong, Ordering::SeqCst);
     }
 
     /// Makes every command on `key` answer an error reply (a key of the wrong type, a command the user may not run).
@@ -219,6 +225,9 @@ impl Store for MemoryStore {
         Box::pin(async move {
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
+            }
+            if self.wrong_type.load(Ordering::SeqCst) {
+                return Err(StoreError::WrongType);
             }
             Ok(lock(&self.sets).get(key).cloned())
         })

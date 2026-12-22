@@ -998,7 +998,7 @@ fn classification_of_replies() {
             GlideError::ExecAbort("EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.".to_owned()),
             StoreError::ReadOnly,
         ),
-        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::Protocol),
+        (GlideError::Request("WRONGTYPE bad".to_owned()), StoreError::WrongType),
         (GlideError::Request("MOVED 3999 127.0.0.1:6381".to_owned()), StoreError::Protocol),
         (GlideError::ExecAbort("EXECABORT other".to_owned()), StoreError::Protocol),
         (GlideError::Timeout("t".to_owned()), StoreError::Unavailable),

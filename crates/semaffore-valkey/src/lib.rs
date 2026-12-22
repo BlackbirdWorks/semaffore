@@ -509,6 +509,7 @@ pub fn classify(err: &GlideError) -> StoreError {
         | GlideError::CircuitBreaker(_) => StoreError::Unavailable,
         // a lazy client that cannot reach the store words it as a request error with the I/O error in the text
         GlideError::Request(message) if message.contains("IoError") => StoreError::Unavailable,
+        _ if reply_code(err).as_deref() == Some("WRONGTYPE") => StoreError::WrongType,
         _ => StoreError::Protocol,
     }
 }

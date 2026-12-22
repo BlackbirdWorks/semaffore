@@ -2312,6 +2312,33 @@ impl Loader {
         previous
     }
 
+    /// Refuse the dynamic definitions that name a connection semaphore would serve them on and this relay cannot use;
+    /// true when one was refused.
+    fn refuse_dynamic(
+        &mut self,
+        def: &SetDef,
+        owner: &Owner<'_>,
+        effective: &BTreeMap<&str, &SegmentDefinition>,
+    ) -> bool {
+        let dynamic = |d: &&SegmentDefinition| d.members.is_none();
+        let mut refused = false;
+        for definition in effective.values().copied().filter(dynamic) {
+            let Some(connection) = &definition.connection else {
+                continue;
+            };
+            // semaphore `CheckDynamic`: on a kind that cannot serve the definition, the definition alone is rejected
+            let served = self
+                .cfg
+                .unusable
+                .get(connection)
+                .is_some_and(|kind| semaphore_serves(kind, definition));
+            if served {
+                refused |= self.refuse_unusable(owner, &def.name, connection);
+            }
+        }
+        refused
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -2383,23 +2410,7 @@ impl Loader {
         // the later definition of a name stands
         let effective: BTreeMap<&str, &SegmentDefinition> =
             definitions.iter().map(|d| (d.name.as_str(), d)).collect();
-        let dynamic = |d: &&SegmentDefinition| d.members.is_none();
-        let mut refused = false;
-        for definition in effective.values().copied().filter(dynamic) {
-            let Some(connection) = &definition.connection else {
-                continue;
-            };
-            // semaphore `CheckDynamic`: on a kind that cannot serve the definition, the definition alone is rejected
-            let served = self
-                .cfg
-                .unusable
-                .get(connection)
-                .is_some_and(|kind| semaphore_serves(kind, definition));
-            if served {
-                refused |= self.refuse_unusable(owner, &def.name, connection);
-            }
-        }
-        if refused {
+        if self.refuse_dynamic(def, owner, &effective) {
             return None;
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
@@ -2412,7 +2423,11 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let built = setup.build(&definitions);
+        let built = setup.build(&definitions).checked_by_file(
+            &setup,
+            (self.segment_ids.get(&def.name).into_iter().flatten())
+                .filter_map(|id| self.segment_files.get(id).map(|(_, doc)| doc)),
+        );
         let rejected = built.rejected().count();
         if rejected > 0 {
             // no segment name: it is user data
