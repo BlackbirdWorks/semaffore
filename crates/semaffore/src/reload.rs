@@ -53,7 +53,18 @@ pub async fn read_again(
     running: &Bootstrap,
 ) -> Result<Reread, RunError> {
     let text = tokio::fs::read_to_string(config).await?;
-    let next = Bootstrap::from_yaml_with(&text, overrides)?;
+    // the parse is CPU bound: off the runtime, so requests are served while it runs
+    let overrides = overrides.clone();
+    let parse =
+        tokio::task::spawn_blocking(move || Bootstrap::from_yaml_with(&text, &overrides)).await;
+    let next = match parse {
+        Ok(next) => next?,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // cancelled: only a runtime that shuts down does that, and it drops the caller too
+            Err(_) => std::future::pending().await,
+        },
+    };
     for name in connections_named(&next) {
         if !running.connections.contains_key(name) {
             return Err(RunError::Config(ConfigError::Invalid {

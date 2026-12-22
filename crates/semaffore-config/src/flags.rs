@@ -10,6 +10,7 @@ use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::segments::SegmentsDocument;
+mod events;
 mod yamltree;
 
 pub use yamltree::UnknownKeys;
@@ -205,6 +206,10 @@ impl Flags {
 fn read_noting<T: serde::de::DeserializeOwned>(
     text: &str,
 ) -> Result<(Option<T>, UnknownKeys), ConfigError> {
+    // semaphore reads a JSON text with its JSON reader before its YAML reader, and the first refuses numbers out of range
+    if yamltree::is_json(text) {
+        yamltree::Tree::parse_json(text)?;
+    }
     let tree = yamltree::Tree::parse(text)?;
     let doc = yamltree::read(&tree)?;
     Ok((doc, tree.unknown_keys()))
@@ -216,7 +221,11 @@ impl SegmentsDocument {
     pub(crate) fn read_document(
         text: &str,
     ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
-        let mut tree = yamltree::Tree::parse(text)?;
+        let mut tree = if yamltree::is_json(text) {
+            yamltree::Tree::parse_json(text)?
+        } else {
+            yamltree::Tree::parse(text)?
+        };
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
         let doc = yamltree::read(&tree)?;

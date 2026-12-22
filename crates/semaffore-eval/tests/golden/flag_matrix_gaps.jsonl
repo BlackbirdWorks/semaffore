@@ -1,0 +1,1 @@
+{"y":"{\"f\":{\"variations\":{\"a\":\"a\\/b\"},\"defaultRule\":{\"variation\":\"a\"}}}","reason":"libyaml reads the escape \\/ and yaml.v3 does not; the parser events do not say which escape was written (#96)"}

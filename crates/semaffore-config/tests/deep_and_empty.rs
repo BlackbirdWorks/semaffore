@@ -1,12 +1,12 @@
 //! Deep flow nesting and files without a document, read as the Go relay reads them.
 
-use semaffore_config::{ConfigError, Flags, ReadFault, SetFile};
+use semaffore_config::{ConfigError, Flags, SetFile};
 
 /// `yaml.v3` refuses flow nesting above 10,000 levels. The documents are closed, so only their depth can refuse them.
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
 fn deep_flow_nesting_is_refused() {
     struct Case {
@@ -67,6 +67,9 @@ fn a_set_file_without_a_document_is_read_as_the_go_relay_reads_it() {
             want: Some(SetFile::default()),
         },
     ];
+    // `yaml.v3` takes no tab where a node could start: a syntax error, not an empty file
+    let tab = SetFile::from_yaml("\t\n");
+    assert!(matches!(tab, Err(ConfigError::Yaml(_))), "a tab: {tab:?}");
     for case in cases {
         let got = SetFile::from_yaml(case.input);
         match case.want {
@@ -170,10 +173,7 @@ fn a_flag_file_without_a_document_is_read_as_the_go_relay_reads_it() {
             );
         } else {
             assert!(
-                matches!(
-                    got,
-                    Err(ConfigError::Read(ReadFault::Decode { line: None }))
-                ),
+                matches!(got, Err(ConfigError::Yaml(_))),
                 "{}: {got:?}",
                 case.name
             );
