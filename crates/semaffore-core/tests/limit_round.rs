@@ -632,6 +632,12 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         )
         .with_max_objects(Some(10));
         loader.pass().await;
-        assert_eq!(log.lines_with(case.want), 1, "{}", case.name);
+        assert_eq!(
+            log.lines_with(case.want),
+            1,
+            "{}: {}",
+            case.name,
+            log.text()
+        );
     }
 }
