@@ -2432,6 +2432,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "procfs"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25485360a54d6861439d60facef26de713b1e126bf015ec8f98239467a2b82f7"
+dependencies = [
+ "bitflags",
+ "procfs-core",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "procfs-core"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
+dependencies = [
+ "bitflags",
+ "hex",
+]
+
+[[package]]
 name = "proptest"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3038,6 +3059,7 @@ dependencies = [
  "semaffore-s3",
  "semaffore-testhelpers",
  "semaffore-valkey",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -3093,6 +3115,7 @@ dependencies = [
  "semaffore-testhelpers",
  "serde_json",
  "sha1 0.11.0",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3174,12 +3197,14 @@ dependencies = [
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk 0.33.1",
  "percent-encoding",
+ "procfs",
  "proptest",
  "rcgen",
  "reqwest",
  "rustls",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-testhelpers",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

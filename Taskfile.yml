@@ -30,6 +30,11 @@ tasks:
     cmds:
       - cargo test --locked -p semaffore --features emulator --test emulator -j 3
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
+      - cargo test --locked -p semaffore --features emulator --test valkey_cluster -j 3
+  fuzz-smoke:
+    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly and cargo-fuzz)
+    cmds:
+      - bash .github/ci-scripts/fuzz.sh --smoke 10
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:

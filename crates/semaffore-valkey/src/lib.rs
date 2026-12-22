@@ -2,9 +2,10 @@
 //! `Store` port.
 //!
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
-//! semaphore). On a cluster the commands are grouped by hash slot, one batch per slot, all sent at once (semaphore's
-//! valkey-go provider sends each set in a transaction of its own; the result is the same, with fewer calls when keys
-//! share a hash tag). Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
+//! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
+//! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot (semaphore
+//! sends them in one `DoMulti`, which answers each command; the client library here answers a request only as a whole).
+//! Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
 //! and the batch has no transaction (`atomic: false`): valkey-go never sends `MULTI`/`EXEC` again. The count and the
 //! backoff of the block are not used; the pause is fixed and the one `lookupTimeout` deadline of the call ends the tries. A write refused by a read-only replica is the typed
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use futures::{FutureExt, StreamExt};
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
@@ -30,13 +32,14 @@ use glide::{
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
+    Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Child, Trace};
 use thiserror::Error;
 
 mod connector;
+mod topology;
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
@@ -81,6 +84,8 @@ pub const RECONNECT_STRATEGY: BackoffStrategy = BackoffStrategy {
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 /// Hash slots of a cluster.
 const SLOTS: u16 = 16384;
+/// The most batches of one cluster call in flight at once (semaphore `MaxClusterConcurrency`).
+const MAX_CLUSTER_CONCURRENCY: usize = 16;
 
 /// A Valkey connection that cannot be built.
 #[derive(Debug, Error)]
@@ -108,8 +113,8 @@ pub enum ValkeyBuildError {
 /// Deployment settings that the bootstrap does not carry (yet).
 #[derive(Debug, Clone, Default)]
 pub struct GlideOptions {
-    /// Use the cluster client (a cluster-mode deployment). Several addresses alone are a standalone primary plus
-    /// replicas.
+    /// Use the cluster client without asking the server. When unset, the server is asked at the connect whether it is
+    /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
     pub cluster: bool,
     /// Where reads go: `None` is the primary only. A replica-only deployment (a Global Datastore secondary) needs
     /// a replica strategy.
@@ -302,6 +307,8 @@ pub struct ValkeyStore {
     dial: Option<dial::Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
     plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    /// The connection writes `startup`: its start check ends with the dial.
+    eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
@@ -479,6 +486,12 @@ pub fn is_no_primary(err: &GlideError) -> bool {
     matches!(err, GlideError::Connection(message) | GlideError::Request(message) if message.contains(NO_PRIMARY))
 }
 
+/// Did the server refuse `INFO` to this user at the connect?
+fn is_info_refused(err: &GlideError) -> bool {
+    matches!(err, GlideError::Connection(message) | GlideError::Request(message)
+        if message.contains("PermissionDenied") && message.contains("'info' command"))
+}
+
 /// The [`StoreError`] of a client error.
 ///
 /// A `READONLY` reply (a write sent to a replica, also as the reason of an
@@ -496,6 +509,7 @@ pub fn classify(err: &GlideError) -> StoreError {
         | GlideError::CircuitBreaker(_) => StoreError::Unavailable,
         // a lazy client that cannot reach the store words it as a request error with the I/O error in the text
         GlideError::Request(message) if message.contains("IoError") => StoreError::Unavailable,
+        _ if reply_code(err).as_deref() == Some("WRONGTYPE") => StoreError::WrongType,
         _ => StoreError::Protocol,
     }
 }
@@ -750,7 +764,22 @@ impl Link {
     }
 
     async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
-        GlideClient::connect(self.standalone_config(lazy)?).await
+        match GlideClient::connect(self.standalone_config(lazy)?).await {
+            // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
+            // nothing of the kind, so the one address is trusted as given
+            Err(err)
+                if !self.read_only_endpoint
+                    && self.addresses.len() == 1
+                    && is_info_refused(&err) =>
+            {
+                let trusted = Self {
+                    read_only_endpoint: true,
+                    ..self
+                };
+                GlideClient::connect(trusted.standalone_config(lazy)?).await
+            }
+            other => other,
+        }
     }
 
     fn standalone_config(&self, lazy: bool) -> Result<GlideClientConfiguration, GlideError> {
@@ -905,7 +934,7 @@ impl ValkeyStore {
             name: name.to_owned(),
             link: dialing,
             probe,
-            cluster: options.cluster,
+            topology: topology::Topology::of(conn, options),
             bound: connect_timeout,
             retry: CONNECT_RETRY,
             waiter: options.waiter(),
@@ -930,6 +959,7 @@ impl ValkeyStore {
             }),
             dial,
             plan: arc_swap::ArcSwapOption::empty(),
+            eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
             read_retry: retries_of(conn),
@@ -1123,6 +1153,43 @@ impl ValkeyStore {
     /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
     /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
     pub async fn probe(&self) -> Check {
+        match self.dialed().await {
+            Check::Passed => {}
+            failed @ Check::Failed(..) => return failed,
+        }
+        let plan = self.plan.load_full();
+        match self.probe_commands_check(plan.as_deref()).await {
+            Check::Passed => self.probe_meta(plan.as_deref()).await,
+            other @ Check::Failed(..) => other,
+        }
+    }
+
+    /// `Init` for the plan of one flag set, `None` while the connection is not made.
+    async fn init_plan(
+        &self,
+        plan: &semaffore_core::segments::ProbePlan,
+    ) -> Option<Result<(), InitError>> {
+        if self.phases.settled(Duration::ZERO).await != connector::Phase::Up {
+            return None;
+        }
+        let checked = match self.probe_commands_check(Some(plan)).await {
+            Check::Passed => self.probe_meta(Some(plan)).await,
+            other @ Check::Failed(..) => other,
+        };
+        Some(match checked {
+            Check::Passed => Ok(()),
+            Check::Failed(Class::Permission, command) => Err(InitError::Command(command)),
+            // the one failure of the class `other` that carries a text is the refused transaction
+            Check::Failed(Class::Other, detail) if !detail.is_empty() => {
+                Err(InitError::Transaction)
+            }
+            Check::Failed(..) => Err(InitError::Unanswered),
+        })
+    }
+
+    /// The dial and a `PING` (semaphore `valkey.NewClient`): the store is reached and takes the login. A user that may
+    /// not run `PING` is not refused for it.
+    async fn dialed(&self) -> Check {
         // semaphore dials first and checks after: the check waits for the first dial, within the connect timeout
         if self
             .phases
@@ -1132,17 +1199,34 @@ impl ValkeyStore {
         {
             return Check::Failed(self.failed_class(&self.phases.why()).await, "");
         }
-        match self.probe_commands_check().await {
-            Check::Passed => self.probe_meta().await,
-            other @ Check::Failed(..) => other,
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let limit = self.io_timeout.max(Duration::from_secs(1));
+        match tokio::time::timeout(limit, self.run(&ping)).await {
+            Ok(Ok(_)) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) if is_denied(&err) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) => {
+                self.note(false);
+                Check::Failed(self.failed_class(&err).await, "")
+            }
+            Err(_) => {
+                self.note(false);
+                Check::Failed(self.unreached().await, "")
+            }
         }
     }
 
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
     /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
     /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
-    async fn probe_meta(&self) -> Check {
-        let Some(key) = self.plan.load_full().and_then(|plan| plan.meta_key.clone()) else {
+    async fn probe_meta(&self, plan: Option<&semaffore_core::segments::ProbePlan>) -> Check {
+        let Some(key) = plan.and_then(|plan| plan.meta_key.clone()) else {
             return Check::Passed;
         };
         let mut pipeline = pipe();
@@ -1198,26 +1282,14 @@ impl ValkeyStore {
         Check::Passed
     }
 
-    async fn probe_commands_check(&self) -> Check {
-        let mut ping = pipe();
-        ping.cmd("PING");
-        let limit = self.io_timeout.max(Duration::from_secs(1));
-        match tokio::time::timeout(limit, self.run(&ping)).await {
-            Ok(Ok(_)) => self.note(true),
-            Ok(Err(err)) if is_denied(&err) => self.note(true),
-            Ok(Err(err)) => {
-                self.note(false);
-                return Check::Failed(self.failed_class(&err).await, "");
-            }
-            Err(_) => {
-                self.note(false);
-                return Check::Failed(self.unreached().await, "");
-            }
-        }
-        let Some(plan) = self.plan.load_full() else {
+    async fn probe_commands_check(
+        &self,
+        plan: Option<&semaffore_core::segments::ProbePlan>,
+    ) -> Check {
+        let Some(plan) = plan else {
             return Check::Failed(Class::NotUsed, "");
         };
-        for (name, words) in probe_commands(&plan, false) {
+        for (name, words) in probe_commands(plan, false) {
             let pipeline = pipeline_of(&[words]);
             match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
                 Ok(Ok(_)) => {}
@@ -1229,14 +1301,14 @@ impl ValkeyStore {
         if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
             return Check::Passed;
         }
-        let commands: Vec<Vec<String>> = probe_commands(&plan, true)
+        let commands: Vec<Vec<String>> = probe_commands(plan, true)
             .into_iter()
             .map(|(_, words)| words)
             .collect();
         // one transaction for each hash slot on a cluster, as the lookups send them (semaphore `probeTransaction` goes
         // through the same `do`); all sent together
         let groups = if matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
-            slot_groups(&commands)
+            slot_groups(&paired(&commands))
         } else {
             vec![commands]
         };
@@ -1312,6 +1384,7 @@ impl ValkeyStore {
                 pipeline.arg(arg);
             }
         }
+        self.reached().await?;
         match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true)).await {
             Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
                 .into_iter()
@@ -1343,6 +1416,27 @@ impl ValkeyStore {
             Ok(Err(err)) => Err(classify_write(&err)),
             Err(_) => Err(WriteError::Lost),
         }
+    }
+
+    /// `SET` of one key with no expiry. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("SET").arg(key).arg(value);
+        self.reached().await?;
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
+    /// A write waits for the connection: what refuses the dial is no reply to the write, so the write stays owed (Go
+    /// fails the flush before it sends anything and tries again at the next one).
+    async fn reached(&self) -> Result<(), WriteError> {
+        self.phases.ready().await.map_err(|_| WriteError::Owed)
     }
 
     fn write_refusal(&self, err: WriteError) -> WriteError {
@@ -1478,11 +1572,12 @@ impl ValkeyStore {
     async fn once(
         &self,
         commands: &[&Command],
+        plain: bool,
         trace: &Trace,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         self.start_retry();
-        let transaction = self.tx.on.load(Ordering::Relaxed);
+        let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
         let mut span = client_span(trace, Some("valkey"), transaction, commands);
         self.sends.fetch_add(1, Ordering::Relaxed);
@@ -1535,13 +1630,14 @@ impl ValkeyStore {
     async fn batch_retry(
         &self,
         commands: &[&Command],
+        plain: bool,
         trace: &Trace,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let mut last = Failure::Batch(StoreError::Unavailable);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
-            match self.once(commands, trace, deadline).await {
+            match self.once(commands, plain, trace, deadline).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1555,7 +1651,7 @@ impl ValkeyStore {
             // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
             // a connection that was made
             if !self.read_retry
-                || self.tx.on.load(Ordering::Relaxed)
+                || (!plain && self.tx.on.load(Ordering::Relaxed))
                 || self.phases.now() != connector::Phase::Up
             {
                 break;
@@ -1567,11 +1663,11 @@ impl ValkeyStore {
         Err(last)
     }
 
-    /// The values of all commands, in order: one batch, or on a cluster one batch for each hash slot sent together. A
-    /// failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes of the
-    /// group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a malformed stream
-    /// on any batch, a group that answered the wrong number of replies: semaphore `isMalformed`, `ErrProtocol`) or the
-    /// failure of the one batch of a standalone call.
+    /// The values of all commands, in order: one batch, or on a cluster the batches of [`cluster_groups`] sent
+    /// together. A failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes
+    /// of the group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a malformed
+    /// stream on any batch, a group that answered the wrong number of replies: semaphore `isMalformed`, `ErrProtocol`)
+    /// or the failure of the one batch of a standalone call.
     async fn values(
         &self,
         commands: &[Command],
@@ -1579,27 +1675,93 @@ impl ValkeyStore {
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
+        // which client serves the call is known once the connection is made; a failure to make it is told by the send
+        let _ = self.phases.ready().await;
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
-                .batch_retry(&all, trace, deadline)
+                .batch_retry(&all, false, trace, deadline)
                 .await
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
         }
-        let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
-        for (index, command) in commands.iter().enumerate() {
-            groups
-                .entry(slot_of(key_of(command)))
-                .or_default()
-                .push(index);
+        let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
+        let mut calls = Vec::with_capacity(checked.len());
+        for indexes in checked {
+            calls.push(
+                self.group(commands, indexes, false, trace, deadline)
+                    .boxed(),
+            );
         }
-        let calls = groups.values().map(|indexes| async move {
-            let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-            self.batch_retry(&chosen, trace, deadline).await
-        });
-        let answers = futures::future::join_all(calls).await;
-        merge_groups(commands.len(), groups.into_values().zip(answers))
+        // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
+        // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
+        // and the later groups would miss the deadline unsent): each answer carries its own indexes.
+        let (mut answers, rest): (Vec<_>, Vec<_>) = futures::join!(
+            futures::stream::iter(calls)
+                .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+                .collect(),
+            self.plain_groups(commands, plain, trace, deadline)
+        );
+        answers.extend(rest);
+        merge_groups(commands.len(), answers)
+    }
+
+    /// One batch of a cluster call, with the places of its commands.
+    async fn group(
+        &self,
+        commands: &[Command],
+        indexes: Vec<usize>,
+        plain: bool,
+        trace: &Trace,
+        deadline: tokio::time::Instant,
+    ) -> Group {
+        let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+        let answer = self.batch_retry(&chosen, plain, trace, deadline).await;
+        (indexes, answer)
+    }
+
+    /// The plain lookups of a cluster call, one request for each hash slot, all sent together: the client library
+    /// answers a request only when every node of it has answered, so a silent node would hold the replies of the
+    /// others. semaphore sends them in one `DoMulti`, which has a reply or an error for each command, so they have one
+    /// client span, and no bound of their own.
+    async fn plain_groups(
+        &self,
+        commands: &[Command],
+        groups: Vec<Vec<usize>>,
+        trace: &Trace,
+        deadline: tokio::time::Instant,
+    ) -> Vec<Group> {
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let all: Vec<&Command> = groups
+            .iter()
+            .flatten()
+            .filter_map(|i| commands.get(*i))
+            .collect();
+        let mut span = client_span(trace, Some("valkey"), false, &all);
+        let off = Trace::off();
+        let answers = futures::future::join_all(
+            groups
+                .into_iter()
+                .map(|indexes| self.group(commands, indexes, true, &off, deadline)),
+        )
+        .await;
+        if answers.iter().any(|(_, answer)| answer.is_err()) {
+            span.fail("the call failed");
+        } else {
+            let failed = answers
+                .iter()
+                .filter_map(|(_, answer)| answer.as_ref().ok())
+                .flatten()
+                .any(|value| matches!(value, ValkeyValue::ServerError(_)));
+            if failed {
+                span.fail("a command answered with an error");
+            } else {
+                span.ok();
+            }
+        }
+        answers
     }
 
     /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
@@ -1672,7 +1834,15 @@ impl ValkeyStore {
 
 impl semaffore_core::poll::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
-        Box::pin(self.probe())
+        Box::pin(async move {
+            // semaphore dials a connection that writes `startup` at once, before any flag set binds to it: the dial
+            // ends the check and `Init` runs later, off the start
+            if self.eager {
+                self.dialed().await
+            } else {
+                self.probe().await
+            }
+        })
     }
 
     fn target(&self) -> semaffore_core::poll::Target {
@@ -1691,6 +1861,17 @@ impl Store for ValkeyStore {
 
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
+    fn checks_after_start(&self) -> bool {
+        true
+    }
+
+    fn init<'a>(
+        &'a self,
+        plan: &'a semaffore_core::segments::ProbePlan,
+    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        Box::pin(self.init_plan(plan))
     }
 
     fn take_meta_denial(&self) -> bool {
@@ -1867,6 +2048,50 @@ impl Store for ValkeyStore {
     }
 }
 
+/// The batches of a lookup call on a cluster (semaphore `groupsOf`), each the places of its commands of one hash slot:
+/// first those sent as a `MULTI`/`EXEC`, the sets that check their key (`EXISTS` and `SMISMEMBER` of one key) when
+/// `transaction` is set, then the plain ones, every other command.
+fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let kinds = |exists: bool| -> HashSet<&str> {
+        commands
+            .iter()
+            .filter(|c| matches!(c, Command::Exists { .. }) == exists)
+            .map(key_of)
+            .collect()
+    };
+    let (checked, members) = (kinds(true), kinds(false));
+    let mut slots: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    let mut plain: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for (index, command) in commands.iter().enumerate() {
+        let key = key_of(command);
+        let groups = if transaction && checked.contains(key) && members.contains(key) {
+            &mut slots
+        } else {
+            &mut plain
+        };
+        groups.entry(slot_of(key)).or_default().push(index);
+    }
+    (slots.into_values().collect(), plain.into_values().collect())
+}
+
+/// The probe commands that the lookups send in a transaction on a cluster: the `EXISTS` and `SMISMEMBER` of one key
+/// (semaphore `probeTransaction` sends the others plain, and they were probed so already).
+fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
+    let has = |name: &str, key: Option<&String>| {
+        commands
+            .iter()
+            .any(|c| c.first().is_some_and(|w| w == name) && c.get(1) == key)
+    };
+    commands
+        .iter()
+        .filter(|c| has("EXISTS", c.get(1)) && has("SMISMEMBER", c.get(1)))
+        .cloned()
+        .collect()
+}
+
+/// The places of the commands of one batch of a cluster call, and its replies.
+type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);
+
 /// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
 /// own indexes with its error (semaphore `fillAll`), a group that answered the wrong number of replies or sent a
 /// malformed stream fails the whole call (`ErrProtocol` and `isMalformed` mean the connection cannot be trusted, not
@@ -1876,7 +2101,7 @@ impl Store for ValkeyStore {
 /// [`StoreError::Protocol`] when a group is malformed or holds a count of replies that is not the count of its commands.
 fn merge_groups(
     total: usize,
-    groups: impl IntoIterator<Item = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>)>,
+    groups: impl IntoIterator<Item = Group>,
 ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
     let mut out: Vec<Result<ValkeyValue, StoreError>> = vec![Err(StoreError::Protocol); total];
     for (indexes, answer) in groups {

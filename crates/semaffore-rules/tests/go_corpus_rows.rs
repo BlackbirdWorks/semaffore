@@ -54,14 +54,32 @@ fn segment_row(
 }
 
 fn plain_row(query: &str, ctx: &EvalContext<'_>, want: &Value) -> (String, bool) {
-    let got: Result<bool, String> = Query::parse(query)
-        .map_err(|e| e.to_string())
-        .and_then(|q| q.matches(ctx).map_err(|e| e.to_string()));
+    #[derive(Debug)]
+    enum RowError {
+        Parse(semaffore_rules::ParseError),
+        Eval(semaffore_rules::EvalError),
+    }
+
+    let got: Result<bool, RowError> = Query::parse(query)
+        .map_err(RowError::Parse)
+        .and_then(|q| q.matches(ctx).map_err(RowError::Eval));
     let ok = match want {
-        Value::Bool(w) => got == Ok(*w),
-        _ => got.is_err(),
+        Value::Bool(w) => matches!(got, Ok(have) if have == *w),
+        Value::String(s) if s == "error" => {
+            matches!(got, Err(RowError::Parse(_) | RowError::Eval(_)))
+        }
+        _ => false,
     };
-    (format!("{got:?}"), ok)
+    let rendered = if ok {
+        String::new()
+    } else {
+        match &got {
+            Ok(val) => format!("Ok({val})"),
+            Err(RowError::Parse(err)) => format!("Err(Parse({err}))"),
+            Err(RowError::Eval(err)) => format!("Err(Eval({err}))"),
+        }
+    };
+    (rendered, ok)
 }
 
 /// How many rows to read, or `None` for all of them. Miri runs every row about a thousand times slower, and a replay of
@@ -89,6 +107,9 @@ const ROW_START: &str = r#"{"name":""#;
 /// that the cut found the same rows.
 fn read_rows() -> Option<(Vec<Value>, usize)> {
     let body = ROWS.trim().strip_prefix('[')?.strip_suffix(']')?;
+    if let Some(keep) = sample() {
+        return read_spread(body, keep);
+    }
     let pieces: Vec<&str> = body.split(format!("}},{ROW_START}").as_str()).collect();
     let last = pieces.len().checked_sub(1)?;
     let rows = pieces
@@ -102,6 +123,30 @@ fn read_rows() -> Option<(Vec<Value>, usize)> {
         })
         .collect::<Option<Vec<Value>>>()?;
     Some((rows, pieces.len()))
+}
+
+/// About `keep` rows spread over `body` by position, and their number. Only those rows are searched for and parsed:
+/// under Miri, splitting the whole file alone takes minutes.
+fn read_spread(body: &str, keep: usize) -> Option<(Vec<Value>, usize)> {
+    let boundary = format!("}},{ROW_START}");
+    let gap = body.len().div_ceil(keep).max(1);
+    let rows = (0..body.len())
+        .step_by(gap)
+        .filter_map(|at| {
+            let rest = body.get(body.ceil_char_boundary(at)..)?;
+            // the first row starts the file, every later one follows a boundary
+            let rest = match at {
+                0 => rest,
+                _ => rest.get(rest.find(&boundary)?.checked_add(2)?..)?,
+            };
+            let row = rest
+                .find(&boundary)
+                .map_or(Some(rest), |end| rest.get(..=end))?;
+            Some(serde_json::from_str(row).ok())
+        })
+        .collect::<Option<Vec<Value>>>()?;
+    let read = rows.len();
+    Some((rows, read))
 }
 
 #[test]

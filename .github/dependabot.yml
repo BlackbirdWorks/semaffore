@@ -12,6 +12,12 @@ updates:
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]

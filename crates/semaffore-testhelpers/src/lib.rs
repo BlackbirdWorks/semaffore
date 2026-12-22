@@ -4,12 +4,19 @@ mod delay_proxy;
 pub mod gofuzz;
 mod logs;
 mod port;
+mod proptest_cases;
+mod sample;
 mod slow;
+mod spread;
+mod wait;
 
 pub use delay_proxy::DelayProxy;
 pub use logs::{LogCapture, capture_logs};
 pub use port::free_port;
+pub use sample::sample;
 pub use slow::{scaled, slow_factor};
+pub use spread::spread_lines;
+pub use wait::wait_until;
 
 /// One entry for the `connections:` section: a file connection that a flag source can name.
 pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: flags}\n";
@@ -17,14 +24,16 @@ pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: flags}\n";
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{Command, MetaRead, Reply, Store, StoreError, Ticker, WatchRead};
+use semaffore_core::segments::{
+    Command, InitError, MetaRead, ProbePlan, Reply, Store, StoreError, Ticker, WatchRead,
+};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
@@ -44,9 +53,14 @@ pub struct MemoryStore {
     meta_calls: AtomicU64,
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
+    wrong_type: AtomicBool,
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     commands: Mutex<Vec<Command>>,
+    inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
+    init_plans: Mutex<Vec<ProbePlan>>,
+    has_check: AtomicBool,
+    meta_denied: AtomicBool,
 }
 
 impl MemoryStore {
@@ -54,6 +68,23 @@ impl MemoryStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The answers of the next checks of the store ([`Store::init`]), in order; once they are used up it passes.
+    pub fn script_init(&self, answers: impl IntoIterator<Item = Option<Result<(), InitError>>>) {
+        self.has_check.store(true, Ordering::SeqCst);
+        lock(&self.inits).extend(answers);
+    }
+
+    /// Leaves a refusal of the metadata read for [`Store::take_meta_denial`], as a check of the store does.
+    pub fn deny_meta_check(&self) {
+        self.meta_denied.store(true, Ordering::SeqCst);
+    }
+
+    /// The plan of every check asked so far.
+    #[must_use]
+    pub fn init_plans(&self) -> Vec<ProbePlan> {
+        lock(&self.init_plans).clone()
     }
 
     /// Puts a set with its members.
@@ -106,6 +137,11 @@ impl MemoryStore {
         self.down.store(down, Ordering::SeqCst);
     }
 
+    /// Makes every read of a whole set answer that its key holds a value of another type.
+    pub fn set_wrong_type(&self, wrong: bool) {
+        self.wrong_type.store(wrong, Ordering::SeqCst);
+    }
+
     /// Makes every command on `key` answer an error reply (a key of the wrong type, a command the user may not run).
     pub fn refuse_key(&self, key: &str) {
         lock(&self.refused).insert(key.to_owned());
@@ -132,6 +168,20 @@ impl Store for MemoryStore {
 
     fn transactional(&self) -> bool {
         true
+    }
+
+    fn checks_after_start(&self) -> bool {
+        self.has_check.load(Ordering::SeqCst)
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::SeqCst)
+    }
+
+    fn init<'a>(&'a self, plan: &'a ProbePlan) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        lock(&self.init_plans).push(plan.clone());
+        let answer = lock(&self.inits).pop_front().unwrap_or(Some(Ok(())));
+        Box::pin(async move { answer })
     }
 
     fn round_trip<'a>(
@@ -175,6 +225,9 @@ impl Store for MemoryStore {
         Box::pin(async move {
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
+            }
+            if self.wrong_type.load(Ordering::SeqCst) {
+                return Err(StoreError::WrongType);
             }
             Ok(lock(&self.sets).get(key).cloned())
         })
@@ -493,8 +546,8 @@ impl Passes {
 /// workflow `.github/workflows/ci.yaml` pulls the same digest (a test compares the two).
 pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302";
 
-/// The Go relay of the differential test: semaphore v1.11.0, by digest of the multi-arch index.
+/// The Go relay of the differential test: semaphore v1.13.0, by digest of the multi-arch index.
 ///
 /// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
 /// and the digest in the `differential` job of the workflow (a test compares the two).
-pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:833e5fafbbff0e470da401bb8570e7eec3120aeb70c05331633d2f30f35e86b7";
+pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d";

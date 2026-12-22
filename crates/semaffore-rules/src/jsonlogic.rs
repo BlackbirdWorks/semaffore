@@ -98,6 +98,21 @@ impl JsonLogic {
     ///
     /// # Errors
     /// [`JsonLogicError`] for a document that is not valid or exceeds a limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{EvalContext, JsonLogic, Match};
+    /// use serde_json::{Map, json};
+    ///
+    /// let (logic, terms) = JsonLogic::compile(r#"{"==":[{"var":"plan"},"pro"]}"#)?;
+    /// assert!(terms.is_empty());
+    /// let mut attrs = Map::new();
+    /// attrs.insert("plan".to_owned(), json!("pro"));
+    /// let ctx = EvalContext::new(&attrs, "user-1", false);
+    /// assert_eq!(logic.evaluate(&ctx, &mut |_| Ok(Match::No))?, Match::Yes);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn compile(text: &str) -> Result<(Self, Vec<SegmentTerm>), JsonLogicError> {
         if text.len() > MAX_JSONLOGIC_BYTES {
             return Err(LimitError {
@@ -347,6 +362,24 @@ enum Op {
     Merge,
     Substr,
     Set,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldOp {
+    Minus,
+    Mult,
+    Div,
+    Mod,
+    Min,
+    Max,
+    Abs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContainsMode {
+    All,
+    Any,
+    None,
 }
 
 fn cmp_of(name: &str) -> Option<Cmp> {
@@ -1077,6 +1110,23 @@ impl Deref for Doc<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReduceKind {
+    Bool,
+    Number,
+    String,
+}
+
+impl ReduceKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Number => "number",
+            Self::String => "string",
+        }
+    }
+}
+
 /// The data a `var` reads: the context, the element of an array operator, or the context of a `reduce`.
 #[derive(Clone, Copy)]
 enum Scope<'e, 'a> {
@@ -1085,7 +1135,7 @@ enum Scope<'e, 'a> {
     Reduce {
         current: &'e Val<'a>,
         accumulator: &'e Val<'a>,
-        kind: &'static str,
+        kind: ReduceKind,
     },
 }
 
@@ -1242,7 +1292,7 @@ impl<'a> Val<'a> {
                 }
                 total
             }
-            _ => SLOT_BYTES,
+            Self::Null | Self::Bool(_) | Self::Num(_) | Self::Data => SLOT_BYTES,
         }
     }
 
@@ -1281,7 +1331,7 @@ impl<'a> Val<'a> {
                 };
                 Ok(list.get(position).cloned())
             }
-            _ => Ok(None),
+            Self::Null | Self::Bool(_) | Self::Num(_) | Self::Str(_) | Self::Data => Ok(None),
         }
     }
 
@@ -1306,7 +1356,7 @@ impl<'a> Val<'a> {
         match self {
             Self::Json(doc) => matches!(**doc, Value::Array(_)),
             Self::List(_) => true,
-            _ => false,
+            Self::Null | Self::Bool(_) | Self::Num(_) | Self::Str(_) | Self::Data => false,
         }
     }
 
@@ -1318,7 +1368,7 @@ impl<'a> Val<'a> {
                 _ => None,
             },
             Self::List(list) => Some(Elems::Vals(list)),
-            _ => None,
+            Self::Null | Self::Bool(_) | Self::Num(_) | Self::Str(_) | Self::Data => None,
         }
     }
 
@@ -1343,7 +1393,7 @@ impl<'a> Val<'a> {
                 budget.slots(list.len())?;
                 Some(list.to_vec())
             }
-            _ => None,
+            Self::Null | Self::Bool(_) | Self::Num(_) | Self::Str(_) | Self::Data => None,
         })
     }
 
@@ -1377,7 +1427,7 @@ impl<'a> Val<'a> {
                     parse_float(s).unwrap_or(f64::NAN)
                 }
             }
-            _ => f64::NAN,
+            Self::Json(_) | Self::List(_) | Self::Data => f64::NAN,
         }
     }
 
@@ -1387,7 +1437,7 @@ impl<'a> Val<'a> {
             Self::Num(n) => Ok(Cow::Owned(format_number(*n))),
             Self::Null => Ok(Cow::Borrowed("")),
             Self::Str(s) => Ok(Cow::Borrowed(s.as_str())),
-            _ => Err(EvalError::JsonLogic),
+            Self::Bool(_) | Self::Json(_) | Self::List(_) | Self::Data => Err(EvalError::JsonLogic),
         }
     }
 
@@ -1425,7 +1475,7 @@ impl<'a> Val<'a> {
 fn text_len(value: &Val<'_>) -> usize {
     match value {
         Val::Str(text) => text.len(),
-        _ => 0,
+        Val::Null | Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data => 0,
     }
 }
 
@@ -1544,7 +1594,7 @@ fn encodable(value: &Val<'_>, budget: &Budget) -> Result<bool, EvalError> {
             }
             true
         }
-        _ => true,
+        Val::Null | Val::Bool(_) | Val::Str(_) | Val::Json(_) | Val::Data => true,
     })
 }
 
@@ -1673,7 +1723,7 @@ fn lookup_in<'a>(
             let start = match first.as_str() {
                 "current" => current.clone(),
                 "accumulator" => accumulator.clone(),
-                "valueType" => Val::Str(Text::Borrowed(kind)),
+                "valueType" => Val::Str(Text::Borrowed(kind.as_str())),
                 _ => return Ok(None),
             };
             walk(start, rest, env.budget)
@@ -1684,7 +1734,7 @@ fn lookup_in<'a>(
 fn reduce_context<'a>(
     current: &Val<'a>,
     accumulator: &Val<'a>,
-    kind: &str,
+    kind: ReduceKind,
     budget: &Budget,
 ) -> Result<Val<'a>, EvalError> {
     let cap = MAX_PRODUCED_BYTES;
@@ -1697,7 +1747,10 @@ fn reduce_context<'a>(
     let mut map = Map::new();
     map.insert("current".to_owned(), current.to_json());
     map.insert("accumulator".to_owned(), accumulator.to_json());
-    map.insert("valueType".to_owned(), Value::String(kind.to_owned()));
+    map.insert(
+        "valueType".to_owned(),
+        Value::String(kind.as_str().to_owned()),
+    );
     Ok(Val::Json(Doc::Made(Rc::new(Value::Object(map)))))
 }
 
@@ -1724,11 +1777,13 @@ fn lookup_var_value<'a>(
         Val::Null => {
             return Ok(match scope {
                 Scope::Elem(data @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => data.clone(),
-                _ => Val::Null,
+                Scope::Top
+                | Scope::Elem(Val::Null | Val::Json(_) | Val::List(_) | Val::Data)
+                | Scope::Reduce { .. } => Val::Null,
             });
         }
         Val::Str(text) if text.is_empty() => return scope_value(scope, env),
-        _ => {}
+        Val::Bool(_) | Val::Num(_) | Val::Str(_) | Val::Json(_) | Val::List(_) | Val::Data => {}
     }
     let (name, default) = match value.items(env.budget)? {
         Some(list) => {
@@ -1750,7 +1805,9 @@ fn lookup_var_value<'a>(
     }
     let text = match &name {
         Val::Str(_) | Val::Num(_) => name.text()?.into_owned(),
-        _ => return Err(EvalError::JsonLogic),
+        Val::Null | Val::Bool(_) | Val::Json(_) | Val::List(_) | Val::Data => {
+            return Err(EvalError::JsonLogic);
+        }
     };
     Ok(lookup_in(&split_path(&text), scope, env)?.unwrap_or(default))
 }
@@ -2007,10 +2064,10 @@ fn eval_reduce<'a>(
     };
     let mut accumulator = init.eval(env)?;
     let kind = match &accumulator {
-        Val::Bool(_) => "bool",
-        Val::Num(_) => "number",
-        Val::Str(_) => "string",
-        _ => return Err(EvalError::JsonLogic),
+        Val::Bool(_) => ReduceKind::Bool,
+        Val::Num(_) => ReduceKind::Number,
+        Val::Str(_) => ReduceKind::String,
+        Val::Null | Val::Json(_) | Val::List(_) | Val::Data => return Err(EvalError::JsonLogic),
     };
     let Some(items) = elements(subject.eval(env)?)? else {
         return Ok(Val::Num(0.0));
@@ -2032,9 +2089,9 @@ fn eval_reduce<'a>(
             env.binders,
         ))?;
         accumulator = match kind {
-            "bool" => Val::Bool(result.is_true()),
-            "number" => Val::Num(result.number()),
-            _ => {
+            ReduceKind::Bool => Val::Bool(result.is_true()),
+            ReduceKind::Number => Val::Num(result.number()),
+            ReduceKind::String => {
                 let text = result.text()?;
                 env.budget.produce(text.len())?;
                 Val::made_text(text.into_owned())
@@ -2068,16 +2125,23 @@ impl Op {
                 Evaluated::List(list) => numbers(&list).sum::<f64>() + 0.0,
                 Evaluated::One(value) => value.number(),
             })),
-            Self::Minus
-            | Self::Mult
-            | Self::Div
-            | Self::Mod
-            | Self::Min
-            | Self::Max
-            | Self::Abs => self.fold(args),
+            Self::Minus => Self::fold(FoldOp::Minus, args),
+            Self::Mult => Self::fold(FoldOp::Mult, args),
+            Self::Div => Self::fold(FoldOp::Div, args),
+            Self::Mod => Self::fold(FoldOp::Mod, args),
+            Self::Min => Self::fold(FoldOp::Min, args),
+            Self::Max => Self::fold(FoldOp::Max, args),
+            Self::Abs => Self::fold(FoldOp::Abs, args),
             Self::Cat => match args {
                 Evaluated::One(Val::Str(text)) => Ok(Val::Str(text)),
-                Evaluated::One(_) => Err(EvalError::JsonLogic),
+                Evaluated::One(
+                    Val::Null
+                    | Val::Bool(_)
+                    | Val::Num(_)
+                    | Val::Json(_)
+                    | Val::List(_)
+                    | Val::Data,
+                ) => Err(EvalError::JsonLogic),
                 Evaluated::List(list) => {
                     let mut out = String::new();
                     for item in &list {
@@ -2090,9 +2154,9 @@ impl Op {
             },
             Self::Missing => Self::missing(args, env),
             Self::MissingSome => Self::missing_some(args, env),
-            Self::ContainsAll | Self::ContainsAny | Self::ContainsNone => {
-                self.contains(args, env.budget)
-            }
+            Self::ContainsAll => Self::contains(ContainsMode::All, args, env.budget),
+            Self::ContainsAny => Self::contains(ContainsMode::Any, args, env.budget),
+            Self::ContainsNone => Self::contains(ContainsMode::None, args, env.budget),
             Self::Merge => Self::merge(args, env),
             Self::Substr => Self::substr(args, env),
             Self::Set => Self::set(args, env),
@@ -2104,7 +2168,9 @@ impl Op {
         let list = match args {
             Evaluated::List(list) => list,
             Evaluated::One(value @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => vec![value],
-            Evaluated::One(_) => return Err(EvalError::JsonLogic),
+            Evaluated::One(Val::Null | Val::Json(_) | Val::List(_) | Val::Data) => {
+                return Err(EvalError::JsonLogic);
+            }
         };
         let mut out = Vec::new();
         for value in list {
@@ -2209,9 +2275,15 @@ impl Op {
         let list = match args {
             Evaluated::List(list) => list,
             // a value that is not a list: the library panics, except for `===`
-            Evaluated::One(_) if matches!(cmp, Cmp::StrictEq) => return Ok(Val::Bool(false)),
-            Evaluated::One(_) if matches!(cmp, Cmp::StrictNe) => return Ok(Val::Bool(true)),
-            Evaluated::One(_) => return Err(EvalError::JsonLogic),
+            Evaluated::One(_) => {
+                return match cmp {
+                    Cmp::StrictEq => Ok(Val::Bool(false)),
+                    Cmp::StrictNe => Ok(Val::Bool(true)),
+                    Cmp::Eq | Cmp::Ne | Cmp::Lt | Cmp::Le | Cmp::Gt | Cmp::Ge | Cmp::In => {
+                        Err(EvalError::JsonLogic)
+                    }
+                };
+            }
         };
         if cmp == Cmp::In {
             let a = list.first().ok_or(EvalError::JsonLogic)?;
@@ -2232,32 +2304,34 @@ impl Op {
             Cmp::Lt | Cmp::Le | Cmp::Gt | Cmp::Ge => {
                 compare(cmp, a, b, budget)? && compare(cmp, b, c, budget)?
             }
-            _ => compare(cmp, a, b, budget)?,
+            Cmp::Eq | Cmp::Ne | Cmp::StrictEq | Cmp::StrictNe | Cmp::In => {
+                compare(cmp, a, b, budget)?
+            }
         }))
     }
 
-    fn fold(self, args: Evaluated<'_>) -> Result<Val<'_>, EvalError> {
+    fn fold(op: FoldOp, args: Evaluated<'_>) -> Result<Val<'_>, EvalError> {
         let (list, plain) = match args {
             Evaluated::List(list) => (list, true),
             Evaluated::One(value) => (vec![value], false),
         };
         let mut values = numbers(&list);
-        Ok(match self {
-            Self::Abs => Val::Num(if plain {
+        Ok(match op {
+            FoldOp::Abs => Val::Num(if plain {
                 values.next().map_or(0.0, f64::abs)
             } else {
                 list.first().map_or(0.0, |value| value.number().abs())
             }),
-            Self::Minus if plain => match (values.next(), list.len()) {
+            FoldOp::Minus if plain => match (values.next(), list.len()) {
                 (None, _) => Val::Num(0.0),
                 (Some(only), 1) => Val::Num(-only),
                 (Some(first), _) => Val::Num(values.fold(first, |acc, n| acc - n)),
             },
-            Self::Mult if plain => Val::Num(values.product()),
-            Self::Div if plain => values.next().map_or(Val::Num(0.0), |first| {
+            FoldOp::Mult if plain => Val::Num(values.product()),
+            FoldOp::Div if plain => values.next().map_or(Val::Num(0.0), |first| {
                 Val::Num(values.fold(first, |acc, n| acc / n))
             }),
-            Self::Mod => {
+            FoldOp::Mod => {
                 let (Some(a), Some(b)) = (list.first(), list.get(1)) else {
                     return Err(EvalError::JsonLogic);
                 };
@@ -2266,9 +2340,9 @@ impl Op {
                 }
                 Val::Num(a.number() % b.number())
             }
-            Self::Min | Self::Max if plain => values.next().map_or(Val::Null, |first| {
+            FoldOp::Min | FoldOp::Max if plain => values.next().map_or(Val::Null, |first| {
                 Val::Num(values.fold(first, |best, n| {
-                    let better = if self == Self::Max {
+                    let better = if op == FoldOp::Max {
                         n > best
                     } else {
                         best > n
@@ -2276,9 +2350,9 @@ impl Op {
                     if better { n } else { best }
                 }))
             }),
-            Self::Minus | Self::Div => Val::Num(0.0),
-            Self::Mult => Val::Num(1.0),
-            _ => Val::Null,
+            FoldOp::Minus | FoldOp::Div => Val::Num(0.0),
+            FoldOp::Mult => Val::Num(1.0),
+            FoldOp::Min | FoldOp::Max => Val::Null,
         })
     }
 
@@ -2286,7 +2360,9 @@ impl Op {
         let names = match args {
             Evaluated::List(list) => list,
             Evaluated::One(value @ Val::Str(_)) => vec![value],
-            Evaluated::One(_) => return Err(EvalError::JsonLogic),
+            Evaluated::One(
+                Val::Null | Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data,
+            ) => return Err(EvalError::JsonLogic),
         };
         let mut out = Vec::new();
         for name in names {
@@ -2321,8 +2397,12 @@ impl Op {
     }
 
     /// `contains_all`, `contains_any` and `contains_none`; a list inside a list fails, as the Go comparison panics.
-    fn contains<'a>(self, args: Evaluated<'a>, budget: &Budget) -> Result<Val<'a>, EvalError> {
-        let none = self == Self::ContainsNone;
+    fn contains<'a>(
+        mode: ContainsMode,
+        args: Evaluated<'a>,
+        budget: &Budget,
+    ) -> Result<Val<'a>, EvalError> {
+        let none = mode == ContainsMode::None;
         let pair = match args {
             Evaluated::List(list) => list,
             Evaluated::One(_) => return Ok(Val::Bool(none)),
@@ -2349,20 +2429,20 @@ impl Op {
         for item in check.iter() {
             if holds(&item)? {
                 any = true;
-                if self != Self::ContainsAll {
+                if mode != ContainsMode::All {
                     break;
                 }
             } else {
                 all = false;
-                if self == Self::ContainsAll {
+                if mode == ContainsMode::All {
                     break;
                 }
             }
         }
-        Ok(Val::Bool(match self {
-            Self::ContainsAll => all,
-            Self::ContainsAny => any,
-            _ => !any,
+        Ok(Val::Bool(match mode {
+            ContainsMode::All => all,
+            ContainsMode::Any => any,
+            ContainsMode::None => !any,
         }))
     }
 }
@@ -2373,6 +2453,6 @@ fn is_missing<'a>(name: &Val<'a>, env: &Env<'_, 'a>) -> Result<bool, EvalError> 
     Ok(match found {
         Val::Null => true,
         Val::Str(text) => text.is_empty(),
-        _ => false,
+        Val::Bool(_) | Val::Num(_) | Val::Json(_) | Val::List(_) | Val::Data => false,
     })
 }

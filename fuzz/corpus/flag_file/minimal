@@ -1,0 +1,6 @@
+flag-a:
+  variations:
+    on: true
+    off: false
+  defaultRule:
+    variation: on

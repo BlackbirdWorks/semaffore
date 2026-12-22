@@ -298,6 +298,11 @@ fn served_flags(rig: &Rig, i: usize) -> Option<BTreeMap<String, semaffore_config
         .map(|s| (*s.flags).clone())
 }
 
+/// The variation `a` of the flag `f`, the value that [`flags`] writes.
+fn variation_a(flags: &BTreeMap<String, semaffore_config::Flag>) -> Option<i64> {
+    flags.get("f")?.variations.as_ref()?.get("a")?.as_i64()
+}
+
 fn served(rig: &Rig, i: usize) -> Option<String> {
     rig.registry
         .load()
@@ -381,8 +386,26 @@ async fn broken_yaml_keeps_the_last_good_state() {
     // the file is repaired: the new content is served again
     emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
     rig.loader.pass().await;
-    assert_ne!(served_flags(&rig, 0), Some(good));
+    let restored = served_flags(&rig, 0).unwrap();
+    assert_eq!(variation_a(&restored), Some(7));
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+}
+
+/// A zero-byte object is "the object is empty" (`polling/load.go`): the last good content is served, no failure counts.
+#[tokio::test]
+async fn a_zero_byte_object_keeps_the_last_good_state() {
+    let (emulator, bucket, mut rig) = Box::pin(seeded("empty", 1)).await;
+    rig.loader.pass().await;
+    let good = served_flags(&rig, 0).unwrap();
+    emulator.put(&bucket, "flags/f0.yaml", Vec::new()).await;
+    let report = rig.loader.pass().await;
+    assert_eq!(report.failures, 0);
+    assert_eq!(served_flags(&rig, 0), Some(good.clone()));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    emulator.put(&bucket, "flags/f0.yaml", flags(7)).await;
+    rig.loader.pass().await;
+    let restored = served_flags(&rig, 0).unwrap();
+    assert_eq!(variation_a(&restored), Some(7));
 }
 
 #[tokio::test]
@@ -929,4 +952,52 @@ async fn readiness_after_a_first_read_that_failed() {
     rig.loader.pass().await;
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     assert!(served(&rig, 1).is_some());
+}
+
+/// Sixty flag set files of one flag file behind five requests a second: 63 requests, so 13 passes (semaphore measures
+/// the same on this emulator), and no pass goes over the limit.
+#[tokio::test]
+async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
+    let (emulator, _bucket, _) = Box::pin(seeded("round", 1)).await;
+    emulator.put("bucket-round", "f.yaml", flags(1)).await;
+    for i in 0..60 {
+        // a key of its own: public sets may not share a flag key
+        let body =
+            format!("name: r{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n").into_bytes();
+        emulator
+            .put("bucket-round", &format!("round/r{i:02}.yaml"), body)
+            .await;
+    }
+    let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let source = source_for(&emulator.endpoint, "bucket-round", "")
+        .await
+        .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
+    let stats = source.stats();
+    let shared: Arc<dyn semaffore_core::source::Source> = Arc::new(source);
+    let mut loader = Loader::new(
+        semaffore_core::loader::LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![semaffore_core::loader::SetSource {
+                connection: "s3".to_owned(),
+                prefix: Some("round/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        },
+        std::collections::BTreeMap::from([("s3".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    );
+    let mut made = Vec::new();
+    loop {
+        let before = stats.requests();
+        let report = loader.pass().await;
+        made.push(stats.requests().saturating_sub(before));
+        if report.sets == 60 || made.len() > 20 {
+            break;
+        }
+        let mut at = now.lock().unwrap();
+        *at = at.saturating_add(Duration::from_secs(1));
+    }
+    assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
 }

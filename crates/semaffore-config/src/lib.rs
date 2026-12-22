@@ -6,11 +6,18 @@ mod bootstrap;
 mod date;
 mod error;
 mod flags;
+mod ignored;
 mod overrides;
 pub mod rules;
 mod scalar;
 mod segments;
 mod setfile;
+
+/// The newtype a segment member is read as: the tree reader takes only a string for it.
+const MEMBER: &str = "$member";
+
+/// `apiVersion` and `kind` of a segments file as written, before any decoding (`headerOf`).
+type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::*;
@@ -18,8 +25,9 @@ pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, ReadFault, YamlError};
 pub use flags::{
     Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
-    ScheduledStep,
+    ScheduledStep, UnknownKeys,
 };
+pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::{free_port, scaled};
+use semaffore_testhelpers::{free_port, scaled, slow_factor};
 
 /// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
 const BOUND: Duration = Duration::from_secs(20);
@@ -91,7 +91,7 @@ impl Relay {
     fn signal(&self, name: &str) {
         let status = Command::new("kill")
             .arg(format!("-{name}"))
-            .arg(self.child.id().to_string())
+            .arg(signal_target(self.child.id()).to_string())
             .status()
             .unwrap();
         assert!(status.success(), "kill -{name}");
@@ -135,6 +135,30 @@ impl Drop for Relay {
     }
 }
 
+/// The id `kill` is given for the process `pid`: the process, except in a sanitized build (`SEMAFFORE_TEST_SLOW`).
+///
+/// `ThreadSanitizer` holds a signal back until the thread that got it next calls into libc. A thread parked on a futex, as
+/// the main thread of the relay is, does not until something else wakes it, so the handler runs late or never. Linux
+/// offers a signal sent to a thread id to that thread first, and a thread in `epoll_wait` handles it at once.
+fn signal_target(pid: u32) -> u32 {
+    if slow_factor() == 1 {
+        return pid;
+    }
+    let mut polling = None;
+    until(|| {
+        polling = std::fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|task| {
+                std::fs::read_to_string(task.path().join("wchan"))
+                    .is_ok_and(|wchan| wchan.contains("ep_poll") || wchan.contains("epoll"))
+            })
+            .and_then(|task| task.file_name().to_str()?.parse().ok());
+        polling.is_some()
+    });
+    polling.expect("no thread of the relay waits in epoll_wait")
+}
+
 /// Poll `done` until it holds or [`BOUND`] is over.
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
@@ -149,20 +173,26 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// The status of `GET path` on `port`, none when nothing answers.
+///
+/// One request waits as long as any other wait: `ThreadSanitizer` stops the whole relay while it symbolizes its first
+/// report, a suppressed one included, which takes longer than a request normally needs.
 fn status(port: u16, path: &str) -> Option<u16> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(scaled(Duration::from_secs(2))))
-        .ok()?;
+    stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
     stream.read_to_string(&mut text).ok()?;
     text.split(' ').nth(1)?.parse().ok()
 }
 
+/// Whether `/readyz` answers 200 within [`BOUND`]; the answer that ends the wait is the one judged.
 fn ready(relay: &mut Relay, port: u16) -> bool {
-    until(|| relay.child.try_wait().unwrap().is_some() || status(port, "/readyz") == Some(200))
-        && status(port, "/readyz") == Some(200)
+    let mut ready = false;
+    until(|| {
+        ready = status(port, "/readyz") == Some(200);
+        ready || relay.child.try_wait().unwrap().is_some()
+    });
+    ready
 }
 
 #[test]
@@ -214,6 +244,86 @@ fn a_second_signal_ends_the_drain_at_once_with_code_1() {
             case.name,
             relay.output()
         );
+    }
+}
+
+/// A request whose body never ends. The `100 Continue` answer proves that the relay is reading it.
+fn in_flight_request(port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    write!(
+        stream,
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.1\r\nHost: x\r\nX-API-Key: k1\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100 Continue\r\n\r\n");
+    stream
+}
+
+/// semaphore `TestShutdownContextEndedDuringTheHTTPDrain`.
+#[test]
+fn a_second_signal_ends_the_wait_for_a_request_in_flight_with_code_1() {
+    struct Case {
+        name: &'static str,
+        second: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "term again",
+            second: "TERM",
+        },
+        Case {
+            name: "int",
+            second: "INT",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        // the timeout is longer than the bound of the wait for the exit: only the second signal ends the run in time
+        let site = Site::new(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
+        // the evaluation routes need a key: without one the body is never read
+        std::fs::write(
+            site.dir.path().join("flags.yaml"),
+            "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            site.dir.path().join("flagsets").join("s.yaml"),
+            "name: s\napiKeys: [k1]\nflags:\n  - key: flags.yaml\n",
+        )
+        .unwrap();
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let request = in_flight_request(port);
+        relay.signal("TERM");
+        assert!(
+            until(|| TcpStream::connect(("127.0.0.1", port)).is_err()),
+            "{}: the listener stayed open: {}",
+            case.name,
+            relay.output()
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: did not wait for the request in flight: {}",
+            case.name,
+            relay.output()
+        );
+        relay.signal(case.second);
+        assert_eq!(relay.code(), Some(1), "{}: {}", case.name, relay.output());
+        assert!(
+            relay.output().contains("shutdown: stopped hard"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        drop(request);
     }
 }
 
@@ -375,6 +485,30 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
             case.name
         );
     }
+}
+
+#[test]
+fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
+    const MESSAGE: &str = "bootstrap keys not supported by this relay are ignored";
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config();
+    let first = format!("{}cacheDir: /c\n", site.bootstrap(port, ""));
+    site.write(&first);
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready");
+    let lines = |relay: &Relay| relay.output().matches(MESSAGE).count();
+    relay.signal("HUP");
+    assert!(relay.has_logged("nothing that needs a restart"));
+    assert_eq!(lines(&relay), 1, "{}", relay.output());
+    site.write(&format!("{first}notifiers: {{}}\n"));
+    relay.signal("HUP");
+    assert!(relay.has_logged("cacheDir,notifiers"), "{}", relay.output());
+    assert_eq!(lines(&relay), 2, "{}", relay.output());
 }
 
 #[test]

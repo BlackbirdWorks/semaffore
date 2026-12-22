@@ -15,6 +15,10 @@ const GAPS: &str = include_str!("fixtures/flag_file_gaps.jsonl");
 
 /// What this reader serves for a file: the value of the default variation of each flag, or `None` when it refuses.
 fn read(text: &str) -> Option<BTreeMap<String, Value>> {
+    // the loader refuses a zero-byte object before it reads the text (the loader rows in the `semaffore` crate)
+    if text.is_empty() {
+        return None;
+    }
     let flags = Flags::from_yaml(text).ok()?;
     let mut served = BTreeMap::new();
     for (key, flag) in flags.0 {
@@ -73,6 +77,10 @@ fn flag_file_rows_agree_with_the_go_relay() {
     for line in ROWS.lines() {
         let row: Value = serde_json::from_str(line).expect("row");
         count += 1;
+        // Miri reads about a kilobyte of YAML in a minute or more: a spread sample of the short rows
+        if cfg!(miri) && (count % 10 != 1 || line.len() > 1_000) {
+            continue;
+        }
         let input = row["yaml"].as_str().unwrap_or_default().to_owned();
         let got = read(&input);
         let differs = differs(&row["want"], got.as_ref());

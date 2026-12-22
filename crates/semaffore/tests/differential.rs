@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -33,11 +34,6 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
     ("connection", "hop by hop"),
     ("keep-alive", "hop by hop"),
     ("server", "names the server software"),
-    ("x-semaphore-version", "the build version differs by design"),
-    (
-        "x-gofeatureflag-version",
-        "the build version differs by design",
-    ),
     ("x-request-id", "random per request"),
     ("traceparent", "trace id, random per request"),
 ];
@@ -47,53 +43,14 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
-        &[
-            "body/malformed-json",
-            "body/array",
-            "body/repeated-context-kind",
-            "bulk/malformed",
-            "bulk/array",
-        ],
-        &["headers", "body"],
-        "matches Go main, differs from the pinned v1.11.0: errorDetails of a body that cannot be read is `code=400, message=Bad Request` on Go main unless the debug level exposes the decoder text (`helper.ErrorText`); the pinned release appends the parser text; plus the header skew below",
-    ),
-    (
-        &["body/too-large"],
-        &["status", "headers", "body"],
-        "matches Go main, differs from the pinned v1.11.0: a 70 KB body is over the 64 KiB `server.evaluation.maxBodySize` default; Go main answers 400 INVALID_CONTEXT (`ofrep.bindOFREPRequest`), the pinned release does not enforce the limit and answers 200",
-    ),
-    (
         &["scope/goff-allflags"],
-        &["status", "headers", "body"],
+        &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
     ),
     (
-        &[
-            "bool/",
-            "string/",
-            "int/",
-            "float/",
-            "object/",
-            "metadata/",
-            "disabled/",
-            "nested/",
-            "context/",
-            "segment/",
-            "missing/",
-            "body/",
-            "auth/",
-            "bulk/",
-            "route/",
-            "method/get-",
-            "method/put-",
-            "method/options-",
-            "cors/",
-            "scope/info",
-            "scope/metrics",
-            "rollout/",
-        ],
-        &["headers"],
-        "version skew: semaffore follows the Go relay of main (`Cache-Control: private, no-store` and `Vary: Authorization, X-API-Key, Origin` on every non-probe answer); the pinned release v1.11.0 sends `Vary: Origin` only and no Cache-Control. Goes away when the pin moves to a release that has them",
+        &["protocol/control-byte"],
+        &["headers", "body"],
+        "a control byte in a header: Go answers 400 with `Content-Type: text/plain; charset=utf-8` and the body `400 Bad Request`; hyper answers 400 with no type and no body before any handler runs and has no hook to change it",
     ),
 ];
 
@@ -241,9 +198,41 @@ look-flag:
 
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
 
+/// Flag files with one invalid flag each: semaphore refuses the whole file, so the flag set that names only it is
+/// absent and its key answers 401 (`flagcheck.Error`). The last row is not a finding (`onError` is no key of a flag)
+/// and is served.
+const SINGLE_FILE_SETS: &[(&str, &str)] = &[
+    (
+        "default-variation-unknown",
+        "bad:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: zzz}\n",
+    ),
+    (
+        "variations-of-mixed-types",
+        "bad:\n  variations: {a: 1, b: x}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "query-does-not-parse",
+        "bad:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'size gt 10 and', variation: b}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "null-variation",
+        "bad:\n  variations: {a: 1, b: ~}\n  defaultRule: {variation: a}\n",
+    ),
+    (
+        "flag-level-on-error-is-no-finding",
+        "bad:\n  onError: bogus\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+    ),
+];
+
+fn single_file_key(index: usize) -> String {
+    format!("{}-single-{index}", decode(TENANT_B64))
+}
+
+// The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
+// them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -254,6 +243,10 @@ enum Inm {
     Fresh,
     Star,
     Wrong,
+    /// The fresh tag between two texts.
+    Around(&'static str, &'static str),
+    /// A value that names no tag, sent as written.
+    Text(&'static str),
 }
 
 struct Case {
@@ -263,6 +256,8 @@ struct Case {
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
     inm: Inm,
+    /// A header line written to the socket as it is: the client refuses to build a header with a control byte.
+    raw_header: Option<&'static [u8]>,
 }
 
 fn case(name: &str, method: &'static str, path: &str) -> Case {
@@ -273,6 +268,7 @@ fn case(name: &str, method: &'static str, path: &str) -> Case {
         headers: vec![],
         body: None,
         inm: Inm::No,
+        raw_header: None,
     }
 }
 
@@ -302,6 +298,10 @@ impl Case {
         self.headers
             .push(("Content-Type".into(), "application/json".into()));
         self.body = Some(body.to_vec());
+        self
+    }
+    fn raw_header(mut self, line: &'static [u8]) -> Self {
+        self.raw_header = Some(line);
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -631,6 +631,7 @@ fn corpus() -> Vec<Case> {
         case("auth/wrong-key-on-bulk", "POST", bulk)
             .key(&wrong)
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("protocol/control-byte-in-a-header", "GET", "/healthz").raw_header(b"X-A: a\x01b"),
         case("bulk/basic", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"alice","tier":"vip","size":20}}"#),
@@ -651,6 +652,30 @@ fn corpus() -> Vec<Case> {
             .key(&k)
             .json(r#"{"context":{"targetingKey":"alice"}}"#)
             .inm(Inm::Wrong),
+        case("bulk/if-none-match-tag-inside-quotes", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"x,", ",y\"")),
+        case("bulk/if-none-match-star-inside-quotes", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Text("\"a,*,b\"")),
+        case("bulk/if-none-match-tag-after-open-quote", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"open, ", "")),
+        case("bulk/if-none-match-star-after-open-quote", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Text("\"open, *")),
+        case("bulk/if-none-match-after-non-ascii", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("\"é\", ", "")),
+        case("bulk/if-none-match-before-non-ascii", "POST", bulk)
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"alice"}}"#)
+            .inm(Inm::Around("", ", \"é\"")),
         case("bulk/etag-differs-by-context", "POST", bulk)
             .key(&k)
             .json(r#"{"context":{"targetingKey":"zed","tier":"basic"}}"#),
@@ -753,6 +778,22 @@ fn corpus() -> Vec<Case> {
             .key(&k)
             .json(r#"{"evaluationContext":{"key":"u1"}}"#),
     ];
+    for (index, (name, _)) in SINGLE_FILE_SETS.iter().enumerate() {
+        v.push(
+            case(&format!("refused-file/{name}"), "POST", bulk)
+                .key(&single_file_key(index))
+                .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        );
+        v.push(
+            case(
+                &format!("refused-file/{name}-single"),
+                "POST",
+                &format!("{one}bad"),
+            )
+            .key(&single_file_key(index))
+            .json(r#"{"context":{"targetingKey":"alice"}}"#),
+        );
+    }
     for i in 0..50 {
         v.push(ev(
             &format!("rollout/key-{i:02}"),
@@ -777,7 +818,9 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
         req = req.header(k, v);
     }
     if let Some(tag) = inm {
-        req = req.header("If-None-Match", tag);
+        // from the bytes: the text conversion of the client refuses a value that is not ASCII
+        let value = reqwest::header::HeaderValue::from_bytes(tag.as_bytes()).unwrap();
+        req = req.header("If-None-Match", value);
     }
     if let Some(body) = &c.body {
         req = req.body(body.clone());
@@ -807,16 +850,61 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
     }
 }
 
+async fn fresh_tag(http: &reqwest::Client, base: &str, c: &Case) -> String {
+    let first = send(http, base, c, None).await;
+    first.headers.get("etag").cloned().unwrap_or_default()
+}
+
+/// The answer to a bodiless request that carries `line`, read off the socket until the relay closes it.
+async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
+    let address = base.strip_prefix("http://").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut request =
+        format!("{} {} HTTP/1.1\r\nHost: {address}\r\n", c.method, c.path).into_bytes();
+    request.extend_from_slice(line);
+    request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+    stream.write_all(&request).await.unwrap();
+    let mut answer = vec![];
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let (head, body) = answer.split_at(end);
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.to_ascii_lowercase(), v.trim().to_owned()))
+        .filter(|(n, _)| IGNORED_HEADERS.iter().all(|(h, _)| h != n))
+        .collect();
+    Reply {
+        status,
+        headers,
+        body: body.get(4..).unwrap().to_vec(),
+    }
+}
+
 /// One relay's answer to a case, with the tag it gave for the same request when the case sends `If-None-Match`.
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
+    if let Some(line) = c.raw_header {
+        return send_raw(base, c, line).await;
+    }
     let tag = match c.inm {
         Inm::No => None,
         Inm::Star => Some("*".to_owned()),
         Inm::Wrong => Some("\"not-the-tag\"".to_owned()),
-        Inm::Fresh => {
-            let first = send(http, base, c, None).await;
-            Some(first.headers.get("etag").cloned().unwrap_or_default())
+        Inm::Fresh => Some(fresh_tag(http, base, c).await),
+        Inm::Around(before, after) => {
+            Some(format!("{before}{}{after}", fresh_tag(http, base, c).await))
         }
+        Inm::Text(text) => Some(text.to_owned()),
     };
     send(http, base, c, tag.as_deref()).await
 }
@@ -982,11 +1070,22 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let set = format!(
         "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: segs/segments.yaml\n"
     );
-    for (key, body) in [
-        ("sets/diff.yaml", set.as_str()),
-        ("flags/main.yaml", FLAGS),
-        ("segs/segments.yaml", SEGMENTS),
-    ] {
+    let mut objects: Vec<(String, String)> = vec![
+        ("sets/diff.yaml".to_owned(), set.clone()),
+        ("flags/main.yaml".to_owned(), FLAGS.to_owned()),
+        ("segs/segments.yaml".to_owned(), SEGMENTS.to_owned()),
+    ];
+    for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
+        objects.push((
+            format!("sets/single-{index}.yaml"),
+            format!(
+                "name: single-{index}\napiKeys: [{}]\nflags:\n  - key: single/{name}.yaml\n",
+                single_file_key(index)
+            ),
+        ));
+        objects.push((format!("single/{name}.yaml"), (*body).to_owned()));
+    }
+    for (key, body) in &objects {
         admin
             .put_object()
             .bucket("diff")

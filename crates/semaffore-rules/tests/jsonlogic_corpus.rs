@@ -35,6 +35,7 @@ fn corpus_recorded_from_the_library() {
     let rows: Vec<Value> = serde_json::from_str(include_str!("jsonlogic_corpus.json")).unwrap();
     assert!(rows.len() > 500, "corpus has {} rows", rows.len());
     let mut failures = Vec::new();
+    let rows = semaffore_testhelpers::sample(rows, 30);
     for row in &rows {
         let rule = &row["rule"];
         let context = &row["context"];

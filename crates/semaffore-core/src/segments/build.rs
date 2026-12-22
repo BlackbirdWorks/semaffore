@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use semaffore_config::{
     Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
+    SegmentsDocument,
 };
 
 use super::{
     DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
-    Store, Ticker, default_key, meta_key,
+    Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -63,6 +64,33 @@ impl std::fmt::Debug for SegmentSetup {
     }
 }
 
+impl Segments {
+    /// Check the store once for each segments file and connection, shared with every flag set that holds the same
+    /// document (semaphore binds, and checks, a segments object once), not once for each flag set.
+    #[must_use]
+    pub fn checked_by_file<'a>(
+        mut self,
+        setup: &SegmentSetup,
+        files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+    ) -> Self {
+        for file in files {
+            let checks = self.states.file_checks(file, || {
+                let own = setup.build(&file.segments);
+                own.plans()
+                    .into_iter()
+                    .map(|(connection, plan)| StoreCheck {
+                        connection: connection.to_owned(),
+                        plan,
+                        probe: Arc::default(),
+                    })
+                    .collect()
+            });
+            self.checks.extend(checks);
+        }
+        self
+    }
+}
+
 impl SegmentSetup {
     /// The segments of a set of definitions; a later definition of a name replaces an earlier one.
     #[must_use]
@@ -72,7 +100,10 @@ impl SegmentSetup {
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
-        for def in definitions {
+        // the later definition of a name stands, whatever the two are
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        for def in effective.into_values() {
             self.add(&mut segments, def);
         }
         segments
@@ -83,6 +114,12 @@ impl SegmentSetup {
             segments.add_static(&def.name, def.members.iter().flatten().cloned());
             return;
         };
+        // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
+        // `onError` says nothing; the loader warns of it
+        if !self.stores.contains_key(connection) {
+            segments.add_rejected(&def.name, connection);
+            return;
+        }
         let layout = def.layout.unwrap_or(Layout::Set);
         let prefix = self.prefixes.get(connection).map_or("", String::as_str);
         let key = def

@@ -36,10 +36,11 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 tower = { version = "0.5", default-features = false, features = ["util"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
 reqwest = { version = "0.13", default-features = false }
+serde.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "test-util"] }
+tokio = { version = "1", features = ["io-util", "process", "test-util"] }
 
 [lints]
 workspace = true

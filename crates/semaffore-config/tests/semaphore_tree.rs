@@ -160,7 +160,10 @@ fn load(kind: &Kind, text: &str) -> Result<(), ConfigError> {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "reads the semaphore tree from disk")]
+#[cfg_attr(
+    miri,
+    ignore = "reads the semaphore tree from disk, which Miri isolation refuses"
+)]
 fn every_in_scope_semaphore_document_loads() {
     let Ok(root) = std::env::var("SEMAPHORE_SRC") else {
         println!(

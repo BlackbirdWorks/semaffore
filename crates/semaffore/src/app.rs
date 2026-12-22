@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{WireError, from_bootstrap};
+use crate::wire::{Parts, WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig};
@@ -203,6 +203,15 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     .await
 }
 
+/// The registry and the probe facts that the tasks share.
+fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
+    let status = Arc::new(Status::new());
+    let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
+    (Arc::new(registry), status)
+}
+
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
 fn make_loader(
     (config, sources, segments): (
@@ -261,11 +270,7 @@ pub async fn run_with(
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
-    let registry = Arc::new(Registry::new());
-    let status = Arc::new(Status::new());
-    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
-    status.waiting_for_connections(!parts.waits.is_empty());
-    let held = held_stores(&parts);
+    let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -320,7 +325,11 @@ pub async fn run_with(
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), (&stop, &signals));
+    let reload_task = spawn_reload(
+        hangup,
+        (config, overrides, bootstrap),
+        (&stop, &signals, &state),
+    );
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -607,18 +616,21 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running): (&Path, &Overrides, Bootstrap),
-    (stop, signals): (&watch::Sender<bool>, &Signals),
+    (stop, signals, state): (&watch::Sender<bool>, &Signals, &AppState),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config: Arc<Path> = Arc::from(config);
     let overrides = Arc::new(overrides.clone());
     let running = Arc::new(running);
+    let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
             return;
         };
         let mut told: Vec<&'static str> = Vec::new();
+        // the start has logged these already
+        let mut told_ignored = running.ignored.clone();
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
@@ -651,6 +663,14 @@ fn spawn_reload(
                 }
                 Some(Err(_)) | None => return,
             };
+            let read = read.map(|read| {
+                if read.ignored != told_ignored {
+                    crate::unapplied::warn(&read.ignored);
+                    told_ignored = read.ignored;
+                }
+                registry.set_admin_keys(read.admin_keys);
+                read.outcome
+            });
             match read {
                 Ok(reload::Outcome::Unchanged) => {
                     told.clear();
@@ -1270,36 +1290,33 @@ impl Telemetry {
 
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
     async fn shutdown(mut self, bound: Duration) {
-        let (otel, metrics) = (self.otel.take(), self.metrics.take());
-        // the SDK does not hold its own deadline (the batch worker can sit in a request): the end runs on a thread of its
-        // own and is given up at `bound`, so the process stops on time (the thread dies with it)
-        let (done, ended) = tokio::sync::oneshot::channel();
-        let spawned = std::thread::Builder::new()
-            .name("telemetry-shutdown".to_owned())
-            .spawn(move || {
-                // one bound for both: the metrics get the time the traces left
-                let started = std::time::Instant::now();
-                let traces = otel.map(|otel| otel.shutdown(bound));
-                let measures = metrics
-                    .map(|metrics| metrics.shutdown(bound.saturating_sub(started.elapsed())));
-                let _ = done.send((traces, measures));
-            });
-        if spawned.is_err() {
-            tracing::warn!("the exporters were not stopped: no thread for it");
-            return;
-        }
-        let Ok(ended) = tokio::time::timeout(bound, ended).await else {
-            tracing::warn!(
-                "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost"
-            );
-            return;
-        };
-        if let Ok((traces, measures)) = ended {
-            if let Some(Err(error)) = traces {
-                tracing::warn!(error = %error, "the last spans were not all exported");
+        match semaffore_otel::shutdown_bounded(
+            self.otel.take(),
+            self.metrics.take(),
+            bound,
+            Arc::new(Monotonic::start()),
+            &TimerWaiter,
+        )
+        .await
+        {
+            semaffore_otel::ShutdownOutcome::NoThread => {
+                tracing::warn!("the exporters were not stopped: no thread for it");
             }
-            if let Some(Err(error)) = measures {
-                tracing::warn!(error = %error, "the last runtime metrics were not all exported");
+            semaffore_otel::ShutdownOutcome::WorkerFailed => {
+                tracing::warn!("the exporters were not stopped: the shutdown worker failed");
+            }
+            semaffore_otel::ShutdownOutcome::TimedOut => {
+                tracing::warn!(
+                    "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost"
+                );
+            }
+            semaffore_otel::ShutdownOutcome::Completed { traces, metrics } => {
+                if let Some(Err(error)) = traces {
+                    tracing::warn!(error = %error, "the last spans were not all exported");
+                }
+                if let Some(Err(error)) = metrics {
+                    tracing::warn!(error = %error, "the last runtime metrics were not all exported");
+                }
             }
         }
     }

@@ -445,9 +445,9 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         format!("version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n");
     let rows = [
         (
-            "pprof",
-            "version: 2\nserver:\n  ops:\n    pprof: {enabled: true}\n".to_owned(),
-            "server.ops.pprof.enabled",
+            "unix socket",
+            "version: 2\nserver:\n  unixSocketPath: /run/s\n".to_owned(),
+            "server.unixSocketPath",
         ),
         (
             "two api listeners",

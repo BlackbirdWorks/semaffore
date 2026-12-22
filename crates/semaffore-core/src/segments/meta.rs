@@ -7,14 +7,17 @@
 //! flag sets ([`Segments::watch_pass`]).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use semaffore_config::SegmentsDocument;
+
 use super::{
-    DEFAULT_VERSION_INTERVAL, MetaRead, SdkMeta, Segments, SnapshotVersion, StoreError, WatchRead,
-    bump, lock,
+    Class, DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, PassLine, SdkMeta, Segments,
+    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
+use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 
 /// How soon a snapshot that never loaded is read again (semaphore `firstPollSpread`).
 const UNLOADED_RETRY: Duration = Duration::from_secs(1);
@@ -40,6 +43,20 @@ pub struct ConnState {
     /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
     /// read found are one step for the state, as semaphore reads through one provider.
     gate: tokio::sync::Mutex<()>,
+    /// The last call of any kind failed (semaphore `Provider.Health`).
+    failing: AtomicBool,
+    /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
+    calls: Mutex<Calls>,
+}
+
+/// The state of the calls of the lookups and of the snapshot pulls of a connection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    #[default]
+    Unknown,
+    Working,
+    /// With the count of the calls that failed.
+    Failing(u64),
 }
 
 /// What a read of the connection found, for the state.
@@ -54,6 +71,44 @@ enum Verdict {
 }
 
 impl ConnState {
+    /// Keeps how the last call ended.
+    pub(super) fn record(&self, ok: bool) {
+        self.failing.store(!ok, Ordering::Release);
+    }
+
+    /// Did the last call fail?
+    pub(super) fn is_failing(&self) -> bool {
+        self.failing.load(Ordering::Acquire)
+    }
+
+    /// The call of a lookup or of a pull ended: tells the first failure and the recovery, once each.
+    pub(super) fn observe_call(&self, connection: &str, result: Result<(), StoreError>) {
+        self.record(result.is_ok());
+        let mut calls = lock(&self.calls);
+        match (result, *calls) {
+            (Ok(()), Calls::Working) => {}
+            (Ok(()), Calls::Unknown) => {
+                tracing::info!(connection = %connection, "a segment store answered its first lookup");
+                *calls = Calls::Working;
+            }
+            (Ok(()), Calls::Failing(failed)) => {
+                tracing::info!(connection = %connection, failed, "a segment store recovered");
+                *calls = Calls::Working;
+            }
+            (Err(_), Calls::Failing(failed)) => {
+                *calls = Calls::Failing(failed.saturating_add(1));
+            }
+            (Err(error), Calls::Unknown | Calls::Working) => {
+                tracing::warn!(
+                    connection = %connection,
+                    error = %error,
+                    "a segment store is failing: its segments answer STORE_ERROR and each flag follows the onError of its segment"
+                );
+                *calls = Calls::Failing(1);
+            }
+        }
+    }
+
     /// May the metadata be read now? A denied connection is not read until its try is due.
     fn due(&self, now: Duration) -> bool {
         lock(&self.off).is_none_or(|(due, _)| now >= due)
@@ -103,14 +158,49 @@ impl ConnState {
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
 /// the same state and a reload keeps it. The bootstrap file is read once, so a connection lives as long as the relay.
 #[derive(Debug, Clone, Default)]
-pub struct ConnStates(Arc<Mutex<HashMap<String, Arc<ConnState>>>>);
+pub struct ConnStates {
+    conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
+    /// The store checks of each segments file that is still held.
+    files: Arc<Mutex<Vec<FileChecks>>>,
+}
+
+/// The store checks of one segments file.
+#[derive(Debug)]
+struct FileChecks {
+    file: Weak<SegmentsDocument>,
+    checks: Vec<StoreCheck>,
+}
 
 impl ConnStates {
+    /// The checks of `file`, made by `make` the first time: one set for all the flag sets that hold the same document
+    /// (semaphore binds a segments object once), and a new one for a document that was read again.
+    pub(super) fn file_checks(
+        &self,
+        file: &Arc<SegmentsDocument>,
+        make: impl FnOnce() -> Vec<StoreCheck>,
+    ) -> Vec<StoreCheck> {
+        let mut files = lock(&self.files);
+        // a document nobody holds cannot be asked for again
+        files.retain(|held| held.file.strong_count() > 0);
+        if let Some(held) = files
+            .iter()
+            .find(|held| std::ptr::eq(held.file.as_ptr(), Arc::as_ptr(file)))
+        {
+            return held.checks.clone();
+        }
+        let checks = make();
+        files.push(FileChecks {
+            file: Arc::downgrade(file),
+            checks: checks.clone(),
+        });
+        checks
+    }
+
     /// The state of a connection, made on first use.
     #[must_use]
     pub fn of(&self, connection: &str) -> Arc<ConnState> {
         Arc::clone(
-            lock(&self.0)
+            lock(&self.conns)
                 .entry(connection.to_owned())
                 .or_insert_with(|| Arc::new(ConnState::default())),
         )
@@ -168,24 +258,6 @@ pub struct Plan {
     pub lookups: Option<Duration>,
 }
 
-/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
-    /// The version could not be read.
-    Version,
-    /// The members could not be read.
-    Read,
-}
-
-impl Class {
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Version => "version",
-            Self::Read => "read",
-        }
-    }
-}
-
 /// What one binding (these segments on one connection, semaphore `segBinding`) keeps between two ticks: the absolute
 /// due times, and what it told about its failures.
 #[derive(Debug, Default)]
@@ -204,6 +276,7 @@ pub(super) struct Watch {
     lookup_next: Duration,
     /// When a snapshot that never loaded is tried again.
     retry_next: Duration,
+    /// When a check of the store that has not passed is asked again.
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
@@ -218,6 +291,58 @@ enum Refresh {
     Pull(Option<String>),
     /// The version could not be read.
     Failed,
+}
+
+/// Outcome of the metadata part of a watcher pass, for [`Segments::tell`].
+enum MetaOutcome {
+    /// Metadata was not read on this pass.
+    Skipped,
+    /// Metadata was read without error.
+    Ok,
+    /// Metadata failed with this error text.
+    Failed(String),
+}
+
+/// Failure summary of one watcher pass, passed to [`Segments::tell`].
+struct TickReport<'a> {
+    connection: &'a str,
+    version_failure: Option<(usize, String)>,
+    meta: MetaOutcome,
+    outcomes: &'a [(String, Option<Class>)],
+}
+
+/// Inputs to [`Segments::apply_metas`] for one connection's metadata read.
+struct MetaApply<'a> {
+    wanted: &'a Keys,
+    reads: Option<Vec<MetaRead>>,
+    state: &'a ConnState,
+    now: Duration,
+    connection: &'a str,
+    settle: bool,
+}
+
+/// Result of applying declared version reads for one watcher pass.
+struct VersionOutcome<'a> {
+    results: HashMap<&'a str, Result<Option<String>, StoreError>>,
+    failed: usize,
+    text: Option<String>,
+}
+
+fn segment_span(
+    tracer: Option<&SharedTracer>,
+    operation: &str,
+    connection: &str,
+) -> BackgroundSpan {
+    let mut span = BackgroundSpan::start(
+        tracer,
+        Component::Segments,
+        operation,
+        "segment store refresh failed",
+    );
+    span.set_with("semaphore.segment.connection", || {
+        Attr::Str(connection.to_owned())
+    });
+    span
 }
 
 impl Segments {
@@ -326,6 +451,30 @@ impl Segments {
         due
     }
 
+    /// The checks of the store that are asked at this tick: not before the first poll is due (semaphore
+    /// `firstPollSpread`), and then once a second for each check, however many flag sets share it.
+    #[must_use]
+    pub fn watch_probe(&self, connection: &str, now: Duration) -> Vec<StoreCheck> {
+        let first_poll_due = || {
+            lock(&self.watch)
+                .get(connection)
+                .is_some_and(|watch| now >= watch.first)
+        };
+        if !(self.needs_probe(connection) && first_poll_due()) {
+            return Vec::new();
+        }
+        let mut checks = self.checks_of(connection);
+        checks.retain(|check| {
+            let mut probe = lock(&check.probe);
+            let asked = !probe.passed && now >= probe.next;
+            if asked {
+                probe.next = now.saturating_add(UNLOADED_RETRY);
+            }
+            asked
+        });
+        checks
+    }
+
     /// Mark the snapshot sets that no refresh reached for more than three snapshot intervals: they answer STALE,
     /// whatever keeps them from being refreshed (semaphore `checkOverdue`, `overdueAfter`). Allocates only the first
     /// time a set is seen.
@@ -386,7 +535,8 @@ impl Segments {
                     (SnapshotVersion::Always, Some(key)) => {
                         wants.meta.push((name.clone(), key.clone()));
                     }
-                    _ => {}
+                    (SnapshotVersion::Key(_) | SnapshotVersion::Fixed, _)
+                    | (SnapshotVersion::Always, None) => {}
                 }
             }
         }
@@ -414,7 +564,14 @@ impl Segments {
     pub async fn follow_meta(&self) -> usize {
         let mut unread = 0_usize;
         for connection in self.meta_connections() {
-            unread = unread.saturating_add(self.read(&connection, Due::ALL, false).await);
+            let mut lines = Vec::new();
+            unread = unread.saturating_add(
+                self.read(&connection, Due::ALL, false, None, &mut lines)
+                    .await,
+            );
+            for line in lines {
+                line.write(&connection, false);
+            }
         }
         unread
     }
@@ -429,7 +586,41 @@ impl Segments {
     /// semaphore tells them: a lookup version at every tick, the metadata once for each text, a snapshot once for each
     /// class. Returns how many segments could not be read.
     pub async fn watch_pass(&self, connection: &str, due: Due) -> usize {
-        self.read(connection, due, true).await
+        self.watch_pass_traced(connection, due, None).await
+    }
+
+    /// Like [`Segments::watch_pass`], emitting `segments snapshot refresh` and `segments version check` root spans when `tracer` is set.
+    pub async fn watch_pass_traced(
+        &self,
+        connection: &str,
+        due: Due,
+        tracer: Option<&SharedTracer>,
+    ) -> usize {
+        let mut lines = Vec::new();
+        let unread = self
+            .watch_pass_lines(connection, due, tracer, &mut lines)
+            .await;
+        for line in lines {
+            line.write(connection, false);
+        }
+        unread
+    }
+
+    /// [`Segments::watch_pass_traced`] for a caller that writes the lines itself, once it has read every flag set.
+    pub(crate) async fn watch_pass_lines(
+        &self,
+        connection: &str,
+        due: Due,
+        tracer: Option<&SharedTracer>,
+        lines: &mut Vec<PassLine>,
+    ) -> usize {
+        self.read(connection, due, true, tracer, lines).await
+    }
+
+    fn has_snapshots(&self, connection: &str) -> bool {
+        self.snapshots
+            .values()
+            .any(|snap| snap.spec.connection == connection)
     }
 
     /// The turn on a connection: the watcher waits for its turn; the build (no versions) never waits behind a read
@@ -442,66 +633,60 @@ impl Segments {
         }
     }
 
-    async fn read(&self, connection: &str, due: Due, versions: bool) -> usize {
-        let wants = self.watch_wants(connection, due, versions);
-        let state = self.states.of(connection);
-        let Some(_gate) = Self::turn(&state, versions).await else {
-            return 0;
-        };
-        let now = self.clock.elapsed();
-        if !wants.meta.is_empty()
-            && !state.is_off()
-            && self
-                .stores
-                .get(connection)
-                .is_some_and(|store| store.take_meta_denial())
-        {
-            // the start check was refused the metadata read: the connection starts off (one warning, the retry schedule)
-            state.observe(connection, true, false, now);
+    async fn watch_store(
+        &self,
+        connection: &str,
+        version_keys: &[String],
+        meta_keys: &[String],
+    ) -> Result<Option<WatchRead>, StoreError> {
+        if meta_keys.is_empty() && version_keys.is_empty() {
+            return Ok(None);
         }
-        let meta_on = state.due(now);
-        let meta_wanted: Keys = wants.meta.iter().filter(|_| meta_on).cloned().collect();
-        let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
-        let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
-        let mut failure: Option<StoreError> = None;
-        let mut read: Option<WatchRead> = None;
-        if !meta_keys.is_empty() || !version_keys.is_empty() {
-            if !meta_keys.is_empty() {
-                bump(&self.stats.meta_reads, 1);
-            }
-            match self.stores.get(connection) {
-                Some(store) => match store.watch(&version_keys, &meta_keys).await {
-                    Ok(got)
-                        if got.versions.len() == version_keys.len()
-                            && got.meta.len() == meta_keys.len() =>
-                    {
-                        read = Some(got);
-                    }
-                    Ok(_) => failure = Some(StoreError::Protocol),
-                    Err(err) => failure = Some(err),
-                },
-                None => failure = Some(StoreError::Unavailable),
-            }
-        }
-        let mut unread = 0_usize;
-        let mut meta_text: Option<String> = None;
         if !meta_keys.is_empty() {
-            let reads = read.as_ref().map(|got| got.meta.clone());
-            let (lookups_unread, any_failed) =
-                self.apply_metas(&meta_wanted, reads, &state, now, connection, due.lookups);
-            unread = unread.saturating_add(lookups_unread);
-            if let Some(err) = &failure {
-                meta_text = Some(err.to_string());
-            } else if any_failed {
-                meta_text = Some(StoreError::Unavailable.to_string());
-            }
+            bump(&self.stats.meta_reads, 1);
         }
-        let mut outcomes: Vec<(String, Option<Class>)> = Vec::new();
+        let Some(store) = self.stores.get(connection) else {
+            return Err(StoreError::Unavailable);
+        };
+        let got = store.watch(version_keys, meta_keys).await;
+        let worked = got.as_ref().is_ok_and(|got| {
+            got.versions.iter().all(Result::is_ok)
+                && !got.meta.iter().any(|read| matches!(read, MetaRead::Failed))
+        });
+        // a refused metadata read is no answer of the store: what the call before it found stays (semaphore
+        // `disableMeta` records nothing)
+        let denied = got
+            .as_ref()
+            .is_ok_and(|got| got.meta.iter().any(|read| matches!(read, MetaRead::Denied)));
+        if !(worked && denied) {
+            self.states.of(connection).record(worked);
+        }
+        match got {
+            Ok(got)
+                if got.versions.len() == version_keys.len()
+                    && got.meta.len() == meta_keys.len() =>
+            {
+                Ok(Some(got))
+            }
+            Ok(_) => Err(StoreError::Protocol),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn apply_version_reads<'a>(
+        &'a self,
+        versions: &'a Keys,
+        watched: Result<Option<WatchRead>, StoreError>,
+    ) -> VersionOutcome<'a> {
         let mut version_text: Option<String> = None;
         let mut version_failed = 0_usize;
         let mut results: HashMap<&str, Result<Option<String>, StoreError>> = HashMap::new();
-        let mut reads = read.map(|got| got.versions).into_iter().flatten();
-        for (name, _) in &wants.versions {
+        let (failure, mut reads) = match watched {
+            Ok(Some(got)) => (None, got.versions.into_iter()),
+            Ok(None) => (None, Vec::new().into_iter()),
+            Err(err) => (Some(err), Vec::new().into_iter()),
+        };
+        for (name, _) in versions {
             let result = match (&failure, reads.next()) {
                 (Some(err), _) => Err(err.clone()),
                 (None, Some(result)) => result,
@@ -523,22 +708,111 @@ impl Segments {
                 results.insert(name.as_str(), result);
             }
         }
-        unread = unread.saturating_add(version_failed);
-        if versions && due.snapshots {
-            unread = unread.saturating_add(
-                self.refresh_snapshots(connection, &mut results, &mut outcomes)
-                    .await,
-            );
+        VersionOutcome {
+            results,
+            failed: version_failed,
+            text: version_text,
+        }
+    }
+
+    async fn read(
+        &self,
+        connection: &str,
+        due: Due,
+        versions: bool,
+        tracer: Option<&SharedTracer>,
+        lines: &mut Vec<PassLine>,
+    ) -> usize {
+        let wants = self.watch_wants(connection, due, versions);
+        let state = self.states.of(connection);
+        let Some(_gate) = Self::turn(&state, versions).await else {
+            return 0;
+        };
+        let now = self.clock.elapsed();
+        // taken also while off: a refusal left behind would turn the following off again after it came back
+        if !wants.meta.is_empty()
+            && self
+                .stores
+                .get(connection)
+                .is_some_and(|store| store.take_meta_denial())
+            && !state.is_off()
+        {
+            // the start check was refused the metadata read: the connection starts off (one warning, the retry schedule)
+            state.observe(connection, true, false, now);
+        }
+        let meta_on = state.due(now);
+        let meta_wanted: Keys = wants.meta.iter().filter(|_| meta_on).cloned().collect();
+        let meta_keys: Vec<String> = meta_wanted.iter().map(|(_, key)| key.clone()).collect();
+        let version_keys: Vec<String> = wants.versions.iter().map(|(_, key)| key.clone()).collect();
+        let run_lookups = versions
+            && due.lookups
+            && (wants
+                .versions
+                .iter()
+                .any(|(name, _)| self.lookups.contains_key(name))
+                || meta_wanted
+                    .iter()
+                    .any(|(name, _)| self.lookups.contains_key(name)));
+        let snapshot_span = (versions && due.snapshots && self.has_snapshots(connection))
+            .then(|| segment_span(tracer, "snapshot refresh", connection));
+        let version_span = run_lookups.then(|| segment_span(tracer, "version check", connection));
+        let mut watched = self
+            .watch_store(connection, &version_keys, &meta_keys)
+            .await;
+        let mut lookups_unread = 0_usize;
+        let meta = if meta_keys.is_empty() {
+            MetaOutcome::Skipped
+        } else {
+            let reads = match &mut watched {
+                Ok(Some(got)) => Some(std::mem::take(&mut got.meta)),
+                Ok(None) | Err(_) => None,
+            };
+            let (meta_unread, any_failed) = self.apply_metas(MetaApply {
+                wanted: &meta_wanted,
+                reads,
+                state: &state,
+                now,
+                connection,
+                settle: due.lookups,
+            });
+            lookups_unread = lookups_unread.saturating_add(meta_unread);
+            if let Err(err) = &watched {
+                MetaOutcome::Failed(err.to_string())
+            } else if any_failed {
+                MetaOutcome::Failed(StoreError::Unavailable.to_string())
+            } else {
+                MetaOutcome::Ok
+            }
+        };
+        let VersionOutcome {
+            mut results,
+            failed: version_failed,
+            text: version_text,
+        } = self.apply_version_reads(&wants.versions, watched);
+        let lookup_failed = lookups_unread.saturating_add(version_failed);
+        if let Some(span) = version_span {
+            span.finish(lookup_failed > 0);
+        }
+        let mut outcomes: Vec<(String, Option<Class>)> = Vec::new();
+        let snapshot_failed = if versions && due.snapshots {
+            self.refresh_snapshots(connection, &mut results, &mut outcomes)
+                .await
+        } else {
+            0
+        };
+        if let Some(span) = snapshot_span {
+            span.finish(snapshot_failed > 0);
         }
         self.tell(
-            connection,
-            version_failed,
-            version_text,
-            !meta_keys.is_empty(),
-            meta_text,
-            &outcomes,
+            TickReport {
+                connection,
+                version_failure: version_text.map(|text| (version_failed, text)),
+                meta,
+                outcomes: &outcomes,
+            },
+            lines,
         );
-        unread
+        lookup_failed.saturating_add(snapshot_failed)
     }
 
     /// Refresh every snapshot segment of the connection, in name order (`refreshHolders`). Returns how many failed.
@@ -563,15 +837,23 @@ impl Segments {
             let class = match self.decide(name, snap, results.remove(name.as_str())) {
                 Refresh::Current => None,
                 Refresh::Failed => Some(Class::Version),
-                Refresh::Pull(token) => self
-                    .load_snapshot(snap, token)
-                    .await
-                    .err()
-                    .map(|_| Class::Read),
+                Refresh::Pull(token) => {
+                    self.load_snapshot(snap, token)
+                        .await
+                        .err()
+                        .map(|error| match error {
+                            StoreError::WrongType => Class::Set,
+                            StoreError::Unavailable
+                            | StoreError::ReadOnly
+                            | StoreError::Protocol => Class::Read,
+                        })
+                }
             };
             if class.is_some() {
                 failed = failed.saturating_add(1);
             }
+            snap.broken
+                .store(class == Some(Class::Set), Ordering::Release);
             snap.failing.store(class.is_some(), Ordering::Release);
             self.refreshed(connection, name, snap, class.is_none());
             outcomes.push((name.clone(), class));
@@ -590,7 +872,7 @@ impl Segments {
         let token = match (&snap.spec.version, &snap.spec.meta_key) {
             (SnapshotVersion::Key(_), _) => match read {
                 Some(Ok(token)) => token,
-                _ => return Refresh::Failed,
+                Some(Err(_)) | None => return Refresh::Failed,
             },
             (SnapshotVersion::Always, Some(_)) => match self.meta_version(name) {
                 Ok(Some(token)) => Some(token),
@@ -598,7 +880,9 @@ impl Segments {
                 Err(_) => return Refresh::Failed,
             },
             // no version at all, or a fixed value: nothing tells a change, the set is pulled in full (`ErrNoVersion`)
-            _ => return Refresh::Pull(None),
+            (SnapshotVersion::Always, None) | (SnapshotVersion::Fixed, _) => {
+                return Refresh::Pull(None);
+            }
         };
         if *lock(&snap.loaded) && *lock(&snap.seen_version) == token {
             Refresh::Current
@@ -607,39 +891,39 @@ impl Segments {
         }
     }
 
-    /// Tell the failures of a tick, once as often as semaphore does.
-    fn tell(
-        &self,
-        connection: &str,
-        version_failed: usize,
-        version_text: Option<String>,
-        meta_read: bool,
-        meta_text: Option<String>,
-        outcomes: &[(String, Option<Class>)],
-    ) {
-        if let Some(text) = version_text {
+    /// The lines of the failures of a tick, each told once as often as semaphore does.
+    fn tell(&self, report: TickReport<'_>, lines: &mut Vec<PassLine>) {
+        let TickReport {
+            connection,
+            version_failure,
+            meta,
+            outcomes,
+        } = report;
+        if let Some((failed, error)) = version_failure {
             // `RefreshVersions` has no filter: each tick that fails says so
-            tracing::warn!(connection = %connection, failed = version_failed, error = %text, "the version keys of lookup segments could not be read, they keep their version: the cached answers live until their ttl");
+            lines.push(PassLine::Versions { failed, error });
         }
         let mut watches = lock(&self.watch);
         let watch = watches.entry(connection.to_owned()).or_default();
-        if meta_read {
-            match meta_text {
-                // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
-                Some(text) => {
-                    if watch.meta_text.as_deref() != Some(text.as_str()) {
-                        tracing::warn!(connection = %connection, error = %text, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
-                        watch.meta_text = Some(text);
-                    }
+        match meta {
+            MetaOutcome::Skipped => {}
+            MetaOutcome::Ok => watch.meta_text = None,
+            // `failureNote.repeats`: once for each distinct text, cleared by a read that worked
+            MetaOutcome::Failed(text) => {
+                if watch.meta_text.as_deref() != Some(text.as_str()) {
+                    lines.push(PassLine::Metadata(text.clone()));
+                    watch.meta_text = Some(text);
                 }
-                None => watch.meta_text = None,
             }
         }
         for (name, class) in outcomes {
             match class {
                 Some(class) => {
                     if watch.classes.insert(name.clone(), *class) != Some(*class) {
-                        tracing::warn!(connection = %connection, segment = %name, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
+                        lines.push(PassLine::Snapshot {
+                            segment: name.clone(),
+                            class: *class,
+                        });
                     }
                 }
                 None => {
@@ -652,15 +936,15 @@ impl Segments {
 
     /// Apply the metadata that one call read. Returns how many lookup segments could not be read, and whether a key
     /// failed.
-    fn apply_metas(
-        &self,
-        wanted: &Keys,
-        reads: Option<Vec<MetaRead>>,
-        state: &ConnState,
-        now: Duration,
-        connection: &str,
-        settle: bool,
-    ) -> (usize, bool) {
+    fn apply_metas(&self, apply: MetaApply<'_>) -> (usize, bool) {
+        let MetaApply {
+            wanted,
+            reads,
+            state,
+            now,
+            connection,
+            settle,
+        } = apply;
         let mut cursor = reads.into_iter().flatten();
         let mut pass = MetaPass::default();
         for (name, _) in wanted {
@@ -757,5 +1041,77 @@ impl Segments {
             }
         }
         unread
+    }
+
+    /// Like [`Segments::refresh_held`], starting a `segments hold refresh` root span per connection with due held sets.
+    pub async fn refresh_held_traced(&self, tracer: Option<&SharedTracer>) -> usize {
+        self.refresh_held_by_connection(tracer)
+            .await
+            .into_iter()
+            .map(|(_, failed)| failed)
+            .sum()
+    }
+
+    /// [`Segments::refresh_held_traced`] with the failures of each connection.
+    pub(crate) async fn refresh_held_by_connection(
+        &self,
+        tracer: Option<&SharedTracer>,
+    ) -> Vec<(String, usize)> {
+        let now = self.clock.elapsed();
+        let mut connections: Vec<String> = self
+            .lookups
+            .values()
+            .filter(|seg| seg.holds() && !lock(&seg.hold_due).is_some_and(|due| now < due))
+            .map(|seg| seg.spec.connection.clone())
+            .collect();
+        connections.sort_unstable();
+        connections.dedup();
+        let mut failed = Vec::new();
+        for connection in connections {
+            let span = segment_span(tracer, "hold refresh", &connection);
+            let mut conn_failed = 0_usize;
+            for seg in self
+                .lookups
+                .values()
+                .filter(|seg| seg.holds() && seg.spec.connection == connection)
+            {
+                let step_now = self.clock.elapsed();
+                if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
+                    continue;
+                }
+                let epoch = seg.epoch.load(Ordering::Acquire);
+                let read = self.read_whole(seg).await;
+                let mut cache = lock(&seg.cache);
+                if seg.epoch.load(Ordering::Acquire) != epoch {
+                    continue;
+                }
+                *lock(&seg.hold_due) = Some(step_now.saturating_add(seg.hold_period()));
+                match read {
+                    Err(_) => {
+                        conn_failed = conn_failed.saturating_add(1);
+                        let expired = (**seg.held.load()).as_ref().is_some_and(|held| {
+                            step_now.saturating_sub(held.read_at) >= seg.spec.ttl
+                        });
+                        if expired {
+                            seg.held.store(Arc::new(None));
+                        }
+                    }
+                    Ok(None) => seg.held.store(Arc::new(None)),
+                    Ok(Some(members)) => {
+                        cache.clear();
+                        seg.held.store(Arc::new(Some(HeldSet {
+                            members,
+                            read_at: step_now,
+                        })));
+                    }
+                }
+                drop(cache);
+            }
+            span.finish(conn_failed > 0);
+            if conn_failed > 0 {
+                failed.push((connection, conn_failed));
+            }
+        }
+        failed
     }
 }

@@ -51,3 +51,23 @@ does and give the same value, variant, reason, error code and metadata; the rows
 
 The generator keeps every number as the text the relay wrote (`parse_int` and `parse_float` keep the literal, and the row
 writer prints it unchanged), so `-0` stays `-0` and `1e21` stays `1e21`; a rerun gives the file byte for byte.
+
+## Conditional headers and 401 answers
+
+`http/http_parity.py` serves flag sets from a built Go relay, writes requests byte for byte on a socket (some header
+bytes are refused by client libraries) and writes `if_none_match.jsonl` (`If-None-Match` and date headers: each line as
+base64, Go's status, whether it sent an `ETag`) and `unauthorized.jsonl` (status, headers and body for each flag set
+state and way of sending a key). Usage, into `crates/semaffore/tests/fixtures`:
+
+    python3 -I <semaffore>/tools/golden/http/http_parity.py <go-relay-binary> <work-dir> <fixtures-dir> [port]
+
+`cargo test -p semaffore --test relay http_parity` replays both files.
+
+## Segments reader
+
+`segments_reader/main.go` builds segments documents (every field in every written form: valid, wrong type, null, absent,
+duplicate, tagged, aliased, merged, and whole documents) and writes one row for each: its text, whether semaphore's
+reader and validation (`flagspec.UnmarshalSegments`, `ValidateSegments`) accept it, and for an accepted one its
+definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/golden/segments_reader.jsonl`.
+`cargo test -p semaffore-config --test segments_golden` asserts the same answers; the rows that differ because of the
+YAML event parser are listed by name in its `PARSER_LEVEL` table.

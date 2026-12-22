@@ -172,3 +172,12 @@ async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
     }
     unread.saturating_add(segments.refresh().await)
 }
+
+/// Go (`segmentruntime.CheckDynamic`) does not serve a definition whose connection is not there: not a member, whatever
+/// its `onError` says.
+#[tokio::test]
+async fn a_definition_of_an_undefined_connection_is_not_served() {
+    let yaml = "segments: [{name: s, connection: nope, mode: lookup, onError: member}]";
+    let (segments, _, _) = rig(yaml);
+    assert_eq!(ask(&segments, "bob").await, NotMember);
+}

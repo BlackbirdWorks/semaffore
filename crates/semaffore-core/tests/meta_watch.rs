@@ -36,8 +36,8 @@ fn key_of(name: &str) -> String {
     semaffore_core::segments::meta_key("", name)
 }
 
-/// A store whose metadata read never answers.
-struct Hangs;
+/// A store whose metadata read never answers. Optionally signals when entered.
+struct Hangs(Option<Arc<tokio::sync::Notify>>);
 
 impl Store for Hangs {
     fn round_trip<'a>(
@@ -55,7 +55,12 @@ impl Store for Hangs {
     }
 
     fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            if let Some(entered) = &self.0 {
+                entered.notify_one();
+            }
+            std::future::pending().await
+        })
     }
 
     fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
@@ -223,7 +228,7 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let log = capture_logs();
     let fine = Arc::new(MemoryStore::new());
     fine.put_meta(&key_of("sb"), announced(7));
-    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs), fine.clone());
+    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs(None)), fine.clone());
     let setup = setup(&[("a", hung), ("b", fine_dyn)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE, ONE_B]);
     for handle in &handles {
@@ -353,7 +358,8 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
 /// that hangs: the connection is being read, and the watcher carries the metadata too.
 #[tokio::test]
 async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
-    let hung: Arc<dyn Store> = Arc::new(Hangs);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let hung: Arc<dyn Store> = Arc::new(Hangs(Some(Arc::clone(&entered))));
     let setup = setup(&[("a", hung)], ConnStates::default());
     let (_, handles) = registry(&setup, &[ONE, ONE]);
     let (watcher, builder) = (
@@ -365,7 +371,9 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
             .watch_pass("a", semaffore_core::segments::Due::ALL)
             .await
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the watcher must reach the store read");
     let unread = tokio::time::timeout(Duration::from_secs(5), builder.follow_meta())
         .await
         .expect("the build must not wait for the gate of a hanging read");
@@ -374,6 +382,7 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         "a connection that is being read is the watcher's"
     );
     read.abort();
+    let _ = read.await;
 }
 
 /// A store whose metadata read answers when the test lets it (one permit for each read).
@@ -463,6 +472,116 @@ async fn a_pass_of_slow_reads_that_keep_moving_is_not_hung() {
     assert_eq!(log.lines_with("a segment store fails"), 0);
     let _ = stop.send(true);
     task.await.unwrap();
+}
+
+/// Semaphore `checkHung`: hung is what the pass is now, so a binding that ends lifts it while the pass still runs.
+#[tokio::test]
+async fn a_hung_pass_that_moves_again_is_not_reported_hung() {
+    let log = capture_logs();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let store: Arc<dyn Store> = Arc::new(Gated(Arc::clone(&gate)));
+    let setup = setup(&[("a", store)], ConnStates::default());
+    let docs = [
+        "segments:\n  - {name: s1, connection: a, mode: snapshot}\n",
+        "segments:\n  - {name: s2, connection: a, mode: snapshot}\n",
+    ];
+    let (registry, handles) = registry(&setup, &docs);
+    for handle in &handles {
+        assert_eq!(handle.0.refresh().await, 0, "the first load");
+    }
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let task = {
+        let (registry, waiter, hook) = (Arc::clone(&registry), Arc::clone(&waiter), passes.hook());
+        tokio::spawn(async move {
+            run_meta_watch(
+                "a",
+                registry,
+                waiter.as_ref(),
+                |limit| limit / 2,
+                hook,
+                stopped,
+            )
+            .await;
+        })
+    };
+    settled(&waiter, 1).await;
+    ticks(&waiter, 1300).await;
+    assert_eq!(log.lines_with("a segment pass is hung"), 1);
+    assert_eq!(log.lines_with("a segment store works again"), 0);
+    // the first binding ends, the second still reads
+    gate.add_permits(1);
+    ticks(&waiter, 5).await;
+    assert_eq!(
+        log.lines_with("a segment store works again"),
+        1,
+        "{}",
+        log.text()
+    );
+    let _ = stop.send(true);
+    task.await.unwrap();
+}
+
+/// Semaphore `probeMeta` returns at `metaOff`: the check after the start sends no metadata read while it is off.
+#[tokio::test]
+async fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off() {
+    struct Case {
+        name: &'static str,
+        read: MetaRead,
+        want: Option<String>,
+    }
+    let cases = [
+        Case {
+            name: "followed",
+            read: announced(1),
+            want: Some(key_of("sa")),
+        },
+        Case {
+            name: "denied",
+            read: MetaRead::Denied,
+            want: None,
+        },
+    ];
+    for case in cases {
+        let store = Arc::new(MemoryStore::new());
+        store.script_init([Some(Ok(()))]);
+        store.put_meta(&key_of("sa"), case.read);
+        let shared: Arc<dyn Store> = store.clone();
+        let setup = setup(&[("a", shared)], ConnStates::default());
+        let (_, handles) = registry(&setup, &[ONE]);
+        let segments = &handles.first().unwrap().0;
+        segments.follow_meta().await;
+        segments.probe_store("a").await;
+        let asked: Vec<Option<String>> = store
+            .init_plans()
+            .into_iter()
+            .map(|plan| plan.meta_key)
+            .collect();
+        assert_eq!(asked, [case.want], "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_check_left_while_off_does_not_turn_the_following_off_again() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(&key_of("sa"), MetaRead::Denied);
+    let shared: Arc<dyn Store> = store.clone();
+    let states = ConnStates::default();
+    let ticker = Arc::new(ManualTicker::default());
+    let mut setup = setup(&[("a", shared)], states.clone());
+    setup.clock = ticker.clone();
+    let (_, handles) = registry(&setup, &[ONE]);
+    let segments = &handles.first().unwrap().0;
+    segments.follow_meta().await;
+    assert!(states.of("a").is_off());
+    store.deny_meta_check();
+    store.put_meta(&key_of("sa"), announced(1));
+    ticker.advance(Duration::from_mins(1));
+    segments.follow_meta().await;
+    assert!(!states.of("a").is_off(), "the retry is answered");
+    segments.follow_meta().await;
+    assert!(!states.of("a").is_off(), "the old refusal was taken");
 }
 
 /// `count` ticks of the watcher while a pass runs (the pass is not waited for).

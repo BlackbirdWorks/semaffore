@@ -3,8 +3,11 @@
 //! `tests/fixtures/auth_states.jsonl` holds the expected answers. They were produced by running the Go relay
 //! (`semaphore`, main) as a real relay (file connection) over each state below and sending each key to the single and
 //! the bulk route; the Rust relay was run over the same states and answered the same status and body for every row.
-//! A label stands for a key (`none` sends no key header, `blank` sends spaces only).
+//! A label stands for a key (`none` sends no key header, `blank` sends spaces only, `utf8` and `latin1` send the bytes
+//! of `k` + e-acute + `y` as UTF-8 and as Latin-1 in `X-API-Key`, `b-utf8` and `b-latin1` the same as a bearer
+//! token). The non-ASCII rows were produced the same way, with the keys sent as raw bytes.
 
+use reqwest::header::HeaderValue;
 use serde_json::Value;
 
 use crate::{Rig, decode};
@@ -80,6 +83,14 @@ fn files(state: &str) -> Vec<(&'static str, String)> {
             good,
             other,
         ],
+        "public-only" => vec![("flagsets/t.yaml", set("t", "good2.yaml", None)), other],
+        "utf8-key" => vec![
+            (
+                "flagsets/s.yaml",
+                set("s", "good.yaml", Some(&utf8_key_text())),
+            ),
+            good,
+        ],
         "two-sets-public" => vec![
             ("flagsets/s.yaml", set("s", "good.yaml", Some(&k1))),
             ("flagsets/t.yaml", set("t", "good2.yaml", None)),
@@ -90,13 +101,31 @@ fn files(state: &str) -> Vec<(&'static str, String)> {
     }
 }
 
-/// The header value of a key label; `None` sends no header.
-fn key_of(label: &str) -> Option<String> {
+/// `k`, e-acute, `y` as UTF-8, built from bytes so that no non-ASCII key sits in the source.
+const UTF8_KEY: [u8; 4] = [b'k', 0xC3, 0xA9, b'y'];
+/// The same text as Latin-1.
+const LATIN1_KEY: [u8; 3] = [b'k', 0xE9, b'y'];
+
+fn utf8_key_text() -> String {
+    String::from_utf8(UTF8_KEY.to_vec()).unwrap()
+}
+
+fn bearer(token: &[u8]) -> (&'static str, Vec<u8>) {
+    ("Authorization", [b"Bearer ", token].concat())
+}
+
+/// The header (name and raw value) of a key label; `None` sends no header.
+fn key_of(label: &str) -> Option<(&'static str, Vec<u8>)> {
+    let x_api_key = |value: Vec<u8>| Some(("X-Api-Key", value));
     match label {
-        "k1" => Some(decode(K1)),
-        "k2" => Some(decode(K2)),
-        "wrong" => Some(decode(WRONG)),
-        "blank" => Some("   ".to_owned()),
+        "k1" => x_api_key(decode(K1).into_bytes()),
+        "k2" => x_api_key(decode(K2).into_bytes()),
+        "wrong" => x_api_key(decode(WRONG).into_bytes()),
+        "blank" => x_api_key(b"   ".to_vec()),
+        "utf8" => x_api_key(UTF8_KEY.to_vec()),
+        "latin1" => x_api_key(LATIN1_KEY.to_vec()),
+        "b-utf8" => Some(bearer(&UTF8_KEY)),
+        "b-latin1" => Some(bearer(&LATIN1_KEY)),
         "none" => None,
         other => panic!("no key labelled {other}"),
     }
@@ -135,13 +164,22 @@ struct Answer {
 }
 
 async fn ask(rig: &Rig, route: &str, header: Option<(&str, String)>) -> Answer {
+    ask_raw(
+        rig,
+        route,
+        header.map(|(name, value)| (name, value.into_bytes())),
+    )
+    .await
+}
+
+async fn ask_raw(rig: &Rig, route: &str, header: Option<(&str, Vec<u8>)>) -> Answer {
     let mut request = rig
         .client
         .post(rig.url(path_of(route)))
         .header("Content-Type", "application/json")
         .body(r#"{"context":{"targetingKey":"u"}}"#);
     if let Some((name, value)) = header {
-        request = request.header(name, value);
+        request = request.header(name, HeaderValue::from_bytes(&value).unwrap());
     }
     let response = request.send().await.unwrap();
     let status = response.status().as_u16();
@@ -190,16 +228,19 @@ fn label(key: &str) -> &str {
 #[tokio::test]
 async fn every_state_answers_what_the_go_relay_answers() {
     let rows = rows();
-    let mut states: Vec<&str> = rows.iter().map(|row| row.state.as_str()).collect();
-    states.dedup();
-    assert_eq!(states.len(), 12, "the fixture covers twelve states");
+    let mut states: Vec<&str> = Vec::new();
+    for row in &rows {
+        if !states.contains(&row.state.as_str()) {
+            states.push(row.state.as_str());
+        }
+    }
+    assert_eq!(states.len(), 14, "the fixture covers fourteen states");
     let mut checked = 0;
     for state in states {
         let rig = Rig::start(&files(state), "").await;
         for row in rows.iter().filter(|row| row.state == state) {
             let name = format!("{state} / {} / {}", label(&row.key), row.route);
-            let header = key_of(label(&row.key)).map(|value| ("X-Api-Key", value));
-            let got = ask(&rig, &row.route, header).await;
+            let got = ask_raw(&rig, &row.route, key_of(label(&row.key))).await;
             assert_eq!(got.status, row.status, "{name}: {}", got.body);
             assert_eq!(got.want, row.want, "{name}");
             checked += 1;
@@ -207,7 +248,7 @@ async fn every_state_answers_what_the_go_relay_answers() {
         rig.stop().await;
     }
     assert_eq!(checked, rows.len());
-    assert_eq!(checked, 180);
+    assert_eq!(checked, 228);
 }
 
 /// A key that is sent is never answered 200 unless a served flag set has it; the 401 bodies are the fixed texts and
