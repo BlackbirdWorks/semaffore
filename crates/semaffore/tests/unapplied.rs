@@ -95,7 +95,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
             &["connections.d.type", "connections.k.type"],
         ),
         case("cache dir", "cacheDir: /c\n", &["cacheDir"]),
-        case("admin keys", "auth: {adminKeys: [{fromEnv: ADMIN_KEY}]}\n", &["auth.adminKeys"]),
+        case("admin keys", "auth: {adminKeys: [{fromEnv: PATH}]}\n", &["auth.adminKeys"]),
         case("notifiers", "notifiers: {a: {kind: slack}}\n", &["notifiers"]),
         case(
             "flag set options",
@@ -150,36 +150,54 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
 }
 
 #[tokio::test]
-async fn default_set_segments_are_named() {
-    check(vec![Case {
-        name: "segments of the default flag set",
-        input: "version: 2\nflags: {sources: [{connection: fs, key: a.json}], segments: [{connection: fs, key: s.yaml}]}\nconnections:\n  fs: {type: file, path: flags}\n".to_owned(),
-        want: &["flags.segments"],
-    }])
-    .await;
-}
-
-#[tokio::test]
-async fn the_start_logs_one_warning_with_the_first_twenty_paths_and_the_total() {
-    let client: Vec<String> = (10..35).map(|n| format!("k{n}: value-{n}")).collect();
-    let input = format!("{HEAD}{VALKEY}, client: {{{}}}}}\n", client.join(", "));
-    let log = capture_logs();
-    let bootstrap = Bootstrap::from_yaml(&input).unwrap();
-    assert!(from_bootstrap(&bootstrap).await.is_ok());
-    let text = log.text();
-    let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
-    assert_eq!(lines.len(), 1, "{text}");
-    let line = lines[0];
-    for part in [
-        "WARN",
-        "connections.v.client.k10,",
-        "connections.v.client.k29",
-        "total=25",
-    ] {
-        assert!(line.contains(part), "{part}: {line}");
+async fn the_start_logs_one_warning_with_every_path_sorted() {
+    struct Lines {
+        name: &'static str,
+        keys: usize,
+        parts: [&'static str; 4],
     }
-    assert!(!line.contains("client.k30"), "{line}");
-    assert!(!line.contains("value-"), "{line}");
+    let cases = [
+        Lines {
+            name: "more than twenty, the fixed settings among them",
+            keys: 25,
+            parts: [
+                "keys=auth.adminKeys,cacheDir,connections.v.client.k100,",
+                "connections.v.client.k124",
+                "total=27",
+                "more=0",
+            ],
+        },
+        Lines {
+            name: "more than the bound",
+            keys: 205,
+            parts: [
+                "connections.v.client.k100,",
+                "connections.v.client.k297 ",
+                "total=207",
+                "more=7",
+            ],
+        },
+    ];
+    for case in cases {
+        let client: Vec<String> = (100..100 + case.keys)
+            .map(|n| format!("k{n}: value-{n}"))
+            .collect();
+        let input = format!(
+            "{HEAD}{VALKEY}, client: {{{}}}}}\ncacheDir: /c\nauth: {{adminKeys: [{{fromEnv: PATH}}]}}\n",
+            client.join(", ")
+        );
+        let log = capture_logs();
+        let bootstrap = Bootstrap::from_yaml(&input).unwrap();
+        assert!(from_bootstrap(&bootstrap).await.is_ok(), "{}", case.name);
+        let text = log.text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains(MESSAGE)).collect();
+        assert_eq!(lines.len(), 1, "{}: {text}", case.name);
+        let line = lines[0];
+        for part in case.parts.into_iter().chain(["WARN"]) {
+            assert!(line.contains(part), "{}: {part}: {line}", case.name);
+        }
+        assert!(!line.contains("value-"), "{}: {line}", case.name);
+    }
 }
 
 #[test]
@@ -200,6 +218,11 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
             "  m: {type: mongodb}\nflagSets: {sources: [{connection: m}]}\n",
             "connections.m.type: mongodb: not supported",
         ),
+        Refusal {
+            name: "segments file of the default set through another type",
+            input: "version: 2\nflags: {sources: [{connection: fs, key: a.json}], segments: [{connection: r, key: s}]}\nconnections:\n  fs: {type: file, path: flags}\n  r: {type: redis}\n".to_owned(),
+            want: "connections.r.type: redis: not supported",
+        },
         refusal(
             "exporter through another type",
             "  r: {type: redis}\nexporters: {u: {kind: valkey, connection: r, eventType: usage}}\n",

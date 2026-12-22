@@ -951,6 +951,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     let shared: Arc<dyn semaffore_core::source::Source> = Arc::new(source);
     let mut loader = Loader::new(
         semaffore_core::loader::LoaderConfig {
+            unusable: BTreeMap::default(),
             set_sources: vec![semaffore_core::loader::SetSource {
                 connection: "s3".to_owned(),
                 prefix: Some("round/".to_owned()),

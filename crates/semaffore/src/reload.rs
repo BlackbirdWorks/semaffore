@@ -26,6 +26,8 @@ pub struct Reread {
     pub outcome: Outcome,
     /// The keys of it that this relay ignores.
     pub ignored: Vec<IgnoredKey>,
+    /// The admin keys of the file that was read.
+    pub admin_keys: Vec<semaffore_config::ApiKey>,
 }
 
 /// Read the file again with the same variables as the start, and check it against what runs.
@@ -67,6 +69,7 @@ pub async fn read_again(
         Outcome::NeedsRestart(pending)
     };
     Ok(Reread {
+        admin_keys: crate::wire::admin_keys(&next).await?,
         outcome,
         ignored: next.ignored,
     })

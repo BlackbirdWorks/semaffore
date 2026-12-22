@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{WireError, from_bootstrap};
+use crate::wire::{Parts, WireError, from_bootstrap};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig};
@@ -203,6 +203,15 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     .await
 }
 
+/// The registry and the probe facts that the tasks share.
+fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
+    let status = Arc::new(Status::new());
+    let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
+    (Arc::new(registry), status)
+}
+
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
 fn make_loader(
     (config, sources, segments): (
@@ -261,11 +270,7 @@ pub async fn run_with(
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
-    let registry = Arc::new(Registry::new());
-    let status = Arc::new(Status::new());
-    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
-    status.waiting_for_connections(!parts.waits.is_empty());
-    let held = held_stores(&parts);
+    let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -320,7 +325,11 @@ pub async fn run_with(
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), (&stop, &signals));
+    let reload_task = spawn_reload(
+        hangup,
+        (config, overrides, bootstrap),
+        (&stop, &signals, &state),
+    );
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -607,12 +616,13 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running): (&Path, &Overrides, Bootstrap),
-    (stop, signals): (&watch::Sender<bool>, &Signals),
+    (stop, signals, state): (&watch::Sender<bool>, &Signals, &AppState),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config: Arc<Path> = Arc::from(config);
     let overrides = Arc::new(overrides.clone());
     let running = Arc::new(running);
+    let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
@@ -658,6 +668,7 @@ fn spawn_reload(
                     crate::unapplied::warn(&read.ignored);
                     told_ignored = read.ignored;
                 }
+                registry.set_admin_keys(read.admin_keys);
                 read.outcome
             });
             match read {

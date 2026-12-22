@@ -110,6 +110,7 @@ fn rig(limit: u32) -> Rig {
         TestClock(Arc::clone(&clock)),
     );
     let config = LoaderConfig {
+        unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
             prefix: Some("flagsets/".to_owned()),
@@ -236,4 +237,24 @@ async fn a_failure_of_the_store_drops_the_round() {
         .load(Ordering::SeqCst)
         .saturating_sub(listed_again);
     assert_eq!((passes, made), (10, 50));
+}
+
+#[tokio::test]
+async fn a_set_of_several_files_is_served_only_whole() {
+    let mut rig = rig(1);
+    for i in 1..SETS {
+        let key = format!("flagsets/s{i:02}.yaml");
+        rig.files.objects.lock().unwrap().remove(&key);
+    }
+    rig.files.put("g.yaml", FLAGS);
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+    );
+    let mut served = Vec::new();
+    for _ in 0..6 {
+        served.push(rig.pass().await.0);
+    }
+    // the listings of the prefix, f.yaml and g.yaml, the set file, then the two flag files
+    assert_eq!(served, [0, 0, 0, 0, 0, 1]);
 }

@@ -1019,6 +1019,9 @@ pub struct Bootstrap {
     /// The keys of the file that this relay ignores, in the order the start log names them.
     #[serde(skip)]
     pub ignored: Vec<IgnoredKey>,
+    /// The connections of a type with no adapter here, name to type.
+    #[serde(skip)]
+    pub unusable_connections: BTreeMap<String, String>,
 }
 
 /// Exporters of a kind with no adapter are left out whole: their keys are not modelled here.
@@ -1075,6 +1078,7 @@ impl Bootstrap {
             ));
         }
         parsed.ignored = IgnoredKey::collect(&tree, &parsed);
+        parsed.unusable_connections = unusable_connections(&tree);
         Ok(parsed)
     }
 
@@ -1582,14 +1586,16 @@ const NOT_YET_TYPES: &[&str] = &[
     "dynamodb",
 ];
 
-/// The connections that flags or usage counts go through.
+/// The connections that flags, segments files or usage counts go through.
 fn used_connections(root: &Value) -> Vec<&str> {
-    let flags = [["flags", "sources"], ["flagSets", "sources"]]
-        .into_iter()
-        .filter_map(|[block, key]| {
-            IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_sequence()
-        })
-        .flatten();
+    let flags = [
+        ["flags", "sources"],
+        ["flags", "segments"],
+        ["flagSets", "sources"],
+    ]
+    .into_iter()
+    .filter_map(|[block, key]| IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_sequence())
+    .flatten();
     let exporters = IgnoredKey::get(root, "exporters")
         .and_then(Value::as_mapping)
         .into_iter()
@@ -1602,19 +1608,30 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The connections of a type with no adapter here, name to type: segment definitions and flag set files can name them
+/// after the start, and are refused then.
+#[must_use]
+fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
+    IgnoredKey::get(root, "connections")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, connection)| {
+            let kind = IgnoredKey::get(connection, "type").and_then(Value::as_str)?;
+            NOT_YET_TYPES
+                .contains(&kind)
+                .then(|| Some((name.as_str()?.to_owned(), kind.to_owned())))
+                .flatten()
+        })
+        .collect()
+}
+
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
     let used = used_connections(root);
-    let Some(connections) = IgnoredKey::get(root, "connections").and_then(Value::as_mapping) else {
-        return Ok(());
-    };
-    for (name, connection) in connections {
-        let name = name.as_str().unwrap_or("?");
-        if let Some(kind) = IgnoredKey::get(connection, "type").and_then(Value::as_str)
-            && NOT_YET_TYPES.contains(&kind)
-            && used.contains(&name)
-        {
+    for (name, kind) in unusable_connections(root) {
+        if used.contains(&name.as_str()) {
             return Err(ConfigError::not_supported(format!(
                 "connections.{name}.type: {kind}"
             )));

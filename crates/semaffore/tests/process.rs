@@ -397,7 +397,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     assert_eq!(lines(&relay), 1, "{}", relay.output());
     site.write(&format!("{first}notifiers: {{}}\n"));
     relay.signal("HUP");
-    assert!(relay.has_logged("notifiers,cacheDir"), "{}", relay.output());
+    assert!(relay.has_logged("cacheDir,notifiers"), "{}", relay.output());
     assert_eq!(lines(&relay), 2, "{}", relay.output());
 }
 

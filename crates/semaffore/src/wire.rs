@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener, Protocol, Role,
-    Secret, Startup, Tls,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
+    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
@@ -58,6 +58,9 @@ pub enum WireError {
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
+    /// An admin key reference that cannot be read; the text names its position.
+    #[error("auth.adminKeys[{0}]: the secret cannot be read")]
+    AdminKey(usize),
     /// A value of `evaluation.contextEnrichment` that JSON cannot hold. The text names no key and no value.
     #[error("evaluation.contextEnrichment: a value cannot be used as an attribute")]
     Enrichment,
@@ -117,6 +120,26 @@ pub struct Parts {
     pub read_only: Vec<String>,
     /// The usage flusher of the exporter, when the bootstrap file has one.
     pub flusher: Option<Arc<Flusher>>,
+    /// The admin keys: there is no admin API, but a flag set key that is also one grants nothing.
+    pub admin_keys: Vec<ApiKey>,
+}
+
+/// The admin keys of the file, read as semaphore reads them (`ResolveAdminKeys`).
+///
+/// # Errors
+/// [`WireError::AdminKey`] for a reference that cannot be read.
+pub async fn admin_keys(bootstrap: &Bootstrap) -> Result<Vec<ApiKey>, WireError> {
+    let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
+    for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
+        let text = match key {
+            AdminKey::Plain(text) => Some(text.clone()),
+            AdminKey::Secret(secret) => semaffore_core::secret::resolve_secret(Some(secret))
+                .await
+                .map_err(|_| WireError::AdminKey(index))?,
+        };
+        keys.extend(text.map(ApiKey::from));
+    }
+    Ok(keys)
 }
 
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
@@ -139,6 +162,22 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
         )
 }
 
+fn file_source(name: &str, file: &FileConnection) -> Result<Arc<dyn Source>, WireError> {
+    let path = file
+        .path
+        .clone()
+        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
+    let source = FileSource::new(path);
+    let limit = file
+        .max_requests_per_second
+        .filter(|l| *l > 0)
+        .map(|l| u32::try_from(l).unwrap_or(u32::MAX));
+    Ok(match limit {
+        Some(limit) => Arc::new(Limited::new(source, limit, Monotonic::start())),
+        None => Arc::new(source),
+    })
+}
+
 /// Make the parts of a relay from a bootstrap file.
 ///
 /// # Errors
@@ -154,24 +193,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
-                let path = file
-                    .path
-                    .clone()
-                    .ok_or_else(|| WireError::NoPath(name.clone()))?;
-                let source = FileSource::new(path);
-                match file
-                    .max_requests_per_second
-                    .filter(|l| *l > 0)
-                    .map(|l| u32::try_from(l).unwrap_or(u32::MAX))
-                {
-                    Some(limit) => {
-                        let limited = Limited::new(source, limit, Monotonic::start());
-                        sources.insert(name.clone(), Arc::new(limited));
-                    }
-                    None => {
-                        sources.insert(name.clone(), Arc::new(source));
-                    }
-                }
+                sources.insert(name.clone(), file_source(name, file)?);
             }
             Connection::S3(s3) => {
                 let mut source = S3Source::connect(name, s3).await?;
@@ -200,7 +222,6 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 }
                 stores.insert(name.clone(), store);
             }
-            // only segments can name it, and they are answered as when their store is down
             Connection::Unsupported => {}
         }
     }
@@ -244,6 +265,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         checks: gates.checks,
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
+        admin_keys: Box::pin(admin_keys(bootstrap)).await?,
     })
 }
 
@@ -260,6 +282,11 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
         })
         .collect();
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
+        segments: flags
+            .segments
+            .iter()
+            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
+            .collect(),
         sources: flags
             .sources
             .iter()
@@ -269,6 +296,7 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
         connection: String::new(),
     });
     LoaderConfig {
+        unusable: bootstrap.unusable_connections.clone(),
         set_sources,
         default_set,
     }

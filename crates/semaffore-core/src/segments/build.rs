@@ -83,6 +83,10 @@ impl SegmentSetup {
             segments.add_static(&def.name, def.members.iter().flatten().cloned());
             return;
         };
+        if !self.stores.contains_key(connection) {
+            segments.add_rejected(&def.name, connection);
+            return;
+        }
         let layout = def.layout.unwrap_or(Layout::Set);
         let prefix = self.prefixes.get(connection).map_or("", String::as_str);
         let key = def

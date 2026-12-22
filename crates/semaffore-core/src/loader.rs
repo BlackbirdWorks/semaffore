@@ -55,6 +55,8 @@ pub struct SetSource {
 pub struct DefaultSet {
     /// Flag files.
     pub sources: Vec<Entry>,
+    /// Segments files.
+    pub segments: Vec<Entry>,
     /// Plain API keys, none means public.
     pub api_keys: Vec<ApiKey>,
     /// Connection of the entries that name none (entries of the block always name one).
@@ -64,6 +66,9 @@ pub struct DefaultSet {
 /// What the loader reads.
 #[derive(Debug, Clone, Default)]
 pub struct LoaderConfig {
+    /// The connections of a type this relay has no adapter for, name to type: a flag set that needs one is not served,
+    /// since semaphore reads it and any answer without it could differ.
+    pub unusable: BTreeMap<String, String>,
     /// Places that hold flag set files.
     pub set_sources: Vec<SetSource>,
     /// The flag set `default`, when the bootstrap file defines it.
@@ -529,6 +534,8 @@ pub struct Loader {
     segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeSet<(String, String, String)>,
+    // flag set and connection that an error was logged for
+    told_unusable: BTreeSet<(String, String)>,
     // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
     // problem is told once while it lasts, and only after a pass that read everything)
     pass_problems: BTreeMap<String, Problem>,
@@ -629,6 +636,7 @@ impl Loader {
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
+            told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
             problem_events: 0,
             telling: Box::default(),
@@ -664,6 +672,7 @@ impl Loader {
                 count,
                 LaneKey::Default(default.clone()),
                 LoaderConfig {
+                    unusable: self.cfg.unusable.clone(),
                     set_sources: Vec::new(),
                     default_set: Some(default.clone()),
                 },
@@ -679,6 +688,7 @@ impl Loader {
                         place,
                         LaneKey::Source(spec.clone()),
                         LoaderConfig {
+                            unusable: self.cfg.unusable.clone(),
                             set_sources: vec![spec.clone()],
                             default_set: None,
                         },
@@ -877,6 +887,32 @@ impl Loader {
     pub fn with_tracer(mut self, tracer: SharedTracer) -> Self {
         self.tracer = Some(tracer);
         self
+    }
+
+    /// Refuse the flag set that is being built when `connection` is one of those.
+    fn refuse_unusable(&mut self, owner: &Owner<'_>, set: &str, connection: &str) -> bool {
+        let Some(kind) = self.cfg.unusable.get(connection).cloned() else {
+            return false;
+        };
+        self.no_segments = true;
+        let id = (connection.to_owned(), "type".to_owned());
+        let reason =
+            format!("connection {connection:?} has type {kind:?}, which this relay cannot use");
+        if self
+            .told_unusable
+            .insert((set.to_owned(), connection.to_owned()))
+        {
+            tracing::error!(flag_set = %set, connection = %connection, kind = %kind, "a flag set needs a connection of a type this relay cannot use: it is not served");
+        }
+        let kept = self.served.contains_key(set);
+        self.note_child(
+            owner,
+            "connection",
+            &id,
+            (ProblemKind::Invalid, reason),
+            kept,
+        );
+        true
     }
 
     /// Serve segments: the segments files named by flag set files are read through the sources, and the dynamic ones
@@ -1292,7 +1328,7 @@ impl Loader {
                 connection: default.connection,
                 api_keys: default.api_keys,
                 entries: default.sources,
-                segment_entries: Vec::new(),
+                segment_entries: default.segments,
                 object_version: Version::new("default"),
                 modified: None,
                 label: "default".to_owned(),
@@ -1500,6 +1536,10 @@ impl Loader {
             ));
             ((flags, queries), Arc::new(terms), log)
         };
+        for entry in def.entries.iter().chain(&def.segment_entries) {
+            let connection = entry.connection.as_deref().unwrap_or(&def.connection);
+            self.refuse_unusable(&owner, &def.name, connection);
+        }
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
         FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
@@ -1626,6 +1666,23 @@ impl Loader {
             }
         }
         self.segment_ids.insert(def.name.clone(), used);
+        // the later definition of a name stands
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let dynamic = |d: &&SegmentDefinition| d.members.is_none();
+        let needed: Vec<String> = effective
+            .values()
+            .copied()
+            .filter(dynamic)
+            .filter_map(|d| d.connection.clone())
+            .collect();
+        let mut refused = false;
+        for connection in &needed {
+            refused |= self.refuse_unusable(owner, &def.name, connection);
+        }
+        if refused {
+            return None;
+        }
         let key = versions.join("\n");
         if let Some((built, handle)) = self.built_segments.get(&def.name)
             && *built == key
@@ -1633,6 +1690,9 @@ impl Loader {
             return Some(handle.clone());
         }
         let built = setup.build(&definitions);
+        for (name, connection) in built.rejected() {
+            tracing::warn!(flag_set = %def.name, segment = %name, connection = %connection, "dynamic segment definitions rejected: the connections cannot serve them, the others are applied");
+        }
         built.declare_uses();
         // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
         // from then on, off the pass
@@ -1965,6 +2025,54 @@ impl Loader {
         states.push(state);
     }
 
+    /// Serve what was just built for `def`, or what it served before, or nothing.
+    fn settle(
+        &mut self,
+        def: &SetDef,
+        mut state: FlagSetState,
+        (cut, had_problem): (bool, bool),
+        claimed: &mut Vec<ApiKey>,
+        (entries, states): (&mut Vec<LaneEntry>, &mut Vec<FlagSetState>),
+    ) {
+        // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
+        // one the request limit cut keeps what it served
+        if cut {
+            if let Some(held) = self.held_of(def) {
+                let mut held = held.clone();
+                held.api_keys.clone_from(&def.api_keys);
+                self.serve_state(def, held, claimed, (entries, states));
+            } else {
+                claimed.extend(def.api_keys.iter().cloned());
+                entries.push(LaneEntry::unserved(&def.name));
+            }
+            return;
+        }
+        // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
+        // set that keeps its last good version is not compared with semaphore yet
+        let never_served = !self.served.contains_key(&def.name);
+        if self.no_segments || (had_problem && self.build_fresh == 0 && never_served) {
+            self.fail_set_whole(def);
+        }
+        if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
+            // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
+            // valid now (or a segments file never loaded): it serves its last good version, else nothing
+            if let Some(held) = self.held_of(def) {
+                state = held.clone();
+                state.api_keys.clone_from(&def.api_keys);
+            } else {
+                // the keys stay claimed: the flag set must not turn public, nor give its keys to another
+                claimed.extend(def.api_keys.iter().cloned());
+                entries.push(LaneEntry::claim(&def.name, &def.api_keys));
+                return;
+            }
+        } else {
+            self.served.insert(def.name.clone(), state.clone());
+            self.served_place.insert(def.name.clone(), def.place);
+            self.note_date(&def.name);
+        }
+        self.serve_state(def, state, claimed, (entries, states));
+    }
+
     /// A lane hands what it serves to the gather of all lanes, after it told its problems.
     fn publish_lane(
         &mut self,
@@ -2022,35 +2130,20 @@ impl Loader {
             self.build_fresh = 0;
             self.no_segments = false;
             let failed_before = failures;
-            let mut state = Box::pin(self.build(def, &mut failures)).await;
+            let cut_before = self.round.refused();
+            let state = Box::pin(self.build(def, &mut failures)).await;
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
+            let cut = self.round.refused() != cut_before;
             let had_problem = self.problem_events != events;
-            // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
-            // set that keeps its last good version is not compared with semaphore yet
-            let never_served = !self.served.contains_key(&def.name);
-            if self.no_segments || (had_problem && self.build_fresh == 0 && never_served) {
-                self.fail_set_whole(def);
-            }
-            if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
-                // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
-                // valid now (or a segments file never loaded): it serves its last good version, else nothing
-                if let Some(held) = self.held_of(def) {
-                    state = held.clone();
-                    state.api_keys.clone_from(&def.api_keys);
-                } else {
-                    // the keys stay claimed: the flag set must not turn public, nor give its keys to another
-                    claimed.extend(def.api_keys.iter().cloned());
-                    entries.push(LaneEntry::claim(&def.name, &def.api_keys));
-                    continue;
-                }
-            } else {
-                self.served.insert(def.name.clone(), state.clone());
-                self.served_place.insert(def.name.clone(), def.place);
-                self.note_date(&def.name);
-            }
-            self.serve_state(def, state, &mut claimed, (&mut entries, &mut states));
+            self.settle(
+                def,
+                state,
+                (cut, had_problem),
+                &mut claimed,
+                (&mut entries, &mut states),
+            );
         }
         self.end_round();
         self.announce(&states);
