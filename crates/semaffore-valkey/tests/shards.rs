@@ -63,6 +63,7 @@ impl Node for Double {
             match self.0.behaviour {
                 Behaviour::Answers => Ok(vec![ValkeyValue::Int(1)]),
                 Behaviour::AnswersSlowlyUnresolved => {
+                    // paused virtual clock: models a slow response that stays under the caller bound
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     Ok(vec![ValkeyValue::Int(1)])
                 }
@@ -76,6 +77,7 @@ impl Node for Double {
     fn dial(&self) -> BoxFuture<'_, Option<Class>> {
         self.0.dials.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
+            // paused virtual clock: models the time a dial takes before returning its outcome
             tokio::time::sleep(self.0.dial_takes).await;
             if self.0.behaviour == Behaviour::AnswersSlowlyUnresolved {
                 return Some(Class::Dns);
