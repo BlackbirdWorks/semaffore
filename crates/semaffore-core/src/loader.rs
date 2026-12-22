@@ -22,11 +22,12 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flag, Flags, ReadFault, SegmentDefinition, SegmentsDocument,
-    SetFile, require_yaml, valid_name,
+    SetFile, UnknownKeys, require_yaml, valid_name,
 };
 use semaffore_eval::{FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
 use crate::ratelimit::REFUSED;
@@ -386,6 +387,72 @@ fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
     format!("{} / {kind} {}", owner.set_label, label(id))
 }
 
+/// How many paths of unknown fields all objects of one kind name together (semaphore: `maxLoggedUnknownFields`).
+const MAX_UNKNOWN_PATHS: usize = 10;
+
+/// The unknown keys of one object that was read valid, under the name semaphore gives the object.
+#[derive(Debug, Clone)]
+pub struct UnknownFields {
+    kind: &'static str,
+    name: String,
+    keys: UnknownKeys,
+}
+
+impl UnknownFields {
+    /// The name of the object in the log.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// `kind` is `flags` or `segments`. The name is the one semaphore gives an object (`flagdata.objectName`): a hash
+    /// of its place and a hash of its content, so the order of the objects in the log is semaphore's.
+    fn of(kind: &'static str, id: &ObjectId, body: &[u8], keys: UnknownKeys) -> Self {
+        let place = Sha256::digest(format!("{kind}\0{}\0{}", id.0, id.1).as_bytes());
+        let content = Sha256::digest(body);
+        let name = format!(
+            "f-{}-{}",
+            crate::text::hex(place.get(..6).unwrap_or_default()),
+            crate::text::hex(content.get(..4).unwrap_or_default())
+        );
+        Self { kind, name, keys }
+    }
+}
+
+/// What the log has told of the unknown fields, for each kind: the count and the capped paths.
+pub type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
+
+/// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as the
+/// last time told (semaphore: `reportUnknownFields`). The objects are taken in the order of their names, and the paths
+/// of a kind are capped at ten in all.
+pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
+    for kind in ["flags", "segments"] {
+        let mut count = 0usize;
+        let mut fields: Vec<String> = Vec::new();
+        for object in objects.values().filter(|object| object.kind == kind) {
+            count = count.saturating_add(object.keys.count());
+            for path in object.keys.paths() {
+                if fields.len() >= MAX_UNKNOWN_PATHS {
+                    break;
+                }
+                fields.push(format!("{}/{path}", object.name));
+            }
+        }
+        let last = told.get(kind);
+        if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice()) {
+            continue;
+        }
+        if count > 0 {
+            tracing::warn!(kind, count, fields = ?fields, "unknown fields in flag files and segments files");
+        } else {
+            tracing::info!(
+                kind,
+                "unknown fields cleared in flag files and segments files"
+            );
+        }
+        told.insert(kind, (count, fields));
+    }
+}
+
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
 #[derive(Debug, Default)]
 struct Telling {
@@ -398,6 +465,7 @@ struct Telling {
     failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
     last_more: usize,
+    unknown: ToldUnknown,
     // the labels of the flag set files that are held whole in this pass
     held_sets: BTreeSet<String>,
 }
@@ -413,6 +481,8 @@ enum ProblemKind {
     Oversized,
     /// The object does not exist.
     Missing,
+    /// The object has no bytes (semaphore: `ProblemEmpty`).
+    Empty,
 }
 
 impl ProblemKind {
@@ -422,6 +492,7 @@ impl ProblemKind {
             Self::Unreadable => "unreadable",
             Self::Oversized => "oversized",
             Self::Missing => "missing",
+            Self::Empty => "empty",
         }
     }
 }
@@ -434,6 +505,9 @@ async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Obj
     let object = source.read(&info.key).await?;
     if u64::try_from(object.body.len()).is_ok_and(|len| len > limit) {
         return Err(SourceError::TooLarge);
+    }
+    if object.body.is_empty() {
+        return Err(SourceError::Empty);
     }
     Ok(object)
 }
@@ -520,6 +594,8 @@ pub struct Loader {
     tracer: Option<SharedTracer>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // the unknown fields of the content each object was last read valid with
+    unknown_fields: HashMap<ObjectId, UnknownFields>,
     // the version of a segments file whose content was refused (its reason is in `refusals`)
     segment_refused: HashMap<ObjectId, Version>,
     // the segments of each flag set with the versions of the files they were built from
@@ -536,6 +612,7 @@ pub struct Loader {
     // what the flag set that is being built read fresh, and whether a segments file never loaded
     build_fresh: usize,
     no_segments: bool,
+    no_flag_file: bool,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
@@ -622,6 +699,7 @@ impl Loader {
             tracer: None,
             segment_setup: None,
             segment_files: HashMap::new(),
+            unknown_fields: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
@@ -631,6 +709,7 @@ impl Loader {
             telling: Box::default(),
             build_fresh: 0,
             no_segments: false,
+            no_flag_file: false,
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             incomplete: false,
@@ -836,17 +915,36 @@ impl Loader {
             // stopped by the request limit: the pass is partial, nobody is judged
             self.incomplete = true;
         }
-        let kind = if matches!(err, SourceError::TooLarge) {
-            ProblemKind::Oversized
-        } else {
-            ProblemKind::Unreadable
+        let kind = match err {
+            SourceError::TooLarge => ProblemKind::Oversized,
+            SourceError::Empty => ProblemKind::Empty,
+            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => {
+                ProblemKind::Unreadable
+            }
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
             SourceError::TooLarge => format!("the object is over {limit} bytes"),
-            SourceError::NotFound | SourceError::BadKey | SourceError::Failed(_) => err.to_string(),
+            SourceError::NotFound
+            | SourceError::BadKey
+            | SourceError::Empty
+            | SourceError::Failed(_) => err.to_string(),
         };
         (kind, reason)
+    }
+
+    /// The single loader tells the unknown fields itself, against a complete read only; lanes leave it to the
+    /// [`Gather`].
+    fn tell_unknown_fields(&mut self) {
+        if self.incomplete || self.spec_read.iter().any(|read| !read) {
+            return;
+        }
+        let objects = self
+            .unknown_fields
+            .values()
+            .map(|object| (object.name.as_str(), object))
+            .collect();
+        tell_unknown(&objects, &mut self.telling.unknown);
     }
 
     fn note_listing_failure(&mut self, err: &SourceError) {
@@ -923,6 +1021,12 @@ impl Loader {
                 self.no_segments |= !kept;
                 return previous;
             }
+            Err(SourceError::Empty) => {
+                let problem = (ProblemKind::Empty, "the object is empty".to_owned());
+                self.note_child(owner, "segments", &id, problem, kept);
+                self.no_segments |= !kept;
+                return previous;
+            }
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
@@ -934,9 +1038,13 @@ impl Loader {
         let parsed = require_yaml(&info.key)
             .map_err(|e| redact(&e))
             .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| SegmentsDocument::from_yaml(text).map_err(|e| redact(&e)));
+            .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
         match parsed {
-            Ok(doc) => {
+            Ok((doc, unknown)) => {
+                self.unknown_fields.insert(
+                    id.clone(),
+                    UnknownFields::of("segments", &id, &object.body, unknown),
+                );
                 let doc = Arc::new(doc);
                 self.refusals.remove(&id);
                 self.segment_refused.remove(&id);
@@ -1027,6 +1135,18 @@ impl Loader {
                     false,
                 );
                 return None;
+            }
+            Err(SourceError::Empty) => {
+                self.note_set(
+                    &id,
+                    ProblemKind::Empty,
+                    "the object is empty".to_owned(),
+                    kept,
+                );
+                if kept {
+                    self.set_read = SetRead::Held;
+                }
+                return previous;
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
@@ -1126,6 +1246,11 @@ impl Loader {
                 self.note_child(owner, "flags", &id, problem, kept);
                 return previous.map(|(file, content)| (file, false, content));
             }
+            Err(SourceError::Empty) => {
+                let problem = (ProblemKind::Empty, "the object is empty".to_owned());
+                self.note_child(owner, "flags", &id, problem, kept);
+                return previous.map(|(file, content)| (file, false, content));
+            }
             Err(err) => {
                 *failures = failures.saturating_add(1);
                 if err == SourceError::TooLarge {
@@ -1140,10 +1265,14 @@ impl Loader {
         let parsed = require_yaml(&info.key)
             .map_err(|e| redact(&e))
             .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-            .and_then(|text| Flags::from_yaml(text).map_err(|e| redact(&e)))
-            .and_then(|flags| check_flags(&flags).map(|()| flags));
+            .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
+            .and_then(|(flags, unknown)| check_flags(&flags).map(|()| (flags, unknown)));
         match parsed {
-            Ok(flags) => {
+            Ok((flags, unknown)) => {
+                self.unknown_fields.insert(
+                    id.clone(),
+                    UnknownFields::of("flags", &id, &object.body, unknown),
+                );
                 let kept: BTreeMap<String, Flag> = flags.0;
                 let queries = Arc::new(Queries::for_flags(kept.values()));
                 self.stats.queries_parsed =
@@ -1335,6 +1464,8 @@ impl Loader {
         // the date of a flag set: the newest modification time among its flag set file and the files it names, none
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         self.build_modified = def.modified;
+        // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
+        let mut all_listed = true;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -1363,6 +1494,7 @@ impl Loader {
                     (last.unwrap_or_default(), false)
                 }
             };
+            all_listed &= listed;
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
@@ -1391,6 +1523,7 @@ impl Loader {
                 .get(..8)
                 .unwrap_or_default(),
         );
+        self.no_flag_file = parts.is_empty() && all_listed;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it)
@@ -1676,6 +1809,23 @@ impl Loader {
     /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
     /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
     /// first problem and drops the rest, `firstReason` words it).
+    /// Whether the flag set that was just built is not to be served, and the line that says so. Nothing to serve is one
+    /// reason: no flag file is readable now and none is held (`Consumer.finish`: a flag set needs at least one source,
+    /// a segments file does not count).
+    fn judge_whole(&mut self, def: &SetDef, had_problem: bool) -> bool {
+        let none_fresh = had_problem && self.build_fresh == 0;
+        // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
+        // set that keeps its last good version is not compared with semaphore yet
+        let never_served = !self.served.contains_key(&def.name);
+        if self.no_segments
+            || (none_fresh && never_served)
+            || (self.no_flag_file && (never_served || !had_problem))
+        {
+            self.fail_set_whole(def);
+        }
+        self.no_segments || self.no_flag_file || none_fresh
+    }
+
     fn fail_set_whole(&mut self, def: &SetDef) {
         let prefix = format!("{} / ", def.label);
         let first = self
@@ -1688,7 +1838,13 @@ impl Loader {
             });
         self.pass_problems
             .retain(|file, _| !file.starts_with(&prefix));
-        if let Some(reason) = first {
+        let reason = first.or_else(|| {
+            self.no_flag_file.then(|| {
+                "flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source"
+                    .to_owned()
+            })
+        });
+        if let Some(reason) = reason {
             let kept = self.served.contains_key(&def.name);
             self.note(
                 def.label.clone(),
@@ -1772,11 +1928,24 @@ impl Loader {
         }
     }
 
+    /// The unknown fields of the files that the build of one flag set looked at; `seen_before` joins them again.
+    fn note_touched(&mut self, mut seen_before: BTreeSet<ObjectId>) -> Vec<UnknownFields> {
+        let unknown = self
+            .touched
+            .iter()
+            .filter_map(|id| self.unknown_fields.get(id).cloned())
+            .collect();
+        seen_before.append(&mut self.touched);
+        self.touched = seen_before;
+        unknown
+    }
+
     /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
     fn forget_untouched(&mut self) {
         let touched = std::mem::take(&mut self.touched);
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
+        self.unknown_fields.retain(|id, _| touched.contains(id));
         self.segment_refused.retain(|id, _| touched.contains(id));
         self.refusals
             .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
@@ -1859,6 +2028,7 @@ impl Loader {
                 name: def.name.clone(),
                 claim: Vec::new(),
                 state: Some(state.clone()),
+                unknown: Vec::new(),
             });
             states.push(state);
             return;
@@ -1878,6 +2048,7 @@ impl Loader {
             name: def.name.clone(),
             claim: Vec::new(),
             state: Some(state.clone()),
+            unknown: Vec::new(),
         });
         states.push(state);
     }
@@ -1936,19 +2107,17 @@ impl Loader {
             let events = self.problem_events;
             self.build_fresh = 0;
             self.no_segments = false;
+            self.no_flag_file = false;
             let failed_before = failures;
+            let seen_before = std::mem::take(&mut self.touched);
             let mut state = Box::pin(self.build(def, &mut failures)).await;
+            let unknown = self.note_touched(seen_before);
             if let Some(slot) = self.place_failures.get_mut(def.place) {
                 *slot = slot.saturating_add(failures.saturating_sub(failed_before));
             }
             let had_problem = self.problem_events != events;
-            // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
-            // set that keeps its last good version is not compared with semaphore yet
-            let never_served = !self.served.contains_key(&def.name);
-            if self.no_segments || (had_problem && self.build_fresh == 0 && never_served) {
-                self.fail_set_whole(def);
-            }
-            if def.held || self.no_segments || (had_problem && self.build_fresh == 0) {
+            let unusable = self.judge_whole(def, had_problem);
+            if def.held || unusable {
                 // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and
                 // valid now (or a segments file never loaded): it serves its last good version, else nothing
                 if let Some(held) = self.held_of(def) {
@@ -1957,7 +2126,7 @@ impl Loader {
                 } else {
                     // the keys stay claimed: the flag set must not turn public, nor give its keys to another
                     claimed.extend(def.api_keys.iter().cloned());
-                    entries.push(LaneEntry::claim(&def.name, &def.api_keys));
+                    entries.push(LaneEntry::claim(&def.name, &def.api_keys).with_unknown(unknown));
                     continue;
                 }
             } else {
@@ -1966,6 +2135,9 @@ impl Loader {
                 self.note_date(&def.name);
             }
             self.serve_state(def, state, &mut claimed, (&mut entries, &mut states));
+            if let Some(entry) = entries.last_mut() {
+                entry.unknown = unknown;
+            }
         }
         self.announce(&states);
         self.forget_sets(&names);
@@ -1996,6 +2168,7 @@ impl Loader {
             };
         }
         self.tell_problems(&live_sets);
+        self.tell_unknown_fields();
         self.report_status(failures, sets);
         PassReport {
             sets,
