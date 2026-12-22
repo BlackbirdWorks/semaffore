@@ -405,3 +405,34 @@ async fn a_partial_failure_is_a_failed_call_in_the_tally() {
         assert_eq!(got.tally().failed, row.want_failed, "{}", row.name);
     }
 }
+
+// semaphore `settle` and `deliver`: a lookup of a missing set is a healthy "unknown" only while the call succeeded; a
+// call that failed in another command leaves it failed like any lookup without an answer.
+#[tokio::test]
+async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
+    for (name, refused, want_failed) in [
+        ("the call succeeds", None, false),
+        ("another command fails", Some("t"), true),
+    ] {
+        let store = populated();
+        if let Some(segment) = refused {
+            store.refuse_key(&default_key("", segment, Layout::Set));
+        }
+        let (mut segments, _) = rig(&store);
+        for segment in ["gone", "t"] {
+            segments.add_lookup(
+                segment,
+                spec(Layout::Set, segment, MissingKey::Unknown, OnError::Unknown),
+            );
+        }
+        let got = segments
+            .prefetch(&[("gone", "alice"), ("t", "alice")])
+            .await;
+        let subject = serde_json::Value::String("alice".to_owned());
+        assert_eq!(
+            semaffore_rules::SegmentLookup::failed(&got, "gone", Some(&subject)),
+            want_failed,
+            "{name}"
+        );
+    }
+}

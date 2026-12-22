@@ -1607,8 +1607,9 @@ impl Segments {
                     cache.put(&miss.id, state, now, ttl);
                 }
             }
-            let failed =
-                state == SegmentState::Unknown && !absent.get(at).copied().unwrap_or(false);
+            // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
+            let failed = state == SegmentState::Unknown
+                && (call_failed || !absent.get(at).copied().unwrap_or(false));
             // after the cache has it, so a lookup that finds no flight finds the answer
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
