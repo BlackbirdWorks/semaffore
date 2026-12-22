@@ -1590,6 +1590,9 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
+                if matches!(err, SourceError::TooLarge | SourceError::Denied) {
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, "segments", &id, problem, kept);
                 self.lacks.segments |= !kept;

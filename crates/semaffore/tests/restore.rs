@@ -130,6 +130,7 @@ struct Looked {
     checksum: String,
     registry: Arc<Registry>,
     objects: Vec<String>,
+    readiness: Readiness,
 }
 
 /// The loader of one run and the number of its places.
@@ -246,6 +247,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
     Looked {
+        readiness: status.readiness(),
         served,
         saved,
         generation: status.report().tally.generation,
@@ -979,5 +981,44 @@ async fn a_flag_set_never_serves_what_was_saved_for_its_name_in_another_place() 
             let none = (Vec::<String>::new(), Vec::<String>::new());
             assert_eq!(got, none, "{}: {restart}", case.name);
         }
+    }
+}
+
+#[tokio::test]
+async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
+    struct Case {
+        name: &'static str,
+        failure: Failure,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "denied",
+            failure: || SourceError::Denied,
+            want: "serving",
+        },
+        Case {
+            name: "too large",
+            failure: || SourceError::TooLarge,
+            want: "serving",
+        },
+        Case {
+            name: "the store fails",
+            failure: || SourceError::Failed("down".to_owned()),
+            want: "degraded",
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(true);
+        lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: []".to_owned());
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        lock(&files.fails).insert("seg/s.yaml", case.failure);
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(looked.served, ["b:1"], "{}", case.name);
+        assert_eq!(looked.readiness, Readiness::Ready(case.want), "{}", case.name);
     }
 }
