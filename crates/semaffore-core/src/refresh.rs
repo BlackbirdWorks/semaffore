@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::poll::Waiter;
@@ -284,8 +285,8 @@ impl PlaceMap {
 
 /// The gates of all places: one [`Refresher`] for each (semaphore `polling.lane`).
 pub struct Places {
-    // by place number: a changed source list adds and removes places; no lock is held across an await
-    refreshers: Mutex<BTreeMap<usize, Refresher>>,
+    // by place number: a changed source list swaps the whole map, so a check reads it without a lock
+    refreshers: ArcSwap<BTreeMap<usize, Refresher>>,
     interval: Duration,
     clock: Arc<dyn Elapsed>,
     waiter: Arc<dyn Waiter>,
@@ -295,7 +296,7 @@ pub struct Places {
 impl std::fmt::Debug for Places {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Places")
-            .field("places", &self.lock().len())
+            .field("places", &self.refreshers.load().len())
             .finish_non_exhaustive()
     }
 }
@@ -317,7 +318,7 @@ impl Places {
             })
             .collect();
         Self {
-            refreshers: Mutex::new(refreshers),
+            refreshers: ArcSwap::from_pointee(refreshers),
             interval,
             clock: Arc::clone(clock),
             waiter: Arc::clone(waiter),
@@ -331,20 +332,15 @@ impl Places {
         Arc::clone(&self.map)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, Refresher>> {
-        self.refreshers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The gate of one place.
     #[must_use]
     pub fn get(&self, place: usize) -> Option<Refresher> {
-        self.lock().get(&place).cloned()
+        self.refreshers.load().get(&place).cloned()
     }
 
     fn all(&self) -> Vec<(usize, Refresher)> {
-        self.lock()
+        self.refreshers
+            .load()
             .iter()
             .map(|(place, gate)| (*place, gate.clone()))
             .collect()
@@ -357,14 +353,22 @@ impl Places {
             Arc::clone(&self.clock),
             Arc::clone(&self.waiter),
         );
-        self.lock().insert(place, gate);
+        self.refreshers.rcu(|known| {
+            let mut next = BTreeMap::clone(known);
+            next.insert(place, gate.clone());
+            next
+        });
     }
 
     /// Drop the gate of a place that is gone; a call that waits on it is answered as done (semaphore: a retired lane
     /// answers `Refresh` with no error).
     pub fn remove(&self, place: usize) {
-        let gone = self.lock().remove(&place);
-        if let Some(gate) = gone {
+        let before = self.refreshers.rcu(|known| {
+            let mut next = BTreeMap::clone(known);
+            next.remove(&place);
+            next
+        });
+        if let Some(gate) = before.get(&place) {
             gate.retire_now();
         }
     }
@@ -418,7 +422,7 @@ impl Places {
     pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
         let mut places = self.map.of(flag_sets);
         if places.is_empty() {
-            places = self.lock().keys().copied().collect();
+            places = self.refreshers.load().keys().copied().collect();
         }
         let mut calls = tokio::task::JoinSet::new();
         for place in places {
