@@ -49,6 +49,10 @@ struct Bucket {
     default_keys: Mutex<Vec<String>>,
     /// The segments store of connection `v`; it counts its round trips.
     store: Arc<MemoryStore>,
+    /// Files are given as UTF-16 behind their byte order mark.
+    utf16: AtomicBool,
+    /// The operator's `refusedHeaders` for span attributes.
+    refused: Mutex<Vec<String>>,
 }
 
 impl Source for Bucket {
@@ -86,7 +90,15 @@ impl Source for Bucket {
             Ok(Object {
                 key: key.to_owned(),
                 version: Version::new(text.clone()),
-                body: text.into_bytes(),
+                body: if self.utf16.load(Ordering::Relaxed) {
+                    "\u{feff}"
+                        .encode_utf16()
+                        .chain(text.encode_utf16())
+                        .flat_map(u16::to_le_bytes)
+                        .collect()
+                } else {
+                    text.into_bytes()
+                },
             })
         })
     }
@@ -190,6 +202,7 @@ fn loader(
         Arc::clone(status),
     )
     .with_cache(Box::new(cache.clone()))
+    .with_refused_span_headers(&lock(&files.refused))
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
@@ -1380,4 +1393,57 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let state = status.cache_state();
     assert_eq!((state.enabled, state.save_errors), (false, 0));
+}
+
+/// The copy is read as the source is (semaphore `Consumer.Seed` loads it through the same engine).
+#[tokio::test]
+async fn a_restart_serves_from_the_copy_what_was_served_live() {
+    struct Case {
+        name: &'static str,
+        utf16: bool,
+        refused: &'static [&'static str],
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "UTF-16 flag set, flag and segments files",
+            utf16: true,
+            refused: &[],
+            want: &["a:2", "default:2"],
+        },
+        Case {
+            name: "a flag the operator refuses stays out",
+            utf16: false,
+            refused: &["x-tenant"],
+            want: &["a:1", "default:1"],
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        files.utf16.store(case.utf16, Ordering::Relaxed);
+        {
+            let mut all = lock(&files.files);
+            all.insert(
+                "f.yaml".to_owned(),
+                format!(
+                    "{FLAG}g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  spanAttributes:\n    requestHeaders: [x-tenant]\n"
+                ),
+            );
+            all.insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: s.yaml\n"
+                    .to_owned(),
+            );
+            all.insert(
+                "s.yaml".to_owned(),
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    connection: v\n".to_owned(),
+            );
+        }
+        let live = look(&files, &cache, "f.yaml").await;
+        assert_eq!(live.served, ["a:2", "default:2"], "{}: live", case.name);
+        lock(&files.down).extend([ROOT]);
+        *lock(&files.refused) = case.refused.iter().map(|&name| name.to_owned()).collect();
+        let restored = look(&files, &cache, "f.yaml").await;
+        assert_eq!(restored.served, case.want, "{}", case.name);
+    }
 }

@@ -16,7 +16,6 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 mod offload;
-mod text;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 use offload::Offload;
@@ -338,7 +337,14 @@ fn parse_flags(
 ) -> (Object, Result<FlagsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| text::of(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
+        .and_then(|()| read_flags(&object.body, refused));
+    (object, parsed)
+}
+
+/// The flags of a flag file, as the source gave it or as the cache directory kept it.
+fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
+    crate::text::document(body)
+        .ok_or_else(|| NOT_UTF8.to_owned())
         .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| redact(&e)))
         .and_then(|(mut flags, unknown)| {
             check_flags(&flags)?;
@@ -353,8 +359,7 @@ fn parse_flags(
             });
             let queries = Queries::for_flags(flags.0.values());
             Ok((flags, unknown, queries))
-        });
-    (object, parsed)
+        })
 }
 
 type SegmentsParsed = (SegmentsDocument, UnknownKeys);
@@ -362,7 +367,7 @@ type SegmentsParsed = (SegmentsDocument, UnknownKeys);
 fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| text::of(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
+        .and_then(|()| crate::text::document(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
         .and_then(|text| SegmentsDocument::from_yaml_noting(&text).map_err(|e| redact(&e)));
     (object, parsed)
 }
@@ -1279,10 +1284,10 @@ impl Loader {
         let mut flag_files = Vec::new();
         let mut segment_files = Vec::new();
         for object in &record.objects {
-            let text = std::str::from_utf8(&object.body).ok()?;
             let id = (object.connection.clone(), object.key.clone());
             if object.segments {
-                let (doc, _) = SegmentsDocument::from_yaml_noting(text).ok()?;
+                let text = crate::text::document(&object.body)?;
+                let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
                 definitions.extend(doc.segments.iter().cloned());
                 segment_keys.push(format!("{}:restored", object.key));
                 segment_ids.insert(id.clone());
@@ -1293,9 +1298,8 @@ impl Loader {
                 ));
                 continue;
             }
-            let (flags, _) = Flags::from_yaml_noting(text).ok()?;
-            check_flags(&flags).ok()?;
-            let queries = Arc::new(Queries::for_flags(flags.0.values()));
+            let (flags, _, queries) = read_flags(&object.body, &self.refused_span_headers).ok()?;
+            let queries = Arc::new(queries);
             let flags = Arc::new(flags.0);
             let version = Version::new("restored");
             flag_files.push((
@@ -3517,7 +3521,7 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
 fn read_set_file(body: &[u8], key: &str) -> (Result<SetFile, String>, Option<Arc<SetFile>>) {
-    let decoded = text::of(body)
+    let decoded = crate::text::document(body)
         .ok_or_else(|| NOT_UTF8.to_owned())
         .and_then(|text| SetFile::from_yaml(&text).map_err(|e| redact(&e)));
     let file = match decoded {
