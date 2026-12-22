@@ -2983,6 +2983,7 @@ dependencies = [
  "aws-sdk-s3",
  "axum",
  "base64 0.23.1",
+ "futures-util",
  "getrandom 0.4.4",
  "jiff",
  "opentelemetry 0.33.1",

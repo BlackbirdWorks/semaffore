@@ -3,10 +3,14 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageLedger};
+use semaffore_core::source::BoxFuture;
+use semaffore_core::usage::{
+    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 
@@ -511,4 +515,159 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
         3,
         "still told once: the episode did not end"
     );
+}
+
+/// A sink whose write never ends, as a store that does not answer.
+struct Silent;
+
+impl UsageSink for Silent {
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
+    struct Case {
+        name: &'static str,
+        input: Arc<dyn UsageSink>,
+        want: i64,
+    }
+    let cases = [
+        Case {
+            name: "the store does not answer",
+            input: Arc::new(Silent),
+            want: 2,
+        },
+        Case {
+            name: "the store confirms",
+            input: Arc::new(MemoryUsageSink::new()),
+            want: 0,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let settings = FlushSettings {
+            drain_timeout: Duration::from_millis(50),
+            ..FlushSettings::default()
+        };
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), case.input, settings);
+        ledger.count("one", "a", 5);
+        ledger.count("two", "b", 6);
+        let (stop, stopped) = watch::channel(false);
+        stop.send(true).unwrap();
+        flusher.run(&ManualWaiter::new(), stopped).await;
+        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
+    }
+}
+
+/// A sink that loses the answer of the write, and then cannot say what happened or does not answer at all.
+#[derive(Default)]
+struct LostAnswer {
+    hangs: AtomicBool,
+    answers: AtomicBool,
+}
+
+impl UsageSink for LostAnswer {
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async { Err(UsageError::Lost(AttemptId(1))) })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            if self.hangs.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.answers.load(Ordering::SeqCst) {
+                Settlement::Applied
+            } else {
+                Settlement::Unknown
+            }
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
+    #[derive(Debug, PartialEq)]
+    struct Owed {
+        parked: i64,
+        after_the_cut: i64,
+        after_the_next_flush: i64,
+    }
+    struct Case {
+        name: &'static str,
+        want: Owed,
+    }
+    let cases = [Case {
+        name: "the store hangs, then confirms the write",
+        want: Owed {
+            parked: 1,
+            after_the_cut: 1,
+            after_the_next_flush: 0,
+        },
+    }];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(LostAnswer::default());
+        let waiter = Arc::new(ManualWaiter::new());
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        ledger.count("s", "a", 100);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        let parked = flusher.owed_count();
+
+        sink.hangs.store(true, Ordering::SeqCst);
+        let cut = tokio::time::timeout(Duration::from_millis(50), flusher.flush(&*waiter)).await;
+        assert!(cut.is_err(), "{}: the settlement never ends", case.name);
+        let after_the_cut = flusher.owed_count();
+
+        sink.hangs.store(false, Ordering::SeqCst);
+        sink.answers.store(true, Ordering::SeqCst);
+        flusher.flush(&*waiter).await;
+        let got = Owed {
+            parked,
+            after_the_cut,
+            after_the_next_flush: flusher.owed_count(),
+        };
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledger_holds() {
+    struct Case {
+        name: &'static str,
+        want: i64,
+    }
+    let cases = [Case {
+        name: "one use parked, two more counted, the store hangs",
+        want: 3,
+    }];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(LostAnswer::default());
+        let waiter = ManualWaiter::new();
+        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        ledger.count("s", "a", 100);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&waiter).await;
+        sink.hangs.store(true, Ordering::SeqCst);
+        ledger.count("s", "a", 101);
+        ledger.count("s", "a", 102);
+        let (stop, stopped) = watch::channel(false);
+        stop.send(true).unwrap();
+        flusher.run(&waiter, stopped).await;
+        assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
+    }
 }

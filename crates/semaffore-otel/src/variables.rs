@@ -1,0 +1,59 @@
+//! The `OTEL_*` variables that set up the tracer, the endpoint and `/info`, read once by the binary and handed in, so
+//! the tracer and `/info` work from the same values.
+
+use std::collections::BTreeMap;
+
+/// The variables [`Variables::read`] asks for.
+pub const NAMES: [&str; 10] = [
+    "OTEL_SDK_DISABLED",
+    "OTEL_SERVICE_NAME",
+    "OTEL_RESOURCE_ATTRIBUTES",
+    "OTEL_TRACES_EXPORTER",
+    "OTEL_METRICS_EXPORTER",
+    "OTEL_TRACES_SAMPLER",
+    "OTEL_TRACES_SAMPLER_ARG",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+];
+
+/// The values of the `OTEL_*` variables of [`NAMES`].
+///
+/// ```
+/// use semaffore_otel::Variables;
+///
+/// let variables = Variables::read(|name| (name == "OTEL_SERVICE_NAME").then(|| "relay".to_owned()));
+/// assert_eq!(variables.get("OTEL_SERVICE_NAME"), Some("relay"));
+/// assert_eq!(variables.get("OTEL_TRACES_SAMPLER"), None);
+/// ```
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Variables(BTreeMap<String, String>);
+
+/// A collector URL can carry a password or a token, so only the names that are set are shown.
+impl std::fmt::Debug for Variables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+impl Variables {
+    /// Read the variables through `lookup` (the binary passes the process environment).
+    #[must_use]
+    pub fn read(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        Self(
+            NAMES
+                .iter()
+                .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
+                .collect(),
+        )
+    }
+
+    /// The value of a variable; a variable that is set and empty counts as not set.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .get(name)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+}
