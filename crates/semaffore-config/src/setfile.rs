@@ -43,13 +43,9 @@ impl SetFile {
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
         // in it (it then has no source to serve)
-        if text.trim_start_matches('\u{feff}').lines().all(|line| {
-            let line = line.trim();
-            line.is_empty() || line.starts_with('#')
-        }) {
-            return Err(ConfigError::invalid("flag set file", "the file is empty"));
-        }
-        Ok(serde_norway::from_str::<Option<Self>>(text)?.unwrap_or_default())
+        ConfigError::read_yaml::<Option<Self>>(text)?
+            .map(Option::unwrap_or_default)
+            .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }
 }
 
@@ -88,7 +84,8 @@ impl FlagSetDocument {
     /// # Errors
     /// A YAML error, or [`ConfigError::Invalid`] for a wrong header or a duplicate name.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let doc: Self = serde_norway::from_str(text)?;
+        let doc: Self = ConfigError::read_yaml(text)?
+            .ok_or_else(|| ConfigError::invalid("flagSets", "the document is empty"))?;
         if doc
             .api_version
             .as_deref()

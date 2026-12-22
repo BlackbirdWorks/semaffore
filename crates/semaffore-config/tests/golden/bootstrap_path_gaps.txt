@@ -20,6 +20,7 @@ go-test-2651
 go-test-3212
 delete connections
 set connections={}
+set connections=null
 delete connections a
 delete connections a bucket
 set connections a bucket=""

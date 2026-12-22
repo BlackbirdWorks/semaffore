@@ -28,12 +28,6 @@ pub enum ConfigError {
     Many(Vec<Self>),
 }
 
-impl From<serde_norway::Error> for ConfigError {
-    fn from(error: serde_norway::Error) -> Self {
-        Self::Yaml(YamlError(error))
-    }
-}
-
 /// Why a flag file is refused, with the place `semaphore` reports for the same fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadFault {
@@ -72,25 +66,52 @@ impl std::fmt::Display for ReadFault {
     }
 }
 
-/// A YAML reading error whose text never holds a value of the document.
-///
-/// The reader's message quotes the offending value (`invalid type: string "..."`), which can be a secret, so only the
-/// position and the key names it reports are shown, in `Display` and in `Debug`.
-pub struct YamlError(serde_norway::Error);
+/// Where in a document something went wrong, both from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    line: usize,
+    column: usize,
+}
 
-impl YamlError {
-    /// Where the document went wrong, when the reader knows.
+impl Location {
+    /// The line.
     #[must_use]
-    pub fn location(&self) -> Option<serde_norway::Location> {
-        self.0.location()
+    pub const fn line(self) -> usize {
+        self.line
     }
 
-    /// The part of the reader's message that holds no value: a field name or what was expected.
-    fn safe_text(&self) -> String {
-        let text = self.0.to_string();
-        let message = text.split(" at line ").next().unwrap_or("");
-        // the reader's own texts quote the value; a text of this repository (a bound, a form) holds none. The reader
-        // may put the key path before its text.
+    /// The column.
+    #[must_use]
+    pub const fn column(self) -> usize {
+        self.column
+    }
+}
+
+/// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
+/// in `Display` and in `Debug`.
+pub struct YamlError {
+    message: String,
+    location: Option<Location>,
+}
+
+impl YamlError {
+    /// `message` holds no value: a fixed text, or one that went through [`YamlError::without_value`].
+    pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
+        Self {
+            message: message.to_owned(),
+            location: at.map(|(line, column)| Location { line, column }),
+        }
+    }
+
+    /// Where the document went wrong, when the reader knows.
+    #[must_use]
+    pub const fn location(&self) -> Option<Location> {
+        self.location
+    }
+
+    /// The part of a decode message that holds no value: a field name or what was expected. The reader's own texts quote
+    /// the offending value (`invalid type: string "..."`), which can be a secret.
+    pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
             "invalid type",
             "invalid value",
@@ -114,9 +135,9 @@ impl YamlError {
 
 impl std::fmt::Display for YamlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.safe_text())?;
-        if let Some(at) = self.0.location() {
-            write!(f, " at line {} column {}", at.line(), at.column())?;
+        f.write_str(&self.message)?;
+        if let Some(at) = self.location {
+            write!(f, " at line {} column {}", at.line, at.column)?;
         }
         Ok(())
     }

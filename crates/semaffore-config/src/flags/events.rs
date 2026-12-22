@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 pub(super) use libyaml_safer::ScalarStyle;
-use libyaml_safer::{EventData, MappingStyle, Parser, SequenceStyle};
+use libyaml_safer::{EventData, MappingStyle, Mark, Parser, SequenceStyle};
 
 /// `max_flow_level` and `max_indents` of `yaml.v3`.
 const MAX_LEVEL: usize = 10_000;
@@ -25,7 +25,8 @@ pub(super) enum Event {
 }
 
 pub(super) enum Fault {
-    Syntax,
+    /// The problem as the parser words it (a fixed text, no value of the document) and where it found it.
+    Syntax(&'static str, Option<(usize, usize)>),
     TooDeep,
 }
 
@@ -77,7 +78,13 @@ impl Levels {
     }
 }
 
-/// The events of `text`, each with the line it starts on (from 1).
+/// The line and column of a mark, both from 1.
+fn place(mark: Mark) -> (usize, usize) {
+    let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).saturating_add(1);
+    (count(mark.line), count(mark.column))
+}
+
+/// The events of `text`, each with the line and column it starts on.
 pub(super) struct Events<'a> {
     text: &'a [u8],
 }
@@ -92,7 +99,7 @@ impl<'a> Events<'a> {
     /// Hand each event to `take`, until the stream ends, `take` returns `false`, or an error.
     pub(super) fn for_each<E: From<Fault>>(
         &self,
-        mut take: impl FnMut(Event, usize) -> Result<bool, E>,
+        mut take: impl FnMut(Event, (usize, usize)) -> Result<bool, E>,
     ) -> Result<(), E> {
         let mut input = self.text;
         let mut parser = Parser::new();
@@ -100,10 +107,10 @@ impl<'a> Events<'a> {
         let mut anchors = Anchors::default();
         let mut levels = Levels::default();
         loop {
-            let parsed = parser.parse().map_err(|_| Fault::Syntax)?;
-            let line = usize::try_from(parsed.start_mark.line)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
+            let parsed = parser
+                .parse()
+                .map_err(|error| Fault::Syntax(error.problem(), error.problem_mark().map(place)))?;
+            let at = place(parsed.start_mark);
             // a `key: value` pair in a flow sequence is a mapping without a `{`: it takes no flow level
             let pair = parsed.start_mark.index == parsed.end_mark.index;
             let event = match parsed.data {
@@ -143,7 +150,7 @@ impl<'a> Events<'a> {
                 }
             };
             let end = matches!(event, Event::StreamEnd);
-            if !take(event, line)? || end {
+            if !take(event, at)? || end {
                 return Ok(());
             }
         }

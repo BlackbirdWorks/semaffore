@@ -996,9 +996,15 @@ impl Bootstrap {
     /// # Errors
     /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
     pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
-        let tree: Value = serde_norway::from_str(text)?;
-        refuse_out_of_scope(&tree)?;
-        let mut parsed: Self = serde_norway::from_str(text)?;
+        let empty = || ConfigError::invalid("version", "version 2 required");
+        // a key outside the scope of semaffore is told before the typed reading, which would call it unknown. A tree
+        // too deep for this reading is left to the typed one, which names the unknown key as semaphore does.
+        let tree = ConfigError::read_bootstrap::<Value>(text);
+        if let Ok(Some(tree)) = &tree {
+            refuse_out_of_scope(tree)?;
+        }
+        let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
+        tree?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
         match parsed.validate() {
             Ok(()) => {}

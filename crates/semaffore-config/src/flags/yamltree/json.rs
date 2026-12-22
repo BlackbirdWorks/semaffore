@@ -100,7 +100,7 @@ impl Tree {
                 let Members(members) = serde_json::from_str(written).map_err(|_| refused())?;
                 let mut pairs = Vec::with_capacity(members.len());
                 for (Text(name), member) in members {
-                    let key = self.add(scalar("!!str", name, ScalarStyle::DoubleQuoted), 0);
+                    let key = self.add(scalar("!!str", name, ScalarStyle::DoubleQuoted), (0, 0));
                     pairs.push((key, self.add_json(member, deeper)?));
                 }
                 Node::Map(pairs, None)
@@ -121,7 +121,7 @@ impl Tree {
             Some(b'n') => scalar("!!null", written.to_owned(), ScalarStyle::Plain),
             _ => number(written)?,
         };
-        Ok(self.add(node, 0))
+        Ok(self.add(node, (0, 0)))
     }
 }
 
