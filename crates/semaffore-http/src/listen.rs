@@ -46,8 +46,11 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_DRAIN: Duration = Duration::from_secs(5);
 /// `MaxHeaderBytes` of the Go relay (`http.DefaultMaxHeaderBytes`): 1 MiB.
 const MAX_HEADER_BYTES: u32 = 1 << 20;
-/// The same bound as the buffer size of the HTTP/1 reader.
-const MAX_HEADER_BUF: usize = 1 << 20;
+/// The largest request head over HTTP/1.1: Go reads `MaxHeaderBytes` and 4 KiB of "bufio slop" before it answers 431.
+const MAX_HEADER_BUF: usize = (1 << 20) + 4096;
+/// `DefaultMaxHeaderValueCount` of `net/http`, which the Go relay keeps: the most header lines of one request. The
+/// default of hyper is 100.
+const MAX_HEADER_LINES: usize = 500;
 /// `MaxConcurrentStreams` of the Go `http2` server.
 const H2_MAX_STREAMS: u32 = 250;
 /// Reset streams that may wait to be accepted, and reset streams the server may answer itself, per connection (the rapid
@@ -522,6 +525,7 @@ fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
         // hyper arms its own 30 s header timer when it starts to wait for the next request, which would cut an idle
         // connection at 30 s; `Guarded` owns the header, read and idle deadlines
         .header_read_timeout(None)
+        .max_headers(MAX_HEADER_LINES)
         .max_buf_size(MAX_HEADER_BUF);
     builder
         .http2()
