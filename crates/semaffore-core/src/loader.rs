@@ -31,7 +31,7 @@ use sha2::Sha256;
 use tokio::sync::watch;
 
 use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, set_id};
-use crate::lanes::{Gather, LaneEntry, LaneKey, LaneLink, LaneOut};
+use crate::lanes::{Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane};
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
@@ -652,6 +652,10 @@ pub struct Loader {
     listing_failures: Vec<String>,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
+    // whether the last pass listed the flag set files of the place
+    listing: Listing,
+    // what was restored for the flag sets, until their place says they are gone
+    restored_records: HashMap<String, Arc<SetRecord>>,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
     told_listing: Vec<String>,
@@ -739,6 +743,8 @@ impl Loader {
             build_records: Vec::new(),
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
+            restored_records: HashMap::new(),
+            listing: Listing::Read,
             unknown_fields: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
@@ -852,31 +858,24 @@ impl Loader {
         self.cache.take()
     }
 
-    pub(crate) fn set_sources(&self) -> &[SetSource] {
-        &self.cfg.set_sources
-    }
-
     pub(crate) fn state_parts(&self) -> (Arc<Registry>, Arc<Status>) {
         (Arc::clone(&self.registry), Arc::clone(&self.status))
     }
 
-    /// Serve the restored flag sets of this lane until its place says otherwise (semaphore `Consumer.Seed`): the set
-    /// files of a connection go to the first source of it in `sources`. A set with a file that does not load is left
-    /// out. Returns the answer of the place as restored.
-    pub(crate) async fn restore(
-        &mut self,
-        records: &[Arc<SetRecord>],
-        sources: &[SetSource],
-    ) -> Option<LaneOut> {
-        let place = self.lane_place()?;
-        let key = self.lane_key()?.clone();
+    /// What this lane brings back from the cache directory (semaphore `Consumer.Seed`): the flag set `default` is its
+    /// answer until the first pass; a flag set of a flag set file is unconfirmed, and known to every source of its
+    /// connection. The restored files are the last good content of their objects. A set with a file that does not load
+    /// is left out.
+    pub(crate) async fn restore(&mut self, records: &[Arc<SetRecord>]) -> RestoredLane {
+        let mut restored = RestoredLane::default();
+        let Some(key) = self.lane_key().cloned() else {
+            return restored;
+        };
         let mut entries = Vec::new();
         for record in records {
             let mine = match &key {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => {
-                    sources.iter().find(|s| s.connection == record.connection) == Some(spec)
-                }
+                LaneKey::Source(spec) => record.connection == spec.connection,
             };
             if !mine {
                 continue;
@@ -884,55 +883,115 @@ impl Loader {
             let Some(state) = self.restored_state(record).await else {
                 continue;
             };
-            let def = SetDef {
-                name: record.name.clone(),
-                connection: record.connection.clone(),
-                api_keys: record.api_keys.clone(),
-                entries: Vec::new(),
-                segment_entries: Vec::new(),
-                object_version: Version::new("restored"),
-                modified: record.modified,
-                label: record.name.clone(),
-                file: None,
-                held: false,
-                place,
-                cached: true,
-            };
-            if let Some(date) = record
+            let date = record
                 .objects
                 .iter()
                 .filter_map(|o| o.modified)
                 .chain(record.modified)
-                .max()
-            {
+                .max();
+            if let Some(date) = date {
                 self.modified.insert(record.name.clone(), date);
             }
-            entries.push(LaneEntry {
+            let entry = LaneEntry {
                 name: record.name.clone(),
                 claim: Vec::new(),
                 state: Some(state.clone()),
                 file: None,
                 unknown: Vec::new(),
-            });
+            };
+            // the place number inside this lane, as `discover` gives it to the definitions
+            self.served_place.insert(record.name.clone(), 0);
             self.served.insert(record.name.clone(), state);
-            self.served_place.insert(record.name.clone(), place);
-            if matches!(key, LaneKey::Source(_)) {
-                self.listed.entry(0).or_default().push(def.clone());
-                // the place is served: it does not keep the relay out of rotation when it cannot be read
-                if let Some(read) = self.spec_read.get_mut(0) {
-                    *read = true;
+            self.restored_records
+                .insert(record.name.clone(), Arc::clone(record));
+            match &key {
+                LaneKey::Default(_) => entries.push(entry),
+                LaneKey::Source(_) => {
+                    // the place is served: it does not keep the relay out of rotation when it cannot be read
+                    if let Some(read) = self.spec_read.get_mut(0) {
+                        *read = true;
+                    }
+                    let def = SetDef {
+                        name: record.name.clone(),
+                        connection: record.connection.clone(),
+                        api_keys: record.api_keys.clone(),
+                        entries: Vec::new(),
+                        segment_entries: Vec::new(),
+                        object_version: Version::new("restored"),
+                        modified: record.modified,
+                        label: record.name.clone(),
+                        file: None,
+                        held: false,
+                        place: 0,
+                        cached: true,
+                    };
+                    self.restored.insert(record.id.clone(), def);
+                    restored.ghosts.push(Ghost {
+                        entry,
+                        modified: date,
+                        connection: record.connection.clone(),
+                        id: record.id.clone(),
+                    });
                 }
-                self.restored.insert(record.id.clone(), def);
             }
         }
-        (!entries.is_empty()).then(|| LaneOut {
-            entries,
-            modified: self.modified.clone(),
-            unread: true,
-            degraded: false,
-            incomplete: true,
-            report: PlaceReport::default(),
-        })
+        if !entries.is_empty() {
+            restored.out = Some(LaneOut {
+                entries,
+                modified: self.modified.clone(),
+                unread: true,
+                degraded: false,
+                incomplete: true,
+                listing: Listing::Failed,
+                report: PlaceReport::default(),
+            });
+        }
+        restored
+    }
+
+    /// What an entry named the last time it was listed, else what was restored for it.
+    fn last_objects(
+        &self,
+        set: &str,
+        id: &(String, usize),
+        identity: &EntryIdentity,
+    ) -> Vec<ObjectInfo> {
+        self.entry_objects
+            .get(id)
+            .filter(|(cached, _)| cached == identity)
+            .map_or_else(
+                || self.restored_objects(set, identity),
+                |(_, objects)| objects.clone(),
+            )
+    }
+
+    /// The restored files of a flag set that the entry of a flag set names: they stand in while the store cannot list
+    /// them (semaphore: the last good content of a file serves until it loads or leaves the flag set file).
+    fn restored_objects(&self, set: &str, identity: &EntryIdentity) -> Vec<ObjectInfo> {
+        let (connection, key, prefix) = identity;
+        let Some(record) = self.restored_records.get(set) else {
+            return Vec::new();
+        };
+        record
+            .objects
+            .iter()
+            .filter(|o| !o.segments && o.connection == *connection)
+            .filter(|o| {
+                key.as_ref().map_or_else(
+                    || prefix.as_ref().is_some_and(|p| o.key.starts_with(p)),
+                    |key| *key == o.key,
+                )
+            })
+            .map(|o| ObjectInfo {
+                key: o.key.clone(),
+                version: Version::new("restored"),
+                modified: o.modified.and_then(|at| {
+                    let since = u64::try_from(at.as_second()).ok()?;
+                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                }),
+                size: u64::try_from(o.body.len()).ok(),
+            })
+            .collect()
     }
 
     /// The state of a restored flag set; its flag files stay known as the last good content of their objects.
@@ -1186,6 +1245,7 @@ impl Loader {
 
     /// The set source at `index` could not list its flag set files.
     fn note_place_failure(&mut self, index: usize, err: &SourceError) {
+        self.listing = Listing::Failed;
         let place = self.cfg.set_sources.get(index).map(|spec| {
             let part = spec.key.as_deref().or(spec.prefix.as_deref());
             (spec.connection.clone(), part.unwrap_or_default().to_owned())
@@ -1346,11 +1406,7 @@ impl Loader {
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
         match (key, prefix) {
-            (Some(key), _) => {
-                let mut found = source.list(key).await?;
-                found.retain(|o| o.key == key);
-                Ok(found)
-            }
+            (Some(key), _) => source.head(key).await,
             (None, Some(prefix)) => {
                 let mut found = source.list(prefix).await?;
                 found.retain(|o| is_listed(&o.key));
@@ -1595,10 +1651,32 @@ impl Loader {
     }
 
     /// The restored definition that stands in for a flag set file the place cannot give.
-    fn stand_in(&self, missing: bool, connection: &str, key: &str) -> Option<SetDef> {
-        missing
+    fn stand_in(&mut self, missing: bool, connection: &str, key: &str) -> Option<SetDef> {
+        let def = missing
             .then(|| self.restored.get(&set_id(Some((connection, key)))).cloned())
-            .flatten()
+            .flatten()?;
+        // the problem of the file says that the restored flag set is served
+        let file = label(&(connection.to_owned(), key.to_owned()));
+        if let Some(problem) = self.pass_problems.get_mut(&file) {
+            problem.kept = true;
+        }
+        Some(def)
+    }
+
+    /// A listing of the place says which restored flag set files are still there.
+    fn forget_restored(&mut self, listed: &[ObjectInfo], connection: &str) {
+        let ids: BTreeSet<String> = listed
+            .iter()
+            .map(|info| set_id(Some((connection, &info.key))))
+            .collect();
+        let records = &mut self.restored_records;
+        self.restored.retain(|id, def| {
+            let listed = ids.contains(id);
+            if !listed {
+                records.remove(&def.name);
+            }
+            listed
+        });
     }
 
     async fn discover(&mut self, failures: &mut usize, only: Option<usize>) -> Vec<SetDef> {
@@ -1678,9 +1756,11 @@ impl Loader {
                     {
                         *read = true;
                     }
+                    self.forget_restored(&objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
+                    self.forget_restored(&[], &spec.connection);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
                     }
@@ -1764,12 +1844,7 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    let last = self
-                        .entry_objects
-                        .get(&id)
-                        .filter(|(cached, _)| *cached == identity)
-                        .map(|(_, objects)| objects.clone());
-                    (last.unwrap_or_default(), false)
+                    (self.last_objects(&def.name, &id, &identity), false)
                 }
             };
             all_listed &= listed;
@@ -2242,8 +2317,12 @@ impl Loader {
     fn forget_sets(&mut self, names: &[String]) {
         self.announced.retain(|name, _| names.contains(name));
         self.modified.retain(|name, _| names.contains(name));
-        self.served.retain(|name, _| names.contains(name));
-        self.served_place.retain(|name, _| names.contains(name));
+        // a restored flag set that no listing has denied keeps its state, to stand in for its file
+        let restored = &self.restored_records;
+        self.served
+            .retain(|name, _| names.contains(name) || restored.contains_key(name));
+        self.served_place
+            .retain(|name, _| names.contains(name) || restored.contains_key(name));
         self.segment_ids.retain(|name, _| names.contains(name));
     }
 
@@ -2286,7 +2365,13 @@ impl Loader {
 
     /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
     fn forget_untouched(&mut self) {
-        let touched = std::mem::take(&mut self.touched);
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.extend(
+            self.restored_records
+                .values()
+                .flat_map(|record| &record.objects)
+                .map(|o| (o.connection.clone(), o.key.clone())),
+        );
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
         self.segment_bodies.retain(|id, _| touched.contains(id));
@@ -2429,6 +2514,7 @@ impl Loader {
             unread,
             degraded,
             incomplete: self.incomplete,
+            listing: self.listing,
         };
         self.outbox = Some(out);
     }
@@ -2497,6 +2583,7 @@ impl Loader {
         self.begin_pass(only);
         self.listing_failures.clear();
         self.unlisted.clear();
+        self.listing = Listing::Read;
         self.incomplete = false;
         let defs = Box::pin(self.discover(&mut failures, only)).await;
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();

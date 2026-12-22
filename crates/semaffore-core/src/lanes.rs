@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 
+use crate::cache::set_id;
 use crate::loader::{DefaultSet, SetSource, ToldUnknown, UnknownFields, tell_unknown};
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport};
@@ -79,8 +80,44 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// Whether the place listed its flag set files.
+    pub listing: Listing,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
+}
+
+/// Whether a place could list its flag set files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    /// The files that are there are known.
+    Read,
+    /// The store did not say: nothing is known to be gone.
+    Failed,
+}
+
+/// A restored flag set that no place has confirmed yet (semaphore `Consumer.ghosts`).
+///
+/// It is served after every flag set that the places give, while a place of its connection cannot say whether it is
+/// still there.
+#[derive(Debug, Clone)]
+pub struct Ghost {
+    /// What it serves.
+    pub entry: LaneEntry,
+    /// When it changed.
+    pub modified: Option<jiff::Timestamp>,
+    /// Connection of its flag set file.
+    pub connection: String,
+    /// Identifies its flag set file ([`set_id`]).
+    pub id: String,
+}
+
+/// What one lane brings back from the cache directory.
+#[derive(Debug, Clone, Default)]
+pub struct RestoredLane {
+    /// The answer of the place until its first pass: the flag set `default`.
+    pub out: Option<LaneOut>,
+    /// The flag sets of the flag set files of the connection of the place.
+    pub ghosts: Vec<Ghost>,
 }
 
 /// What a lane looks at: the identity of a place. A lane whose place is still configured after a change keeps running.
@@ -109,6 +146,8 @@ struct Slots {
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+    /// Restored flag sets that are not confirmed, by id.
+    ghosts: Vec<Ghost>,
     counter: Counter,
     /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).
     told_unknown: ToldUnknown,
@@ -179,6 +218,7 @@ impl Gather {
                 order,
                 outs,
                 held,
+                ghosts: Vec::new(),
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
             }),
@@ -212,18 +252,57 @@ impl Gather {
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
+        Self::confirm(&mut slots);
         self.store(&mut slots);
         drop(slots);
     }
 
+    /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
+    /// still hold: every one of them has listed its flag set files.
+    fn confirm(slots: &mut Slots) {
+        let Slots {
+            order,
+            outs,
+            ghosts,
+            ..
+        } = slots;
+        let found: BTreeSet<String> = outs
+            .iter()
+            .flatten()
+            .flat_map(|out| &out.entries)
+            .filter_map(|entry| entry.file.as_ref())
+            .map(|(connection, key)| set_id(Some((connection, key))))
+            .collect();
+        ghosts.retain(|ghost| {
+            !found.contains(&ghost.id)
+                && order
+                    .iter()
+                    .zip(outs.iter())
+                    .any(|((key, _), out)| match key {
+                        LaneKey::Source(source) => {
+                            source.connection == ghost.connection
+                                && out
+                                    .as_ref()
+                                    .is_none_or(|out| out.listing == Listing::Failed)
+                        }
+                        LaneKey::Default(_) => false,
+                    })
+        });
+    }
+
     /// The restored answer of a place before its lane looked: served at once, the readiness is not told.
-    pub fn seed(&self, key: &LaneKey, out: LaneOut) {
+    pub fn seed(&self, key: &LaneKey, restored: RestoredLane) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
-        if let Some(slot) = slots.outs.get_mut(index) {
+        if let (Some(slot), Some(out)) = (slots.outs.get_mut(index), restored.out) {
             *slot = Some(out);
+        }
+        for ghost in restored.ghosts {
+            if let Err(at) = slots.ghosts.binary_search_by(|g| g.id.cmp(&ghost.id)) {
+                slots.ghosts.insert(at, ghost);
+            }
         }
         let (snapshot, where_is) = Self::merge(&slots);
         self.report(&mut slots, &snapshot.0);
@@ -279,15 +358,18 @@ impl Gather {
                 }
             }
         }
+        let ghosts = std::mem::take(&mut slots.ghosts);
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         *slots = Slots {
             order,
             outs,
             held,
+            ghosts,
             counter,
             told_unknown,
         };
+        Self::confirm(&mut slots);
         self.store(&mut slots);
         drop(slots);
     }
@@ -370,43 +452,60 @@ impl Gather {
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
-        for ((slot, held), (_, place)) in slots.outs.iter().zip(&slots.held).zip(&slots.order) {
-            let answered = slot.iter().flat_map(|out| {
-                out.entries
-                    .iter()
-                    .map(|entry| (entry, out.modified.get(&entry.name).copied()))
+        let placed = slots
+            .outs
+            .iter()
+            .zip(&slots.held)
+            .zip(&slots.order)
+            .flat_map(|((slot, held), (_, place))| {
+                let answered = slot.iter().flat_map(|out| {
+                    out.entries
+                        .iter()
+                        .map(|entry| (entry, out.modified.get(&entry.name).copied()))
+                });
+                let standing = held.iter().filter_map(|(entry, date)| {
+                    let listed = slot
+                        .as_ref()
+                        .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
+                    (!listed).then_some((entry, *date))
+                });
+                answered
+                    .chain(standing)
+                    .map(move |(entry, date)| (entry, date, *place))
             });
-            let standing = held.iter().filter_map(|(entry, date)| {
-                let listed = slot
-                    .as_ref()
-                    .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
-                (!listed).then_some((entry, *date))
-            });
-            for (entry, date) in answered.chain(standing) {
-                if !names.insert(entry.name.as_str()) {
-                    tracing::warn!("a flag set name is defined twice, the first definition wins");
-                    continue;
+        let unconfirmed = slots.ghosts.iter().filter_map(|ghost| {
+            let place = slots.order.iter().find_map(|(key, place)| match key {
+                LaneKey::Source(source) => {
+                    (source.connection == ghost.connection).then_some(*place)
                 }
-                where_is.insert(entry.name.clone(), *place);
-                let Some(state) = &entry.state else {
-                    claimed.extend(entry.claim.iter().cloned());
-                    continue;
-                };
-                let mut state = state.clone();
-                let before = state.api_keys.len();
-                state.api_keys.retain(|key| !claimed.contains(key));
-                if state.api_keys.len() != before {
-                    tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
-                }
-                if before > 0 && state.api_keys.is_empty() {
-                    continue;
-                }
-                claimed.extend(state.api_keys.iter().cloned());
-                if let Some(date) = date {
-                    modified.insert(entry.name.clone(), date);
-                }
-                states.push(state);
+                LaneKey::Default(_) => None,
+            })?;
+            Some((&ghost.entry, ghost.modified, place))
+        });
+        for (entry, date, place) in placed.chain(unconfirmed) {
+            if !names.insert(entry.name.as_str()) {
+                tracing::warn!("a flag set name is defined twice, the first definition wins");
+                continue;
             }
+            where_is.insert(entry.name.clone(), place);
+            let Some(state) = &entry.state else {
+                claimed.extend(entry.claim.iter().cloned());
+                continue;
+            };
+            let mut state = state.clone();
+            let before = state.api_keys.len();
+            state.api_keys.retain(|key| !claimed.contains(key));
+            if state.api_keys.len() != before {
+                tracing::warn!(flag_set = %state.name, "an API key is claimed by an earlier flag set, the first wins");
+            }
+            if before > 0 && state.api_keys.is_empty() {
+                continue;
+            }
+            claimed.extend(state.api_keys.iter().cloned());
+            if let Some(date) = date {
+                modified.insert(entry.name.clone(), date);
+            }
+            states.push(state);
         }
         let incomplete = slots
             .outs

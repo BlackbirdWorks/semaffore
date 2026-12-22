@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_testhelpers::free_port;
 
 const BOUND: Duration = Duration::from_secs(20);
@@ -25,12 +27,18 @@ fn mode(path: &Path, mode: u32) {
 /// A source directory, a cache directory and the bootstrap file of one relay.
 struct Site {
     dir: tempfile::TempDir,
+    /// The prefixes of `flagSets.sources`.
+    prefixes: &'static [&'static str],
+    /// More of the bootstrap file.
+    more: &'static str,
 }
 
 impl Site {
     fn new() -> Self {
         let site = Self {
             dir: tempfile::tempdir().unwrap(),
+            prefixes: &["flagsets/"],
+            more: "",
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
         std::fs::write(site.path("flagsets/s.yaml"), "flags:\n  - key: f.yaml\n").unwrap();
@@ -44,8 +52,15 @@ impl Site {
 
     fn start(&self) -> Relay {
         let port = free_port();
+        let sources = self
+            .prefixes
+            .iter()
+            .map(|prefix| format!("    - {{connection: control, prefix: {prefix}}}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let more = self.more;
         let text = format!(
-            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\ncacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+            "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             root = self.dir.path().display()
         );
         std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
@@ -85,11 +100,15 @@ struct Relay {
 
 impl Relay {
     fn request(&self, head: &str, body: &str) -> Option<String> {
+        self.request_with(head, "", body)
+    }
+
+    fn request_with(&self, head: &str, header: &str, body: &str) -> Option<String> {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).ok()?;
         let length = body.len();
         write!(
             stream,
-            "{head} HTTP/1.1\r\nhost: relay\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\r\n{body}"
+            "{head} HTTP/1.1{header}\r\nhost: relay\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\r\n{body}"
         )
         .ok()?;
         let mut answer = String::new();
@@ -106,8 +125,19 @@ impl Relay {
     }
 
     fn value(&self) -> String {
-        self.request(
+        self.value_of("")
+    }
+
+    /// The answer to the flag `f` asked with `key`, with none when it is empty.
+    fn value_of(&self, key: &str) -> String {
+        let header = if key.is_empty() {
+            String::new()
+        } else {
+            format!("\r\nauthorization: Bearer {key}")
+        };
+        self.request_with(
             "POST /ofrep/v1/evaluate/flags/f",
+            &header,
             "{\"context\":{\"targetingKey\":\"u\"}}",
         )
         .unwrap_or_default()
@@ -315,4 +345,118 @@ fn a_directory_that_semaphore_wrote_is_served() {
     mode(&site.path("flagsets"), 0o700);
     assert!(degraded, "{}", site.log());
     assert!(value.contains("\"value\":1"), "{value}");
+}
+
+/// A flag set file in `dir` that only the decoded key opens.
+fn keyed_set(site: &Site, path: &str) -> String {
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    std::fs::write(
+        site.path(path),
+        format!("apiKeys: [{key}]\nflags:\n  - key: f.yaml\n"),
+    )
+    .unwrap();
+    key
+}
+
+/// Run until `/readyz` says `state`, ask once with `key` and stop.
+fn ask(site: &Site, state: &str, key: &str) -> String {
+    let relay = site.start();
+    assert!(relay.readyz_says(state), "{state}: {}", site.log());
+    let answer = relay.value_of(key);
+    relay.stop();
+    answer
+}
+
+#[test]
+fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
+    let site = Site::new();
+    std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+    let key = keyed_set(&site, "flagsets/a.yaml");
+    let answer = ask(&site, "serving", &key);
+    assert!(answer.contains("\"value\":1"), "{answer}");
+
+    std::fs::remove_file(site.path("flagsets/a.yaml")).unwrap();
+    let answer = ask(&site, "empty", &key);
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+
+    mode(&site.path("flagsets"), 0o000);
+    let relay = site.start();
+    assert!(until(|| relay.request("GET /readyz", "").is_some()));
+    let answer = relay.value_of(&key);
+    relay.stop();
+    mode(&site.path("flagsets"), 0o700);
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+}
+
+#[test]
+fn the_flag_set_of_a_second_source_of_a_connection_is_kept_while_it_is_down() {
+    let mut site = Site::new();
+    site.prefixes = &["flagsets/", "two/"];
+    std::fs::create_dir(site.path("two")).unwrap();
+    let key = keyed_set(&site, "two/b.yaml");
+    let answer = ask(&site, "serving", &key);
+    assert!(answer.contains("\"value\":1"), "{answer}");
+
+    mode(&site.path("two"), 0o000);
+    let first = ask(&site, "degraded", &key);
+    let second = ask(&site, "degraded", &key);
+    mode(&site.path("two"), 0o700);
+    for answer in [first, second] {
+        assert!(answer.contains("\"value\":1"), "{answer}\n{}", site.log());
+    }
+}
+
+#[test]
+fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
+    struct Case {
+        name: &'static str,
+        entry: &'static str,
+        damage: fn(&Site),
+        repair: fn(&Site),
+    }
+    let cases = [
+        Case {
+            name: "the file is not readable",
+            entry: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
+            damage: |site| mode(&site.path("d/g.yaml"), 0o000),
+            repair: |site| mode(&site.path("d/g.yaml"), 0o600),
+        },
+        Case {
+            name: "the file does not parse",
+            entry: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
+            damage: |site| std::fs::write(site.path("d/g.yaml"), "f: [").unwrap(),
+            repair: |_| {},
+        },
+        Case {
+            name: "the file is removed",
+            entry: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
+            damage: |site| std::fs::remove_file(site.path("d/g.yaml")).unwrap(),
+            repair: |_| {},
+        },
+        Case {
+            name: "the prefix is not listable",
+            entry: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
+            damage: |site| mode(&site.path("d"), 0o000),
+            repair: |site| mode(&site.path("d"), 0o700),
+        },
+    ];
+    for case in cases {
+        let mut site = Site::new();
+        site.more = case.entry;
+        std::fs::create_dir(site.path("d")).unwrap();
+        std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
+        let relay = site.start();
+        assert!(relay.readyz_says("serving"), "{}", site.log());
+        relay.stop();
+
+        (case.damage)(&site);
+        for restart in ["first", "second"] {
+            let relay = site.start();
+            assert!(until(|| relay.request("GET /readyz", "").is_some()));
+            let answered = until(|| relay.value().contains("\"value\":5"));
+            relay.stop();
+            assert!(answered, "{}, {restart}: {}", case.name, site.log());
+        }
+        (case.repair)(&site);
+    }
 }

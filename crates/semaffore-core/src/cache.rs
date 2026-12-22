@@ -73,16 +73,18 @@ pub trait SnapshotCache: Send + Sync {
 
 /// Save what is served after each change, once every source was read, until the stop; the last state is written before
 /// this returns. The channels hold the newest value only, so a slow disk skips what was replaced meanwhile.
+/// `saved` is what was restored, so that the removal of the last flag set is written too (semaphore writes every
+/// changed generation, also an empty one).
 pub(crate) async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
+    mut saved: Vec<Arc<SetRecord>>,
     mut stop: watch::Receiver<bool>,
 ) {
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
-    let mut saved: Vec<Arc<SetRecord>> = Vec::new();
     loop {
         let stopping = *stop.borrow();
         published.mark_unchanged();

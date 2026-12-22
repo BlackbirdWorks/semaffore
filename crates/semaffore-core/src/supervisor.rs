@@ -21,8 +21,8 @@ use futures_util::FutureExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
-use crate::cache::{SnapshotCache, run_writer};
-use crate::lanes::{Gather, LaneKey, LaneOut};
+use crate::cache::{SetRecord, SnapshotCache, run_writer};
+use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
 use crate::loader::{Loader, PassReport, SetSource};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
@@ -126,6 +126,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             unread: true,
             degraded: true,
             incomplete: true,
+            listing: Listing::Failed,
             report: PlaceReport::default(),
         },
         |last| LaneOut {
@@ -485,9 +486,10 @@ pub async fn run_lanes(
     });
     retire_idle(&loader, &env);
     let (gather, mut lanes) = loader.into_lanes();
-    if let Some(cache) = cache.as_mut() {
-        restore_places(cache.as_mut(), &loader, &gather, &mut lanes).await;
-    }
+    let restored = match cache.as_mut() {
+        Some(cache) => restore_places(cache.as_mut(), &gather, &mut lanes).await,
+        None => Vec::new(),
+    };
     let (out, mut merged) = mpsc::channel(loader.places().max(1));
     let count = count.unwrap_or_default();
     let mut supervisor = Supervisor {
@@ -510,7 +512,7 @@ pub async fn run_lanes(
     // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
     let writer = async {
         if let Some(cache) = cache {
-            run_writer(cache, registry, status, writer_stop).await;
+            run_writer(cache, registry, status, restored, writer_stop).await;
         }
     };
     let lanes = supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged);
@@ -520,17 +522,17 @@ pub async fn run_lanes(
 /// Hand the restored flag sets to the lanes and serve them at once.
 async fn restore_places(
     cache: &mut dyn SnapshotCache,
-    loader: &Loader,
     gather: &Gather,
     lanes: &mut [Loader],
-) {
+) -> Vec<Arc<SetRecord>> {
     let records = cache.restore().await;
     for lane in lanes {
-        let out = Box::pin(lane.restore(&records, loader.set_sources())).await;
-        if let (Some(key), Some(out)) = (lane.lane_key(), out) {
-            gather.seed(key, out);
+        let restored = Box::pin(lane.restore(&records)).await;
+        if let Some(key) = lane.lane_key() {
+            gather.seed(key, restored);
         }
     }
+    records
 }
 
 /// Merge what the lanes deliver and follow the source list until the stop.
