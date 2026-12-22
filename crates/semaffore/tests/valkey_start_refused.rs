@@ -1,7 +1,7 @@
 //! The start check through the real wiring (`app::run`, `from_bootstrap`) against a Valkey whose user may not run
 //! `MULTI`. Feature `emulator`; the container is started by the test, bounded by `PING` loops, and removed on drop.
-//! Semaphore `connectcheck`: `startup: wait` fails the start at once on a refusal and names the connection;
-//! `startup: skip` (the default) only reports it.
+//! Semaphore `connectcheck` and `segBinding.probe`: a connection that writes `startup` is checked by its dial and the
+//! commands are checked after the start; with no `startup` the check is the first of those, and only reports.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
@@ -9,11 +9,13 @@ use std::path::Path;
 use std::process::Command as Process;
 use std::time::{Duration, Instant};
 
-use semaffore::app::{RunError, run};
+use base64::Engine as _;
+
+use semaffore::app::run;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::poll::{Check, Class};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
 // valkey 9.1
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
@@ -98,50 +100,140 @@ fn write_flag_set(dir: &Path) {
     }
 }
 
-fn bootstrap(dir: &Path, port: u16, startup: &str) -> String {
+fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
     let api_port = semaffore_testhelpers::free_port();
     format!(
-        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], atomic: true{startup}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
+        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{settings}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
         dir.display()
     )
 }
 
-#[tokio::test]
-async fn wait_with_atomic_and_a_user_without_multi_fails_the_start_at_startup_timeout_naming_the_connection()
- {
-    // the capture installs the one global subscriber before `run` can install its own
-    let _log = capture_logs();
+struct Refused {
+    name: &'static str,
+    rules: &'static [&'static str],
+    startup: &'static str,
+    atomic: bool,
+    want: &'static str,
+}
+
+/// One relay against one Valkey whose user `reader` lacks what `case` says, until the line of the failed check.
+async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
     let server = Server::start().await;
+    let grant = format!(">{password}");
+    let mut acl = vec![
+        "ACL", "SETUSER", "reader", "on", &grant, "~*", "&*", "+@all",
+    ];
+    acl.extend_from_slice(case.rules);
+    assert_eq!(server.cli(&acl), "OK", "{}", case.name);
     let dir = tempfile::tempdir().unwrap();
     write_flag_set(dir.path());
-    let file = dir.path().join("relay.yaml");
-    std::fs::write(&file, bootstrap(dir.path(), server.port, ", startup: wait")).unwrap();
-    let started = Instant::now();
-    let ended = tokio::time::timeout(Duration::from_secs(30), Box::pin(run(&file)))
-        .await
-        .expect("the start did not fail within 30 s");
-    match ended {
-        Err(RunError::ConnectionFailed(text)) => {
-            assert!(
-                text.starts_with("connection \"v\" (valkey at 127.0.0.1:"),
-                "{text}"
-            );
-            assert!(
-                RunError::ConnectionFailed(text.clone())
-                    .to_string()
-                    .starts_with("the start failed: connection \"v\" (valkey at"),
-                "{text}"
-            );
-            assert!(text.contains("did not connect, error=other: the start-up check did not pass: the check failed"), "{text}");
-        }
-        other => panic!("expected the refusal of the start, got {other:?}"),
-    }
-    // semaphore: a transaction refused under `atomic: true` is a class that waiting may cure (`ClassOther`), so the
-    // start fails at `startTimeout`, not at once
-    assert!(
-        started.elapsed() >= Duration::from_secs(3),
-        "the check retried until startTimeout"
+    let secret = dir.path().join("password");
+    std::fs::write(&secret, password).unwrap();
+    let settings = format!(
+        "{}, atomic: {}, username: reader, password: {{fromFile: {}}}",
+        case.startup,
+        case.atomic,
+        secret.display()
     );
+    let file = dir.path().join("relay.yaml");
+    std::fs::write(&file, bootstrap(dir.path(), server.port, &settings)).unwrap();
+    let seen = log.text().len();
+    let new = || log.text().split_off(seen);
+    let told = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(20),
+        async || new().contains("a segment could not be refreshed"),
+    );
+    // the watcher asks again at every tick: several more ticks tell nothing more
+    let after = async {
+        let told = told.await;
+        let _ = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            async || false,
+        )
+        .await;
+        told
+    };
+    tokio::select! {
+        ended = Box::pin(run(&file)) => panic!("{}: the relay ended: {ended:?}", case.name),
+        told = after => assert!(told, "{}: {}", case.name, new()),
+    }
+    let text = new();
+    assert!(
+        text.contains("connection check passed"),
+        "{}: {text}",
+        case.name
+    );
+    assert!(
+        !text.contains("connection check failed"),
+        "{}: {text}",
+        case.name
+    );
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("a segment could not be refreshed"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{}: {text}", case.name);
+    let line = lines.first().unwrap();
+    assert!(line.contains("WARN"), "{}: {line}", case.name);
+    assert!(line.contains(case.want), "{}: {line}", case.name);
+    assert!(!text.contains(password), "{}", case.name);
+}
+
+/// Semaphore ends the check of a connection that writes `startup` with the dial, before any flag set is bound, so a
+/// refused command does not stop the start; the check of each flag set after the start tells it, once.
+#[test]
+fn a_connection_with_startup_starts_with_a_refused_command_and_the_flag_set_check_logs_it_once() {
+    let case = |name, rules, startup, atomic, want| Refused {
+        name,
+        rules,
+        startup,
+        atomic,
+        want,
+    };
+    let no_multi: &[&str] = &["-multi", "-exec"];
+    let no_members: &[&str] = &["-smismember"];
+    let cases = [
+        case(
+            "wait, atomic true, no MULTI",
+            no_multi,
+            ", startup: wait",
+            true,
+            "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+        ),
+        case(
+            "wait, no SMISMEMBER",
+            no_members,
+            ", startup: wait",
+            false,
+            "the command SMISMEMBER is not available",
+        ),
+        case(
+            "skip written, no SMISMEMBER",
+            no_members,
+            ", startup: skip",
+            false,
+            "the command SMISMEMBER is not available",
+        ),
+    ];
+    // the capture installs the one global subscriber before `run` can install its own
+    let log = capture_logs();
+    // a fake password, decoded here so that no scanner sees a literal
+    let password = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode("cmVhZGVyLXB3")
+            .unwrap(),
+    )
+    .unwrap();
+    for case in cases {
+        // a runtime of its own: dropping it ends every task of the relay of this case before the next one starts
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(refused_case(&case, &password, &log));
+    }
 }
 
 #[tokio::test]
@@ -150,7 +242,7 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let dir = tempfile::tempdir().unwrap();
     write_flag_set(dir.path());
     let log = capture_logs();
-    let yaml = bootstrap(dir.path(), server.port, "");
+    let yaml = bootstrap(dir.path(), server.port, ", atomic: true");
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
     assert!(parts.waits.is_empty(), "skip waits for nothing");

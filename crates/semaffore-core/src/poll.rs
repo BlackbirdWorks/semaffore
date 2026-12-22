@@ -649,7 +649,7 @@ pub async fn run_meta_watch(
                     continue;
                 };
                 let due = handle.0.watch_due(connection, now, &mut jitter);
-                if due.snapshots || due.lookups {
+                if due.snapshots || due.lookups || handle.0.needs_probe(connection) {
                     work.push((Arc::clone(&handle.0), due));
                 }
             }
@@ -661,7 +661,14 @@ pub async fn run_meta_watch(
                 running = Some(Running {
                     work: Box::pin(async move {
                         for (segments, due) in work {
-                            let read = AssertUnwindSafe(segments.watch_pass(&name, due));
+                            // the check of the store first, then the reads, then its line (semaphore `poll`)
+                            let read = AssertUnwindSafe(async {
+                                let failed = segments.probe_store(&name).await;
+                                segments.watch_pass(&name, due).await;
+                                if let Some(error) = failed {
+                                    segments.report_probe(&name, error);
+                                }
+                            });
                             if read.catch_unwind().await.is_err() {
                                 tracing::error!(connection = %name, "a segment pass panicked; the next due tick reads again");
                             }

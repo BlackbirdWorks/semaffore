@@ -25,7 +25,7 @@ pub use build::{SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
-pub use store::{Command, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
+pub use store::{Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
 use crate::trace::{Attr, Child, SpanKind, Trace};
 
@@ -345,6 +345,16 @@ pub struct Segments {
     watch: Mutex<HashMap<String, meta::Watch>>,
     /// The state of each connection, shared with every other flag set that uses it.
     states: ConnStates,
+    /// The check of the store of each connection (`segBinding.probe`); only the watcher reads it.
+    probes: Mutex<HashMap<String, Probe>>,
+}
+
+/// Where the check of one connection stands for these segments.
+#[derive(Default)]
+struct Probe {
+    passed: bool,
+    /// The failure told last: the same one is not told again (semaphore `failureNote`).
+    told: Option<InitError>,
 }
 
 /// What was read of the metadata of the segment writer, per segment.
@@ -533,6 +543,7 @@ impl Segments {
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),
+            probes: Mutex::new(HashMap::new()),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
             } else {
@@ -560,6 +571,15 @@ impl Segments {
     /// Tell each connection's store which commands the segments here need, for its start check (`Provider.Init` probes
     /// what the segments of its connection use). A connection that no segment here uses is told nothing.
     pub fn declare_uses(&self) {
+        for (connection, plan) in self.plans() {
+            if let Some(store) = self.stores.get(connection) {
+                store.declare(&plan);
+            }
+        }
+    }
+
+    /// The commands the segments here need, for each connection.
+    fn plans(&self) -> HashMap<&str, ProbePlan> {
         let mut by_connection: HashMap<&str, Vec<ProbeSegment>> = HashMap::new();
         for (name, lookup) in &self.lookups {
             by_connection
@@ -592,10 +612,80 @@ impl Segments {
                     meta_key: snap.spec.meta_key.clone(),
                 });
         }
-        for (connection, segments) in by_connection {
-            if let Some(store) = self.stores.get(connection) {
-                store.declare(&ProbePlan::of(&segments));
+        by_connection
+            .into_iter()
+            .map(|(connection, segments)| (connection, ProbePlan::of(&segments)))
+            .collect()
+    }
+
+    /// Is the check of the store of `connection` still owed: a segment here uses it and no check passed yet?
+    #[must_use]
+    pub fn needs_probe(&self, connection: &str) -> bool {
+        let used = self
+            .lookups
+            .values()
+            .any(|s| s.spec.connection == connection)
+            || self
+                .snapshots
+                .values()
+                .any(|s| s.spec.connection == connection);
+        used && self
+            .stores
+            .get(connection)
+            .is_some_and(|store| store.checks_after_start())
+            && !lock(&self.probes)
+                .get(connection)
+                .is_some_and(|probe| probe.passed)
+    }
+
+    /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns a failure
+    /// that was not returned last time, for [`Segments::report_probe`].
+    pub async fn probe_store(&self, connection: &str) -> Option<InitError> {
+        if !self.needs_probe(connection) {
+            return None;
+        }
+        let store = self.stores.get(connection)?;
+        let plan = self.plans().remove(connection)?;
+        let answer = store.init(&plan).await?;
+        Self::note_probe(
+            lock(&self.probes).entry(connection.to_owned()).or_default(),
+            answer,
+        )
+    }
+
+    /// Keeps the answer of one check; returns a failure that differs from the one kept before.
+    fn note_probe(probe: &mut Probe, answer: Result<(), InitError>) -> Option<InitError> {
+        match answer {
+            Ok(()) => {
+                probe.passed = true;
+                probe.told = None;
+                None
             }
+            Err(error) if probe.told == Some(error) => None,
+            Err(error) => {
+                probe.told = Some(error);
+                Some(error)
+            }
+        }
+    }
+
+    /// The line of a failed check (semaphore `reportErrors`): a warning, detail only while every snapshot set of the
+    /// connection fails (the state line of the connection tells that). Call it after the reads of the same pass.
+    pub fn report_probe(&self, connection: &str, error: InitError) {
+        let sets = || {
+            self.snapshots
+                .values()
+                .filter(|s| s.spec.connection == connection)
+        };
+        let down = sets().next().is_some()
+            && sets().all(|s| !*lock(&s.loaded) || s.failing.load(Ordering::Acquire));
+        let error = format!(
+            "connection {connection:?}: the segment store check: valkey segment: init failed: {error}"
+        );
+        if down {
+            tracing::debug!(error = %error, "a segment could not be refreshed");
+        } else {
+            tracing::warn!(error = %error, "a segment could not be refreshed");
         }
     }
 
