@@ -119,7 +119,7 @@ fn a_chain_of_12000_terms_evaluates_like_go_on_a_small_stack() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
 )]
 fn the_token_limit_counts_every_token_and_blank_as_go_does() {
     struct Case {

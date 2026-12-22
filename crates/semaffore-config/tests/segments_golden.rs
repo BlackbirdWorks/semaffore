@@ -94,7 +94,7 @@ fn the_segments_reader_answers_as_the_go_reader() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
 )]
 fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
     struct Case {
@@ -129,7 +129,7 @@ fn an_aliased_root_merge_is_bounded_by_the_decode_only() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
 )]
 fn members_of_more_than_four_mebibytes_are_refused() {
     struct Case {

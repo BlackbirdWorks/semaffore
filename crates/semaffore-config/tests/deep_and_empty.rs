@@ -6,7 +6,7 @@ use semaffore_config::{ConfigError, Flags, ReadFault, SetFile};
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
+    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
 )]
 fn deep_flow_nesting_is_refused() {
     struct Case {

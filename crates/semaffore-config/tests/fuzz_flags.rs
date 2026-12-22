@@ -102,10 +102,6 @@ fn explosive(levels: usize, fan: usize) -> String {
 
 /// Small expansions are read, large ones are refused: both reach the aliases.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
-)]
 fn an_alias_explosion_is_expanded_up_to_a_bound() {
     struct Case {
         levels: usize,
@@ -138,7 +134,7 @@ fn an_alias_explosion_is_expanded_up_to_a_bound() {
         levels,
         fan,
         accepted,
-    } in cases
+    } in semaffore_testhelpers::sample(Vec::from(cases), 2)
     {
         let text = explosive(levels, fan);
         assert_eq!(read(text.clone()), accepted, "{levels} levels of {fan}");
@@ -212,8 +208,7 @@ proptest! {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI")]
-    fn an_alias_explosion_is_bounded(levels in 1usize..12, fan in 2usize..6) {
+    fn an_alias_explosion_is_bounded(levels in 1usize..if cfg!(miri) { 8 } else { 12 }, fan in 2usize..6) {
         read(explosive(levels, fan));
     }
 
@@ -231,10 +226,6 @@ proptest! {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "runs minutes under Miri; no unsafe involved; covered by normal CI"
-)]
 fn the_seeds_and_the_regressions_never_panic() {
     let mut texts = seeds();
     texts.extend(REGRESSIONS.iter().map(|(_, text)| (*text).to_owned()));
