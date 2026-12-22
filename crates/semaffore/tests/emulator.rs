@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
@@ -20,7 +20,7 @@ use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
 use semaffore_s3::{S3Source, S3Stats};
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -81,19 +81,19 @@ impl Emulator {
             id,
         };
         let health = reqwest::Client::new();
-        let deadline = Instant::now().checked_add(Duration::from_secs(60)).unwrap();
-        loop {
-            let up = health
-                .get(format!("{}/_gopherstack/health", emulator.endpoint))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success());
-            if up {
-                break;
-            }
-            assert!(Instant::now() < deadline, "emulator not healthy in 60 s");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let healthy = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(60),
+            async || {
+                health
+                    .get(format!("{}/_gopherstack/health", emulator.endpoint))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+            },
+        )
+        .await;
+        assert!(healthy, "emulator not healthy in 60 s");
         emulator
     }
 
@@ -688,7 +688,11 @@ async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     assert_eq!(stats.lists(), 3, "resumed after the last good page");
     // reads share the limit: one token is left, then the bucket is empty
     assert!(source.read("sets/s0.yaml").await.is_ok());
-    assert!(source.read("sets/s1.yaml").await.is_err());
+    let refused = source.read("sets/s1.yaml").await;
+    assert!(
+        matches!(&refused, Err(SourceError::Failed(text)) if text == REFUSED),
+        "{refused:?}"
+    );
     assert_eq!(limit.refused(), 2);
 }
 
