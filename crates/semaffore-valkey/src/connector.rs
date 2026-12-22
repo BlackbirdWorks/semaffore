@@ -13,6 +13,7 @@ use semaffore_core::poll::{Class, Waiter};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use crate::topology::{self, Topology};
 use crate::{Client, Endpoint, GlideError, Link, is_no_primary};
 
 /// Where the first dial of the connection is.
@@ -121,7 +122,7 @@ pub(super) struct Dial {
     /// The relay's own dial of the first address: it tells a refusal or a name that does not resolve at once, where
     /// the client reports it only after its own connect tries (valkey-go fails at once).
     pub(super) probe: Option<crate::dial::Dial>,
-    pub(super) cluster: bool,
+    pub(super) topology: Topology,
     /// The bound of one dial: the connect timeout of the connection (explicit, else five seconds as valkey-go).
     pub(super) bound: Duration,
     pub(super) retry: Duration,
@@ -150,22 +151,16 @@ impl Dial {
         {
             return Ok(Err(GlideError::Timeout("connection refused".to_owned())));
         }
-        let bound = if self.cluster {
-            self.bound.saturating_mul(3)
-        } else {
-            self.bound
+        // the question for the slots and, on a cluster, the seeds and then the nodes of the topology: each within the
+        // connect timeout
+        let bound = match self.topology {
+            Topology::Single => self.bound,
+            Topology::Cluster | Topology::Detect => self.bound.saturating_mul(3),
         };
-        tokio::time::timeout(bound, async {
-            if self.cluster {
-                Box::pin(self.link.clone().cluster(false))
-                    .await
-                    .map(Client::Cluster)
-            } else {
-                Box::pin(self.link.clone().standalone(false))
-                    .await
-                    .map(Client::Standalone)
-            }
-        })
+        tokio::time::timeout(
+            bound,
+            topology::connect(&self.link, self.topology, &self.name),
+        )
         .await
     }
 

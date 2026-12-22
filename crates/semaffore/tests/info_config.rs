@@ -148,6 +148,7 @@ impl Relay {
         let clock = Arc::new(Stepping::default());
         let lanes = u64::try_from(set_sources.len()).unwrap();
         let config = LoaderConfig {
+            unusable: std::collections::BTreeMap::new(),
             set_sources,
             default_set: None,
         };

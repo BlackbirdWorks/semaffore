@@ -108,6 +108,7 @@ async fn look(
         DefaultSet {
             connection: "c".to_owned(),
             api_keys: Vec::<ApiKey>::new(),
+            segments: Vec::new(),
             sources: vec![Entry {
                 connection: None,
                 key,
@@ -117,6 +118,7 @@ async fn look(
     });
     let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
     let cfg = LoaderConfig {
+        unusable: std::collections::BTreeMap::new(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {
@@ -172,12 +174,13 @@ fn source(both: bool) -> (Arc<Files>, Cache) {
     all.insert("f.yaml".to_owned(), FLAG.to_owned());
     all.insert(
         "one/a.yaml".to_owned(),
-        "flags:\n  - key: f.yaml\n".to_owned(),
+        // public flag sets may not share a flag key: each gets a key of its own
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n".to_owned(),
     );
     if both {
         all.insert(
             "two/b.yaml".to_owned(),
-            "flags:\n  - key: f.yaml\n".to_owned(),
+            "apiKeys: [set-b]\nflags:\n  - key: f.yaml\n".to_owned(),
         );
     }
     drop(all);
@@ -324,6 +327,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     let shared: Arc<dyn Source> = Arc::<Files>::clone(&files);
     let cfg = LoaderConfig {
+        unusable: std::collections::BTreeMap::new(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {

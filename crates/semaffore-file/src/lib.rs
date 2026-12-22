@@ -249,11 +249,16 @@ impl Source for FileSource {
         })
     }
 
-    fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            Self::check_key(key)?;
+            if let Err(refused) = Self::check_key(key) {
+                return (Err(refused), false);
+            }
             let (root, key) = (self.root.clone(), key.to_owned());
-            blocking(move || head_file(&root, &key)).await
+            (blocking(move || head_file(&root, &key)).await, false)
         })
     }
 

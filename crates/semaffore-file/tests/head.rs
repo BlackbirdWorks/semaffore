@@ -55,6 +55,7 @@ async fn an_unreadable_directory_does_not_fail_the_look_for_one_file() {
         let found: Vec<String> = source
             .head(case.key)
             .await
+            .0
             .unwrap()
             .into_iter()
             .map(|object| object.key)

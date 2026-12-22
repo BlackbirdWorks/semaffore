@@ -5,10 +5,10 @@
 //! with one atomic store, so a request never sees half of a load.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use arc_swap::ArcSwap;
 use semaffore_config::{ApiKey, Flag, constant_time_eq};
@@ -138,13 +138,14 @@ impl FlagSetState {
 }
 
 /// Everything the requests read, as of one load.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
     by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
     hasher: RandomState,
     public: Option<Arc<FlagSetState>>,
+    admin: Arc<Vec<ApiKey>>,
     modified: BTreeMap<String, jiff::Timestamp>,
 }
 
@@ -213,6 +214,7 @@ impl Snapshot {
             by_key,
             hasher,
             public,
+            admin: Arc::default(),
             modified: BTreeMap::new(),
         }
     }
@@ -233,6 +235,10 @@ impl Snapshot {
     /// The flag set of an API key.
     #[must_use]
     pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
+        // semaphore `deriveRouting`: a key that is also an admin key grants nothing
+        if self.is_admin(key) {
+            return None;
+        }
         self.by_key
             .get(&self.hasher.hash_one(key))?
             .iter()
@@ -240,16 +246,32 @@ impl Snapshot {
             .map(|(_, set)| Arc::clone(set))
     }
 
+    fn is_admin(&self, key: &str) -> bool {
+        self.admin
+            .iter()
+            .any(|admin| constant_time_eq(admin.expose(), key))
+    }
+
+    /// The flag sets that lost a key to the admin keys, and how many admin keys are disabled.
+    fn collisions(&self) -> (BTreeSet<String>, usize) {
+        let mut names = BTreeSet::new();
+        let mut disabled = 0_usize;
+        for admin in self.admin.iter() {
+            let lost: Vec<_> = self
+                .sets
+                .values()
+                .filter(|set| set.api_keys.contains(admin))
+                .collect();
+            disabled = disabled.saturating_add(usize::from(!lost.is_empty()));
+            names.extend(lost.into_iter().map(|set| set.name.clone()));
+        }
+        (names, disabled)
+    }
+
     /// The flags that need no key.
     #[must_use]
     pub fn public(&self) -> Option<Arc<FlagSetState>> {
         self.public.clone()
-    }
-
-    /// Whether some flag set is protected by keys (otherwise requests need no key).
-    #[must_use]
-    pub fn auth_required(&self) -> bool {
-        !self.by_key.is_empty()
     }
 
     /// Number of flag sets.
@@ -264,6 +286,14 @@ impl Snapshot {
     }
 }
 
+/// What only the publishers of snapshots touch.
+#[derive(Debug, Default)]
+struct Writer {
+    admin: Arc<Vec<ApiKey>>,
+    /// The collisions that were told.
+    told: (BTreeSet<String>, usize),
+}
+
 /// The current snapshot, swapped atomically.
 #[derive(Debug)]
 pub struct Registry {
@@ -271,6 +301,9 @@ pub struct Registry {
     rule_failures: Arc<AtomicU64>,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
+    status: Option<Arc<Status>>,
+    // every publication goes through this lock, so none carries an older admin policy or undoes another one
+    writer: Mutex<Writer>,
 }
 
 impl Default for Registry {
@@ -279,6 +312,8 @@ impl Default for Registry {
             current: ArcSwap::default(),
             rule_failures: Arc::default(),
             published: watch::channel(0).0,
+            status: None,
+            writer: Mutex::default(),
         }
     }
 }
@@ -288,6 +323,32 @@ impl Registry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A registry whose flag set keys lose to `admin`, as semaphore's admin keys win; `status` reads degraded while a
+    /// key collides.
+    #[must_use]
+    pub fn guarded(admin: Vec<ApiKey>, status: Arc<Status>) -> Self {
+        Self {
+            status: Some(status),
+            writer: Mutex::new(Writer {
+                admin: Arc::new(admin),
+                told: (BTreeSet::new(), 0),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// The admin keys of a bootstrap file that was read again; the running snapshot follows at once.
+    pub fn set_admin_keys(&self, admin: Vec<ApiKey>) {
+        let mut writer = self.writer();
+        if *writer.admin == admin {
+            return;
+        }
+        writer.admin = Arc::new(admin);
+        let running = Snapshot::clone(&self.load());
+        self.publish(&mut writer, running);
+        drop(writer);
     }
 
     /// The counter of the evaluations of a rule that failed (it keeps counting across loads); give it to the log of each
@@ -311,9 +372,38 @@ impl Registry {
 
     /// Publish a complete new snapshot.
     pub fn store(&self, snapshot: Snapshot) {
+        self.publish(&mut self.writer(), snapshot);
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Writer> {
+        self.writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
+        snapshot.admin = Arc::clone(&writer.admin);
+        self.tell_collisions(&mut writer.told, &snapshot);
         self.current.store(Arc::new(snapshot));
         self.published
             .send_modify(|count| *count = count.saturating_add(1));
+    }
+
+    /// One error when a collision is new (semaphore `logCollisions`): flag set names and a count, never a key.
+    fn tell_collisions(&self, told: &mut (BTreeSet<String>, usize), snapshot: &Snapshot) {
+        let (names, disabled) = snapshot.collisions();
+        if let Some(status) = &self.status {
+            status.collided(disabled > 0);
+        }
+        if !names.is_subset(&told.0) || disabled > told.1 {
+            let flagsets = names.iter().cloned().collect::<Vec<_>>().join(",");
+            tracing::error!(
+                flagsets = %flagsets,
+                disabled_admin_keys = disabled,
+                "an admin key is disabled because a flag set defines the same key; the key is not routed to the flag set either"
+            );
+        }
+        *told = (names, disabled);
     }
 
     /// A receiver that changes each time a snapshot is published (a reload).
@@ -338,6 +428,7 @@ pub struct Status {
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
+    collided: AtomicBool,
     shutting_down: AtomicBool,
     waiting: AtomicBool,
     empty: AtomicBool,
@@ -370,6 +461,7 @@ impl Default for Status {
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
+            collided: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             empty: AtomicBool::new(true),
@@ -441,7 +533,12 @@ impl Status {
         }
     }
 
-    /// Record the end of a pass of the loader.
+    /// Some API key is both an admin key and a flag set key.
+    fn collided(&self, any: bool) {
+        self.collided.store(any, Ordering::Release);
+    }
+
+    /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
     pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
         self.unread.store(unread, Ordering::Release);
         self.degraded.store(degraded, Ordering::Release);
@@ -501,7 +598,7 @@ impl Status {
         }
         if self.empty.load(Ordering::Acquire) {
             Readiness::Ready("empty")
-        } else if self.degraded.load(Ordering::Acquire) {
+        } else if self.degraded.load(Ordering::Acquire) || self.collided.load(Ordering::Acquire) {
             Readiness::Ready("degraded")
         } else {
             Readiness::Ready("serving")

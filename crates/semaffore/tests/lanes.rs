@@ -201,6 +201,7 @@ impl Rig {
             })
             .collect();
         let cfg = LoaderConfig {
+            unusable: BTreeMap::default(),
             set_sources: which
                 .iter()
                 .map(|i| SetSource {
@@ -746,9 +747,13 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             lanes: (4, 1),
         },
     ];
+    // public flag sets may not share a flag key: each gets a key of its own
     let doubles = [
-        Double::new(SET, ONE),
-        Double::new(&SET.replace("name: x", "name: y"), TWO),
+        Double::new(&format!("{SET}apiKeys: [set-x]\n"), ONE),
+        Double::new(
+            &format!("{}apiKeys: [set-y]\n", SET.replace("name: x", "name: y")),
+            TWO,
+        ),
     ];
     let rig = Rig::start_with(&doubles, &[0]);
     rig.passes(1).await;

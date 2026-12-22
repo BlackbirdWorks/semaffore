@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener, OverflowPolicy,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener,
     Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
@@ -38,6 +38,9 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 /// What the bootstrap file asks for that this relay cannot give yet.
 #[derive(Debug, Error)]
 pub enum WireError {
+    /// A key that semaphore applies and this relay cannot.
+    #[error(transparent)]
+    Key(#[from] semaffore_config::ConfigError),
     /// A connection kind whose source is not built yet.
     #[error("connection {0:?}: this kind of source is not built yet")]
     SourceNotBuilt(String),
@@ -50,7 +53,7 @@ pub enum WireError {
     /// An S3 connection that cannot be built.
     #[error(transparent)]
     S3(#[from] S3BuildError),
-    /// An exporter setting that is wrong or that this relay does not serve yet. The text never holds a value.
+    /// An exporter setting that is wrong. The text never holds a value.
     #[error("exporter {0:?}: {1}")]
     Exporter(String, &'static str),
     /// The OpenTelemetry exporter could not be built. The text names no endpoint.
@@ -59,6 +62,9 @@ pub enum WireError {
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
+    /// An admin key reference that cannot be read; the text names its position.
+    #[error("auth.adminKeys[{0}]: the secret cannot be read")]
+    AdminKey(usize),
     /// A value of `evaluation.contextEnrichment` that JSON cannot hold. The text names no key and no value.
     #[error("evaluation.contextEnrichment: a value cannot be used as an attribute")]
     Enrichment,
@@ -122,6 +128,26 @@ pub struct Parts {
     pub read_only: Vec<String>,
     /// The usage flusher of the exporter, when the bootstrap file has one.
     pub flusher: Option<Arc<Flusher>>,
+    /// The admin keys: there is no admin API, but a flag set key that is also one grants nothing.
+    pub admin_keys: Vec<ApiKey>,
+}
+
+/// The admin keys of the file, read as semaphore reads them (`ResolveAdminKeys`).
+///
+/// # Errors
+/// [`WireError::AdminKey`] for a reference that cannot be read.
+pub async fn admin_keys(bootstrap: &Bootstrap) -> Result<Vec<ApiKey>, WireError> {
+    let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
+    for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
+        let text = match key {
+            AdminKey::Plain(text) => Some(text.clone()),
+            AdminKey::Secret(secret) => semaffore_core::secret::resolve_secret(Some(secret))
+                .await
+                .map_err(|_| WireError::AdminKey(index))?,
+        };
+        keys.extend(text.map(ApiKey::from));
+    }
+    Ok(keys)
 }
 
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
@@ -179,7 +205,7 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
-    crate::unapplied::warn(bootstrap);
+    crate::unapplied::warn(&bootstrap.ignored);
     let usage = usage_exporter(bootstrap).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
@@ -229,6 +255,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 }
                 stores.insert(name.clone(), store);
             }
+            Connection::Unsupported => {}
         }
     }
     let loader = loader_config(bootstrap);
@@ -273,6 +300,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         checks: gates.checks,
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
+        admin_keys: Box::pin(admin_keys(bootstrap)).await?,
     })
 }
 
@@ -303,6 +331,11 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
 fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
     let set_sources = set_sources(bootstrap);
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
+        segments: flags
+            .segments
+            .iter()
+            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
+            .collect(),
         sources: flags
             .sources
             .iter()
@@ -312,6 +345,7 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
         connection: String::new(),
     });
     LoaderConfig {
+        unusable: bootstrap.unusable_connections.clone(),
         set_sources,
         default_set,
     }
@@ -382,37 +416,13 @@ fn instance_id() -> String {
 async fn usage_exporter(
     bootstrap: &Bootstrap,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
-    let mut entries = bootstrap.exporters.iter();
-    let Some((name, exporter)) = entries.next() else {
+    // one exporter is served, the first by name
+    let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
         return Ok(None);
     };
     let fail = |what: &'static str| WireError::Exporter(name.clone(), what);
-    if entries.next().is_some() {
-        return Err(fail(
-            "only one exporter is served: the counts of a flag are handed to one store",
-        ));
-    }
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
-    }
-    if exporter.read_connection.is_some() {
-        // the key types as in semaphore (it names the connection of the usage read route there): a bootstrap written
-        // for semaphore starts; semaffore has no such route, so the key has no effect
-        tracing::warn!(
-            exporter = %name,
-            "readConnection has no effect: semaffore has no usage read route"
-        );
-    }
-    if exporter.max_bytes.is_some() || exporter.block_timeout.is_some() {
-        return Err(fail("maxBytes and blockTimeout are not supported yet"));
-    }
-    if exporter
-        .overflow_policy
-        .is_some_and(|p| p != OverflowPolicy::DropNewest)
-    {
-        return Err(fail(
-            "overflowPolicy other than dropNewest is not supported yet",
-        ));
     }
     let defaults = Retention::default();
     let retention = Retention {

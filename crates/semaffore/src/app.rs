@@ -203,6 +203,16 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
     .await
 }
 
+/// The registry and the probe facts that the tasks share.
+fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
+    let status = Arc::new(Status::new());
+    status.set_request_limits(parts.request_limits.clone());
+    let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
+    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
+    status.waiting_for_connections(!parts.waits.is_empty());
+    (Arc::new(registry), status)
+}
+
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
 fn make_loader(
     (config, sources, segments): (
@@ -232,15 +242,6 @@ fn make_loader(
         None => loader,
     };
     (loader, places, clock, sender)
-}
-
-/// The readiness facts of a relay that is about to start.
-fn new_status(parts: &Parts) -> Arc<Status> {
-    let status = Arc::new(Status::new());
-    status.set_request_limits(parts.request_limits.clone());
-    // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
-    status.waiting_for_connections(!parts.waits.is_empty());
-    status
 }
 
 /// Run until SIGTERM or SIGINT.
@@ -280,9 +281,7 @@ pub async fn run_with(
     let parts = from_bootstrap(&bootstrap).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
-    let registry = Arc::new(Registry::new());
-    let status = new_status(&parts);
-    let held = held_stores(&parts);
+    let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -337,7 +336,7 @@ pub async fn run_with(
     };
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
-    let to = (sources, &stop, &signals);
+    let to = (sources, &stop, &signals, &state);
     let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), to);
     let watchdog = start_watchdog(
         Arc::clone(&status),
@@ -625,22 +624,26 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running): (&Path, &Overrides, Bootstrap),
-    (sources, stop, signals): (
+    (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
         &watch::Sender<bool>,
         &Signals,
+        &AppState,
     ),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
     let config: Arc<Path> = Arc::from(config);
     let overrides = Arc::new(overrides.clone());
     let running = Arc::new(running);
+    let registry = Arc::clone(&state.registry);
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
             return;
         };
         let mut told: Vec<&'static str> = Vec::new();
+        // the start has logged these already
+        let mut told_ignored = running.ignored.clone();
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
@@ -673,17 +676,22 @@ fn spawn_reload(
                 }
                 Some(Err(_)) | None => return,
             };
-            // the lanes follow the list; one that did not change wakes nobody
-            let read = read.map(|(outcome, next)| {
+            let read = read.map(|read| {
+                if read.ignored != told_ignored {
+                    crate::unapplied::warn(&read.ignored);
+                    told_ignored = read.ignored;
+                }
+                registry.set_admin_keys(read.admin_keys);
+                // the lanes follow the list; one that did not change wakes nobody
                 let applied = sources.send_if_modified(|running| {
-                    let changed = *running != next;
-                    *running = next;
+                    let changed = *running != read.sources;
+                    *running = read.sources;
                     changed
                 });
                 if applied {
                     tracing::info!("reload: the flag sources changed and are applied");
                 }
-                outcome
+                read.outcome
             });
             match read {
                 Ok(reload::Outcome::Unchanged) => {

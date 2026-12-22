@@ -708,8 +708,9 @@ fn flag_yaml(value: u32) -> String {
     format!("f:\n  variations: {{a: {value}}}\n  defaultRule: {{name: d, variation: a}}\n")
 }
 
+// a key of its own: public sets may not share a flag key
 fn set_yaml(name: &str) -> String {
-    format!("name: {name}\nflags:\n  - key: f.yaml\n")
+    format!("name: {name}\napiKeys: [set-{name}]\nflags:\n  - key: f.yaml\n")
 }
 
 struct LoopRig {
@@ -760,6 +761,7 @@ fn start_loop(
         semaffore_core::loader::LoaderConfig {
             set_sources,
             default_set: None,
+            unusable: std::collections::BTreeMap::default(),
         },
         source_map,
         registry,
@@ -843,6 +845,7 @@ fn start_paused_loop(
     let loader_cfg = semaffore_core::loader::LoaderConfig {
         set_sources,
         default_set: None,
+        unusable: std::collections::BTreeMap::default(),
     };
     let clock_port: Arc<dyn Elapsed> = Arc::new(PausedClock::start());
     let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::poll::TimerWaiter);

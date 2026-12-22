@@ -9721,3 +9721,12 @@
 {"name":"valkey keyPrefix a single space","op":"set","path":["connections","v","keyPrefix"],"value":" ","go":"refuse","paths":["connections.v.keyPrefix"],"text":"connections.v.keyPrefix (line 1): invalid value: expected no white space"}
 {"name":"valkey flagFiles key x.yaml","op":"set","path":["connections","v","flagFiles",0,"key"],"value":"x.yaml","go":"refuse","paths":["connections.v.flagFiles[0].key"],"text":"connections.v.flagFiles[0].key (line 1): invalid value: expected a clean relative key that ends in .json"}
 {"name":"file maxRequestsPerSecond","op":"set","path":["connections","f","maxRequestsPerSecond"],"value":10,"go":"accept"}
+{"name":"valkey forceSingleClient one address","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"forceSingleClient":true,"type":"valkey"},"go":"accept"}
+{"name":"valkey forceSingleClient two addresses","op":"set","path":["connections","v"],"value":{"addresses":["h:6379","h:6380"],"forceSingleClient":true,"type":"valkey"},"go":"refuse","paths":["connections.v.forceSingleClient"],"text":"connections.v.forceSingleClient (line 1): key not allowed here: one address only"}
+{"name":"valkey forceSingleClient null","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"forceSingleClient":null,"type":"valkey"},"go":"accept"}
+{"name":"valkey db with one address","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"db":1,"type":"valkey"},"go":"accept"}
+{"name":"valkey db with two addresses","op":"set","path":["connections","v"],"value":{"addresses":["h:6379","h:6380"],"db":1,"type":"valkey"},"go":"refuse","paths":["connections.v.db"],"text":"connections.v.db (line 1): key not allowed here: a cluster has no database number"}
+{"name":"valkey two addresses","op":"set","path":["connections","v"],"value":{"addresses":["h:6379","h:6380"],"type":"valkey"},"go":"accept"}
+{"name":"valkey cluster is no key of a valkey connection","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"cluster":true,"type":"valkey"},"go":"refuse","paths":["connections.v.cluster"],"text":"connections.v.cluster (line 1): unknown key: \"cluster\""}
+{"name":"valkey client cluster options","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"client":{"ClusterOption":{"MaxMovedRedirections":3}},"type":"valkey"},"go":"accept"}
+{"name":"valkey client shuffleInit","op":"set","path":["connections","v"],"value":{"addresses":["h:6379"],"client":{"shuffleInit":true},"type":"valkey"},"go":"accept"}

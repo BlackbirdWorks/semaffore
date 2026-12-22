@@ -18,7 +18,9 @@ ported and tested against semaphore's own documents. There is no server yet.
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
-- A key that semaphore knows and semaffore does not implement is refused with a typed error, never ignored.
+- A bootstrap key that semaphore knows and semaffore does not implement is ignored, and one warning at the start names
+  it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
+  a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
 ## Build, test, lint
 

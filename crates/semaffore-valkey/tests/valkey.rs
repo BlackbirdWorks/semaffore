@@ -2477,7 +2477,9 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
 
 /// A node of a cluster that hangs (accepts the connection and never answers) fails only the lookups of its own hash
 /// slots; the lookups of the healthy nodes are answered at once (semaphore `askExists`, one answer for each node
-/// group). A call that holds only keys of the healthy nodes is not held by the hung node.
+/// group). A call that holds only keys of the healthy nodes is not held by the hung node. Each connection asks for the
+/// keys of the hung node in one call only: the client library may hold the calls that follow (the known difference of
+/// issue 79).
 #[tokio::test]
 async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     let (servers, nodes) = cluster("hung").await;
@@ -2510,7 +2512,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
         writeln!(
             defs,
-            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown}}"
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
         )
         .unwrap();
     }
@@ -2522,13 +2524,13 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     let only_healthy: Vec<(&str, &str)> = healthy.iter().map(|n| (n.as_str(), "alice")).collect();
     let mut stores = Vec::new();
     for atomic in [", atomic: true", ", atomic: false"] {
-        let store = connect(
+        // the client library waits longer than the lookup, so the silent node lasts the whole lookupTimeout
+        let store = connect_timed(
             &nodes,
-            atomic,
+            "2s",
+            &format!("{atomic}, timeouts: {{io: 30s}}"),
             &GlideOptions {
                 cluster: true,
-                read_from: None,
-                read_only_endpoint: false,
                 ..GlideOptions::default()
             },
         )

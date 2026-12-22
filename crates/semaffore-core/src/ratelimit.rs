@@ -50,6 +50,7 @@ struct Bucket {
 /// An adapter that pages a listing takes one token per page; [`Limited`] takes one per call of a source that has no pages.
 pub struct Limit {
     clock: Arc<dyn Elapsed>,
+    requests: u32,
     per_second: f64,
     bucket: Mutex<Bucket>,
     refused: AtomicU64,
@@ -71,10 +72,17 @@ impl Limit {
         let rate = f64::from(per_second);
         Self {
             clock,
+            requests: per_second,
             per_second: rate,
             bucket: Mutex::new(Bucket { tokens: rate, last }),
             refused: AtomicU64::new(0),
         }
+    }
+
+    /// The requests per second of the limit.
+    #[must_use]
+    pub const fn per_second(&self) -> u32 {
+        self.requests
     }
 
     /// Requests that were not made because the limit was reached.
@@ -144,9 +152,14 @@ impl<S: Source> Source for Limited<S> {
         })
     }
 
-    fn head<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            self.limit.take()?;
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
             self.inner.head(key).await
         })
     }
@@ -156,5 +169,9 @@ impl<S: Source> Source for Limited<S> {
             self.limit.take()?;
             self.inner.read(key).await
         })
+    }
+
+    fn request_limit(&self) -> Option<u32> {
+        Some(self.limit.per_second())
     }
 }
