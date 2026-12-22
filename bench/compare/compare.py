@@ -16,6 +16,8 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -45,6 +47,15 @@ def sh(args, **kw):
 
 def p(run, *parts):
     return os.path.join(run, *parts)
+
+
+def open_url(target, timeout):
+    """urlopen for http and https only; `target` is a URL or a Request."""
+    url = target.full_url if isinstance(target, urllib.request.Request) else target
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        raise ValueError(f"refused URL scheme {scheme!r} in {url!r}: only http and https are allowed")
+    return urllib.request.urlopen(target, timeout=timeout)  # nosec B310  # scheme checked above
 
 
 def load_state(run):
@@ -146,7 +157,7 @@ def up(run):
     endpoint = f"http://127.0.0.1:{port}"
     for _ in range(100):
         try:
-            urllib.request.urlopen(endpoint + "/_gopherstack/health", timeout=2)
+            open_url(endpoint + "/_gopherstack/health", 2)
             break
         except Exception:
             time.sleep(0.3)
@@ -183,7 +194,7 @@ def http(method, path, key, body=None, headers=None):
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        r = urllib.request.urlopen(req, timeout=10)
+        r = open_url(req, 10)
         return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
@@ -194,6 +205,8 @@ def stats(cid):
     j = json.loads(out)
     mem = j["MemUsage"].split("/")[0].strip()
     m = re.match(r"([\d.]+)\s*(\w+)", mem)
+    if not m:
+        raise ValueError(f"unreadable docker memory usage {mem!r}")
     mult = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}[m.group(2)]
     return float(m.group(1)) * mult / 1024**2, float(j["CPUPerc"].rstrip("%"))
 
@@ -250,10 +263,7 @@ def summarize(j):
 
 
 # ---------------------------------------------------------------- relay
-def relay(run, kind, binary):
-    st = load_state(run)
-    keys = open(p(run, "keys.txt")).read().split()
-    out = {"kind": kind, "binary_bytes": os.path.getsize(binary)}
+def write_config(run, st, kind, binary):
     os.makedirs(p(run, "cfg"), exist_ok=True)
     boot = open(p(run, "bootstrap.tmpl.yaml")).read().replace("ENDPOINT", st["endpoint"])
     if kind == "go":
@@ -262,107 +272,169 @@ def relay(run, kind, binary):
         f.write(boot)
     sh(["cp", p(run, "cred"), p(run, "cfg/cred")])
     sh(["cp", binary, p(run, "cfg/relay")])
+
+
+def start_container(run, kind):
+    # the Rust relay takes no arguments: its bootstrap file comes from the environment
+    relay_args = ["--config", "/cfg/bootstrap.yaml"] if kind == "go" else []
+    relay_env = [] if kind == "go" else ["-e", "SEMAPHORE_CONFIG=/cfg/bootstrap.yaml"]
+    return sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host", *relay_env,
+               "-v", f"{os.path.abspath(p(run, 'cfg'))}:/cfg:ro", BASE, "/cfg/relay", *relay_args]).stdout.strip()
+
+
+def wait_ready(t0):
+    """Seconds from `t0` until /readyz answers 200, or None after 120 s."""
+    while time.monotonic() - t0 < 120:
+        try:
+            if open_url(f"http://{API}/readyz", 1).status == 200:
+                return time.monotonic() - t0
+        except Exception:
+            time.sleep(0.05)
+    return None
+
+
+def save_logs(run, kind, cid):
+    sh(["docker", "logs", cid], check=False)
+    with open(p(run, f"{kind}.log"), "w") as f:
+        f.write(sh(["docker", "logs", cid], check=False).stderr[-4000:])
+        f.write(sh(["docker", "logs", cid], check=False).stdout[-4000:])
+
+
+def record(req, code, hdr, raw):
+    return {"req": req, "status": code, "ctype": hdr.get("content-type"), "etag": hdr.get("etag"), "cache": hdr.get("cache-control"), "vary": hdr.get("vary"), "body": raw.decode("utf-8", "replace")}
+
+
+def conditional_records(key):
+    """Bulk answers with a percentage flag and a segment flag: ETag, 304 and the caching headers (members and
+    non-members of the segment, a context that is no id, with and without If-None-Match)."""
+    recs = []
+    tags = {}
+    path = "/ofrep/v1/evaluate/flags"
+    for who in ("m-0001", "m-1500", "u-5", "m-0007"):
+        body = {"context": {"targetingKey": who, "tier": "vip"}}
+        code, hdr, raw = http("POST", path, key, body)
+        tags[who] = hdr.get("etag")
+        recs.append(record(["POST", path, "", body], code, hdr, raw))
+    for who in tags:
+        for held, label in ((tags[who], "own"), (tags["m-1500"] if who != "m-1500" else tags["m-0001"], "other"), ("*", "star"), ('W/' + (tags[who] or ""), "weak")):
+            body = {"context": {"targetingKey": who, "tier": "vip"}}
+            code, hdr, raw = http("POST", path, key, body, {"If-None-Match": held or ""})
+            recs.append(record(["POST", path, "inm-" + label, body], code, hdr, raw))
+    # no cross-caller 304: the member's tag never answers 304 for the non-member's context
+    mt, nt = tags["m-0001"], tags["m-1500"]
+    code, _, _ = http("POST", path, key, {"context": {"targetingKey": "m-1500", "tier": "vip"}}, {"If-None-Match": mt or ""})
+    recs.append({"req": ["POST", "cross", "tags-differ", {}], "status": code, "ctype": None, "etag": "differ" if mt != nt else "same", "cache": None, "vary": None, "body": ""})
+    return recs
+
+
+def write_equality(run, kind, keys):
+    recs = []
+    for method, path, key, body in sample_requests(keys):
+        code, hdr, raw = http(method, path, key, body)
+        recs.append(record([method, path, key[:0], body], code, hdr, raw))
+    for i in (3, 42, 77):
+        recs.extend(conditional_records(keys[i]))
+    with open(p(run, f"{kind}.equality.json"), "w") as f:
+        json.dump(recs, f)
+
+
+def read_jsonl(path):
+    with open(path) as f:
+        return [json.loads(line) for line in f]
+
+
+def write_plan(run, kind, keys, name, rows, with_etag=False, count=None):
+    """rows rotate over all keys; the plan file holds one request per line"""
+    path = p(run, f"plan-{kind}-{name}.jsonl")
+    with open(path, "w") as f:
+        for i in range(count or len(rows)):
+            key, body = keys[i % len(keys)], rows[i % len(rows)]
+            item = {"key": key, "body": json.dumps(body)}
+            if with_etag:
+                item["etag"] = http("POST", "/ofrep/v1/evaluate/flags", key, body)[1].get("etag", "")
+            f.write(json.dumps(item) + "\n")
+    return path
+
+
+def build_cases(run, kind, keys):
+    base = f"http://{API}/ofrep/v1/evaluate"
+    plain = read_jsonl(p(run, "body-plain.jsonl"))
+    seg = read_jsonl(p(run, "body-segment.jsonl"))
+
+    def plan(*args, **kw):
+        return write_plan(run, kind, keys, *args, **kw)
+
+    return {
+        "a_single_plain": (base + "/flags/flag-00", plan("a", plain)),
+        "b_single_targeting": (base + "/flags/flag-16", plan("b", plain)),
+        "c_single_segment": (base + "/flags/flag-19", plan("c", seg)),
+        "d_bulk_20": (base + "/flags", plan("d", seg)),
+        "e_bulk_304": (base + "/flags", plan("e", seg, with_etag=True, count=200)),
+    }
+
+
+def sampled_peak(cid, peak):
+    try:
+        return max(peak, stats(cid)[0])
+    except (subprocess.CalledProcessError, ValueError, KeyError) as e:
+        print(f"memory sample skipped: {e}", file=sys.stderr)
+        return peak
+
+
+def measure_case(url, planfile, vk, cid, peak):
+    run_load(url, planfile, WARM_S, 1)
+    before = vk_calls(vk)
+    la0 = loadavg()
+    pr = subprocess.Popen([LOADGEN, url, planfile, str(CONC), "0", RUN_S_N],
+                          stdout=subprocess.PIPE, text=True)
+    while pr.poll() is None:
+        peak = sampled_peak(cid, peak)
+        time.sleep(1.5)
+    res = json.loads(pr.stdout.read())
+    res["errors"] = {}
+    after = vk_calls(vk)
+    res["valkey_calls"] = {k: after.get(k, 0) - before.get(k, 0) for k in after if after.get(k, 0) != before.get(k, 0)}
+    res["load_before"], res["load_after"] = la0, loadavg()
+    return res, peak
+
+
+def measure_cases(cases, kind, vk, cid):
+    results = {}
+    peak = 0.0
+    for cname, (url, planfile) in cases.items():
+        res, peak = measure_case(url, planfile, vk, cid, peak)
+        results[cname] = res
+        print(kind, cname, round(res["rps"]), "rps", res["codes"], res["errors"], flush=True)
+    return results, peak
+
+
+def measure_idle(cid, peak, out):
+    mem, cpu = stats(cid)
+    time.sleep(3)
+    mem, cpu = stats(cid)
+    out["idle_after_load_mib"], out["idle_after_load_cpu_pct"], out["peak_mib"] = mem, cpu, max(peak, mem)
+    out["oom"] = sh(["docker", "inspect", "-f", "{{.State.OOMKilled}}", cid]).stdout.strip()
+
+
+def relay(run, kind, binary):
+    st = load_state(run)
+    keys = open(p(run, "keys.txt")).read().split()
+    out = {"kind": kind, "binary_bytes": os.path.getsize(binary)}
+    write_config(run, st, kind, binary)
     cid = None
     try:
         out["load_start"] = loadavg()
         t0 = time.monotonic()
-        # the Rust relay takes no arguments: its bootstrap file comes from the environment
-        relay_args = ["--config", "/cfg/bootstrap.yaml"] if kind == "go" else []
-        relay_env = [] if kind == "go" else ["-e", "SEMAPHORE_CONFIG=/cfg/bootstrap.yaml"]
-        cid = sh(["docker", "run", "-d", "--cpus", CPUS, "--memory", MEM, "--network", "host", *relay_env,
-                  "-v", f"{os.path.abspath(p(run, 'cfg'))}:/cfg:ro", BASE, "/cfg/relay", *relay_args]).stdout.strip()
-        ready = None
-        while time.monotonic() - t0 < 120:
-            try:
-                if urllib.request.urlopen(f"http://{API}/readyz", timeout=1).status == 200:
-                    ready = time.monotonic() - t0
-                    break
-            except Exception:
-                time.sleep(0.05)
+        cid = start_container(run, kind)
+        ready = wait_ready(t0)
         out["ready_s"] = ready
-        sh(["docker", "logs", cid], check=False)
-        with open(p(run, f"{kind}.log"), "w") as f:
-            f.write(sh(["docker", "logs", cid], check=False).stderr[-4000:])
-            f.write(sh(["docker", "logs", cid], check=False).stdout[-4000:])
+        save_logs(run, kind, cid)
         if ready is None:
             out["error"] = "not ready in 120 s"
             return finish(run, kind, out)
-        # equality sample
-        recs = []
-        for method, path, key, body in sample_requests(keys):
-            code, hdr, raw = http(method, path, key, body)
-            recs.append({"req": [method, path, key[:0], body], "status": code, "ctype": hdr.get("content-type"), "etag": hdr.get("etag"), "cache": hdr.get("cache-control"), "vary": hdr.get("vary"), "body": raw.decode("utf-8", "replace")})
-        # bulk answers with a percentage flag and a segment flag: ETag, 304 and the caching headers (members and
-        # non-members of the segment, a context that is no id, with and without If-None-Match)
-        for i in (3, 42, 77):
-            tags = {}
-            for who in ("m-0001", "m-1500", "u-5", "m-0007"):
-                body = {"context": {"targetingKey": who, "tier": "vip"}}
-                code, hdr, raw = http("POST", "/ofrep/v1/evaluate/flags", keys[i], body)
-                tags[who] = hdr.get("etag")
-                recs.append({"req": ["POST", "/ofrep/v1/evaluate/flags", "", body], "status": code, "ctype": hdr.get("content-type"), "etag": hdr.get("etag"), "cache": hdr.get("cache-control"), "vary": hdr.get("vary"), "body": raw.decode("utf-8", "replace")})
-            for who in tags:
-                for held, label in ((tags[who], "own"), (tags["m-1500"] if who != "m-1500" else tags["m-0001"], "other"), ("*", "star"), ('W/' + (tags[who] or ""), "weak")):
-                    body = {"context": {"targetingKey": who, "tier": "vip"}}
-                    code, hdr, raw = http("POST", "/ofrep/v1/evaluate/flags", keys[i], body, {"If-None-Match": held or ""})
-                    recs.append({"req": ["POST", "/ofrep/v1/evaluate/flags", "inm-" + label, body], "status": code, "ctype": hdr.get("content-type"), "etag": hdr.get("etag"), "cache": hdr.get("cache-control"), "vary": hdr.get("vary"), "body": raw.decode("utf-8", "replace")})
-            # no cross-caller 304: the member's tag never answers 304 for the non-member's context
-            mt, nt = tags["m-0001"], tags["m-1500"]
-            code, _, _ = http("POST", "/ofrep/v1/evaluate/flags", keys[i], {"context": {"targetingKey": "m-1500", "tier": "vip"}}, {"If-None-Match": mt or ""})
-            recs.append({"req": ["POST", "cross", "tags-differ", {}], "status": code, "ctype": None, "etag": "differ" if mt != nt else "same", "cache": None, "vary": None, "body": ""})
-        with open(p(run, f"{kind}.equality.json"), "w") as f:
-            json.dump(recs, f)
-        # cases
-        base = f"http://{API}/ofrep/v1/evaluate"
-        plain = [json.loads(l) for l in open(p(run, "body-plain.jsonl"))]
-        seg = [json.loads(l) for l in open(p(run, "body-segment.jsonl"))]
-
-        def plan(name, rows, with_etag=False, count=None):
-            """rows rotate over all keys; the plan file holds one request per line"""
-            path = p(run, f"plan-{kind}-{name}.jsonl")
-            n = count or len(rows)
-            with open(path, "w") as f:
-                for i in range(n):
-                    key, body = keys[i % len(keys)], rows[i % len(rows)]
-                    item = {"key": key, "body": json.dumps(body)}
-                    if with_etag:
-                        item["etag"] = http("POST", "/ofrep/v1/evaluate/flags", key, body)[1].get("etag", "")
-                    f.write(json.dumps(item) + "\n")
-            return path
-
-        cases = {
-            "a_single_plain": (base + "/flags/flag-00", plan("a", plain)),
-            "b_single_targeting": (base + "/flags/flag-16", plan("b", plain)),
-            "c_single_segment": (base + "/flags/flag-19", plan("c", seg)),
-            "d_bulk_20": (base + "/flags", plan("d", seg)),
-            "e_bulk_304": (base + "/flags", plan("e", seg, with_etag=True, count=200)),
-        }
-        out["cases"] = {}
-        peak = 0.0
-        for cname, (url, planfile) in cases.items():
-            run_load(url, planfile, WARM_S, 1)
-            before = vk_calls(st["ids"]["vk"])
-            la0 = loadavg()
-            pr = subprocess.Popen([LOADGEN, url, planfile, str(CONC), "0", RUN_S_N],
-                                  stdout=subprocess.PIPE, text=True)
-            while pr.poll() is None:
-                try:
-                    peak = max(peak, stats(cid)[0])
-                except Exception:
-                    pass
-                time.sleep(1.5)
-            res = json.loads(pr.stdout.read())
-            res["errors"] = {}
-            after = vk_calls(st["ids"]["vk"])
-            res["valkey_calls"] = {k: after.get(k, 0) - before.get(k, 0) for k in after if after.get(k, 0) != before.get(k, 0)}
-            res["load_before"], res["load_after"] = la0, loadavg()
-            out["cases"][cname] = res
-            print(kind, cname, round(res["rps"]), "rps", res["codes"], res["errors"], flush=True)
-        mem, cpu = stats(cid)
-        time.sleep(3)
-        mem, cpu = stats(cid)
-        out["idle_after_load_mib"], out["idle_after_load_cpu_pct"], out["peak_mib"] = mem, cpu, max(peak, mem)
-        out["oom"] = sh(["docker", "inspect", "-f", "{{.State.OOMKilled}}", cid]).stdout.strip()
+        write_equality(run, kind, keys)
+        out["cases"], peak = measure_cases(build_cases(run, kind, keys), kind, st["ids"]["vk"], cid)
+        measure_idle(cid, peak, out)
         # S3 change to new answer
         out["s3_change_s"] = s3_change(run, st, kind, keys)
         out["load_end"] = loadavg()
