@@ -53,7 +53,7 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "over 2 minutes under Miri; the workspace forbids unsafe code; runs in normal CI"
+    ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
 fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     let flag = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";

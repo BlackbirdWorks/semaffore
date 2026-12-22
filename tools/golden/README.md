@@ -71,3 +71,13 @@ reader and validation (`flagspec.UnmarshalSegments`, `ValidateSegments`) accept 
 definitions. Run it like `text/main.go`, into `crates/semaffore-config/tests/golden/segments_reader.jsonl`.
 `cargo test -p semaffore-config --test segments_golden` asserts the same answers; the rows that differ because of the
 YAML event parser are listed by name in its `PARSER_LEVEL` table.
+
+## Flag set files
+
+`set_file/set_file.py` serves one flag set file for each way an API key (and a few other fields) can be written from a
+built Go relay of semaphore, and records whether the set is public and which candidate keys open it. Texts and keys are
+base64. Usage:
+
+    python3 <semaffore>/tools/golden/set_file/set_file.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl
+
+`cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.

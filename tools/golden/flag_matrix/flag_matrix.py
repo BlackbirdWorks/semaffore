@@ -9,7 +9,7 @@ it `ok`, and, when served, the answers `a` of the bulk route for two contexts (t
 files match). The flag key of each file is made unique (`c<n>_f`) for the relay and written as `f` in the row. The relay is stopped by its pid. Copy the output to
 `crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl`.
 """
-import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.request
+import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 
 class Number(str):
@@ -92,8 +92,100 @@ for name, fn in S.items():
     for v in FORMS:
         cases.append({"slot": name, "form": v, "yaml": fn(v)})
 
+# flag files that are one JSON value: the Go relay reads such a text with its JSON reader and then with its YAML one
+JSON_VALUES = {
+    "plain string": "\"abc\"",
+    "raw del": "\"a\x7fb\"",
+    "raw c1 80": "\"a\u0080b\"",
+    "raw c1 9f": "\"a\u009fb\"",
+    "raw nel": "\"a\u0085b\"",
+    "raw nbsp": "\"a\u00a0b\"",
+    "raw ls": "\"a\u2028b\"",
+    "raw ps": "\"a\u2029b\"",
+    "raw bom": "\"a\ufeffb\"",
+    "raw fffe": "\"a\ufffeb\"",
+    "raw ffff": "\"a\uffffb\"",
+    "raw astral": "\"a\U0001f600b\"",
+    "escape nul": "\"a\\u0000b\"",
+    "escape del": "\"a\\u007fb\"",
+    "escape c1": "\"a\\u0080b\"",
+    "escape pair": "\"a\\ud83d\\ude00b\"",
+    "escape lone high": "\"a\\ud800b\"",
+    "escape lone low": "\"a\\udc00b\"",
+    "escape swapped": "\"a\\udc00\\ud800b\"",
+    "escape fffe": "\"a\\ufffeb\"",
+    "escape slash": "\"a\\/b\"",
+    "escape bad x": "\"a\\x41b\"",
+    "escape nel": "\"a\\u0085b\"",
+    "escape ls": "\"a\\u2028b\"",
+    "raw tab in string": "\"a\tb\"",
+    "raw newline in string": "\"a\nb\"",
+    "number 1": "1",
+    "number 1.0": "1.0",
+    "number -0": "-0",
+    "number -0.0": "-0.0",
+    "number 1e3": "1e3",
+    "number 1E+3": "1E+3",
+    "number 1.5e-3": "1.5e-3",
+    "number 0.1": "0.1",
+    "number 100000000000000000000": "100000000000000000000",
+    "number 9223372036854775807": "9223372036854775807",
+    "number 9223372036854775808": "9223372036854775808",
+    "number 18446744073709551615": "18446744073709551615",
+    "number 18446744073709551616": "18446744073709551616",
+    "number -9223372036854775809": "-9223372036854775809",
+    "number 1e21": "1e21",
+    "number 1e308": "1e308",
+    "number 1e999": "1e999",
+    "number -1e999": "-1e999",
+    "number 1e-999": "1e-999",
+    "number 01": "01",
+    "number +1": "+1",
+    "number .5": ".5",
+    "number 1.": "1.",
+    "number 0x10": "0x10",
+    "number NaN": "NaN",
+    "number Infinity": "Infinity",
+    "dup keys": "{\"k\":1,\"k\":2}",
+    "dup keys nested": "{\"k\":{\"a\":1,\"a\":2}}",
+    "trailing comma": "[1,]",
+    "comment": "[1 /* c */]",
+    "single quoted": "'a'",
+    "true": "true",
+    "null": "null",
+    "merge key": "{\"<<\":{\"a\":1},\"b\":2}",
+    "date text": "\"2024-01-01\"",
+    "deep 250": "[" * 250 + "]" * 250,
+}
+JSON_FLAG = '{"@f":{"variations":{"a":%s},"defaultRule":{"variation":"a"}}}'
+FIELDS = '"@f":{"variations":{"a":1},"defaultRule":{"variation":"a"}}'
+JSON_FILES = {name: JSON_FLAG % value for name, value in JSON_VALUES.items()}
+JSON_FILES |= {
+    "leading bom": "\ufeff{" + FIELDS + "}",
+    "leading del": "\x7f{" + FIELDS + "}",
+    "trailing data": "{" + FIELDS + "} x",
+    "second value": "{" + FIELDS + "} {}",
+    "tab indented": "\t\n\t{" + FIELDS + "}",
+    "trailing nul": "{" + FIELDS + "}\x00",
+    "duplicate flag": "{" + FIELDS + "," + FIELDS + "}",
+    "duplicate flag field": '{"@f":{"variations":{"a":1},"variations":{"a":2},"defaultRule":{"variation":"a"}}}',
+    "key with del": '{"@f\x7f":{"variations":{"a":1},"defaultRule":{"variation":"a"}}}',
+    "percentage 1e999": '{"@f":{"variations":{"a":1},"defaultRule":{"percentage":{"a":1e999}}}}',
+    "unknown 1e999": '{"@f":{"variations":{"a":1},"zz":1e999,"defaultRule":{"variation":"a"}}}',
+}
+cases += [{"slot": "json", "form": name, "yaml": text} for name, text in JSON_FILES.items()]
+
 
 CONTEXTS = [{"targetingKey": "u"}, {"targetingKey": "u", "k": "x"}]
+
+
+def open_url(target, timeout):
+    """urlopen for http and https only; `target` is a URL or a Request."""
+    url = target.full_url if isinstance(target, urllib.request.Request) else target
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme not in ("http", "https"):
+        raise ValueError(f"refused URL scheme {scheme!r} in {url!r}: only http and https are allowed")
+    return urllib.request.urlopen(target, timeout=timeout)  # nosec B310  # scheme checked above
 
 
 def run(relay, work, out, port):
@@ -119,7 +211,7 @@ def run(relay, work, out, port):
         for _ in range(100):
             time.sleep(0.2)
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=10)
+                open_url(f"http://127.0.0.1:{port}/readyz", 10)
                 break
             except urllib.error.HTTPError:
                 break
@@ -134,7 +226,7 @@ def run(relay, work, out, port):
             req.add_header("Content-Type", "application/json")
             req.add_header("X-API-Key", f"key-{i}-abcdefgh")
             try:
-                r = urllib.request.urlopen(req, timeout=30)
+                r = open_url(req, 30)
                 return r.status, read_json(r.read())
             except urllib.error.HTTPError as e:
                 return e.code, None

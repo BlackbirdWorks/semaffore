@@ -93,6 +93,11 @@ func ts(s string) time.Time {
 	return t
 }
 
+type spec struct {
+	wide     bool
+	instants []string
+}
+
 func main() {
 	flagsPath, ctxOut := os.Args[1], os.Args[2]
 	client, err := semaphore.New(&semaphore.Config{LeveledLogger: slog.New(slog.NewTextHandler(os.Stderr, nil)), Retriever: &fileretriever.Retriever{Path: flagsPath}})
@@ -101,7 +106,23 @@ func main() {
 	}
 	defer client.Close()
 
-	raw, err := os.ReadFile(flagsPath)
+	flags := flagNames(flagsPath)
+	normal, special := buildContexts()
+	all := append(append([]ctxDef{}, normal...), special...)
+	for i := range all {
+		all[i].ID = i
+	}
+	writeContexts(ctxOut, all)
+
+	out := bufio.NewWriter(os.Stdout)
+	defer out.Flush()
+	count := writeEvaluations(out, client, flags, all, len(normal))
+	fmt.Fprintln(os.Stderr, "lines:", count)
+}
+
+// flagNames gives the sorted flag keys of the file.
+func flagNames(path string) []string {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		panic(err)
 	}
@@ -114,13 +135,11 @@ func main() {
 		flags = append(flags, k)
 	}
 	sort.Strings(flags)
+	return flags
+}
 
-	normal, special := buildContexts()
-	all := append(append([]ctxDef{}, normal...), special...)
-	for i := range all {
-		all[i].ID = i
-	}
-	cf, _ := os.Create(ctxOut)
+func writeContexts(path string, all []ctxDef) {
+	cf, _ := os.Create(path)
 	cw := bufio.NewWriter(cf)
 	for _, c := range all {
 		b, _ := json.Marshal(c)
@@ -129,16 +148,14 @@ func main() {
 	}
 	cw.Flush()
 	cf.Close()
+}
 
-	std := []string{"2025-03-20T12:00:00Z"}
+// flagSpecs names the flags that are not evaluated at the standard instant by the default contexts.
+func flagSpecs(std []string) map[string]spec {
 	sched := []string{"2025-03-01T00:00:00Z", "2025-03-10T00:00:00Z", "2025-03-15T12:00:00Z", "2025-03-20T00:00:00Z", "2025-03-24T00:00:00Z", "2025-03-25T00:00:00Z", "2025-03-29T00:00:00Z", "2025-03-31T00:00:00Z"}
 	prog := []string{"2025-02-28T00:00:00Z", "2025-03-01T00:00:00Z", "2025-03-03T06:00:00Z", "2025-03-06T00:00:00Z", "2025-03-10T12:00:00Z", "2025-03-11T00:00:00Z", "2025-03-20T00:00:00Z"}
 	exp := []string{"2025-02-15T00:00:00Z", "2025-03-01T00:00:00Z", "2025-03-15T00:00:00Z", "2025-04-01T00:00:00Z", "2025-04-02T00:00:00Z"}
-	type spec struct {
-		wide     bool
-		instants []string
-	}
-	specs := map[string]spec{
+	return map[string]spec{
 		"split-50-50": {true, std}, "split-10-20-70": {true, std}, "split-fractional": {true, std},
 		"split-sum-below-100": {true, std}, "split-sum-above-100": {true, std}, "rule-query-percentage": {true, std},
 		"bucketing-key": {true, std}, "bucketing-key-nested": {true, std},
@@ -149,56 +166,63 @@ func main() {
 		"scheduled-progressive": {false, sched},
 		"query-dates":           {false, []string{"2025-03-10T00:00:00Z", "2025-03-15T00:00:00Z", "2025-03-20T00:00:00Z"}},
 	}
+}
 
-	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
+func writeEvaluations(out *bufio.Writer, client *semaphore.Client, flags []string, all []ctxDef, normal int) int {
+	std := []string{"2025-03-20T12:00:00Z"}
+	specs := flagSpecs(std)
 	count := 0
 	for _, flag := range flags {
 		sp, ok := specs[flag]
 		if !ok {
 			sp = spec{false, std}
 		}
-		var ctxs []ctxDef
-		if sp.wide {
-			ctxs = append(ctxs, all...)
-		} else {
-			ctxs = append(ctxs, all[:100]...)
-			ctxs = append(ctxs, all[len(normal):]...)
-		}
-		for _, c := range ctxs {
+		for _, c := range contextsFor(sp, all, normal) {
 			for _, at := range sp.instants {
-				b := ffcontext.NewEvaluationContextBuilder(c.Key)
-				for k, v := range c.Attrs {
-					b.AddCustom(k, v)
-				}
-				b.AddCustom("semaphore", map[string]any{"currentDateTime": ts(at).Format(time.RFC3339Nano)})
-				res, err := client.RawVariation(flag, b.Build(), nil)
-				line := map[string]any{
-					"flag": flag, "ctx": c.ID, "time": at,
-					"variation": res.VariationType, "value": res.Value, "reason": string(res.Reason),
-					"cacheable": res.Cacheable, "trackEvents": res.TrackEvents,
-				}
-				if res.ErrorCode != "" {
-					line["errorCode"] = string(res.ErrorCode)
-				}
-				if res.Version != "" {
-					line["version"] = res.Version
-				}
-				if len(res.Metadata) > 0 {
-					line["metadata"] = res.Metadata
-				}
-				if err != nil {
-					line["err"] = err.Error()
-				}
-				enc, merr := json.Marshal(line)
-				if merr != nil {
-					panic(merr)
-				}
-				out.Write(enc)
+				out.Write(evaluate(client, flag, c, at))
 				out.WriteString("\n")
 				count++
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "lines:", count)
+	return count
+}
+
+// contextsFor gives every context to a wide flag, else the first 100 normal ones and the special ones.
+func contextsFor(sp spec, all []ctxDef, normal int) []ctxDef {
+	if sp.wide {
+		return all
+	}
+	return append(append([]ctxDef{}, all[:100]...), all[normal:]...)
+}
+
+func evaluate(client *semaphore.Client, flag string, c ctxDef, at string) []byte {
+	b := ffcontext.NewEvaluationContextBuilder(c.Key)
+	for k, v := range c.Attrs {
+		b.AddCustom(k, v)
+	}
+	b.AddCustom("semaphore", map[string]any{"currentDateTime": ts(at).Format(time.RFC3339Nano)})
+	res, err := client.RawVariation(flag, b.Build(), nil)
+	line := map[string]any{
+		"flag": flag, "ctx": c.ID, "time": at,
+		"variation": res.VariationType, "value": res.Value, "reason": string(res.Reason),
+		"cacheable": res.Cacheable, "trackEvents": res.TrackEvents,
+	}
+	if res.ErrorCode != "" {
+		line["errorCode"] = string(res.ErrorCode)
+	}
+	if res.Version != "" {
+		line["version"] = res.Version
+	}
+	if len(res.Metadata) > 0 {
+		line["metadata"] = res.Metadata
+	}
+	if err != nil {
+		line["err"] = err.Error()
+	}
+	enc, merr := json.Marshal(line)
+	if merr != nil {
+		panic(merr)
+	}
+	return enc
 }
