@@ -2,7 +2,7 @@
 # Installs the pinned release tools, each a release binary checked against a SHA-256.
 #   build    GoReleaser, the Rust toolchain targets, zig, cargo-zigbuild and cargo-about: everything that compiles.
 #   publish  GoReleaser only: the job that signs and publishes compiles nothing and has no Rust toolchain.
-# Used by the release workflow and the release-config CI job (syft, for the SBOMs, comes from its own pinned action in
+# Used by the release workflow (syft, for the SBOMs, comes from its own pinned action in
 # the workflow; the GoReleaser version is in .github/goreleaser-version). Needs sudo (the GitHub runner has it).
 set -euo pipefail
 

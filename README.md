@@ -52,8 +52,8 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
 | `task workflows-check` | actionlint, zizmor |
-| `task release-check` | release-config (config check) |
-| `task release-snapshot` | release-config (snapshot build, needs the release tools) |
+| `task release-check` | none (configuration check) |
+| `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
 | `task bench` | bench (a report, never a gate) |
 | `task ci` | all the required ones |
 
@@ -123,9 +123,9 @@ The claude-review workflow posts one review comment on the owner's pull requests
     version also holds `vX.Y.Z`, so the script never selects it. That tag is harmless: it is not a version and no
     tool resolves it.
 - Pre-releases publish the image under `vX.Y.Z-rc.N` only and are marked as pre-releases on GitHub.
-- Every pull request builds the release as a snapshot (CI job `release-config`) and runs the tests of the release
-  scripts (`.github/ci-scripts/test-release-scripts.sh`: version plan, tag creation on rerun, moving image tags never
-  backwards), so a broken release set-up cannot merge. `task release-check` checks the configuration,
+- Every pull request runs the tests of the release scripts (`.github/ci-scripts/test-release-scripts.sh`, in the CI
+  job `actionlint`: version plan, tag creation on rerun, moving image tags never backwards). CI does not build the
+  release: a dry run of the release workflow does. `task release-check` checks the configuration,
   `task release-snapshot` builds a snapshot into `dist/`.
 
 ## Rules
