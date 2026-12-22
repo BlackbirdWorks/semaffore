@@ -310,12 +310,36 @@ async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
         let value = after.flags["f"].variations().and_then(|all| all.get("a"));
         let got = serde_json::json!(value).as_u64().unwrap();
         assert_eq!(got, case.want, "{}", case.name);
-        // the failures told about are forgotten by every publication, as before
+        // every publication tells into the one log of the relay, with its one budget
         assert!(
-            !Arc::ptr_eq(&before.failures, &after.failures),
+            Arc::ptr_eq(&before.failures, &after.failures),
             "{}",
             case.name
         );
+    }
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
+    // semaphore `relaycore` builds one `flagdef.Service`, so one `failureBudget`, for the whole relay
+    let files = [
+        ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
+        ("flagsets/two.yaml", set_file(KEY_TWO, "a.yaml")),
+        ("flagsets/open.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        ("a.yaml", flag_file("1")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    let log = rig.registry.rule_failure_log();
+    for (name, value) in [("first load", None), ("after a change", Some("11"))] {
+        if let Some(value) = value {
+            std::fs::write(rig.dir.path().join("a.yaml"), flag_file(value)).unwrap();
+            rig.loader.pass().await;
+        }
+        let public = rig.registry.load().public().unwrap();
+        for set in [set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO), public] {
+            assert!(Arc::ptr_eq(&set.failures, &log), "{name}: {}", set.name);
+        }
     }
     rig.stop().await;
 }

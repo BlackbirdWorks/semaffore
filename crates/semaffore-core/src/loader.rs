@@ -41,7 +41,6 @@ use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
 use crate::round::{Long, Round};
-use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
@@ -325,6 +324,15 @@ type SetParsed = (Result<SetFile, String>, Option<Arc<SetFile>>);
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
     let parsed = read_set_file(&object.body, key);
     (object, parsed)
+}
+
+/// The `segment()` terms of each flag that has some.
+fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentTerm>> {
+    flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .filter(|(_, terms)| !terms.is_empty())
+        .collect()
 }
 
 /// The flags of a parsed file, each behind the pointer that every holder of it shares.
@@ -1387,15 +1395,7 @@ impl Loader {
             return None;
         }
         let (flags, queries) = Self::merge_parts(parts);
-        let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
-            .iter()
-            .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-            .filter(|(_, terms)| !terms.is_empty())
-            .collect();
-        let log = Arc::new(RuleFailureLog::new(
-            flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-            self.registry.rule_failure_counter(),
-        ));
+        let terms = terms_of(&flags, &queries);
         // as a build: no segments document, no provider
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
@@ -1421,7 +1421,7 @@ impl Loader {
             record.api_keys.clone(),
             (flags, queries),
             format!("restored-{}", record.id),
-            log,
+            self.registry.rule_failure_log(),
         )
         .with_segments(Arc::new(terms), segments);
         state.record = Some(Arc::clone(record));
@@ -2604,31 +2604,30 @@ impl Loader {
             .served
             .get(&def.name)
             .filter(|held| held.version == version);
-        let (shared, terms, log) = if let Some(held) = unchanged {
-            (
-                (Arc::clone(&held.flags), Arc::clone(&held.queries)),
-                Arc::clone(&held.terms),
-                Arc::clone(&held.failures),
-            )
-        } else {
-            let (flags, queries) = Self::merge_parts(parts);
-            let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
-                .iter()
-                .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-                .filter(|(_, terms)| !terms.is_empty())
-                .collect();
-            let log = Arc::new(RuleFailureLog::new(
-                flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-                self.registry.rule_failure_counter(),
-            ));
-            ((flags, queries), Arc::new(terms), log)
-        };
+        let (shared, terms) = unchanged.map_or_else(
+            || {
+                let (flags, queries) = Self::merge_parts(parts);
+                let terms = terms_of(&flags, &queries);
+                ((flags, queries), Arc::new(terms))
+            },
+            |held| {
+                (
+                    (Arc::clone(&held.flags), Arc::clone(&held.queries)),
+                    Arc::clone(&held.terms),
+                )
+            },
+        );
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
-        let mut state =
-            FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
-                .with_segments(terms, segments);
+        let mut state = FlagSetState::shared(
+            def.name.clone(),
+            def.api_keys.clone(),
+            shared,
+            version,
+            self.registry.rule_failure_log(),
+        )
+        .with_segments(terms, segments);
         self.record_set(def, &mut state);
         state
     }
