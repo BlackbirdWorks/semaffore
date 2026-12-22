@@ -121,6 +121,10 @@ enum Routed<F> {
     Future(F),
 }
 
+/// Marks the answer of a handler that panicked, for the server span.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Panicked;
+
 const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 
 /// The answer of a handler that panicked: 500 and the error body of the Go relay (`message` is the status text). The
@@ -129,6 +133,7 @@ const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 fn panic_response() -> Response {
     tracing::error!("a request handler panicked; the request is answered with 500");
     let mut response = (StatusCode::INTERNAL_SERVER_ERROR, PANIC_BODY).into_response();
+    response.extensions_mut().insert(Panicked);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use crate::server::route_template;
+use crate::server::{Panicked, route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -215,6 +215,10 @@ where
         Box::pin(async move {
             match future.await {
                 Ok(response) => {
+                    if response.extensions().get::<Panicked>().is_some() {
+                        // a fixed text: the panic value may quote what the handler held
+                        span.record_exception("panic", "panic recovered in a request handler");
+                    }
                     span.finish(SpanEnd {
                         status: Some(response.status().as_u16()),
                         failed: false,
