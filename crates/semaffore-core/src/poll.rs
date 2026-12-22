@@ -385,6 +385,41 @@ pub struct StartGate {
 }
 
 /// What the passes of the flag sources run with.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use std::sync::Arc;
+///
+/// use semaffore_core::loader::{Loader, LoaderConfig};
+/// use semaffore_core::poll::{PollSettings, Polling, Spread, TimerWaiter, run_refreshable};
+/// use semaffore_core::state::{Registry, Status};
+/// use tokio::sync::watch;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let config = LoaderConfig {
+///     unusable: BTreeMap::new(),
+///     set_sources: Vec::new(),
+///     default_set: None,
+/// };
+/// let (stopper, stop) = watch::channel(false);
+/// let polling = Polling {
+///     loader: Loader::new(
+///         config,
+///         BTreeMap::new(),
+///         Arc::new(Registry::new()),
+///         Arc::new(Status::new()),
+///     ),
+///     settings: PollSettings::default(),
+///     waiter: Arc::new(TimerWaiter),
+///     spread: Spread::new(1),
+///     stop,
+/// };
+/// stopper.send_replace(true);
+/// run_refreshable(polling, None).await;
+/// # });
+/// ```
 pub struct Polling {
     /// The loader whose passes run.
     pub loader: Loader,
@@ -929,6 +964,42 @@ pub async fn run_check(
 }
 
 /// The connection one start check looks at.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore_core::poll::{Awaited, Check, Checked, Tally, Target, TimerWaiter, run_check_counted};
+/// use semaffore_core::source::BoxFuture;
+/// use tokio::sync::watch;
+///
+/// struct Up;
+///
+/// impl Awaited for Up {
+///     fn check(&self) -> BoxFuture<'_, Check> {
+///         Box::pin(async { Check::Passed })
+///     }
+///
+///     fn target(&self) -> Target {
+///         Target {
+///             kind: "valkey",
+///             endpoint: "127.0.0.1:6379".to_owned(),
+///             dial_bound: Duration::from_secs(5),
+///         }
+///     }
+/// }
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let checked = Checked {
+///     name: "segments",
+///     store: &Up,
+///     bound: Duration::from_secs(5),
+/// };
+/// let (_stopper, stop) = watch::channel(false);
+/// run_check_counted(checked, &TimerWaiter, stop, &Tally::new(1)).await;
+/// # });
+/// ```
 pub struct Checked<'a> {
     /// The name of the connection.
     pub name: &'a str,
