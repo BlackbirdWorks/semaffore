@@ -176,6 +176,7 @@ async fn cache_ttl_capacity_and_zero_calls() {
             OnError::Unknown,
         );
         one.max_entries = 2;
+        one.shards = 1; // one order over both entries
         let name = if layout == Layout::Set { "s" } else { "k" };
         segments.add_lookup(name, one);
         assert_eq!(ask(&segments, name, "alice").await, Member);
