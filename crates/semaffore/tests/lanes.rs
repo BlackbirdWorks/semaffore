@@ -2190,3 +2190,38 @@ async fn a_losing_build_is_not_taken_over_by_a_new_place() {
     );
     rig.stopped().await;
 }
+
+/// A flag set that only ever lost a claim was never served, so a broken flag file leaves nothing for it to serve once
+/// the winner is gone (semaphore `lastGood` takes nothing of a loser).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
+    let other = format!(
+        "name: y\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&other, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    // z takes the place of y with the key of x: nothing ever served it
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place loses", || rig.serves("y").is_none())
+        .await;
+    let both_read = async || {
+        let before = rig.status.passes();
+        rig.tick_until("both places read", || {
+            rig.status.passes() >= before.saturating_add(4)
+        })
+        .await;
+    };
+    both_read().await;
+    assert_eq!(rig.serves("z"), None, "the earlier place has the key");
+    doubles[1].put("f.yaml", "{");
+    both_read().await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+        .await;
+    both_read().await;
+    assert_eq!(rig.serves("z"), None, "nothing was ever served for z");
+    rig.stopped().await;
+}
