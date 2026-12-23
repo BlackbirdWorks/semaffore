@@ -460,9 +460,7 @@ impl Gather {
     /// Gives back the answer as it was merged when that is not the answer the lane sent.
     pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
-            return None;
-        };
+        let index = slots.order.iter().position(|(known, _)| known == key)?;
         let put_back = Self::keep_served(&slots, index, &mut out);
         let answer = put_back.then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
