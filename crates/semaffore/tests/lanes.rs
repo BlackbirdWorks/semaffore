@@ -40,6 +40,8 @@ const OTHER_KEY: &str = "bmV3LWtleQ==";
 /// A flag source that the test steers.
 struct Double {
     files: Mutex<BTreeMap<String, String>>,
+    /// The modification time the listing reports for a file, in seconds; none for a file that is not here.
+    dates: Mutex<BTreeMap<&'static str, u64>>,
     lists: watch::Sender<u64>,
     /// Listings of anything else: the requests for flag files.
     file_lists: std::sync::atomic::AtomicU64,
@@ -102,6 +104,7 @@ impl Double {
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
             files: Mutex::new(files),
+            dates: Mutex::new(BTreeMap::new()),
             lists: watch::channel(0).0,
             file_lists: std::sync::atomic::AtomicU64::new(0),
             hang: AtomicBool::new(false),
@@ -119,6 +122,13 @@ impl Double {
 
     fn put(&self, key: &str, text: &str) {
         self.files().insert(key.to_owned(), text.to_owned());
+    }
+
+    fn date(&self, key: &'static str, seconds: u64) {
+        self.dates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, seconds);
     }
 
     fn lists(&self) -> u64 {
@@ -220,10 +230,16 @@ impl Source for Double {
                 self.file_lists.fetch_add(1, Ordering::SeqCst);
             }
             let files = self.files();
+            let dates = self.dates.lock().unwrap_or_else(PoisonError::into_inner);
             Ok(files
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
-                .map(|(key, text)| Self::info(key, text))
+                .map(|(key, text)| ObjectInfo {
+                    modified: dates
+                        .get(key.as_str())
+                        .and_then(|at| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(*at))),
+                    ..Self::info(key, text)
+                })
                 .collect())
         })
     }
@@ -1623,6 +1639,135 @@ fn keyed(name: &str) -> String {
     )
 }
 
+/// A flag set that loses its API key to a flag set of another place keeps what it served, not what it holds while it
+/// loses.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_in() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    // a comment makes the file another size, which is the version of this double
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(1), "the last served content");
+    rig.stopped().await;
+}
+
+/// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and
+/// the date check of the config sync read it from the snapshot (semaphore `stage.dateOf`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_build_is_served_with_its_own_date() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    doubles[1].date("f.yaml", 1_600_000_000);
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    let date = || {
+        let snapshot = rig.registry.load();
+        snapshot.modified().get("z").map(|at| at.as_second())
+    };
+    assert_eq!(date(), Some(1_600_000_000), "served");
+    doubles[1].date("f.yaml", 1_700_000_000);
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    // the later place is not read again: what is served next is what it published while it lost
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    // a tick lets one place pass: tick until it was the later one, which then holds no wait any more
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "the losing build");
+    assert_eq!(date(), Some(1_700_000_000), "and its date");
+    // served now, so it is what a broken flag file leaves in place
+    doubles[1].put("f.yaml", "{");
+    doubles[1].hang.store(false, Ordering::SeqCst);
+    rig.bound.tick();
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served stays");
+    assert_eq!(date(), Some(1_700_000_000), "with its date");
+    rig.stopped().await;
+}
+
+/// A name that two places define is told once by each pass that merges it.
+#[tokio::test]
+async fn a_name_of_two_places_is_told_once_for_each_pass() {
+    const TOLD: &str = "a flag set name is defined twice";
+    let logs = capture_logs();
+    let doubles = [Double::new(SET, ONE), Double::new(SET, TWO)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    for pass in 3..=5 {
+        let before = logs.lines_with(TOLD);
+        rig.schedule.tick();
+        rig.passes(pass).await;
+        assert_eq!(
+            logs.lines_with(TOLD),
+            before.saturating_add(1),
+            "pass {pass}"
+        );
+    }
+    rig.stopped().await;
+}
+
+/// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another
+/// place from being kept as served: its last good content is what stands in (semaphore `choose`, by file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept() {
+    let other = format!(
+        "name: x\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&other, ONE)];
+    doubles[0].put("sets/w.yaml", &keyed("w"));
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("w"), Some(1), "the key of the first place");
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place serves x", || rig.serves("x") == Some(2))
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(rig.serves("x"), Some(2), "the last good content");
+    rig.stopped().await;
+}
+
 /// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
@@ -1998,4 +2143,50 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
         assert_eq!(listed(), before, "{}: the listing fails", case.name);
         rig.stopped().await;
     }
+}
+
+/// The build of a flag set that loses a claim is not handed to the place that replaces its own, as nobody was served it.
+/// What was served before the loss is handed over (semaphore `lastGood` stays with the file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_build_is_not_taken_over_by_a_new_place() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    rig.passes(before.saturating_add(2)).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+        .await;
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(
+        rig.serves("z"),
+        Some(1),
+        "what was served before the loss, never the losing build"
+    );
+    rig.stopped().await;
 }

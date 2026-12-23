@@ -410,6 +410,7 @@ async fn unknown_keys_of_two_sources_are_told_together() {
             lane.pass().await;
             let key = lane.lane_key().cloned().unwrap();
             gather.publish(&key, lane.take_out().unwrap());
+            lane.keep(&gather);
         }
         let lines = unknown_lines(&sink);
         if want.is_empty() {

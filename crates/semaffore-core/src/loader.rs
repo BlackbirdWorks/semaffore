@@ -37,7 +37,7 @@ use tokio::sync::watch;
 
 use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, set_id};
 use crate::lanes::{
-    self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
+    self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane, Unkept,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{
@@ -1196,6 +1196,10 @@ pub struct Loader {
     served_place: HashMap<String, (usize, Option<ObjectId>)>,
     // the content that each flag set served last; a build that is not served adds nothing here
     good: HashMap<String, Good>,
+    // the builds that are not served yet, by token, and the tokens of the last pass
+    pending: BTreeMap<u64, Pending>,
+    live: BTreeSet<u64>,
+    last_token: u64,
     // the files of the served provider whose commands the stores were told, by flag set
     declared: HashMap<String, String>,
     /// The files what a flag set served last was built from, as `/info` lists them.
@@ -1226,6 +1230,20 @@ impl std::fmt::Debug for Loader {
 }
 
 /// Names one segments file at one version: a provider is used again while the keys of its files are these.
+/// A build that was made and is not kept yet: a flag set is what it built only once a merge serves it.
+struct Pending {
+    name: String,
+    place: usize,
+    entries: usize,
+    state: FlagSetState,
+    made: Made,
+    date: Option<jiff::Timestamp>,
+    touched: BTreeSet<ObjectId>,
+    objects: Vec<ServedObject>,
+    clean: bool,
+    partial: bool,
+}
+
 fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
     format!("{connection}\n{key}:{}", version.as_str())
 }
@@ -1339,6 +1357,9 @@ impl Loader {
             served_place: HashMap::new(),
             served_objects: HashMap::new(),
             good: HashMap::new(),
+            pending: BTreeMap::new(),
+            live: BTreeSet::new(),
+            last_token: 0,
             declared: HashMap::new(),
             place_failures: Vec::new(),
             refusal_failures: 0,
@@ -1498,6 +1519,7 @@ impl Loader {
                 unknown: Vec::new(),
                 objects: Vec::new(),
                 files: Vec::new(),
+                unkept: None,
             };
             match &key {
                 LaneKey::Default(_) => {
@@ -2321,6 +2343,24 @@ impl Loader {
         self.good.get(set)?.segments.get(id).cloned()
     }
 
+    /// The segment providers of the builds that are served and of the ones that are not.
+    fn providers_held(&self) -> usize {
+        let own = self.pending.values().filter(|pending| {
+            let kept = self.built_segments.get(&pending.name);
+            let made = pending.made.segments.as_ref();
+            made.is_some_and(|(files, _)| kept.is_none_or(|(kept, _)| kept != files))
+        });
+        self.built_segments.len().saturating_add(own.count())
+    }
+
+    /// The last build of the flag set at this version, served or not, that no scheduled date has overtaken.
+    fn unchanged_build(&self, set: &str, version: &str, now: i128) -> Option<&FlagSetState> {
+        let unkept = self.unkept(set).map(|pending| &pending.state);
+        self.served.get(set).into_iter().chain(unkept).find(|held| {
+            held.version == version && !held.flags.values().any(|flag| flag.is_behind(now))
+        })
+    }
+
     /// The counters of the loader.
     #[must_use]
     pub fn stats(&self) -> LoaderStats {
@@ -2332,7 +2372,7 @@ impl Loader {
                 .saturating_add(self.segments_parsing.started()),
             flag_parses_held: self.registry.parses().len(),
             set_files_held: self.set_files.len(),
-            segment_providers_held: self.built_segments.len(),
+            segment_providers_held: self.providers_held(),
             entry_lists_held: self.entry_objects.values().map(BTreeMap::len).sum(),
             ..self.stats
         }
@@ -3230,9 +3270,7 @@ impl Loader {
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
         let now = self.prepare_from();
-        let unchanged = self.served.get(&def.name).filter(|held| {
-            held.version == version && !held.flags.values().any(|flag| flag.is_behind(now))
-        });
+        let unchanged = self.unchanged_build(&def.name, &version, now);
         let (shared, terms) = unchanged.map_or_else(
             || {
                 let (flags, queries) = Self::merge_parts(parts);
@@ -3461,8 +3499,18 @@ impl Loader {
 
     /// The provider of the last build, when it was made from the same files.
     fn same_provider(&self, set: &str, files: &str) -> Option<SegmentsHandle> {
-        let (built, handle) = self.built_segments.get(set)?;
-        (built == files).then(|| handle.clone())
+        let unkept = self.unkept(set).and_then(|p| p.made.segments.as_ref());
+        self.built_segments
+            .get(set)
+            .into_iter()
+            .chain(unkept)
+            .find(|(built, _)| built == files)
+            .map(|(_, handle)| handle.clone())
+    }
+
+    /// The last build of the flag set that is not served.
+    fn unkept(&self, set: &str) -> Option<&Pending> {
+        self.pending.values().rev().find(|p| p.name == set)
     }
 
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
@@ -3761,18 +3809,6 @@ impl Loader {
         }
     }
 
-    /// The date of the flag set that was just built: what the store reported, none when it said nothing.
-    fn note_date(&mut self, name: &str) {
-        match self.build_modified.take() {
-            Some(date) => {
-                self.modified.insert(name.to_owned(), date);
-            }
-            None => {
-                self.modified.remove(name);
-            }
-        }
-    }
-
     /// Remember that a flag set changed, and when (`/info`).
     fn note_change(&mut self, state: &FlagSetState) {
         self.announced
@@ -4018,36 +4054,27 @@ impl Loader {
 
     /// The segments files that the flag set serves, as `/info` lists them.
     fn segment_objects(&self, set: &str) -> impl Iterator<Item = ServedObject> {
-        let good = self.good.get(set).into_iter();
-        good.flat_map(|good| &good.segments)
-            .filter_map(|(id, copy)| {
-                Some(ServedObject::segments(
-                    (&id.0, &id.1),
-                    copy.digest.as_ref()?,
-                    copy.doc.segments.len(),
-                ))
-            })
+        self.good.get(set).into_iter().flat_map(segment_objects_of)
     }
 
-    /// The files of what `def` serves: its flag files, its flag set file and its segments files.
-    fn built_objects(&self, def: &SetDef) -> Vec<ServedObject> {
-        let good = self.good.get(&def.name).into_iter();
-        let flags = good
-            .flat_map(|good| &good.flags)
-            .filter_map(|(id, cached)| {
-                Some(ServedObject::flags(
-                    &id.0,
-                    &id.1,
-                    cached.digest.as_ref()?,
-                    (cached.flags.len(), cached.rejected),
-                ))
-            });
+    /// The files of a build of `def`: its flag files, its flag set file and its segments files.
+    fn built_objects(&self, def: &SetDef, content: &Good) -> Vec<ServedObject> {
+        let flags = content.flags.iter().filter_map(|(id, cached)| {
+            Some(ServedObject::flags(
+                &id.0,
+                &id.1,
+                cached.digest.as_ref()?,
+                (cached.flags.len(), cached.rejected),
+            ))
+        });
         let set = def.file.as_ref().and_then(|id| {
             let digest = self.set_files.get(id)?.digest.as_ref()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
-        let segments = self.segment_objects(&def.name);
-        flags.chain(set).chain(segments).collect()
+        flags
+            .chain(set)
+            .chain(segment_objects_of(content))
+            .collect()
     }
 
     /// Keep what the served build of the flag set `set` listed and made.
@@ -4074,16 +4101,133 @@ impl Loader {
 
     /// The build of `def` is served: what only an earlier one used is dropped. A build that is not served releases
     /// nothing, as the state that stays may use it.
-    fn release_left(&mut self, def: &SetDef, without_segments: bool, was_served: bool) {
+    fn release_left(
+        &mut self,
+        (set, entries): (&str, usize),
+        (without_segments, partial): (bool, bool),
+        was_served: bool,
+    ) {
         // a listing that failed says nothing about the segments: the provider stays for a later one that fails. A set
         // that was not served yet holds only the providers of builds that were not
-        if without_segments && (!self.build_partial || !was_served) {
-            self.built_segments.remove(&def.name);
-            self.declared.remove(&def.name);
+        if without_segments && (!partial || !was_served) {
+            self.built_segments.remove(set);
+            self.declared.remove(set);
         }
-        if let Some(lists) = self.entry_objects.get_mut(&def.name) {
-            lists.retain(|index, _| *index < def.entries.len());
+        if let Some(lists) = self.entry_objects.get_mut(set) {
+            lists.retain(|index, _| *index < entries);
         }
+    }
+
+    /// Keep what the lanes' merge serves of what this lane built: content, date, segment provider, listings, files and
+    /// the commands the stores are told. Nothing for a loader that is not a lane.
+    pub fn keep(&mut self, gather: &Gather) {
+        if let Some(place) = self.lane_place() {
+            self.commit_stood(gather.take_stood(place));
+        }
+    }
+
+    fn commit_stood(&mut self, mut stood: Vec<u64>) {
+        stood.sort_unstable();
+        for token in stood {
+            if let Some(pending) = self.pending.remove(&token) {
+                self.commit(pending);
+            }
+        }
+        let live = &self.live;
+        self.pending.retain(|token, _| live.contains(token));
+        let published = self.published.iter_mut().flat_map(|out| &mut out.entries);
+        for entry in published {
+            entry
+                .unkept
+                .take_if(|unkept| !self.pending.contains_key(&unkept.token));
+        }
+    }
+
+    fn commit(&mut self, pending: Pending) {
+        let Pending {
+            name,
+            place,
+            entries,
+            state,
+            made,
+            date,
+            touched,
+            objects,
+            clean,
+            partial,
+        } = pending;
+        self.made = made;
+        let without_segments = state.segments.is_none();
+        let was_served = self.served.insert(name.clone(), state).is_some();
+        self.served_place.insert(name.clone(), (place, None));
+        match date {
+            Some(date) => self.modified.insert(name.clone(), date),
+            None => self.modified.remove(&name),
+        };
+        // built from what the store holds now: the saved copy of the set stands in for nothing any more
+        if clean {
+            self.restored_records.remove(&name);
+            self.taken.remove(&name);
+        }
+        self.commit_made(&name);
+        let content = std::mem::take(&mut self.made.content);
+        self.good.insert(name.clone(), content);
+        self.tell_served(&name);
+        self.release_left((&name, entries), (without_segments, partial), was_served);
+        self.served_objects.insert(name.clone(), objects);
+        self.served_files.insert(name, touched);
+    }
+
+    /// The entry of a fresh build of `def`, which is kept only when it is served.
+    fn hold_build(
+        &mut self,
+        def: &SetDef,
+        state: FlagSetState,
+        (clean, touched): (bool, &BTreeSet<ObjectId>),
+        entries: &mut Vec<LaneEntry>,
+    ) {
+        let mut before = Vec::new();
+        if let Some(held) = self.held_of(def) {
+            serve_state(def, rekeyed(held, &def.api_keys), &mut before);
+            self.attach_objects(&mut before);
+            if let (Some(entry), Some(good)) = (before.last_mut(), self.good.get(&def.name)) {
+                entry.unknown = good.unknown();
+            }
+        }
+        let kept = before
+            .pop()
+            .map(|entry| Box::new((entry, self.modified.get(&def.name).copied())));
+        let made = std::mem::take(&mut self.made);
+        // semaphore `forgetUnnamed`: a file that the definition no longer names leaves, served or not
+        if let Some(good) = self.good.get_mut(&def.name).filter(|_| !self.build_partial) {
+            good.flags
+                .retain(|id, _| made.content.flags.contains_key(id));
+            good.segments
+                .retain(|id, _| made.content.segments.contains_key(id));
+        }
+        self.last_token = self.last_token.saturating_add(1);
+        let token = self.last_token;
+        serve_state(def, state.clone(), entries);
+        let objects = self.built_objects(def, &made.content);
+        if let Some(entry) = entries.last_mut() {
+            entry.objects.clone_from(&objects);
+            entry.files = Self::copies(&made.content);
+            entry.unknown = made.content.unknown();
+            entry.unkept = Some(Unkept { token, kept });
+        }
+        let pending = Pending {
+            name: def.name.clone(),
+            place: def.place,
+            entries: def.entries.len(),
+            state,
+            made,
+            date: self.build_modified.take(),
+            touched: touched.clone(),
+            objects,
+            clean,
+            partial: self.build_partial,
+        };
+        self.pending.insert(token, pending);
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
@@ -4114,27 +4258,7 @@ impl Loader {
                 return;
             }
             Standing::Current if !unusable => {
-                let was_served = self
-                    .served
-                    .insert(def.name.clone(), state.clone())
-                    .is_some();
-                self.served_place
-                    .insert(def.name.clone(), (def.place, None));
-                self.note_date(&def.name);
-                // built from what the store holds now: the saved copy of the set stands in for nothing any more
-                if clean {
-                    self.restored_records.remove(&def.name);
-                    self.taken.remove(&def.name);
-                }
-                self.commit_made(&def.name);
-                let content = std::mem::take(&mut self.made.content);
-                self.good.insert(def.name.clone(), content);
-                self.tell_served(&def.name);
-                self.release_left(def, state.segments.is_none(), was_served);
-                serve_state(def, state, entries);
-                let built = self.built_objects(def);
-                self.served_objects.insert(def.name.clone(), built);
-                self.served_files.insert(def.name.clone(), touched.clone());
+                self.hold_build(def, state, (clean, touched), entries);
                 return;
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
@@ -4195,6 +4319,10 @@ impl Loader {
             let taken = self.taken.get(set);
             return taken.map_or_else(Vec::new, |(_, copies)| copies.clone());
         };
+        Self::copies(good)
+    }
+
+    fn copies(good: &Good) -> Vec<FileCopy> {
         let flags = good.flags.iter().map(|(id, cached)| {
             let mut cached = cached.clone();
             cached.version = cached.content.clone();
@@ -4213,7 +4341,10 @@ impl Loader {
 
     /// Give each entry that serves the files of what it serves.
     fn attach_objects(&self, entries: &mut [LaneEntry]) {
-        for entry in entries.iter_mut().filter(|entry| entry.state.is_some()) {
+        let kept = entries
+            .iter_mut()
+            .filter(|entry| entry.state.is_some() && entry.unkept.is_none());
+        for entry in kept {
             if let Some(objects) = self.served_objects.get(&entry.name) {
                 entry.objects.clone_from(objects);
             }
@@ -4239,12 +4370,24 @@ impl Loader {
         let report = self.place_report();
         self.tell_problems(live_sets);
         let (unread, degraded) = self.health(failures);
+        self.live = tokens_of(&entries);
+        // a build that is not kept yet is dated by itself, should the merge serve it
+        let mut modified = self.modified.clone();
+        for entry in &entries {
+            let Some(unkept) = &entry.unkept else {
+                continue;
+            };
+            match self.pending.get(&unkept.token).and_then(|p| p.date) {
+                Some(date) => modified.insert(entry.name.clone(), date),
+                None => modified.remove(&entry.name),
+            };
+        }
         let out = LaneOut {
             report,
             set_files: self.found_set_files.take(),
             skipped,
             entries,
-            modified: self.modified.clone(),
+            modified,
             unread,
             degraded,
             incomplete: self.incomplete,
@@ -4355,7 +4498,7 @@ impl Loader {
         };
         self.settle(def, built, entries);
         // every way of settling a flag set pushes exactly one entry
-        if let Some(entry) = entries.last_mut() {
+        if let Some(entry) = entries.last_mut().filter(|entry| entry.unkept.is_none()) {
             // what stands in names its own unknown fields, not those of content that is not served
             entry.unknown = match self.good.get(&def.name) {
                 Some(good) if entry.state.is_some() => good.unknown(),
@@ -4452,6 +4595,9 @@ impl Loader {
             let claimants = entries.iter().map(|entry| (entry, ()));
             let (kept, lost) = lanes::resolve(claimants, std::iter::empty());
             lanes::tell_lost(lost, &mut self.told_lost);
+            self.live = tokens_of(&entries);
+            let unkept = kept.iter().filter_map(|(e, ())| e.unkept.as_ref());
+            self.commit_stood(unkept.map(|unkept| unkept.token).collect());
             kept.iter().filter_map(|(e, ())| e.state.clone()).collect()
         };
         self.changed_sets = self.announce(&states);
@@ -4503,6 +4649,21 @@ impl Loader {
     }
 }
 
+fn tokens_of(entries: &[LaneEntry]) -> BTreeSet<u64> {
+    let unkept = entries.iter().filter_map(|entry| entry.unkept.as_ref());
+    unkept.map(|unkept| unkept.token).collect()
+}
+
+fn segment_objects_of(good: &Good) -> impl Iterator<Item = ServedObject> {
+    good.segments.iter().filter_map(|(id, copy)| {
+        Some(ServedObject::segments(
+            (&id.0, &id.1),
+            copy.digest.as_ref()?,
+            copy.doc.segments.len(),
+        ))
+    })
+}
+
 /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; (flag, segment) of each.
 fn undefined_in(
     segments: Option<&SegmentsHandle>,
@@ -4540,6 +4701,7 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
         unknown: Vec::new(),
         objects: Vec::new(),
         files: Vec::new(),
+        unkept: None,
     });
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

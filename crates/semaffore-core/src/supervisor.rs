@@ -48,6 +48,7 @@ struct Sent {
 
 /// What one lane task owns.
 struct Tools {
+    gather: Arc<Gather>,
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
     stop: watch::Receiver<bool>,
@@ -166,6 +167,7 @@ async fn gated_pass(
     tools: &mut Tools,
     gate: Option<&Refresher>,
 ) -> Option<bool> {
+    lane.keep(&tools.gather);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
         if asked {
@@ -181,6 +183,7 @@ async fn gated_pass(
                 }
                 return None;
             }
+            lane.keep(&tools.gather);
             report.failures > 0
         }
         Ended::Failed => {
@@ -209,6 +212,9 @@ async fn gated_pass(
 async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
     let gate = gate_of(&lane, &tools.env);
     let mut failures: u32 = 0;
+    // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
+    let notice = lane.lane_place().map(|place| tools.gather.notice(place));
+    let waiter = Arc::clone(&tools.env.waiter);
     loop {
         let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
             return;
@@ -224,10 +230,16 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
         let due = tokio::time::Instant::now()
             .checked_add(delay)
             .unwrap_or_else(tokio::time::Instant::now);
-        let mut wait = delay;
+        let mut sleep = waiter.wait(delay);
         loop {
             tokio::select! {
-                () = tools.env.waiter.wait(wait) => break,
+                () = &mut sleep => break,
+                () = async {
+                    match &notice {
+                        Some(notice) => notice.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => lane.keep(&tools.gather),
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
@@ -239,7 +251,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                     {
                         return;
                     }
-                    wait = due.saturating_duration_since(tokio::time::Instant::now());
+                    sleep = waiter.wait(due.saturating_duration_since(tokio::time::Instant::now()));
                 }
                 () = tools.wake.notified() => break,
                 () = halted(&mut tools.stop) => return,
@@ -301,6 +313,7 @@ impl Supervisor {
             out: self.out.clone(),
             stop: stopped,
             wake: Arc::clone(&wake),
+            gather: Arc::clone(&self.gather),
             last: None,
             failed_sent: false,
         };

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
+use tokio::sync::Notify;
 
 use crate::cache::set_id;
 use crate::loader::FileCopy;
@@ -41,6 +42,17 @@ pub struct LaneEntry {
     pub objects: Vec<ServedObject>,
     /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
     pub files: Vec<FileCopy>,
+    /// Set while the lane has not kept the build that `state` shows: it is kept once a merge serves it.
+    pub unkept: Option<Unkept>,
+}
+
+/// A build that no merge has served yet.
+#[derive(Debug, Clone)]
+pub struct Unkept {
+    /// Names the build for the lane that made it.
+    pub token: u64,
+    /// What the flag set served before, with its date: a new place takes this over, never the build.
+    pub kept: Option<Box<(LaneEntry, Option<jiff::Timestamp>)>>,
 }
 
 impl LaneEntry {
@@ -56,6 +68,7 @@ impl LaneEntry {
             unknown: Vec::new(),
             objects: Vec::new(),
             files: Vec::new(),
+            unkept: None,
         }
     }
 
@@ -171,11 +184,13 @@ impl<'a> Claims<'a> {
 /// Entries with what the caller keeps beside each.
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
-/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from.
+/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from, and
+/// the builds it serves that their lanes have not kept, as place and token.
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
     (BTreeSet<String>, Vec<ServedObject>),
+    Vec<(usize, u64)>,
 );
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
@@ -260,6 +275,29 @@ struct Slots {
     told_unknown: ToldUnknown,
     /// The flag sets that were told to have lost a claim.
     told_lost: BTreeSet<String>,
+    /// The builds that a merge served and their lanes are to keep, as place and token.
+    stood: Vec<(usize, u64)>,
+    /// Wakes the lane of a place that has a build to keep.
+    notices: BTreeMap<usize, Arc<Notify>>,
+}
+
+impl Slots {
+    /// The merge serves these builds: from now on they are what their places served, and the lanes are told.
+    fn serve(&mut self, stood: Vec<(usize, u64)>) {
+        for (place, token) in stood {
+            let lanes = self.order.iter().zip(&mut self.outs);
+            for ((_, of), out) in lanes {
+                if *of != place {
+                    continue;
+                }
+                for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
+                    entry.unkept.take_if(|unkept| unkept.token == token);
+                }
+            }
+            self.stood.push((place, token));
+            self.notices.entry(place).or_default().notify_one();
+        }
+    }
 }
 
 /// Whether the flag set file `file` is one that the source looks at.
@@ -331,8 +369,32 @@ impl Gather {
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
+                stood: Vec::new(),
+                notices: BTreeMap::new(),
             }),
         }
+    }
+
+    /// Told when the lane of `place` has a build to keep.
+    pub(crate) fn notice(&self, place: usize) -> Arc<Notify> {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let notice = Arc::clone(slots.notices.entry(place).or_default());
+        drop(slots);
+        notice
+    }
+
+    /// The builds of the lane of `place` that a merge served since the last call.
+    pub(crate) fn take_stood(&self, place: usize) -> Vec<u64> {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = Vec::new();
+        slots.stood.retain(|(of, token)| {
+            if *of == place {
+                taken.push(*token);
+            }
+            *of != place
+        });
+        drop(slots);
+        taken
     }
 
     /// The same gather with the clock that dates what `/info` reports; without one it reports no times.
@@ -454,7 +516,9 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served)) = Self::merge(&slots, &self.registry.load());
+        let (snapshot, where_is, (lost, served), stood) =
+            Self::merge(&slots, &self.registry.load());
+        slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(&mut slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -505,6 +569,11 @@ impl Gather {
                     (entry, date)
                 })
             });
+            // a build that no merge served was never there to take over: what was served before it is
+            let served = served.filter_map(|(mut entry, date)| match entry.unkept.take() {
+                Some(unkept) => unkept.kept.map(|kept| *kept),
+                None => Some((entry, date)),
+            });
             for (entry, date) in served.chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
@@ -524,6 +593,8 @@ impl Gather {
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
+        let stood = std::mem::take(&mut slots.stood);
+        let notices = std::mem::take(&mut slots.notices);
         *slots = Slots {
             order,
             outs,
@@ -532,6 +603,8 @@ impl Gather {
             counter,
             told_unknown,
             told_lost,
+            stood,
+            notices,
         };
         Self::confirm(&mut slots);
         self.store(&mut slots);
@@ -548,7 +621,8 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served)) = Self::merge(slots, &self.registry.load());
+        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+        slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -661,7 +735,9 @@ impl Gather {
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
+        let mut stood = Vec::new();
         for (entry, (date, place)) in kept {
+            stood.extend(entry.unkept.as_ref().map(|unkept| (place, unkept.token)));
             where_is.insert(entry.name.clone(), place);
             served.extend(entry.objects.iter().cloned());
             let Some(state) = &entry.state else {
@@ -686,6 +762,7 @@ impl Gather {
             ),
             where_is,
             (lost, served),
+            stood,
         )
     }
 }
