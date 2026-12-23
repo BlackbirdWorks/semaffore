@@ -74,6 +74,18 @@ impl Match {
 }
 
 /// What a lookup tells of a question that was put to it, besides the membership.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::SegmentReport;
+///
+/// let report = SegmentReport {
+///     stale: true,
+///     ..SegmentReport::default()
+/// };
+/// assert!(!report.failed && !report.unconfigured);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SegmentReport {
     /// As [`SegmentLookup::failed`].

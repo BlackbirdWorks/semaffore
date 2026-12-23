@@ -375,6 +375,17 @@ pub enum ServeError {
 }
 
 /// In the extensions of each request of a connection whose socket sends without delay (`TCP_NODELAY`).
+///
+/// # Examples
+///
+/// ```
+/// use axum::http::Extensions;
+/// use semaffore_http::listen::NoDelay;
+///
+/// let mut extensions = Extensions::new();
+/// extensions.insert(NoDelay);
+/// assert_eq!(extensions.get::<NoDelay>(), Some(&NoDelay));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoDelay;
 
