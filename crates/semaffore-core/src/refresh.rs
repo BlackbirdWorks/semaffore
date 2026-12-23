@@ -603,14 +603,17 @@ struct Job {
 impl Job {
     /// One check, a root span that links the requests which waited for its slot (`Gate.check`). It is background work:
     /// it ends with its pass or at its own bound, whether or not a request still waits for it.
-    async fn run(self, names: Vec<String>) {
-        let checked = AssertUnwindSafe(self.check(&names)).catch_unwind().await;
-        if checked.is_err() {
-            tracing::error!("a flag source check panicked");
-        }
-        self.round
-            .result
-            .send_replace(Some(checked.unwrap_or(false)));
+    async fn run(self, names: Vec<String>, mut stopping: watch::Receiver<bool>) {
+        let checked = tokio::select! {
+            biased;
+            // told to stop, or the gate is gone
+            _ = stopping.wait_for(|stop| *stop) => false,
+            checked = AssertUnwindSafe(self.check(&names)).catch_unwind() => checked.unwrap_or_else(|_| {
+                tracing::error!("a flag source check panicked");
+                false
+            }),
+        };
+        self.round.result.send_replace(Some(checked));
     }
 
     async fn check(&self, names: &[String]) -> bool {
@@ -655,8 +658,8 @@ pub struct BoundedCheck {
     // requests write it: sharded, and no guard of it is held across a wait
     slots: DashMap<String, Slot>,
     tracer: Option<SharedTracer>,
-    // the checks that run: dropped with the check, which cancels them
-    running: Mutex<JoinSet<()>>,
+    // each check that runs holds a receiver: `true`, or the drop of the gate, ends it, and no request takes a lock
+    stopping: watch::Sender<bool>,
 }
 
 impl BoundedCheck {
@@ -679,8 +682,39 @@ impl BoundedCheck {
             interval,
             slots: DashMap::new(),
             tracer: None,
-            running: Mutex::new(JoinSet::new()),
+            stopping: watch::Sender::new(false),
         }
+    }
+
+    /// The checks that run.
+    #[must_use]
+    pub fn running(&self) -> usize {
+        self.stopping.receiver_count()
+    }
+
+    /// End the checks that run and wait until they have ended; a check asked for later ends at once. A drop of the
+    /// gate ends them too, without the wait.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::{TimerWaiter, Waiter};
+    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    /// use semaffore_core::refresh::{BoundedCheck, Places};
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    /// let second = Duration::from_secs(1);
+    /// let check = BoundedCheck::new(places, second, (waiter.clone(), waiter), clock, second);
+    /// let _stopped = async move {
+    ///     check.stop().await;
+    ///     assert_eq!(check.running(), 0);
+    /// };
+    /// ```
+    pub async fn stop(&self) {
+        self.stopping.send_replace(true);
+        self.stopping.closed().await;
     }
 
     /// Start a `configsync check` root span for each check that runs.
@@ -797,9 +831,8 @@ impl BoundedCheck {
             tracer: self.tracer.clone(),
             round: Arc::clone(round),
         };
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        while running.try_join_next().is_some() {}
-        running.spawn(job.run(names.to_vec()));
+        // the receiver is taken here, so that a stop waits for a check that has not been polled yet
+        tokio::spawn(job.run(names.to_vec(), self.stopping.subscribe()));
     }
 }
 

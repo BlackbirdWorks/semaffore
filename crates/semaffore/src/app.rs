@@ -1,7 +1,10 @@
 //! The run of the relay: bootstrap, loader, poll loop, server, shutdown by signal.
 
+use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -29,6 +32,7 @@ use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::server::Settings;
 use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
@@ -49,7 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub enum RunError {
     /// The bootstrap file could not be read.
     #[error("reading the bootstrap file: {0}")]
-    Read(#[from] std::io::Error),
+    Read(#[from] io::Error),
     /// The bootstrap file is not valid.
     #[error("bootstrap file: {0}")]
     Config(#[from] ConfigError),
@@ -64,7 +68,7 @@ pub enum RunError {
         /// Its address.
         address: String,
         /// The I/O error.
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
     /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
@@ -381,7 +385,7 @@ pub async fn run_with(
     let mut settings = parts.settings;
     settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
     let check = (&places, clock, parts.config_sync_interval);
-    settings.config_check = Some(config_check(check, &telemetry));
+    let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
@@ -392,7 +396,8 @@ pub async fn run_with(
         stopped,
         failed_tx,
     );
-    let checkers = spawn_checkers(parts.checks, &stop, &tally);
+    let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
+    checkers.push(checks_end);
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
     let flusher = start_flusher(parts.flusher, &stop);
     let state = AppState {
@@ -412,9 +417,8 @@ pub async fn run_with(
         &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
-    let both = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone());
     let outcome = tokio::select! {
-        result = both => result,
+        result = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone()) => result,
         ended = first_start_end(gate, watchdog) => ended,
         _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };
@@ -690,7 +694,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 /// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
 /// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
-    hangup: std::io::Result<tokio::signal::unix::Signal>,
+    hangup: io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
@@ -1105,13 +1109,48 @@ pub async fn start_watchdog(
 
 /// Bind a listener; the error names the role and the address.
 async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError> {
-    TcpListener::bind(address)
-        .await
-        .map_err(|source| RunError::Listen {
-            role,
-            address: address.to_owned(),
-            source,
-        })
+    listen(address).await.map_err(|source| RunError::Listen {
+        role,
+        address: address.to_owned(),
+        source,
+    })
+}
+
+/// The connections that wait to be accepted, as `TcpListener::bind` asks for.
+const BACKLOG: i32 = 1024;
+
+/// Listen on `address`. An address with no host (`:1031`, the form of Go's documentation and of semaphore's default) or
+/// with the host `[::]` or `0.0.0.0` takes every address of both families, as Go's `net.Listen` does; any other goes to
+/// the standard resolver.
+async fn listen(address: &str) -> io::Result<TcpListener> {
+    match port_of_every_host(address) {
+        Some(port) => listen_everywhere(port),
+        None => TcpListener::bind(address).await,
+    }
+}
+
+/// The last colon ends the host in every form that the bootstrap check accepts (an IPv6 host is in brackets).
+fn port_of_every_host(address: &str) -> Option<u16> {
+    match address.rsplit_once(':')? {
+        ("" | "[::]" | "0.0.0.0", port) => port.parse().ok(),
+        _ => None,
+    }
+}
+
+/// One socket on `[::]` that takes IPv4 too, or `0.0.0.0` where the host has no IPv6.
+fn listen_everywhere(port: u16) -> io::Result<TcpListener> {
+    let stream = |domain| Socket::new(domain, Type::STREAM, Some(Protocol::TCP));
+    let both = stream(Domain::IPV6).and_then(|socket| socket.set_only_v6(false).map(|()| socket));
+    let (socket, host) = match both {
+        Ok(socket) => (socket, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        Err(_) => (stream(Domain::IPV4)?, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    };
+    // what `TcpListener::bind` sets: a restart is not held up by the connections of the process before
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&SocketAddr::new(host, port).into())?;
+    socket.listen(BACKLOG)?;
+    TcpListener::from_std(socket.into())
 }
 
 /// What a start line says of a listener: TLS on or off, and the protocols it speaks.
@@ -1156,6 +1195,22 @@ fn config_check(
         interval,
     );
     Arc::new(check.with_tracer(telemetry.tracer.clone()))
+}
+
+/// The checks that clients ask for, put into `settings`, and their owner: at the stop it ends them and waits for them.
+fn own_config_checks(
+    settings: &mut Settings,
+    check: (&Arc<Places>, Arc<dyn Elapsed>, Duration),
+    telemetry: &Telemetry,
+    mut stopped: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let checks = config_check(check, telemetry);
+    settings.config_check = Some(Arc::<BoundedCheck>::clone(&checks));
+    tokio::spawn(async move {
+        // an error is the sender gone, which is a stop too
+        let _ = stopped.wait_for(|stop| *stop).await;
+        checks.stop().await;
+    })
 }
 
 /// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).

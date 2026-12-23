@@ -91,10 +91,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
    both a concurrent `DashMap`, which locks its shards inside, and the bulk tag memo (`semaffore-http/src/pretag.rs`,
    a bounded LRU behind sharded locks).
-   So are two `Mutex`es of that check (`refresh.rs`), neither held across a wait: the one of a round that hands over
-   the links of its requests (only with tracing on), and the one of the set of running checks, taken once for each check
-   that starts. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes it only when a
-   rule failed to evaluate, never across a wait.
+   With tracing on, the `Mutex` of a round of that check (`refresh.rs`) is excepted too: held only to hand over its
+   links, never across a wait. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes
+   it only when a rule failed to evaluate, never across a wait.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every

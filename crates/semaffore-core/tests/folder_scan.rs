@@ -35,6 +35,11 @@ struct Store {
     ghost: Mutex<Option<String>>,
     /// The bucket is not there: every request is refused.
     gone: AtomicBool,
+    /// Folders whose listing is refused, and keys whose head and read are.
+    denied: Mutex<BTreeSet<String>>,
+    /// Listings of the flag set files and listings of folders that reached the store.
+    set_listings: AtomicU64,
+    folder_listings: AtomicU64,
 }
 
 impl Store {
@@ -93,6 +98,13 @@ impl Store {
         }
     }
 
+    fn allowed(&self, what: &str) -> Result<(), SourceError> {
+        if lock(&self.denied).contains(what) {
+            return Err(SourceError::Denied);
+        }
+        self.there()
+    }
+
     fn there(&self) -> Result<(), SourceError> {
         if self.gone.load(Ordering::SeqCst) {
             return Err(SourceError::Denied);
@@ -107,6 +119,9 @@ impl Source for Shared {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.lists.fetch_add(1, Ordering::SeqCst);
+            if prefix == "sets/" {
+                self.0.set_listings.fetch_add(1, Ordering::SeqCst);
+            }
             Ok(lock(&self.0.objects)
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
@@ -121,7 +136,7 @@ impl Source for Shared {
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
             self.0.heads.fetch_add(1, Ordering::SeqCst);
-            if let Err(error) = self.0.there() {
+            if let Err(error) = self.0.allowed(key) {
                 return (Err(error), false);
             }
             let found = lock(&self.0.objects)
@@ -142,6 +157,8 @@ impl Source for Shared {
     ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
         Box::pin(async move {
             self.0.lists.fetch_add(1, Ordering::SeqCst);
+            self.0.folder_listings.fetch_add(1, Ordering::SeqCst);
+            self.0.allowed(folder)?;
             let mut entries: Vec<ObjectInfo> = lock(&self.0.objects)
                 .iter()
                 .filter(|(key, _)| {
@@ -162,7 +179,7 @@ impl Source for Shared {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.0.gets.fetch_add(1, Ordering::SeqCst);
-            self.0.there()?;
+            self.0.allowed(key)?;
             if lock(&self.0.ghost).as_deref() == Some(key) {
                 return Err(SourceError::NotFound);
             }
@@ -955,5 +972,81 @@ async fn an_empty_key_or_prefix_is_not_set() {
         let mut rig = Rig::new(&store, None);
         rig.pass().await;
         assert_eq!(rig.flags(), 1, "{name}");
+    }
+}
+
+// a refused folder listing is the store's answer for the round: asked at every pass, it would take the requests of the
+// reads behind it, and the round, with its listing of the flag set files, would never end
+#[tokio::test]
+async fn a_refused_folder_listing_is_asked_once_in_a_round() {
+    struct Case {
+        name: &'static str,
+        /// The limit, and the number of refused folders.
+        limit: usize,
+        /// Whether the keys of a refused folder are refused too, or only its listing.
+        keys_refused: bool,
+        /// The passes of the first round, and the flags served at its end.
+        want: (u32, usize),
+    }
+    let cases = [
+        Case {
+            name: "one folder at limit 1",
+            limit: 1,
+            keys_refused: true,
+            want: (8, 1),
+        },
+        Case {
+            name: "three folders at limit 3",
+            limit: 3,
+            keys_refused: true,
+            want: (5, 1),
+        },
+        Case {
+            name: "only the listing is refused",
+            limit: 1,
+            keys_refused: false,
+            want: (10, 3),
+        },
+    ];
+    for case in cases {
+        let store = Store::paged(1000);
+        let mut keys = Vec::new();
+        for folder in 0..case.limit {
+            let dir = format!("team{folder}/");
+            let found = store.flag_files(&dir, 2);
+            lock(&store.denied).insert(dir);
+            if case.keys_refused {
+                lock(&store.denied).extend(found.clone());
+            }
+            keys.extend(found);
+        }
+        store.set("a", &keys);
+        let good = store.flag_files("good/", 1);
+        store.set("z", &good);
+        let limit = u32::try_from(case.limit).unwrap();
+        let mut rig = Rig::new(&store, Some(limit));
+        // the pass that lists the flag set files again is the first of the next round
+        let mut passes = 0;
+        while store.set_listings.load(Ordering::SeqCst) < 2 && passes < 30 {
+            rig.pass().await;
+            passes += 1;
+        }
+        assert_eq!((passes - 1, rig.flags()), case.want, "{}", case.name);
+        let folders = u64::try_from(case.limit).unwrap();
+        // a change is seen, and the new round asks for the refused folders again
+        let more = store.flag_files("others/", 1);
+        store.set("z", &[good[0].clone(), more[0].clone()]);
+        let want = case.want.1 + 1;
+        let mut passes = 0;
+        while rig.flags() < want && passes < 30 {
+            rig.pass().await;
+            passes += 1;
+        }
+        assert_eq!(rig.flags(), want, "{}: the change", case.name);
+        assert!(
+            store.folder_listings.load(Ordering::SeqCst) >= folders * 2,
+            "{}: listed again",
+            case.name
+        );
     }
 }
