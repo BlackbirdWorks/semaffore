@@ -3186,6 +3186,7 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
+        let mut prefix_unlisted = false;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -3204,7 +3205,6 @@ impl Loader {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
                     self.made.entry_lists.insert(index, listing);
-        let mut prefix_unlisted = false;
                     (objects, true)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), true),
@@ -3218,6 +3218,7 @@ impl Loader {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
                     self.build_partial = true;
+                    prefix_unlisted |= entry.prefix.is_some();
                     (held, false)
                 }
             };
@@ -3236,7 +3237,6 @@ impl Loader {
                 if let Some((cached, fresh)) =
                     self.flag_file(&owner, &connection, info, failures).await
                 {
-                    prefix_unlisted |= entry.prefix.is_some();
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
@@ -3740,6 +3740,7 @@ impl Loader {
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = !self.served.contains_key(&def.name);
+        let unlisted = self.lacks.unlisted && self.held_of(def).is_none();
         if self.lacks.segments
             || unlisted
             || (none_fresh && never_served)
@@ -3757,7 +3758,6 @@ impl Loader {
             .iter()
             .find(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| {
-        let unlisted = self.lacks.unlisted && self.held_of(def).is_none();
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
                 format!("{name}: {}", problem.reason)
             });
@@ -4143,28 +4143,14 @@ impl Loader {
                 return None;
             }
             Standing::Current if !unusable => {
-                let was_served = self
-                    .served
-                    .insert(def.name.clone(), state.clone())
-                    .is_some();
-                self.served_place
-                    .insert(def.name.clone(), (def.place, None));
-                self.note_date(&def.name);
-                // built from what the store holds now: the saved copy of the set stands in for nothing any more
-                if clean {
-                    self.restored_records.remove(&def.name);
-                    self.taken.remove(&def.name);
-                }
-                self.commit_made(&def.name);
-                let content = std::mem::take(&mut self.made.content);
-                self.good.insert(def.name.clone(), content);
-                self.tell_served(&def.name);
-                self.release_left(def, state.segments.is_none(), was_served);
-                serve_state(def, state, entries);
-                let built = self.built_objects(def);
-                self.served_objects.insert(def.name.clone(), built);
-                self.served_files.insert(def.name.clone(), touched.clone());
-                return;
+                serve_state(def, state.clone(), entries);
+                return Some(Pending {
+                    state,
+                    made: std::mem::take(&mut self.made),
+                    touched: touched.clone(),
+                    clean,
+                    partial: self.build_partial,
+                });
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
         }
@@ -4210,16 +4196,6 @@ impl Loader {
         self.commit_made(&def.name);
         let content = std::mem::take(&mut self.made.content);
         self.good.insert(def.name.clone(), content);
-    }
-
-    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
-    /// and nothing of it is read (semaphore `fileWants`).
-    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
-        if def.cached {
-            self.serve_cached(def, entries);
-        } else if self.note_over_bounds(def).await {
-            self.touch_held(&def.name);
-            self.keep_held(def, entries);
         self.tell_served(&def.name);
         self.release_left(def, without_segments, was_served);
         let built = self.built_objects(def);
@@ -4234,6 +4210,16 @@ impl Loader {
         }
         let claimants = entries.iter().map(|entry| (entry, ()));
         lanes::resolve(claimants, std::iter::empty()).1
+    }
+
+    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
+    /// and nothing of it is read (semaphore `fileWants`).
+    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
+        if def.cached {
+            self.serve_cached(def, entries);
+        } else if self.note_over_bounds(def).await {
+            self.touch_held(&def.name);
+            self.keep_held(def, entries);
         } else {
             return false;
         }
@@ -4262,7 +4248,9 @@ impl Loader {
     /// takes it over reads a file that differs from it.
     fn copies_of(&self, set: &str) -> Vec<FileCopy> {
         let Some(good) = self.good.get(set) else {
-            return Vec::new();
+            // taken over and not built since (the size bound keeps it unread): what was handed over goes on
+            let taken = self.taken.get(set);
+            return taken.map_or_else(Vec::new, |(_, copies)| copies.clone());
         };
         let flags = good.flags.iter().map(|(id, cached)| {
             let mut cached = cached.clone();
@@ -4424,7 +4412,6 @@ impl Loader {
             state,
             cut,
             had_problem,
-        pending
             clean,
             touched: &files,
         };
@@ -4437,6 +4424,7 @@ impl Loader {
                 _ => unknown,
             };
         }
+        pending
     }
 
     /// The time flags are made ready from; without a clock, from their first scheduled date.
@@ -4484,7 +4472,6 @@ impl Loader {
         self.incomplete = false;
         self.round.begin(only);
         let defs = Box::pin(self.discover(&mut failures, only)).await;
-        let mut pending: Vec<(&SetDef, Pending)> = Vec::new();
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
             return report;
@@ -4497,6 +4484,7 @@ impl Loader {
         let mut names: Vec<String> = Vec::new();
         let mut entries: Vec<LaneEntry> = Vec::new();
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
+        let mut pending: Vec<(&SetDef, Pending)> = Vec::new();
         for def in &defs {
             if names.contains(&def.name) {
                 // the file was read, or it stands in with what it said before
@@ -4509,17 +4497,6 @@ impl Loader {
             names.push(def.name.clone());
             places.insert(def.name.clone(), def.place);
             if only.is_some_and(|place| place != def.place) {
-        let lost = self.lost_claims(&entries);
-        for (def, made) in pending {
-            if lost.contains(&def.name) {
-                continue;
-            }
-            self.commit_served(def, made);
-            let entry = entries.iter_mut().find(|entry| entry.name == def.name);
-            if let (Some(entry), Some(good)) = (entry, self.good.get(&def.name)) {
-                entry.unknown = good.unknown();
-            }
-        }
                 // another place: the flag set serves what it served, nothing of it is read
                 self.serve_unread(def, &mut entries);
                 continue;
@@ -4532,6 +4509,17 @@ impl Loader {
             pending.extend(made.map(|made| (def, made)));
         }
         self.end_round();
+        let lost = self.lost_claims(&entries);
+        for (def, made) in pending {
+            if lost.contains(&def.name) {
+                continue;
+            }
+            self.commit_served(def, made);
+            let entry = entries.iter_mut().find(|entry| entry.name == def.name);
+            if let (Some(entry), Some(good)) = (entry, self.good.get(&def.name)) {
+                entry.unknown = good.unknown();
+            }
+        }
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = if self.lane.is_some() {

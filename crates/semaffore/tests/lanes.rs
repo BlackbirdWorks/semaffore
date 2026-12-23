@@ -1651,6 +1651,42 @@ async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_i
     rig.stopped().await;
 }
 
+/// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
+    const BOTH: &str = "name: x\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    let double = Double::new(BOTH, ONE);
+    double.put("g.yaml", &ONE.replace("one", "other"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), Some(2), "served");
+    double.put("sets/x.yaml", "name: x\nflags:\n  - key: /f.yaml\n");
+    for prefix in ["sets", "sets/"] {
+        let before = rig.status.passes();
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some(prefix.to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), Some(2), "kept at {prefix}");
+    }
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("f.yaml");
+    double.put(
+        "g.yaml",
+        &TWO.replace("one", "three").replace("two", "four"),
+    );
+    double.put("sets/x.yaml", BOTH);
+    rig.tick_until("the new content of g", || rig.serves("x") != Some(2))
+        .await;
+    assert_eq!(rig.serves("x"), Some(3), "and the handed-on content of f");
+    rig.stopped().await;
+}
+
 /// What was taken over yields its claims while the new place cannot use its flag set file (semaphore `assignClaims`,
 /// phase two), and is served, and told as served, while nobody else claims them.
 #[tokio::test(flavor = "multi_thread")]
