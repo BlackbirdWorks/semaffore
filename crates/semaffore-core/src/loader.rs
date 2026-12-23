@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, check_span_header, require_yaml, valid_name,
+    UnknownKeys, check_span_header, require_yaml, semaphore_serves, valid_name,
 };
 use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -4082,20 +4082,6 @@ fn read_set_file(body: &[u8], key: &str) -> SetParsed {
         Ok(()) => (Ok(file), None),
         Err(SetFault::Name(reason)) => (Err(Refusal::SetFile(reason)), None),
         Err(SetFault::Keys(reason)) => (Err(Refusal::SetFile(reason)), Some(Arc::new(file))),
-    }
-}
-
-/// Would semaphore answer `definition` from a connection of `kind` (its `StoreCapabilities`)? `mongodb` serves only
-/// snapshots, `dynamodb` refuses a `key`, and the other kinds serve no segments.
-fn semaphore_serves(kind: &str, definition: &SegmentDefinition) -> bool {
-    match kind {
-        "redis" => true,
-        "dynamodb" => definition.key.is_none(),
-        "mongodb" => {
-            definition.mode.unwrap_or(semaffore_config::Mode::Snapshot)
-                == semaffore_config::Mode::Snapshot
-        }
-        _ => false,
     }
 }
 
