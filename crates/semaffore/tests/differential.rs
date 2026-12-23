@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
-use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, wait_until};
+use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -66,14 +66,6 @@ fn decode(b64: &str) -> String {
 fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn image_present(image: &str) -> bool {
