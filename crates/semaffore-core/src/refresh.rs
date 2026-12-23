@@ -572,8 +572,9 @@ struct Round {
     result: OnceCell<bool>,
     /// The requests that joined before the check started.
     causes: Mutex<Vec<SpanLink>>,
-    /// The span of the check, which stays with the round when another request takes the check over.
-    span: Mutex<Option<CheckSpan>>,
+    /// The span of the check, which stays with the round when another request takes the check over. None with
+    /// tracing off: there is no lock for a request to take.
+    span: Option<Mutex<Option<CheckSpan>>>,
 }
 
 /// The span of a check. A round that every request left before the check ended is a failed check when one of them left
@@ -599,7 +600,10 @@ impl Drop for CheckSpan {
 impl Round {
     /// A request of the round leaves at its bound.
     fn bound_passed(&self) {
-        let mut held = self.span.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(span) = &self.span else {
+            return;
+        };
+        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(check) = held.as_mut() {
             check.bound_passed = true;
         }
@@ -695,7 +699,7 @@ impl BoundedCheck {
                     claimed: AtomicBool::new(false),
                     result: OnceCell::new(),
                     causes: Mutex::new(Vec::new()),
-                    span: Mutex::new(None),
+                    span: self.tracer.as_ref().map(|_| Mutex::new(None)),
                 })
             }))
         };
@@ -751,16 +755,11 @@ impl BoundedCheck {
 impl BoundedCheck {
     /// One check, a root span that links the requests which wait for it (`Gate.check`).
     async fn run_check(&self, round: &Round, names: &[String]) -> bool {
-        let cause = self
-            .tracer
-            .as_ref()
-            .and_then(|tracer| Self::check_span(tracer, round));
+        let traced = self.tracer.as_ref().zip(round.span.as_ref());
+        let cause = traced.and_then(|(tracer, span)| Self::check_span(tracer, round, span));
         let ok = self.places.refresh_for(names, cause).await.is_ok();
-        let done = round
-            .span
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let done =
+            traced.and_then(|(_, span)| span.lock().unwrap_or_else(PoisonError::into_inner).take());
         if let Some(span) = done.and_then(|mut check| check.span.take()) {
             span.finish(!ok);
         }
@@ -768,8 +767,12 @@ impl BoundedCheck {
     }
 
     /// The span of the check of `round`, started by the first request that runs it; the link of the pass to it.
-    fn check_span(tracer: &SharedTracer, round: &Round) -> Option<SpanLink> {
-        let mut held = round.span.lock().unwrap_or_else(PoisonError::into_inner);
+    fn check_span(
+        tracer: &SharedTracer,
+        round: &Round,
+        span: &Mutex<Option<CheckSpan>>,
+    ) -> Option<SpanLink> {
+        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
         let check = held.get_or_insert_with(|| {
             let causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
             let span = BackgroundSpan::start_linked(
