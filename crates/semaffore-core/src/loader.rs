@@ -1255,6 +1255,11 @@ impl std::fmt::Debug for Loader {
     }
 }
 
+/// Names one segments file at one version: a provider is used again while the keys of its files are these.
+fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
+    format!("{connection}\n{key}:{}", version.as_str())
+}
+
 /// The modification time of a listed object, none when the store does not say.
 fn modified_of(info: &ObjectInfo) -> Option<jiff::Timestamp> {
     info.modified
@@ -1769,7 +1774,7 @@ impl Loader {
             if object.segments {
                 let doc = restoring.document(&id, &object.body)?;
                 definitions.extend(doc.segments.iter().cloned());
-                segment_keys.push(format!("{}:restored", object.key));
+                segment_keys.push(segments_key(&id, &Version::new("restored")));
                 segment_ids.insert(id.clone());
                 segment_files.push((id, (Arc::clone(&object.body), object.modified), doc));
                 continue;
@@ -3591,7 +3596,7 @@ impl Loader {
             {
                 let id = (connection.clone(), key.to_owned());
                 used.insert(id.clone());
-                versions.push(format!("{connection}\n{key}:{}", copy.version.as_str()));
+                versions.push(segments_key(&id, &copy.version));
                 definitions.extend(copy.doc.segments.iter().cloned());
                 read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                 self.record_segments(id, copy);
@@ -3603,8 +3608,7 @@ impl Loader {
                 if let Some(copy) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
-                    let version = copy.version.as_str();
-                    versions.push(format!("{connection}\n{}:{version}", info.key));
+                    versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                     self.record_segments(id, copy);
