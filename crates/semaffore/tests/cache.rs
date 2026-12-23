@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use semaffore_testhelpers::free_port;
+use semaffore_testhelpers::{free_port, signal_target};
 
 const BOUND: Duration = Duration::from_secs(20);
 const SOCKET: Duration = Duration::from_secs(2);
@@ -159,12 +159,13 @@ impl Relay {
 
     /// Stop with SIGTERM and wait for the exit.
     fn stop(mut self) {
+        let target = signal_target(self.child.id()).expect("no thread of the relay waits");
         let status = Command::new("kill")
-            .arg(self.child.id().to_string())
+            .arg(target.to_string())
             .status()
             .unwrap();
         assert!(status.success(), "kill");
-        assert!(until(|| self.child.try_wait().unwrap().is_some()), "exit");
+        self.child.wait().unwrap();
     }
 }
 
@@ -417,10 +418,12 @@ fn a_key_of_a_removed_flag_set_does_not_come_back_from_the_copy() {
 
     mode(&site.path("flagsets"), 0o000);
     let relay = site.start();
-    assert!(until(|| relay.request("GET /readyz", "").is_some()));
+    // a readiness of a pass comes after the restore; before it every key gets 401
+    let unread = relay.readyz_says("flag-source-unread");
     let answer = relay.value_of(&key);
     relay.stop();
     mode(&site.path("flagsets"), 0o700);
+    assert!(unread, "{}", site.log());
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
@@ -554,9 +557,11 @@ fn a_key_the_relay_refuses_is_not_restored_while_another_connection_was_never_re
         mode(&site.path("apart/flagsets"), 0o000);
         (case.change)(&site, keys);
         let relay = site.start();
+        // the live key first: until the restored state is published every key gets 401, so only a 401 after a 200
+        // is the refusal of this run, and only then is it in the copy the stop leaves
         let changed = until(|| {
-            relay.value_of(refused).starts_with("HTTP/1.1 401")
-                && relay.value_of(live).starts_with("HTTP/1.1 200")
+            relay.value_of(live).starts_with("HTTP/1.1 200")
+                && relay.value_of(refused).starts_with("HTTP/1.1 401")
         });
         let unread = relay.readyz_says("flag-source-unread");
         relay.stop();

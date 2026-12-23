@@ -1,15 +1,17 @@
-//! A rule that cannot be evaluated is counted every time and told once for each flag and rule until the flag set is
-//! loaded again.
+//! A rule that cannot be evaluated is counted every time and told within the budget of five lines each second, for all
+//! flag sets and loads together (semaphore `flagdef/failure_log.go`).
 
 #![cfg(test)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
 use semaffore_core::evaluation::{evaluate_many, evaluate_one};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
 use semaffore_eval::{Clock, Context, Queries};
@@ -45,109 +47,171 @@ f:
           variation: off
 "#;
 
-/// One load of a flag set: a new state, so a new log with nothing told, the counter shared.
-fn load(yaml: &str, counter: &Arc<AtomicU64>) -> FlagSetState {
+/// The clock of the budget, moved by the test.
+#[derive(Default)]
+struct Millis(AtomicU64);
+impl Elapsed for Millis {
+    fn elapsed(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+}
+
+/// The log of a relay, over a clock the test holds.
+fn relay_log(clock: &Arc<Millis>) -> Arc<RuleFailureLog> {
+    let clock = Arc::clone(clock);
+    Arc::new(RuleFailureLog::default().with_clock(clock))
+}
+
+/// One load of a flag set, telling into the log of the relay.
+fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState {
     let flags = Flags::from_yaml(yaml).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let flags: BTreeMap<_, _> = flags.into_iter().collect();
-    let failures = Arc::new(RuleFailureLog::new(&flags, Arc::clone(counter)));
-    FlagSetState {
-        name: "main".to_owned(),
-        api_keys: Vec::new(),
-        flags: Arc::new(
-            flags
-                .into_iter()
-                .map(|(key, flag)| (key, Arc::new(flag)))
-                .collect(),
+    FlagSetState::shared(
+        name.to_owned(),
+        Vec::new(),
+        (
+            Arc::new(
+                flags
+                    .into_iter()
+                    .map(|(key, flag)| (key, Arc::new(flag)))
+                    .collect(),
+            ),
+            Arc::new(queries),
         ),
-        rejected: 0,
-        queries: Arc::new(queries),
-        version: "1".to_owned(),
-        terms: Arc::default(),
-        segments: None,
-        flag_segments: BTreeMap::new(),
-        failures,
-        record: None,
+        "1".to_owned(),
+        Arc::clone(failures),
+    )
+}
+
+fn context() -> Context {
+    Context {
+        key: "a-user-key".into(),
+        ..Context::default()
     }
 }
 
 #[tokio::test]
-async fn failing_evaluations_are_counted_and_told_once_until_a_reload() {
-    let log = capture_logs();
-    let counter = Arc::new(AtomicU64::new(0));
-    let ctx = Context {
-        key: "a-user-key".into(),
-        ..Context::default()
-    };
-    let set = load(DIRECT_RULES, &counter);
-    for _ in 0..3 {
-        let got = evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
-        assert_eq!(got.variation, "on");
+async fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_second() {
+    struct Case {
+        name: &'static str,
+        at: u64,
+        flag_set: &'static str,
+        evaluations: usize,
+        /// Lines this step adds, the failures counted after it and the `suppressed` of its first line.
+        want: (usize, u64, Option<u64>),
     }
-    let all = evaluate_many(&set, &std::collections::BTreeSet::new(), &ctx, &Fixed).await;
-    assert_eq!(all.len(), 1);
-    assert_eq!(counter.load(Ordering::Relaxed), 4, "every failure counts");
-    let told = log.text();
-    assert_eq!(
-        told.matches("error while evaluating the jsonlogic query")
-            .count(),
-        1,
-        "{told}"
-    );
-    assert!(
-        told.contains("rule_index=0")
-            && told.contains(r#"flag="f""#)
-            && told.contains(r#"flag_set="main""#),
-        "{told}"
-    );
-    assert!(
-        !told.contains("a-user-key") && !told.contains(r#""%""#),
-        "no context or document in the line: {told}"
-    );
-
-    // a load builds a new state: told again, the counter keeps counting
-    let set = load(DIRECT_RULES, &counter);
-    evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
-    evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
-    assert_eq!(counter.load(Ordering::Relaxed), 6);
-    assert_eq!(
-        log.text()
-            .matches("error while evaluating the jsonlogic query")
-            .count(),
-        2
-    );
+    // the steps of one relay: two flag sets name one flag file, each load of a set is a new state
+    let cases = [
+        Case {
+            name: "the first five of a second are told",
+            at: 0,
+            flag_set: "a",
+            evaluations: 20,
+            want: (5, 20, None),
+        },
+        Case {
+            name: "another flag set of the same file has no budget of its own",
+            at: 500,
+            flag_set: "b",
+            evaluations: 20,
+            want: (0, 40, None),
+        },
+        Case {
+            name: "the next second says how many were left out",
+            at: 1_000,
+            flag_set: "b",
+            evaluations: 3,
+            want: (3, 43, Some(35)),
+        },
+        Case {
+            name: "a loaded set is told again each time, none left out",
+            at: 4_000,
+            flag_set: "a",
+            evaluations: 3,
+            want: (3, 46, None),
+        },
+    ];
+    let log = capture_logs();
+    let clock = Arc::new(Millis::default());
+    let failures = relay_log(&clock);
+    for case in cases {
+        clock.0.store(case.at, Ordering::Relaxed);
+        let set = load(case.flag_set, DIRECT_RULES, &failures);
+        let before = log.text().len();
+        for _ in 0..case.evaluations {
+            let got = evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
+            assert_eq!(got.variation, "on", "{}", case.name);
+        }
+        let told = log.text().split_off(before);
+        let lines: Vec<&str> = told
+            .lines()
+            .filter(|line| line.contains("error while evaluating the jsonlogic query"))
+            .collect();
+        let (want_lines, want_count, want_suppressed) = case.want;
+        assert_eq!(lines.len(), want_lines, "{}: {told}", case.name);
+        assert_eq!(
+            failures.counter().load(Ordering::Relaxed),
+            want_count,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            told.matches("suppressed=").count(),
+            usize::from(want_suppressed.is_some()),
+            "{}: {told}",
+            case.name
+        );
+        if let Some(left) = want_suppressed {
+            assert!(
+                lines[0].contains(&format!("suppressed={left}")),
+                "{}: {told}",
+                case.name
+            );
+        }
+        for line in &lines {
+            assert!(
+                line.contains("rule_index=0")
+                    && line.contains(r#"flag="f""#)
+                    && line.contains(&format!(r#"flag_set="{}""#, case.flag_set)),
+                "{}: {line}",
+                case.name
+            );
+        }
+        assert!(
+            !told.contains("a-user-key") && !told.contains(r#""%""#),
+            "{}: no context or document in the line: {told}",
+            case.name
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_failing_rule_of_a_scheduled_step_is_told_once() {
+async fn a_failing_rule_of_a_scheduled_step_is_told() {
     let log = capture_logs();
-    let counter = Arc::new(AtomicU64::new(0));
-    let ctx = Context {
-        key: "a-user-key".into(),
-        ..Context::default()
-    };
-    let set = load(STEP_RULES, &counter);
+    let failures = relay_log(&Arc::default());
+    let set = load("main", STEP_RULES, &failures);
     for _ in 0..2 {
-        evaluate_one(&set, "f", &ctx, &Fixed).await.unwrap();
+        evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
     }
-    assert_eq!(counter.load(Ordering::Relaxed), 2, "every failure counts");
+    assert_eq!(
+        failures.counter().load(Ordering::Relaxed),
+        2,
+        "every failure counts"
+    );
     let told = log.text();
     assert_eq!(
         told.matches("error while evaluating the jsonlogic query")
             .count(),
-        1,
+        2,
         "{told}"
     );
 }
 
 #[tokio::test]
-async fn each_rule_of_each_flag_is_told_on_its_own() {
+async fn the_rules_of_all_flags_share_one_budget() {
     let log = capture_logs();
-    let counter = Arc::new(AtomicU64::new(0));
-    let ctx = Context {
-        key: "a-user-key".into(),
-        ..Context::default()
-    };
+    let failures = relay_log(&Arc::default());
     let yaml = r#"
 a:
   variations: {on: true, off: false}
@@ -161,16 +225,20 @@ b:
     - {query: '{"%":[3]}', variation: off}
   defaultRule: {variation: on}
 "#;
-    let set = load(yaml, &counter);
+    let set = load("main", yaml, &failures);
     for _ in 0..2 {
-        evaluate_many(&set, &std::collections::BTreeSet::new(), &ctx, &Fixed).await;
+        evaluate_many(&set, &std::collections::BTreeSet::new(), &context(), &Fixed).await;
     }
-    assert_eq!(counter.load(Ordering::Relaxed), 6, "every failure counts");
+    assert_eq!(
+        failures.counter().load(Ordering::Relaxed),
+        6,
+        "every failure counts"
+    );
     let told = log.text();
     assert_eq!(
         told.matches("error while evaluating the jsonlogic query")
             .count(),
-        3,
+        5,
         "{told}"
     );
 }

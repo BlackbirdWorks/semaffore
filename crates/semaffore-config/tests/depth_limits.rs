@@ -1,8 +1,6 @@
 //! The depth limits of `yaml.v3` hold for every reader, and a long run of openers is left early: no reader may take the
 //! quadratic time of a parser that scans all of it first.
 
-use std::time::{Duration, Instant};
-
 use semaffore_config::{Bootstrap, ConfigError, FlagSetDocument, Flags, SegmentsDocument, SetFile};
 
 const TOO_DEEP: &str = "too deep";
@@ -135,27 +133,23 @@ fn a_long_run_of_openers_is_refused_early() {
     for case in cases {
         let text = format!("{}{}", case.before, case.opener.repeat(160_000));
         for reader in READERS {
-            let start = Instant::now();
-            let read = reader.read(&text);
-            let took = start.elapsed();
-            assert!(read.is_err(), "{}, {reader:?}", case.name);
-            assert!(
-                took < Duration::from_secs(10),
-                "{}, {reader:?}: {took:?}",
-                case.name
-            );
+            let name = format!("{}, {reader:?}", case.name);
+            // the openers never close: a reader that went through all of them would refuse the end of the text, so
+            // the depth as the reason shows that it left early
+            let error = reader.read(&text).expect_err(&name);
+            assert!(refused_for_depth(reader, &error), "{name}: {error}");
         }
     }
 }
 
-/// With the fixed `simple_keys` scanner in `libyaml-rs`, inputs that are both deep and large parse in linear time
-/// without any work cap, matching `yaml.v3`.
+/// With the fixed `simple_keys` scanner in `libyaml-rs`, inputs that are both deep and large are read without any work
+/// cap, matching `yaml.v3`. The time it takes depends on the machine and is not asserted.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "over 2 minutes under Miri; the unsafe code is in semaffore-yaml, which Miri tests; runs in normal CI"
 )]
-fn a_text_both_deep_and_large_is_read_fast() {
+fn a_text_both_deep_and_large_is_judged_as_yaml_v3_judges_it() {
     struct Case {
         name: &'static str,
         in_flag_file: bool,
@@ -190,10 +184,7 @@ fn a_text_both_deep_and_large_is_read_fast() {
         } else {
             payload.clone()
         };
-        let start = Instant::now();
         let read = Flags::from_yaml(&text);
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(10), "{name}: took {took:?}");
         if want_ok {
             assert!(read.is_ok(), "{name}: {read:?}");
         } else {

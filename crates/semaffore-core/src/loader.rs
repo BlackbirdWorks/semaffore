@@ -42,12 +42,13 @@ use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
 use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
 use crate::round::{Long, Round};
-use crate::rulefail::RuleFailureLog;
 use crate::segments::SegmentSetup;
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
-use crate::state::{FlagMap, FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use crate::state::{
+    FlagMap, FlagSetState, Parse, Parsed, Registry, SegmentsHandle, Snapshot, Status,
+};
 
 /// One place that holds flag set files: a connection and a prefix or one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +331,15 @@ type SetParsed = (Result<SetFile, String>, Option<Arc<SetFile>>);
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
     let parsed = read_set_file(&object.body, key);
     (object, parsed)
+}
+
+/// The `segment()` terms of each flag that has some.
+fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentTerm>> {
+    flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .filter(|(_, terms)| !terms.is_empty())
+        .collect()
 }
 
 /// The flags of a parsed file, each behind the pointer that every holder of it shares.
@@ -677,6 +687,13 @@ struct CachedFlags {
     modified: Option<jiff::Timestamp>,
     /// The checksum of the good content.
     digest: Option<ContentDigest>,
+    /// The parses this object refers to: of its good content, and of the content it was refused for.
+    #[expect(
+        dead_code,
+        reason = "held so that the parse lives while this object refers to it"
+    )]
+    parse: Option<Arc<Parse>>,
+    refusal: Option<Arc<Parse>>,
 }
 
 #[derive(Debug, Clone)]
@@ -764,6 +781,8 @@ pub struct LoaderStats {
     pub queries_parsed: usize,
     /// Parses of fetched documents started so far: the result of a pass that was dropped is taken without a new one.
     pub documents_parsed: usize,
+    /// Parses of flag files that some object refers to now: a content that two objects hold is one.
+    pub flag_parses_held: usize,
 }
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
@@ -1423,11 +1442,21 @@ impl Loader {
                 ));
                 continue;
             }
-            let (flags, _, queries, left_out) =
+            let (flags, unknown, queries, left_out) =
                 read_flags(&object.body, &self.refused_span_headers).ok()?;
             rejected = rejected.saturating_add(left_out);
             let queries = Arc::new(queries);
             let flags = Arc::new(shared_flags(flags));
+            let digest = ContentDigest::of(&object.body);
+            let parse = self.registry.parses().keep(
+                digest.clone(),
+                Ok(Parsed {
+                    flags: Arc::clone(&flags),
+                    queries: Arc::clone(&queries),
+                    unknown,
+                    rejected: left_out,
+                }),
+            );
             let version = Version::new("restored");
             flag_files.push((
                 id,
@@ -1441,7 +1470,9 @@ impl Loader {
                     refused: None,
                     body: Arc::clone(&object.body),
                     modified: object.modified,
-                    digest: Some(ContentDigest::of(&object.body)),
+                    digest: Some(digest),
+                    parse: Some(parse),
+                    refusal: None,
                 },
             ));
             parts.push((flags, queries));
@@ -1450,15 +1481,7 @@ impl Loader {
             return None;
         }
         let (flags, queries) = Self::merge_parts(parts);
-        let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
-            .iter()
-            .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-            .filter(|(_, terms)| !terms.is_empty())
-            .collect();
-        let log = Arc::new(RuleFailureLog::new(
-            flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-            self.registry.rule_failure_counter(),
-        ));
+        let terms = terms_of(&flags, &queries);
         // as a build: no segments document, no provider
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
@@ -1484,7 +1507,7 @@ impl Loader {
             record.api_keys.clone(),
             (flags, queries),
             format!("restored-{}", record.id),
-            log,
+            self.registry.rule_failure_log(),
         )
         .with_segments(Arc::new(terms), segments);
         state.record = Some(Arc::clone(record));
@@ -1978,13 +2001,14 @@ impl Loader {
 
     /// The counters of the loader.
     #[must_use]
-    pub const fn stats(&self) -> LoaderStats {
+    pub fn stats(&self) -> LoaderStats {
         LoaderStats {
             documents_parsed: self
                 .set_parsing
                 .started()
                 .saturating_add(self.flags_parsing.started())
                 .saturating_add(self.segments_parsing.started()),
+            flag_parses_held: self.registry.parses().len(),
             ..self.stats
         }
     }
@@ -2363,23 +2387,16 @@ impl Loader {
                 return previous.map(|(file, content)| (file, false, content));
             }
         };
-        let parse_of = (id.clone(), object.version.clone());
-        let key = info.key.clone();
-        let refused = Arc::clone(&self.refused_span_headers);
-        let (object, parsed) = self
-            .flags_parsing
-            .run(parse_of, move || parse_flags(object, &key, &refused))
-            .await;
-        match parsed {
-            Ok((flags, unknown, queries, rejected)) => {
+        let digest = ContentDigest::of(&object.body);
+        let (object, parse) = self.parsed_flags(&id, object, digest.clone()).await;
+        match parse.as_ref() {
+            Ok(parsed) => {
                 self.unknown_fields.insert(
                     id.clone(),
-                    UnknownFields::of("flags", &id, &object.body, unknown),
+                    UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone()),
                 );
-                let queries = Arc::new(queries);
-                self.stats.queries_parsed =
-                    self.stats.queries_parsed.saturating_add(queries.parses());
-                let kept = Arc::new(shared_flags(flags));
+                let flags = Arc::clone(&parsed.flags);
+                let queries = Arc::clone(&parsed.queries);
                 let content = object.version.clone();
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
@@ -2389,18 +2406,21 @@ impl Loader {
                         version: object.version,
                         content: content.clone(),
                         good: true,
-                        flags: Arc::clone(&kept),
-                        rejected,
+                        flags: Arc::clone(&flags),
+                        rejected: parsed.rejected,
                         queries: Arc::clone(&queries),
                         refused: None,
                         body,
                         modified: modified_of(info),
-                        digest: Some(ContentDigest::of(&object.body)),
+                        digest: Some(digest),
+                        parse: Some(parse),
+                        refusal: None,
                     },
                 );
-                Some(((kept, queries), true, content))
+                Some(((flags, queries), true, content))
             }
             Err(reason) => {
+                let reason = reason.clone();
                 let first = self
                     .flag_files
                     .get(&id)
@@ -2411,18 +2431,62 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, "flags", &id, (ProblemKind::Invalid, reason), kept);
-                self.remember_refused_flags(id, &info.version, object.version);
+                self.remember_refused_flags(id, &info.version, object.version, parse);
                 previous.map(|(file, content)| (file, false, content))
             }
         }
     }
 
+    /// The parse of a fetched flag file: the one an object with the same bytes refers to, else a new one (semaphore
+    /// `stage.parsedFlags`). The name decides whether the bytes are read at all, so a parse is shared only between YAML
+    /// names.
+    async fn parsed_flags(
+        &mut self,
+        id: &ObjectId,
+        object: Object,
+        digest: ContentDigest,
+    ) -> (Object, Arc<Parse>) {
+        let yaml = require_yaml(&id.1).is_ok();
+        if yaml && let Some(held) = self.registry.parses().find(&digest) {
+            return (object, held);
+        }
+        let parse_of = (id.clone(), object.version.clone());
+        let key = id.1.clone();
+        let refused = Arc::clone(&self.refused_span_headers);
+        let (object, parsed) = self
+            .flags_parsing
+            .run(parse_of, move || parse_flags(object, &key, &refused))
+            .await;
+        let parse = parsed.map(|(flags, unknown, queries, rejected)| {
+            self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(queries.parses());
+            Parsed {
+                flags: Arc::new(shared_flags(flags)),
+                queries: Arc::new(queries),
+                unknown,
+                rejected,
+            }
+        });
+        let parse = if yaml {
+            self.registry.parses().keep(digest, parse)
+        } else {
+            Arc::new(parse)
+        };
+        (object, parse)
+    }
+
     /// Remember that the object of `listed` was read and refused: an entry that had good content keeps it, one that
     /// never loaded gets an entry that holds only the refusal, so the object is not read again until it changes.
-    fn remember_refused_flags(&mut self, id: ObjectId, listed: &Version, read: Version) {
+    fn remember_refused_flags(
+        &mut self,
+        id: ObjectId,
+        listed: &Version,
+        read: Version,
+        refusal: Arc<Parse>,
+    ) {
         if let Some(cached) = self.flag_files.get_mut(&id) {
             cached.version = listed.clone();
             cached.refused = Some(read);
+            cached.refusal = Some(refusal);
         } else {
             self.flag_files.insert(
                 id,
@@ -2437,6 +2501,8 @@ impl Loader {
                     body: Arc::default(),
                     modified: None,
                     digest: None,
+                    parse: None,
+                    refusal: Some(refusal),
                 },
             );
         }
@@ -2789,31 +2855,30 @@ impl Loader {
             .served
             .get(&def.name)
             .filter(|held| held.version == version);
-        let (shared, terms, log) = if let Some(held) = unchanged {
-            (
-                (Arc::clone(&held.flags), Arc::clone(&held.queries)),
-                Arc::clone(&held.terms),
-                Arc::clone(&held.failures),
-            )
-        } else {
-            let (flags, queries) = Self::merge_parts(parts);
-            let terms: BTreeMap<String, Vec<SegmentTerm>> = flags
-                .iter()
-                .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
-                .filter(|(_, terms)| !terms.is_empty())
-                .collect();
-            let log = Arc::new(RuleFailureLog::new(
-                flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-                self.registry.rule_failure_counter(),
-            ));
-            ((flags, queries), Arc::new(terms), log)
-        };
+        let (shared, terms) = unchanged.map_or_else(
+            || {
+                let (flags, queries) = Self::merge_parts(parts);
+                let terms = terms_of(&flags, &queries);
+                ((flags, queries), Arc::new(terms))
+            },
+            |held| {
+                (
+                    (Arc::clone(&held.flags), Arc::clone(&held.queries)),
+                    Arc::clone(&held.terms),
+                )
+            },
+        );
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.warn_undefined(def, segments.as_ref(), &terms);
-        let mut state =
-            FlagSetState::shared(def.name.clone(), def.api_keys.clone(), shared, version, log)
-                .with_segments(terms, segments);
+        let mut state = FlagSetState::shared(
+            def.name.clone(),
+            def.api_keys.clone(),
+            shared,
+            version,
+            self.registry.rule_failure_log(),
+        )
+        .with_segments(terms, segments);
         self.record_set(def, &mut state);
         state
     }
