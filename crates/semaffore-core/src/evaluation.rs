@@ -10,7 +10,7 @@ use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
-use crate::state::FlagSetState;
+use crate::state::{FlagSetState, SegmentsHandle};
 use crate::trace::{Attr, Child};
 use serde_json::Value;
 
@@ -56,39 +56,57 @@ fn describe_store(span: &mut Child, tally: Tally) {
     }
 }
 
+/// The terms of the flags `keys`, by the segments that serve them.
+fn terms_of<'s, 'k>(
+    set: &'s FlagSetState,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> Vec<(Arc<Segments>, Vec<&'s SegmentTerm>)> {
+    let mut by_segments: Vec<(Arc<Segments>, Vec<&SegmentTerm>)> = Vec::new();
+    // a set with no term (the usual bulk case) must not cost a search per flag
+    let keys = keys.into_iter().take_while(|_| !set.terms.is_empty());
+    for key in keys {
+        let Some(terms) = set.terms.get(key) else {
+            continue;
+        };
+        let Some(segments) = set.segments_of(key) else {
+            continue;
+        };
+        match by_segments
+            .iter_mut()
+            .find(|(known, _)| Arc::ptr_eq(known, segments))
+        {
+            Some((_, list)) => list.extend(terms),
+            None => by_segments.push((Arc::clone(segments), terms.iter().collect())),
+        }
+    }
+    by_segments
+}
+
 impl Batches {
+    /// Fetch what the rules of `keys` can ask; `None` is every flag of the set, whose terms were collected at load.
     async fn gather<'a>(
         set: &FlagSetState,
-        keys: impl IntoIterator<Item = &'a str>,
+        keys: Option<impl IntoIterator<Item = &'a str>>,
         ctx: &Context,
         span: &mut Child,
     ) -> Self {
         let trace = span.trace();
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
-        let mut by_segments: Vec<(Arc<Segments>, Vec<&SegmentTerm>)> = Vec::new();
-        // a set with no term (the usual bulk case) must not cost a search per flag
-        let keys = keys.into_iter().take_while(|_| !set.terms.is_empty());
-        for key in keys {
-            let Some(terms) = set.terms.get(key) else {
-                continue;
-            };
-            let Some(segments) = set.segments_of(key) else {
-                continue;
-            };
-            match by_segments
-                .iter_mut()
-                .find(|(known, _)| Arc::ptr_eq(known, segments))
-            {
-                Some((_, list)) => list.extend(terms),
-                None => by_segments.push((Arc::clone(segments), terms.iter().collect())),
+        let mut groups = Vec::new();
+        if let Some(keys) = keys {
+            for (segments, terms) in terms_of(set, keys) {
+                let fetched = segments
+                    .prefetch_terms_traced(terms, &eval_ctx, &trace)
+                    .await;
+                groups.push((segments, fetched));
             }
-        }
-        let mut groups = Vec::with_capacity(by_segments.len());
-        for (segments, terms) in by_segments {
-            let fetched = segments
-                .prefetch_terms_traced(terms, &eval_ctx, &trace)
-                .await;
-            groups.push((segments, fetched));
+        } else {
+            for (SegmentsHandle(segments), terms) in set.whole_terms() {
+                let fetched = segments
+                    .prefetch_terms_traced(terms, &eval_ctx, &trace)
+                    .await;
+                groups.push((Arc::clone(segments), fetched));
+            }
         }
         if span.is_on() {
             let mut total = Tally::default();
@@ -136,7 +154,7 @@ pub async fn evaluate_one_in<'a>(
     span: &mut Child,
 ) -> Option<Outcome<'a>> {
     let flag = set.flags.get(key)?;
-    let batches = Batches::gather(set, [key], ctx, span).await;
+    let batches = Batches::gather(set, Some([key]), ctx, span).await;
     let outcome = evaluate(
         flag,
         key,
@@ -172,7 +190,7 @@ pub async fn evaluate_many_in<'a>(
             .filter(|(key, _)| wanted.is_empty() || wanted.contains(*key))
     };
     let keys = chosen().map(|(key, _)| key.as_str());
-    let batches = Batches::gather(set, keys, ctx, span).await;
+    let batches = Batches::gather(set, (!wanted.is_empty()).then_some(keys), ctx, span).await;
     let mut out = Vec::with_capacity(if wanted.is_empty() {
         set.flags.len()
     } else {
