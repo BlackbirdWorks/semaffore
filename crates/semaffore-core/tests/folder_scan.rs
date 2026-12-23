@@ -885,7 +885,21 @@ async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
     const EMPTY_ELEMENT: &str =
         "flags: a key or prefix must not hold a NUL byte or an empty element";
     let oversized = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
+    const EXACTLY_ONE: &str = "flags: each entry sets exactly one of key and prefix";
+    let halves = format!("{{key: \"{0}.yaml\", prefix: \"{0}/\"}}", "k".repeat(600));
     let cases = [
+        (
+            "a key and a prefix, long together",
+            halves.as_str(),
+            EXACTLY_ONE,
+        ),
+        ("a key and a prefix", "{key: own/, prefix: /x}", EXACTLY_ONE),
+        ("neither a key nor a prefix", "{}", EXACTLY_ONE),
+        (
+            "an empty key and an empty prefix",
+            "{key: \"\", prefix: \"\"}",
+            EXACTLY_ONE,
+        ),
         (
             "a lone key with //",
             "{key: \"own//a.yaml\"}",
@@ -921,5 +935,25 @@ async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
         assert_eq!(rig.flags(), 0, "{name}");
         rig.pass().await;
         assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
+    }
+}
+
+/// Go `resolveLoc`: an empty `key` or `prefix` is one that is not set.
+#[tokio::test]
+async fn an_empty_key_or_prefix_is_not_set() {
+    let cases = [
+        ("an empty key", "{key: \"\", prefix: own/}"),
+        ("an empty prefix", "{key: own/a.yaml, prefix: \"\"}"),
+    ];
+    for (name, entry) in cases {
+        let store = Store::paged(1000);
+        store.put("own/a.yaml", FLAG);
+        store.put(
+            "sets/a.yaml",
+            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+        );
+        let mut rig = Rig::new(&store, None);
+        rig.pass().await;
+        assert_eq!(rig.flags(), 1, "{name}");
     }
 }

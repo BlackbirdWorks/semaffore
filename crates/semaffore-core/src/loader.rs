@@ -923,7 +923,7 @@ fn refused_entries(def: &SetDef) -> Option<String> {
             "the file lists more than {MAX_SET_ENTRIES} flag files and segments files"
         ));
     }
-    let prefixes = all().filter(|e| e.key.is_none() && e.prefix.is_some());
+    let prefixes = all().filter(|e| e.prefix.is_some());
     if prefixes.count() > MAX_PREFIX_ENTRIES {
         return Some(format!(
             "the file has more than {MAX_PREFIX_ENTRIES} prefix entries"
@@ -932,8 +932,10 @@ fn refused_entries(def: &SetDef) -> Option<String> {
     let flags = def.entries.iter().map(|entry| ("flags", entry));
     let segments = def.segment_entries.iter().map(|e| ("segments", e));
     flags.chain(segments).find_map(|(kind, entry)| {
-        let text = [entry.key.as_deref(), entry.prefix.as_deref()];
-        let problem = key_problem(&text.into_iter().flatten().collect::<String>())?;
+        let problem = match (&entry.key, &entry.prefix) {
+            (Some(text), None) | (None, Some(text)) => key_problem(text)?,
+            (Some(_), Some(_)) | (None, None) => "each entry sets exactly one of key and prefix",
+        };
         Some(format!("{kind}: {problem}"))
     })
 }
