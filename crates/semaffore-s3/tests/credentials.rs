@@ -198,11 +198,28 @@ fn key_rows() -> Vec<Row> {
     ]
 }
 
+/// Stands for the address of the scripted server in a credentials block.
+const SCRIPTED: &str = "SCRIPTED";
+
+/// Nothing listens here.
+const DEAD: &str = "http://127.0.0.1:1";
+
 /// The rows that ask the token service.
+// semaphore gives its token service client no endpoint of the environment: `stsEndpoint` is the only override
 fn token_service_rows() -> Vec<Row> {
+    let mut rows = explicit_rows();
+    for row in &mut rows {
+        row.environment
+            .push(("AWS_ENDPOINT_URL_STS", DEAD.to_owned()));
+        row.environment.push(("AWS_ENDPOINT_URL", DEAD.to_owned()));
+    }
+    rows
+}
+
+fn explicit_rows() -> Vec<Row> {
     let web = |more: &str, file: &str| {
         format!(
-            "    credentials:\n      type: webIdentity\n      roleArn: {ROLE}\n      tokenFile: {file}\n{more}"
+            "    credentials:\n      type: webIdentity\n      roleArn: {ROLE}\n      tokenFile: {file}\n      stsEndpoint: {SCRIPTED}\n{more}"
         )
     };
     vec![
@@ -242,7 +259,8 @@ fn token_service_rows() -> Vec<Row> {
             name: "an assumed role, with the chain as its source",
             credentials: format!(
                 "    credentials:\n      type: assumeRole\n      roleArn: {ROLE}\n      \
-                 externalId: {{fromEnv: EXTERNAL}}\n"
+                 externalId: {{fromEnv: EXTERNAL}}\n      \
+                 stsEndpoint: {SCRIPTED}\n"
             ),
             environment: chain(),
             answers: vec![issued("AssumeRole"), object()],
@@ -264,7 +282,7 @@ fn token_service_rows() -> Vec<Row> {
 
 /// The child process of one row: its environment is the one of the row, which the AWS SDK reads by itself.
 async fn read_as(row: Row, endpoint: &str) {
-    let settings = connection(endpoint, &row.credentials);
+    let settings = connection(endpoint, &row.credentials.replace(SCRIPTED, endpoint));
     let store = S3Source::connect("store", &settings, &var).await.unwrap();
     let got = store.read("f.json").await.map(drop);
     assert_eq!(got, row.read, "{}", row.name);

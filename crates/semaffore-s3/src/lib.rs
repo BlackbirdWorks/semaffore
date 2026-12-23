@@ -12,6 +12,8 @@
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
 //! names it, however many attempts it takes. It carries no bucket, key or error text.
 
+mod sts;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -224,9 +226,8 @@ impl S3Source {
             .retry
             .and_then(|r| r.max_backoff)
             .map_or(MAX_BACKOFF, semaffore_config::Duration::get);
-        let region = Region::new(connection.region.clone());
         let base = aws_config::defaults(BehaviorVersion::latest())
-            .region(region.clone())
+            .region(Region::new(connection.region.clone()))
             .timeout_config(timeouts(connection, attempts))
             .retry_config(
                 if adaptive(connection) {
@@ -256,7 +257,7 @@ impl S3Source {
         if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
             builder = builder.endpoint_url(endpoint);
         }
-        if let Some(provider) = Self::provider(name, connection, &base, &region, var).await? {
+        if let Some(provider) = Self::provider(name, connection, &base, var).await? {
             builder = builder.credentials_provider(provider);
         }
         let stats = Arc::new(S3Stats::default());
@@ -293,7 +294,6 @@ impl S3Source {
         name: &str,
         connection: &S3Connection,
         base: &aws_config::SdkConfig,
-        region: &Region,
         var: &Lookup,
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
         let incomplete = || S3BuildError::Credentials(name.to_owned());
@@ -328,19 +328,14 @@ impl S3Source {
                     .session_name
                     .clone()
                     .unwrap_or_else(|| "semaffore".to_owned());
-                let config = aws_config::provider_config::ProviderConfig::default()
-                    .with_region(Some(region.clone()));
-                let provider =
-                    aws_config::web_identity_token::WebIdentityTokenCredentialsProvider::builder()
-                        .static_configuration(aws_config::web_identity_token::StaticConfiguration {
-                            web_identity_token_file: file.into(),
-                            role_arn: role,
-                            session_name: session,
-                        })
-                        .configure(&config)
-                        .build();
+                let config = sts::config(base, block.sts_endpoint.as_deref());
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
-                    provider,
+                    sts::WebIdentity {
+                        sts: aws_sdk_sts::Client::new(&config),
+                        role,
+                        token_file: file.into(),
+                        session,
+                    },
                 )))
             }
             CredentialsKind::AssumeRole => {
@@ -352,7 +347,7 @@ impl S3Source {
                             .clone()
                             .unwrap_or_else(|| "semaffore".to_owned()),
                     )
-                    .configure(base);
+                    .configure(&sts::config(base, block.sts_endpoint.as_deref()));
                 if let Some(id) =
                     Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
                 {

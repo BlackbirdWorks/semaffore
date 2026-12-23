@@ -3312,7 +3312,10 @@ name = "semaffore-s3"
 version = "0.1.0"
 dependencies = [
  "aws-config",
+ "aws-credential-types",
  "aws-sdk-s3",
+ "aws-sdk-sts",
+ "aws-types",
  "base64 0.23.1",
  "opentelemetry 0.33.1",
  "opentelemetry_sdk 0.33.1",
