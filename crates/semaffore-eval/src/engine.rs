@@ -379,40 +379,32 @@ fn rule_matches(
         reached: Cell::new(false),
     };
     let result = query.evaluate(&eval_ctx, &recorder);
-    let asked = recorder.reached.get()
-        && query
-            .terms
-            .iter()
-            .zip(query.subjects(&eval_ctx))
-            .any(|(term, subject)| segments.asked(&term.name, subject.as_ref()));
-    if asked {
-        // every term of a rule that reached one is looked up: one failure makes the status
-        let failed = query
-            .terms
-            .iter()
-            .zip(query.subjects(&eval_ctx))
-            .any(|(term, subject)| segments.failed(&term.name, subject.as_ref()));
-        let stale = !failed
-            && query
+    if recorder.reached.get() {
+        // the subjects are read once, however many questions follow
+        let subjects = query.subjects(&eval_ctx);
+        let any = |test: fn(&dyn SegmentLookup, &str, Option<&Value>) -> bool| {
+            query
                 .terms
                 .iter()
-                .zip(query.subjects(&eval_ctx))
-                .any(|(term, subject)| segments.stale(&term.name, subject.as_ref()));
-        let unconfigured = query
-            .terms
-            .iter()
-            .zip(query.subjects(&eval_ctx))
-            .any(|(term, subject)| segments.unconfigured(&term.name, subject.as_ref()));
-        let now = if unconfigured {
-            SegmentStatus::NotConfigured
-        } else if failed {
-            SegmentStatus::StoreError
-        } else if stale {
-            SegmentStatus::Stale
-        } else {
-            SegmentStatus::Healthy
+                .zip(&subjects)
+                .any(|(term, subject)| test(segments, &term.name, subject.as_ref()))
         };
-        tally.status = tally.status.max(now);
+        if any(|s, name, subject| s.asked(name, subject)) {
+            // every term of a rule that reached one is looked up: one failure makes the status
+            let failed = any(|s, name, subject| s.failed(name, subject));
+            let stale = !failed && any(|s, name, subject| s.stale(name, subject));
+            let unconfigured = any(|s, name, subject| s.unconfigured(name, subject));
+            let now = if unconfigured {
+                SegmentStatus::NotConfigured
+            } else if failed {
+                SegmentStatus::StoreError
+            } else if stale {
+                SegmentStatus::Stale
+            } else {
+                SegmentStatus::Healthy
+            };
+            tally.status = tally.status.max(now);
+        }
     }
     match result {
         Ok(semaffore_rules::Match::Yes) => true,
