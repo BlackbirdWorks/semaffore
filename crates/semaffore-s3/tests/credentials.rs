@@ -205,7 +205,8 @@ fn key_rows() -> Vec<Row> {
     ]
 }
 
-/// A region that AWS does not have: without an `endpoint` the client asks a host that is not there.
+/// A region that AWS does not have. The HTTPS proxy of the child is [`DEAD`], so the request for the host of the
+/// region is refused on this machine and nothing leaves it.
 const NO_REGION: &str = "xx-nowhere-1";
 
 /// The rows of a connection with no `endpoint` while the environment names one.
@@ -217,7 +218,10 @@ fn no_endpoint_rows() -> Vec<Row> {
             "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ID}\n      \
             secretAccessKey: {fromEnv: SIGNING}\n    retry: {maxAttempts: 1}\n"
                 .to_owned(),
-        environment: vec![(variable, SCRIPTED.to_owned())],
+        environment: vec![
+            (variable, SCRIPTED.to_owned()),
+            ("HTTPS_PROXY", DEAD.to_owned()),
+        ],
         region_only: Some(NO_REGION),
         answers: vec![object()],
         read: Err(SourceError::failed("connect")),
@@ -357,7 +361,9 @@ async fn the_credentials_block_decides_who_signs() {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "the_credentials_block_decides_who_signs"]);
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("AWS_") {
+            let text = name.to_string_lossy().to_ascii_uppercase();
+            // the SDK reads the proxy variables too
+            if text.starts_with("AWS_") || text.ends_with("_PROXY") {
                 child.env_remove(name);
             }
         }
