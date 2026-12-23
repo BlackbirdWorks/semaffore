@@ -15,6 +15,10 @@ use tokio::sync::watch;
 struct PanickingSink;
 
 impl UsageSink for PanickingSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         _: &'a [UsageRecord],

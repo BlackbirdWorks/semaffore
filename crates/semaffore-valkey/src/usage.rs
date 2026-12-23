@@ -491,6 +491,10 @@ impl ValkeyUsageSink {
 }
 
 impl UsageSink for ValkeyUsageSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     /// One chunk as one transaction. A refusal is read by its reply code (Go `judge`): `ERR`, `NOPERM` and `WRONGTYPE`
     /// are final, every other reply leaves the counts owed. A `NOPERM` that names the marker command (`SET`) sends the
     /// chunk again without a marker (Go `resendUnmarked`). A lost answer is [`UsageError::Lost`] when a marker was
