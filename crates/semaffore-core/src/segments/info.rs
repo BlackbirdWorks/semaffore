@@ -7,6 +7,12 @@ use std::sync::atomic::Ordering;
 use super::{BreakerState, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
 
 /// The segment stores of the connections, by name.
+///
+/// ```
+/// use semaffore_core::segments::Stores;
+///
+/// assert!(Stores::default().0.is_empty());
+/// ```
 #[derive(Clone, Default)]
 pub struct Stores(pub BTreeMap<String, Arc<dyn Store>>);
 
@@ -69,6 +75,15 @@ pub struct HeldSets {
 
 /// What the flag sets share of the dynamic segments: one binding for each segments file and connection, counted once
 /// however many flag sets use it (semaphore `Bindings`).
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{Bindings, Segments, SystemTicker};
+///
+/// let mut bindings = Bindings::default();
+/// bindings.add(&Segments::new(Arc::new(SystemTicker::start()), 256));
+/// assert_eq!((bindings.live(), bindings.snapshots().len()), (0, 0));
+/// ```
 #[derive(Debug, Default)]
 pub struct Bindings {
     live: BTreeSet<usize>,
@@ -155,6 +170,14 @@ impl Segments {
     }
 
     /// The state of the dynamic segments here.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{SegmentStates, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert_eq!(segments.info(), SegmentStates::default());
+    /// ```
     #[must_use]
     pub fn info(&self) -> SegmentStates {
         let lookups = self.lookups.values().map(|seg| {

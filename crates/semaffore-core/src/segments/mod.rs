@@ -268,6 +268,14 @@ pub fn client_span(
 
 /// The client span of one send of background work: `commands` are the words of each command sent, and the name and
 /// the size are those of the request path ([`client_span`]).
+///
+/// ```
+/// use semaffore_core::segments::sent_span;
+/// use semaffore_core::trace::Trace;
+///
+/// let span = sent_span(&Trace::off(), "valkey", false, &[vec!["GET", "key"]]);
+/// assert!(!span.is_on());
+/// ```
 pub fn sent_span(
     trace: &Trace,
     system: &'static str,

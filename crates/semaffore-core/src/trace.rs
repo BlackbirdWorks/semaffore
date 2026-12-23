@@ -213,7 +213,7 @@ pub trait Parent: Send + Sync {
 
 /// The handle that a call path carries to start child spans.
 ///
-/// It is passed explicitly: no thread-local, no `tracing` span ([`PassTrace`] hands the one of a flag source pass to
+/// It is passed explicitly: no thread-local, no `tracing` span ([`PassTrace`] hands the one of a flag source or segment pass to
 /// the sources, whose port takes none). With tracing off it holds nothing, and [`Trace::child`]
 /// creates and allocates nothing.
 #[derive(Clone, Default)]

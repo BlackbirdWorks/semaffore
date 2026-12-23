@@ -699,6 +699,15 @@ impl Status {
     }
 
     /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
+    ///
+    /// ```
+    /// use semaffore_core::segments::Stores;
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.set_adapters(Stores::default(), None);
+    /// assert!(status.exporter().is_none());
+    /// ```
     pub fn set_adapters(&self, stores: Stores, exporter: Option<Arc<Flusher>>) {
         let _ = self.segment_stores.set(stores);
         if let Some(exporter) = exporter {
