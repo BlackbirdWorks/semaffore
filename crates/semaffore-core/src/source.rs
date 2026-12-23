@@ -166,6 +166,9 @@ pub trait Source: Send + Sync {
         self.list_paged(prefix)
     }
 
+    /// No flag set names `place` (a prefix or a key) any more: drop what was kept to go on with its listing.
+    fn forget_listing(&self, _place: &str) {}
+
     /// Whether [`Source::list_folder`] works.
     fn lists_folders(&self) -> bool {
         false
