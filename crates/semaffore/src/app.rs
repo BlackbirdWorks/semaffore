@@ -1091,7 +1091,8 @@ pub async fn start_watchdog(
         }
     };
     tokio::select! {
-        () = read => {}
+        // the deadline is looked at first: with both ready, the check below decides, and its row runs it every time
+        biased;
         () = expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
@@ -1104,6 +1105,7 @@ pub async fn start_watchdog(
                 return Err(RunError::StartTimeout);
             }
         }
+        () = read => {}
         _ = signal_rx.changed() => {}
     }
     std::future::pending().await
