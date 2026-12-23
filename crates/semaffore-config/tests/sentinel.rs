@@ -49,3 +49,29 @@ fn sentinel_is_refused_naming_the_limit() {
         }
     }
 }
+
+/// Semaphore refuses every `client` setting that reads from replicas (`valkeydial`, "replica reads can deliver an older
+/// flag state"), so no relay reads from a replica.
+#[test]
+fn replica_read_settings_of_the_client_block_are_refused() {
+    let settings = [
+        "ReplicaOnly: true",
+        "replicaOnly: true",
+        "SendToReplicas: true",
+        "ReplicaSelector: true",
+        "ReadNodeSelector: true",
+    ];
+    for setting in settings {
+        let yaml = format!(
+            "version: 2\nconnections:\n  vk: {{type: valkey, addresses: ['127.0.0.1:6379'], client: {{{setting}}}}}\nflagSets:\n  sources:\n    - {{connection: vk}}\n"
+        );
+        let name = setting.split(':').next().unwrap_or_default();
+        match Bootstrap::from_yaml(&yaml) {
+            Err(ConfigError::NotSupported { key }) => assert!(
+                key.starts_with(&format!("connections.vk.client.{name}")),
+                "{setting}: {key}"
+            ),
+            other => panic!("{setting}: {other:?}"),
+        }
+    }
+}

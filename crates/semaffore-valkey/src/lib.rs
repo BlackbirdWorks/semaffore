@@ -34,13 +34,14 @@ use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
-    Command, InitError, MetaRead, Reply, SdkMeta, SpanNames, Store, StoreError, WatchRead,
-    client_span,
+    Command, DialState, InitError, MetaRead, Reply, SdkMeta, SpanNames, Store, StoreError,
+    WatchRead, client_span, sent_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
+use semaffore_core::trace::{Attr, Child, Component, PassTrace, SharedTracer, SpanKind, Trace};
 use thiserror::Error;
 use tokio::time::Instant;
+use tokio::time::error::Elapsed;
 
 mod connector;
 pub mod shards;
@@ -119,6 +120,8 @@ pub enum ValkeyBuildError {
 /// Deployment settings that the bootstrap does not carry (yet).
 #[derive(Debug, Clone, Default)]
 pub struct GlideOptions {
+    /// The segment pass that the calls of the background work are told under.
+    pub pass_trace: PassTrace,
     /// Use the cluster client without asking the server. When unset, the server is asked at the connect whether it is
     /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
     pub cluster: bool,
@@ -141,6 +144,8 @@ pub struct GlideOptions {
     pub system_roots: Option<dial::SystemRoots>,
     /// The wait between the tries of the connection that is not made yet; `None` is a timer. A test drives it.
     pub retry_waiter: Option<RetryWaiter>,
+    /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
+    pub dial_tracer: Option<DialTracer>,
 }
 
 impl GlideOptions {
@@ -170,6 +175,22 @@ impl GlideOptions {
 /// ```
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+/// The tracer of the background work of a store: the dial of the connection and the recheck of the transaction.
+///
+/// ```
+/// use semaffore_valkey::GlideOptions;
+///
+/// assert!(GlideOptions::default().dial_tracer.is_none());
+/// ```
+#[derive(Clone)]
+pub struct DialTracer(pub SharedTracer);
+
+impl std::fmt::Debug for DialTracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DialTracer")
+    }
+}
 
 impl std::fmt::Debug for RetryWaiter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -321,12 +342,15 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The tracer of the background work of the store.
+    tracer: Option<DialTracer>,
     /// The task of the last read of the slots; ended with the store.
     reload: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The task that owns the connection's life ([`connector`]); ended with the store.
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Whether the connection was made, as lookups wait for it (Go: `connection.first`).
     phases: Arc<connector::Phases>,
+    pass_trace: PassTrace,
     read_retry: bool,
     /// The reconnect wait the client was configured with.
     reconnect: Option<glide::BackoffStrategy>,
@@ -1098,6 +1122,7 @@ impl ValkeyStore {
             bound: connect_timeout,
             retry: CONNECT_RETRY,
             waiter: options.waiter(),
+            tracer: options.dial_tracer.clone(),
             endpoint: Arc::clone(&endpoint),
             phases: Arc::clone(&phases),
         });
@@ -1108,6 +1133,7 @@ impl ValkeyStore {
             cluster_link,
             late: Mutex::new(Some(connector)),
             phases,
+            pass_trace: options.pass_trace.clone(),
             tx: Arc::new(Transaction {
                 on: AtomicBool::new(conn.atomic.unwrap_or(true)),
                 explicit: conn.atomic.is_some(),
@@ -1123,6 +1149,7 @@ impl ValkeyStore {
             eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
+            tracer: options.dial_tracer.clone(),
             reload: Mutex::new(None),
             read_retry: retries_of(conn),
             reconnect,
@@ -1412,7 +1439,8 @@ impl ValkeyStore {
         let mut ping = pipe();
         ping.cmd("PING");
         let limit = self.io_timeout.max(Duration::from_secs(1));
-        match tokio::time::timeout(limit, self.run(&ping)).await {
+        let send = tokio::time::timeout(limit, self.run(&ping));
+        match self.reported(&[vec!["PING"]], false, send).await {
             Ok(Ok(_)) => {
                 self.note(true);
                 Check::Passed
@@ -1441,7 +1469,9 @@ impl ValkeyStore {
         };
         let mut pipeline = pipe();
         pipeline.cmd("HMGET").arg(&key).arg("version");
-        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await {
+        let words = [vec!["HMGET", key.as_str(), "version"]];
+        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+        match self.reported(&words, false, send).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => match err.err_code() {
                     "WRONGTYPE" => Check::Passed,
@@ -1490,8 +1520,10 @@ impl ValkeyStore {
             return Check::Failed(Class::NotUsed, "");
         };
         for (name, words) in probe_commands(plan, false) {
-            let pipeline = pipeline_of(&[words]);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let pipeline = pipeline_of(std::slice::from_ref(&words));
+            let listed = [words.iter().map(String::as_str).collect()];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&listed, false, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
@@ -1515,7 +1547,12 @@ impl ValkeyStore {
         let calls = groups.iter().map(|group| async move {
             let mut pipeline = pipeline_of(group);
             pipeline.atomic();
-            tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await
+            let listed: Vec<Vec<&str>> = group
+                .iter()
+                .map(|words| words.iter().map(String::as_str).collect())
+                .collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            self.reported(&listed, true, send).await
         });
         let mut denied = false;
         for answer in futures::future::join_all(calls).await {
@@ -1704,7 +1741,11 @@ impl ValkeyStore {
             .load_full()
             .and_then(|plan| probe_commands(&plan, true).into_iter().next())
             .map(|(_, words)| words);
+        let tracer = self.tracer.clone();
         let task = tokio::spawn(async move {
+            // background work with a root span of its own, never a child of the request that claimed it (semaphore
+            // `startRetryTx`); dropping it ends it
+            let _span = tracer.map(|t| t.0.background(Component::Segments, "transaction recheck"));
             // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
             let mut guard = Claim {
                 tx: Arc::clone(&tx),
@@ -2088,6 +2129,27 @@ impl ValkeyStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
+    /// One send of background work with its client span under the segment pass of this task.
+    async fn reported(
+        &self,
+        commands: &[Vec<&str>],
+        atomic: bool,
+        send: impl Future<Output = Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>>,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let trace = self.pass_trace.current_segments();
+        let mut call = ClientCall::new(sent_span(&trace, Some(span_names(atomic)), commands));
+        let answer = send.await;
+        match &answer {
+            Ok(Ok(values)) => {
+                call.ended = true;
+                Self::settle(&mut call.span, values);
+            }
+            Ok(Err(_)) => call.failed(FAILED, "the call failed"),
+            Err(_) => call.failed(TIMED_OUT, "the call timed out"),
+        }
+        answer
+    }
+
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
         let mut members = HashSet::new();
         let mut cursor = String::from("0");
@@ -2099,7 +2161,10 @@ impl ValkeyStore {
                 .arg(&cursor)
                 .arg("COUNT")
                 .arg(SCAN_COUNT);
-            let page = tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await;
+            let count = SCAN_COUNT.to_string();
+            let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let page = self.reported(&words, false, send).await;
             let values = match page {
                 Ok(Ok(values)) => values,
                 Ok(Err(err)) => {
@@ -2182,6 +2247,14 @@ impl Store for ValkeyStore {
         "valkey"
     }
 
+    fn dial_state(&self) -> DialState {
+        match self.phases.now() {
+            connector::Phase::Dialing => DialState::Connecting,
+            connector::Phase::Down => DialState::Failed,
+            connector::Phase::Up => DialState::Connected,
+        }
+    }
+
     fn dialing(&self) -> bool {
         self.phases.now() == connector::Phase::Dialing
     }
@@ -2239,7 +2312,9 @@ impl Store for ValkeyStore {
         Box::pin(async move {
             let mut pipeline = pipe();
             pipeline.cmd("SCARD").arg(key);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let words = [vec!["SCARD", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     match values.into_iter().next() {
@@ -2280,8 +2355,9 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
-            {
+            let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
                     Ok(values.iter().map(decode_meta).collect())
@@ -2327,8 +2403,11 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
-            {
+            let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
+            let words: Vec<Vec<&str>> =
+                gets.chain(meta.iter().map(|key| meta_words(key))).collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
                     let (gets, hashes) = values.split_at(versions.len());
@@ -2357,7 +2436,9 @@ impl Store for ValkeyStore {
         Box::pin(async move {
             let mut pipeline = pipe();
             pipeline.cmd("GET").arg(key);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let words = [vec!["GET", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     match values.into_iter().next() {
@@ -2383,6 +2464,11 @@ impl Store for ValkeyStore {
             }
         })
     }
+}
+
+/// The words of the `HMGET` of one metadata key.
+fn meta_words(key: &str) -> Vec<&str> {
+    ["HMGET", key].into_iter().chain(META_FIELDS).collect()
 }
 
 /// The batches of a lookup call on a cluster (semaphore `groupsOf`), each the places of its commands of one hash slot:

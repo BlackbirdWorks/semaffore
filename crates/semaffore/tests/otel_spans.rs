@@ -11,7 +11,8 @@ use base64::Engine;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
-use semaffore_core::source::BoxFuture;
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
+use semaffore_core::state::Registry;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
@@ -256,7 +257,7 @@ async fn background_span_is_a_new_root_with_its_component() {
 
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
-    use semaffore_core::state::{Registry, Status as Readiness};
+    use semaffore_core::state::Status as Readiness;
     use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
@@ -668,7 +669,7 @@ async fn run_one_meta_pass(registry: Arc<semaffore_core::state::Registry>, trace
 async fn segment_background_spans_are_roots_with_connection_attribute() {
     use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
-    use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+    use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -915,4 +916,443 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
         Some("timeout")
     );
     assert_eq!(span.status, Status::error("timeout"));
+}
+
+/// A loader of one flag set of one flag, from files in `dir`.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a fixture of tests: a failure ends the test"
+)]
+async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
+    std::fs::create_dir_all(dir.join("sets")).unwrap();
+    std::fs::write(
+        dir.join("sets/a.yaml"),
+        "name: a\nflags:\n  - key: f.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("f.yaml"),
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let port = semaffore_testhelpers::free_port();
+    let yaml = format!(
+        "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+        dir.display(),
+    );
+    semaffore::wire::from_bootstrap(
+        &semaffore_config::Bootstrap::from_yaml(&yaml).unwrap(),
+        &|_| None,
+    )
+    .await
+    .unwrap()
+}
+
+async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
+    let parts = one_set_parts(dir).await;
+    semaffore_core::loader::Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(semaffore_core::state::Status::new()),
+    )
+}
+
+/// Semaphore `lane.endPass`: the span of a pass says how many keys the listings held and how many flag sets changed.
+#[tokio::test]
+async fn the_poll_span_counts_what_was_listed_and_what_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let mut loader =
+        one_set_loader(dir.path())
+            .await
+            .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+                &settings(false, &[]),
+                exporter.clone(),
+            )));
+    loader.pass().await;
+    loader.pass().await;
+    let got: Vec<(String, String)> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .iter()
+        .filter(|span| span.name == "flagsource poll")
+        .map(|span| {
+            let attrs = seg_attrs(span);
+            (
+                attrs["semaphore.flagsource.listed"].clone(),
+                attrs["semaphore.flagsource.changed"].clone(),
+            )
+        })
+        .collect();
+    let want = [("1", "1"), ("1", "0")].map(|(l, c)| (l.to_owned(), c.to_owned()));
+    assert_eq!(got, want);
+}
+
+/// A source whose listing never answers; it says when it was asked.
+struct Hanging(Arc<tokio::sync::Notify>);
+
+impl semaffore_core::source::Source for Hanging {
+    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        self.0.notify_one();
+        Box::pin(std::future::pending())
+    }
+
+    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Semaphore `lane.endPass`: a pass that the stop of the relay cuts is `cancelled`, which is not an error.
+#[tokio::test]
+async fn a_pass_that_is_cut_has_the_cancelled_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let exporter = InMemorySpanExporter::default();
+    let mut parts = one_set_parts(dir.path()).await;
+    parts
+        .sources
+        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+    let mut loader = semaffore_core::loader::Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(semaffore_core::state::Status::new()),
+    )
+    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    )));
+    tokio::select! {
+        biased;
+        _ = loader.pass() => unreachable!("the listing never answers"),
+        () = asked.notified() => {}
+    }
+    let spans = exporter.get_finished_spans().unwrap();
+    let poll = spans
+        .iter()
+        .find(|span| span.name == "flagsource poll")
+        .unwrap();
+    assert_eq!(poll.status, opentelemetry::trace::Status::Unset);
+    assert_eq!(seg_attrs(poll)["semaphore.flagsource.result"], "cancelled");
+}
+
+/// Semaphore `lane.endPass` of a pass abandoned at its bound (`lane.readPass`): the result is `failed`, an error.
+#[tokio::test]
+async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
+    use semaffore_core::poll::{PollSettings, Waiter};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let exporter = InMemorySpanExporter::default();
+    let mut parts = one_set_parts(dir.path()).await;
+    parts
+        .sources
+        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+    let loader = semaffore_core::loader::Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(semaffore_core::state::Status::new()),
+    )
+    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    )));
+    let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, bound.clone());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let lanes = tokio::spawn(semaffore_core::supervisor::run_lanes(
+        loader,
+        semaffore_core::supervisor::Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: semaffore_core::poll::Spread::new(1),
+        },
+        stopped,
+        None,
+        None,
+    ));
+    asked.notified().await;
+    bound.tick();
+    let ended = || {
+        exporter
+            .get_finished_spans()
+            .unwrap()
+            .into_iter()
+            .find(|span| span.name == "flagsource poll")
+    };
+    let finished = async || ended().is_some();
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), finished).await);
+    let poll = ended().unwrap();
+    assert_eq!(poll.status, opentelemetry::trace::Status::error("failed"));
+    assert_eq!(seg_attrs(&poll)["semaphore.flagsource.result"], "failed");
+    stop.send(true).unwrap();
+    bound.tick();
+    lanes.await.unwrap();
+}
+
+/// A request that goes away (its client closed the connection) is not the bound of the check: semaphore runs the check
+/// apart from its requests, so their leaving is no failure of it.
+#[tokio::test]
+async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    let check = Arc::new(
+        BoundedCheck::new(
+            Arc::clone(&places),
+            Duration::from_secs(2),
+            (waiter.clone(), waiter),
+            clock,
+            Duration::from_secs(3600),
+        )
+        .with_tracer(Some(tracer)),
+    );
+    let request = tokio::spawn({
+        let check = Arc::clone(&check);
+        async move { check.check_now("a", &["a".to_owned()]).await }
+    });
+    // the pass is asked after the span of the check started
+    let asked = async || places.asked_places().contains(&0);
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), asked).await);
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    let got: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|span| span.name == "configsync check")
+        .map(|span| span.status)
+        .collect();
+    assert_eq!(got, [opentelemetry::trace::Status::Unset]);
+}
+
+/// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
+#[tokio::test]
+async fn the_store_check_has_a_root_span_until_it_passes() {
+    use semaffore_config::SegmentsDocument;
+    use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Store};
+    use semaffore_testhelpers::{ManualTicker, MemoryStore};
+    use std::collections::BTreeMap;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let store = Arc::new(MemoryStore::new());
+    // not connected, then refused, then passed
+    store.script_init([None, Some(Err(InitError::Transaction)), Some(Ok(()))]);
+    let shared: Arc<dyn Store> = store;
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
+        stores: BTreeMap::from([("audiences".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(
+        "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
+    )
+    .unwrap();
+    let segments = setup.build(&doc.segments);
+    for _ in 0..4 {
+        segments
+            .probe_store_traced("audiences", Some(&tracer))
+            .await;
+    }
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 3, "a check that passed is not run again");
+    // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
+    assert_segment_span(&spans[0], "segments store check", true);
+    assert_segment_span(&spans[1], "segments store check", true);
+    assert_segment_span(&spans[2], "segments store check", false);
+}
+
+/// Semaphore `Gate.check`: one span for each round, failed when the check is cut at its bound, also when a second
+/// request takes the check over.
+#[tokio::test]
+async fn a_check_that_is_cut_is_one_failed_span() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let places_wait: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    // no lane runs the place, so a check never ends by itself
+    let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &places_wait));
+    let (bound, slot) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let check = BoundedCheck::new(
+        places,
+        Duration::from_secs(2),
+        (bound.clone(), slot.clone()),
+        clock,
+        Duration::from_secs(3600),
+    )
+    .with_tracer(Some(tracer));
+    let names = ["a".to_owned()];
+    let until = async |waiter: &ManualWaiter, waits: u64| {
+        let ready = async || waiter.waits() >= waits;
+        assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ready).await);
+    };
+
+    // `join!` starts with another branch each pass: a few passes reach every branch
+    let settle = async || {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    let (ok, ()) = tokio::join!(check.check_now("a", &names), async {
+        until(&bound, 1).await;
+        bound.tick();
+    });
+    assert!(!ok);
+    // the next round waits for its slot, so two requests share it
+    let (first, second, ()) = tokio::join!(
+        check.check_now("a", &names),
+        async {
+            // the first request is the first that waits at the bound, so it is cut first
+            until(&slot, 1).await;
+            check.check_now("a", &names).await
+        },
+        async {
+            until(&slot, 2).await;
+            // one at a time: the first claims the round and runs the check, the second waits for its answer
+            slot.tick();
+            settle().await;
+            slot.tick();
+            // the second is polled again before each bound ends, so it takes the check over
+            settle().await;
+            bound.tick();
+            settle().await;
+            bound.tick();
+        }
+    );
+    assert_eq!((first, second), (false, false));
+
+    let got: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|span| span.name == "configsync check")
+        .map(|span| span.status)
+        .collect();
+    let failed = opentelemetry::trace::Status::error("check failed");
+    assert_eq!(got, [failed.clone(), failed]);
+}
+
+/// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
+/// request, and the pass it asks for is a root span linked to the check.
+#[tokio::test]
+async fn a_check_links_its_request_and_the_pass_links_the_check() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::poll::{PollSettings, Polling, Spread, run_refreshable};
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::trace::SpanLink;
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter = Arc::new(ManualWaiter::new());
+    let loader = one_set_loader(dir.path())
+        .await
+        .with_tracer(Arc::clone(&tracer));
+    let places_wait: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    let places = Arc::new(Places::new(
+        loader.places(),
+        Duration::ZERO,
+        &clock,
+        &places_wait,
+    ));
+    let loader = loader.with_place_map(places.map());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_refreshable(
+        Polling {
+            loader,
+            settings: PollSettings::default(),
+            waiter: waiter.clone(),
+            spread: Spread::new(1),
+            stop: stopped,
+        },
+        Some(Arc::clone(&places)),
+    ));
+    let spans = |name: &str| -> Vec<SpanData> {
+        let all = exporter.get_finished_spans().unwrap();
+        all.into_iter().filter(|span| span.name == name).collect()
+    };
+    let every = Duration::from_millis(10);
+    let bound = Duration::from_secs(30);
+    // the first pass ran and its lane waits for the next one
+    let first = async || waiter.waits() >= 1 && !spans("flagsource poll").is_empty();
+    assert!(wait_until(every, bound, first).await);
+    let check = BoundedCheck::new(
+        Arc::clone(&places),
+        bound,
+        (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
+        clock,
+        Duration::ZERO,
+    )
+    .with_tracer(Some(tracer));
+    let request = SpanLink::new([1; 16], [2; 8], 1).unwrap();
+    let before = spans("flagsource poll").len();
+    assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
+    let asked = async || spans("flagsource poll").len() > before;
+    assert!(wait_until(every, bound, asked).await);
+    let _ = stop.send(true);
+    assert!(matches!(task.await, Ok(())));
+
+    let checks = spans("configsync check");
+    assert_eq!(checks.len(), 1);
+    assert_eq!(
+        checks[0].parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
+    assert_eq!(checks[0].status, opentelemetry::trace::Status::Unset);
+    let linked: Vec<[u8; 8]> = checks[0]
+        .links
+        .iter()
+        .map(|link| link.span_context.span_id().to_bytes())
+        .collect();
+    assert_eq!(linked, [[2; 8]]);
+    let polls = spans("flagsource poll");
+    let linked: Vec<_> = polls
+        .last()
+        .unwrap()
+        .links
+        .iter()
+        .map(|link| link.span_context.span_id())
+        .collect();
+    assert_eq!(linked, [checks[0].span_context.span_id()]);
 }

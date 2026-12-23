@@ -86,6 +86,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
    both a concurrent `DashMap`, which locks its shards inside, and the bulk tag memo (`semaffore-http/src/pretag.rs`,
    a bounded LRU behind sharded locks).
+   With tracing on, the two `Mutex`es of a round of that check (`refresh.rs`) are excepted too: held only to hand over
+   a span or its links, never across a wait.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
@@ -133,9 +135,13 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 The span tree follows the Go relay. A request gets a server span; below it the evaluation handler starts
 `flagEvaluation` (one flag) or `AllFlagsState` (the bulk route), below that `segmentLookups` (only when segments are
 asked), and below that one client span for each real Valkey send (named after the commands sent, for example `MULTI
-SMISMEMBER EXEC`). The config-sync check of the bulk route runs inside the server span and starts no span of its own.
+SMISMEMBER EXEC`). A check of the flag sources that a client asks for has a root span of its own, `configsync check`, linked to the
+requests that wait for it; the pass it asks for links to the check.
 Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
-trace, never under a request; the attribute `semaphore.work` tells the two apart. Each S3 operation of a flag source pass is
+trace, never under a request; the attribute `semaphore.work` tells the two apart. Each try of the dial that the relay makes for a Valkey connection is a
+client span `valkey.dial`, a root of its own without `semaphore.work` (as in Go), with the class of a failure and never its text. Each read of the segment background work is one client span below its
+`segments ...` root; the store port takes no `Trace` there, so the Valkey adapter reads the one of the pass from
+`PassTrace`. Each S3 operation of a flag source pass is
 one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the
 S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
 evaluation context, targeting key, flag value, credential or error text.

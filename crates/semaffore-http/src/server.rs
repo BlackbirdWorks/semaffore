@@ -602,7 +602,7 @@ async fn info(State(state): State<AppState>) -> Response {
             .iter()
             .map(|(name, at)| (name.clone(), at.to_string()))
             .collect(),
-        config: config_info(&state.status, state.clock.now()),
+        config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
     };

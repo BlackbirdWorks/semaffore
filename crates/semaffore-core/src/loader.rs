@@ -18,11 +18,12 @@
 mod offload;
 mod prefetch;
 
-use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
+use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
@@ -40,9 +41,11 @@ use crate::lanes::{
 };
 use crate::poll::Class;
 use crate::refresh::PlaceMap;
-use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
+use crate::report::{
+    ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
+};
 use crate::round::{Long, Round};
-use crate::segments::SegmentSetup;
+use crate::segments::{FileId, SegmentSetup};
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -603,6 +606,30 @@ impl UnknownFields {
     }
 }
 
+/// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
+/// ten smallest `object/path` strings.
+pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
+    ["flags", "segments"]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut count = 0usize;
+            let mut fields: Vec<String> = Vec::new();
+            for object in objects.values().filter(|object| object.kind == kind) {
+                count = count.saturating_add(object.keys.count());
+                let paths = object.keys.paths().iter();
+                fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
+            }
+            fields.sort_unstable();
+            fields.truncate(MAX_UNKNOWN_PATHS);
+            (count > 0).then_some(UnknownSummary {
+                kind,
+                fields,
+                count,
+            })
+        })
+        .collect()
+}
+
 /// What the log has told of the unknown fields, for each kind: the count and the capped paths.
 pub type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
 
@@ -635,6 +662,31 @@ pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut 
             );
         }
         told.insert(kind, (count, fields));
+    }
+}
+
+/// The span of a pass while the pass runs. A pass that is dropped before its end was abandoned at its bound when
+/// `abandoned` is set, which is an error (semaphore `resultFailed`), and else cut by the stop of the relay, which is
+/// none (`resultCancelled`).
+struct OpenPass<'a> {
+    span: Option<BackgroundSpan>,
+    abandoned: &'a AtomicBool,
+}
+
+impl Drop for OpenPass<'_> {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take()
+            && !std::thread::panicking()
+        {
+            let abandoned = self.abandoned.load(Ordering::SeqCst);
+            let result = if abandoned { "failed" } else { "cancelled" };
+            span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+            if abandoned {
+                span.finish_failed("failed");
+            } else {
+                span.finish(false);
+            }
+        }
     }
 }
 
@@ -697,6 +749,19 @@ async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Obj
     Ok(object)
 }
 
+/// The saved segments files of a flag set, each with its identity.
+fn identified(
+    files: &[(ObjectId, DatedBody, Arc<SegmentsDocument>)],
+) -> Vec<(FileId, Arc<SegmentsDocument>)> {
+    files
+        .iter()
+        .map(|(id, (body, _), doc)| {
+            let file = FileId::Object(Arc::new((id.clone(), Some(ContentDigest::of(body)))));
+            (file, Arc::clone(doc))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 struct CachedSetFile {
     version: Version,
@@ -727,6 +792,8 @@ type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 /// The saved flag sets built so far, by record id; none for one that does not load.
 pub(crate) struct RebuiltSets {
     built: HashMap<String, Option<Rebuilt>>,
+    /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
+    documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
     /// True once the restore is not to wait for a segment store any more.
     give_up: watch::Receiver<bool>,
 }
@@ -735,8 +802,22 @@ impl RebuiltSets {
     pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
         Self {
             built: HashMap::new(),
+            documents: HashMap::new(),
             give_up,
         }
+    }
+
+    /// The document of a saved segments file, parsed once; none when it does not load.
+    fn document(&mut self, id: &ObjectId, body: &[u8]) -> Option<Arc<SegmentsDocument>> {
+        let held = (id.clone(), ContentDigest::of(body));
+        if let Some(doc) = self.documents.get(&held) {
+            return Some(Arc::clone(doc));
+        }
+        let text = crate::text::document(body)?;
+        let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
+        let doc = Arc::new(doc);
+        self.documents.insert(held, Arc::clone(&doc));
+        Some(doc)
     }
 }
 
@@ -1002,6 +1083,12 @@ pub struct Loader {
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<ListingFailure>,
+    /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
+    listed_keys: usize,
+    /// What the span of the next pass links to: the checks that asked for it.
+    causes: Vec<SpanLink>,
+    /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
+    changed_sets: usize,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
@@ -1139,6 +1226,9 @@ impl Loader {
             folders: prefetch::Folders::default(),
             incomplete: false,
             listing_failures: Vec::new(),
+            listed_keys: 0,
+            causes: Vec::new(),
+            changed_sets: 0,
             unlisted: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
@@ -1284,7 +1374,7 @@ impl Loader {
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             if !built.built.contains_key(&record.id) {
-                let rebuilt = self.rebuild(record, &mut built.give_up).await;
+                let rebuilt = self.rebuild(record, built).await;
                 built.built.insert(record.id.clone(), rebuilt);
             }
             let Some(rebuilt) = built.built.get(&record.id).and_then(Option::as_ref) else {
@@ -1532,7 +1622,7 @@ impl Loader {
     async fn rebuild(
         &self,
         record: &Arc<SetRecord>,
-        give_up: &mut watch::Receiver<bool>,
+        restoring: &mut RebuiltSets,
     ) -> Option<Rebuilt> {
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
@@ -1544,16 +1634,11 @@ impl Loader {
         for object in &record.objects {
             let id = (object.connection.clone(), object.key.clone());
             if object.segments {
-                let text = crate::text::document(&object.body)?;
-                let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
+                let doc = restoring.document(&id, &object.body)?;
                 definitions.extend(doc.segments.iter().cloned());
                 segment_keys.push(format!("{}:restored", object.key));
                 segment_ids.insert(id.clone());
-                segment_files.push((
-                    id,
-                    (Arc::clone(&object.body), object.modified),
-                    Arc::new(doc),
-                ));
+                segment_files.push((id, (Arc::clone(&object.body), object.modified), doc));
                 continue;
             }
             let body = Arc::clone(&object.body);
@@ -1597,12 +1682,13 @@ impl Loader {
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
             Some(setup) => {
-                let built = setup.build(&definitions);
+                let files = identified(&segment_files);
+                let built = setup.build(&definitions).checked_by_object(&setup, &files);
                 built.declare_uses();
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {
                     biased;
-                    _ = give_up.wait_for(|give_up| *give_up) => {}
+                    _ = restoring.give_up.wait_for(|give_up| *give_up) => {}
                     () = async {
                         Box::pin(built.follow_meta()).await;
                         Box::pin(built.refresh()).await;
@@ -2203,6 +2289,9 @@ impl Loader {
         };
         if paged {
             self.round.paid_part();
+        }
+        if !exact && let Ok(found) = &outcome {
+            self.listed_keys = self.listed_keys.saturating_add(found.len());
         }
         match &outcome {
             // a listing that was stopped is not the listing of the prefix
@@ -3230,6 +3319,8 @@ impl Loader {
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut versions: Vec<String> = Vec::new();
         let mut used: BTreeSet<ObjectId> = BTreeSet::new();
+        // the files read, in the order of their definitions
+        let mut read: Vec<ObjectId> = Vec::new();
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
@@ -3275,6 +3366,7 @@ impl Loader {
                 && let Some((doc, content)) = self.missing_segments_file(owner, &connection, key)
             {
                 used.insert((connection.clone(), key.to_owned()));
+                read.push((connection.clone(), key.to_owned()));
                 self.record_segments(&(connection.clone(), key.to_owned()));
                 versions.push(format!("{key}:{}", content.as_str()));
                 definitions.extend(doc.segments.iter().cloned());
@@ -3287,6 +3379,7 @@ impl Loader {
                 {
                     versions.push(format!("{}:{}", info.key, content.as_str()));
                     definitions.extend(doc.segments.iter().cloned());
+                    read.push((connection.clone(), info.key.clone()));
                     self.record_segments(&(connection.clone(), info.key.clone()));
                 }
             }
@@ -3308,11 +3401,15 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let built = setup.build(&definitions).checked_by_file(
-            &setup,
-            (self.segment_ids.get(&def.name).into_iter().flatten())
-                .filter_map(|id| self.segment_files.get(id).map(|(_, doc)| doc)),
-        );
+        let files: Vec<_> = read
+            .into_iter()
+            .filter_map(|id| {
+                let doc = Arc::clone(&self.segment_files.get(&id)?.1);
+                let digest = self.segment_digests.get(&id).cloned();
+                Some((FileId::Object(Arc::new((id, digest))), doc))
+            })
+            .collect();
+        let built = setup.build(&definitions).checked_by_object(&setup, &files);
         let rejected = built.rejected().count();
         if rejected > 0 {
             // no segment name: it is user data
@@ -3565,14 +3662,17 @@ impl Loader {
     }
 
     /// Tell of the flag sets whose version changed.
-    fn announce(&mut self, states: &[FlagSetState]) {
+    fn announce(&mut self, states: &[FlagSetState]) -> usize {
+        let mut count = 0_usize;
         for state in states {
             let changed = self.announced.get(&state.name) != Some(&state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
                 self.note_change(state);
+                count = count.saturating_add(1);
             }
         }
+        count
     }
 
     /// The state a pass starts from: a pass of every place forgets the problems and files of the last one, a pass of
@@ -3663,6 +3763,11 @@ impl Loader {
         serve_state(def, rekeyed(held, &def.api_keys), entries);
     }
 
+    /// The checks that asked for the pass that runs next; its span links to them.
+    pub(crate) fn link_next_pass(&mut self, causes: Vec<SpanLink>) {
+        self.causes = causes;
+    }
+
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
     pub async fn pass(&mut self) -> PassReport {
         Box::pin(self.pass_place(None)).await
@@ -3673,23 +3778,43 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
-        let mut span = BackgroundSpan::start(
+        self.marked_pass(only, &AtomicBool::new(false)).await
+    }
+
+    /// [`Loader::pass_place`] under a bound: whoever drops it at the bound sets `abandoned` first, for the span.
+    pub(crate) async fn marked_pass(
+        &mut self,
+        only: Option<usize>,
+        abandoned: &AtomicBool,
+    ) -> PassReport {
+        let causes = std::mem::take(&mut self.causes);
+        let mut span = BackgroundSpan::start_linked(
             self.tracer.as_ref(),
             Component::FlagSource,
             "poll",
+            &causes,
             "incomplete",
         );
-        let report = Box::pin(self.pass_once(only)).await;
+        (self.listed_keys, self.changed_sets) = (0, 0);
         if span.is_recording() {
-            self.describe_pass(&mut span, only, report.failures > 0);
+            self.describe_places(&mut span, only);
         }
-        span.finish(report.failures > 0);
+        let mut open = OpenPass {
+            span: Some(span),
+            abandoned,
+        };
+        let report = Box::pin(self.pass_once(only)).await;
+        if let Some(mut span) = open.span.take() {
+            if span.is_recording() {
+                self.describe_pass(&mut span, report.failures > 0);
+            }
+            span.finish(report.failures > 0);
+        }
         report
     }
 
-    /// What semaphore puts on the span of a pass (`lane.endPass`): the configured places it looked at, how many it
-    /// could not list and the result.
-    fn describe_pass(&self, span: &mut BackgroundSpan, only: Option<usize>, failed: bool) {
+    /// The configured places that a pass looks at, on its span before it starts: a pass that is cut has them too.
+    fn describe_places(&self, span: &mut BackgroundSpan, only: Option<usize>) {
         let looked = self
             .cfg
             .set_sources
@@ -3704,12 +3829,20 @@ impl Loader {
             }
             prefixes.push(span_place(spec));
         }
-        let result = if failed { "incomplete" } else { "ok" };
         span.set("semaphore.flagsource.connections", Attr::Strs(connections));
         span.set("semaphore.flagsource.prefixes", Attr::Strs(prefixes));
+    }
+
+    /// What semaphore puts on the span of a pass that ended (`lane.endPass`): the result, how many places it could not
+    /// list and what it counted.
+    fn describe_pass(&self, span: &mut BackgroundSpan, failed: bool) {
+        let result = if failed { "incomplete" } else { "ok" };
         span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
         let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
+        let count = |n: usize| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        span.set("semaphore.flagsource.listed", count(self.listed_keys));
+        span.set("semaphore.flagsource.changed", count(self.changed_sets));
     }
 
     /// The segments files of `ids`, as `/info` lists them.
@@ -4086,7 +4219,7 @@ impl Loader {
             lanes::tell_lost(lost, &mut self.told_lost);
             kept.iter().filter_map(|(e, ())| e.state.clone()).collect()
         };
-        self.announce(&states);
+        self.changed_sets = self.announce(&states);
         self.forget_sets(&names);
         if only.is_none() {
             self.forget_untouched();

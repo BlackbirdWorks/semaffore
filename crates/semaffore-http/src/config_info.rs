@@ -3,11 +3,12 @@
 //! What semaphore has and this relay does not (rounds it rejects, restarts that are pending, problems of a flag set
 //! other than an admin key collision) is said as semaphore says it with that feature off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
-use semaffore_core::state::{Collisions, Status};
+use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
+use semaffore_core::state::{Collisions, IgnoredReloads, SegmentsHandle, Snapshot, Status};
 use serde::Serialize;
 
 /// The object, ready to serialize.
@@ -21,8 +22,18 @@ pub struct ConfigInfo {
     staleness: Staleness,
     last_reload: Round,
     last_applied: Round,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_rejected: Option<Round>,
     flag_sets: Vec<FlagSetInfo>,
     objects: Vec<ObjectState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    segment_stores: Vec<SegmentStore>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    exporters: Vec<Exporter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segment_bindings: Option<SegmentBindings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown_fields: Vec<UnknownFields>,
     withdrawn: Vec<Withdrawn>,
     pending_restart: Vec<&'static str>,
     public: Public,
@@ -104,7 +115,7 @@ struct Staleness {
     age_seconds: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Round {
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<Timestamp>,
@@ -141,18 +152,175 @@ struct SegmentCountsInfo {
 
 #[derive(Serialize)]
 struct DynamicStates {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    snapshots: Vec<SnapshotVersionInfo>,
     valid: usize,
     rejected: usize,
+    #[serde(rename = "storeError")]
+    store_error: usize,
+    healthy: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotVersionInfo {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdk: Option<SdkInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SdkInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    members: Option<i64>,
+    version: i64,
+    pending: bool,
+    stale: bool,
+}
+
+#[derive(Serialize)]
+struct SegmentStore {
+    name: String,
+    kind: &'static str,
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Exporter {
+    name: String,
+    kind: &'static str,
+    state: &'static str,
+    last_error: &'static str,
+    queued: u64,
+    usage_lost: i64,
+    read_only: bool,
+}
+
+#[derive(Serialize)]
+struct SegmentBindings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    snapshots: Vec<ConnectionSnapshots>,
+    live: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionSnapshots {
+    connection: String,
+    loaded: usize,
+    stale: usize,
+    missing: usize,
+    never_loaded: usize,
+    members: usize,
+}
+
+#[derive(Serialize)]
+struct UnknownFields {
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<String>,
+    count: usize,
+}
+
+fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
+    let (version_source, sdk) = match state.source {
+        VersionSource::Unversioned => (None, None),
+        VersionSource::Key => (Some("key"), None),
+        VersionSource::Sdk { meta, stale } => (
+            meta.version.map(|_| "sdk"),
+            Some(SdkInfo {
+                updated_at: meta.updated_at,
+                members: meta.members,
+                version: meta.version.unwrap_or_default(),
+                pending: meta.pending,
+                stale,
+            }),
+        ),
+    };
+    SnapshotVersionInfo {
+        name: state.name,
+        version_source,
+        sdk,
+    }
+}
+
+/// semaphore `addSegmentInfo`: the live state of the dynamic segments of the served flag sets.
+struct SegmentInfo {
+    sets: BTreeMap<String, SegmentStates>,
+    stores: Vec<SegmentStore>,
+    bindings: Option<SegmentBindings>,
+}
+
+fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
+    let mut sets = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    let mut bindings = Bindings::default();
+    for set in served.sets() {
+        let Some(SegmentsHandle(segments)) = &set.segments else {
+            continue;
+        };
+        used.extend(segments.connections());
+        bindings.add(segments);
+        sets.insert(set.name.clone(), segments.info());
+    }
+    let stores = status
+        .segment_stores()
+        .into_iter()
+        .flat_map(|stores| &stores.0)
+        .map(|(name, store)| SegmentStore {
+            name: name.clone(),
+            kind: store.kind(),
+            state: if used.contains(name.as_str()) {
+                match store.dial_state() {
+                    DialState::Connecting => "connecting",
+                    DialState::Connected => "connected",
+                    DialState::Failed => "error",
+                }
+            } else {
+                "idle"
+            },
+        })
+        .collect();
+    let bindings = (bindings.live() > 0).then(|| SegmentBindings {
+        live: bindings.live(),
+        snapshots: bindings
+            .snapshots()
+            .iter()
+            .map(|(connection, held)| ConnectionSnapshots {
+                connection: connection.clone(),
+                loaded: held.loaded,
+                stale: held.stale,
+                missing: held.missing,
+                never_loaded: held.never_loaded,
+                members: held.members,
+            })
+            .collect(),
+    });
+    SegmentInfo {
+        sets,
+        stores,
+        bindings,
+    }
 }
 
 /// semaphore `maxUnresolvedNames`.
 const MAX_UNRESOLVED_NAMES: usize = 5;
 
-fn segment_counts(counts: &SegmentCounts) -> SegmentCountsInfo {
+fn segment_counts(counts: &SegmentCounts, states: Option<SegmentStates>) -> SegmentCountsInfo {
+    let states = states.unwrap_or_default();
     SegmentCountsInfo {
         dynamic_states: (counts.dynamic > 0).then(|| DynamicStates {
+            snapshots: states.snapshots.into_iter().map(snapshot_version).collect(),
             valid: counts.dynamic.saturating_sub(counts.rejected),
             rejected: counts.rejected,
+            store_error: states.store_error,
+            healthy: states.healthy,
         }),
         unresolved_names: counts
             .unresolved
@@ -280,7 +448,11 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
 }
 
 /// semaphore `deriveRouting`: a flag set that lost a key to the admin keys is degraded and counts the keys it keeps.
-fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
+fn flag_set(
+    set: &SetReport,
+    collisions: &Collisions,
+    states: Option<SegmentStates>,
+) -> FlagSetInfo {
     let lost = collisions.lost_keys.get(&set.name).copied();
     FlagSetInfo {
         name: set.name.clone(),
@@ -298,17 +470,86 @@ fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
         flags: set.flags,
         api_keys: set.api_keys.saturating_sub(lost.unwrap_or_default()),
         rejected: u32::try_from(set.rejected).unwrap_or(u32::MAX),
-        segments: set.segments.as_ref().map(segment_counts),
+        segments: set
+            .segments
+            .as_ref()
+            .map(|counts| segment_counts(counts, states)),
     }
 }
 
+/// The latest round: a rejected one, an ignored one, or the last that applied. `rejected` is the last rejection that no
+/// applied round followed, with the number of ignored rounds that came before it.
+// by order of events, not of stamps: the clock may move back
+fn last_round(
+    report: &LoadReport,
+    ignored: IgnoredReloads,
+    rejected: Option<&(Round, u64)>,
+) -> Round {
+    match (rejected, ignored.last) {
+        (Some((rejection, before)), _) if *before == ignored.count => rejection.clone(),
+        (_, Some(at)) if ignored.generation >= report.tally.generation => Round {
+            at: Some(at),
+            outcome: "ignored",
+            code: "unchanged",
+            generation: report.tally.generation,
+        },
+        (_, Some(_) | None) => round(report),
+    }
+}
+
+fn exporters(status: &Status) -> Vec<Exporter> {
+    status
+        .exporter()
+        .map(|flusher| {
+            let state = flusher.state();
+            Exporter {
+                name: state.name,
+                kind: state.kind,
+                state: "running",
+                last_error: state.last_error,
+                queued: state.queued,
+                usage_lost: state.usage_lost,
+                read_only: state.read_only,
+            }
+        })
+        .into_iter()
+        .collect()
+}
+
+fn unknown_fields(report: &LoadReport) -> Vec<UnknownFields> {
+    report
+        .unknown
+        .iter()
+        .map(|unknown| UnknownFields {
+            kind: unknown.kind,
+            fields: unknown.fields.clone(),
+            count: unknown.count,
+        })
+        .collect()
+}
+
 /// The object as of `now`.
-pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
+pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> ConfigInfo {
+    let mut segments = segment_info(status, served);
     let report = status.report();
     let tally = &report.tally;
     let cache = status.cache_state();
     let collisions = status.collisions();
     let ignored = status.ignored_reloads();
+    let rejected = status.rejected_reloads();
+    // semaphore drops the last rejection when a later round applies
+    let last_rejected = rejected
+        .last
+        .filter(|_| rejected.generation >= tally.generation)
+        .map(|at| {
+            let round = Round {
+                at: Some(at),
+                outcome: "rejected",
+                code: "invalid-bootstrap",
+                generation: tally.generation,
+            };
+            (round, rejected.ignored_before)
+        });
     let age = tally
         .last_pass
         .map_or(0.0, |at| now.duration_since(at).as_secs_f64().max(0.0));
@@ -331,29 +572,25 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             applied: tally.generation,
             // semaphore counts the round of the bootstrap file, which changes nothing
             ignored: ignored.count.saturating_add(1),
-            rejected: 0,
+            rejected: rejected.count,
         },
         staleness: Staleness {
             last_confirmed: tally.last_pass,
             last_successful_reload: tally.last_applied,
             age_seconds: age,
         },
-        last_reload: match ignored.last {
-            // by order of events, not of stamps: the clock may move back
-            Some(at) if ignored.generation >= tally.generation => Round {
-                at: Some(at),
-                outcome: "ignored",
-                code: "unchanged",
-                generation: tally.generation,
-            },
-            Some(_) | None => round(&report),
-        },
+        last_reload: last_round(&report, ignored, last_rejected.as_ref()),
         last_applied: round(&report),
+        last_rejected: last_rejected.map(|(round, _)| round),
         flag_sets: report
             .sets
             .iter()
-            .map(|set| flag_set(set, &collisions))
+            .map(|set| flag_set(set, &collisions, segments.sets.remove(&set.name)))
             .collect(),
+        segment_stores: segments.stores,
+        exporters: exporters(status),
+        segment_bindings: segments.bindings,
+        unknown_fields: unknown_fields(&report),
         objects: report
             .place
             .objects

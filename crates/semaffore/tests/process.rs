@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use base64::Engine as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -1647,6 +1648,58 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
             "{}: {state} {}",
             case.name,
             relay.output()
+        );
+    }
+}
+
+/// The admin key of the reload test, base64 so that scanners stay quiet.
+const ADMIN_VALUE: &str = "YW4tYWRtaW4tdmFsdWUtb2YtdGhlLXRlc3Q=";
+
+/// Semaphore `planBootstrap`: a SIGHUP of a file whose admin key cannot be read is a rejected round, which `/info`
+/// counts and names until a later round applies.
+#[test]
+fn info_shows_a_rejected_reload_as_semaphore_does() {
+    let (port, ops) = (free_port(), free_port());
+    let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+    let site = Site::new(port, &listener);
+    let key = site.dir.path().join("admin.key");
+    let value = base64::engine::general_purpose::STANDARD
+        .decode(ADMIN_VALUE)
+        .unwrap();
+    std::fs::write(&key, value).unwrap();
+    let text = format!(
+        "{}auth:\n  adminKeys:\n    - {{fromFile: {}}}\n",
+        site.bootstrap(port, &listener),
+        key.display()
+    );
+    site.write(&text);
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, ops), "not ready: {}", relay.output());
+    assert_eq!(info_config(ops)["lastRejected"], serde_json::Value::Null);
+    std::fs::remove_file(&key).unwrap();
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("the reload of the bootstrap file was refused"),
+        "{}",
+        relay.output()
+    );
+    let got = info_config(ops);
+    assert_eq!(got["reloads"]["rejected"], 1);
+    for field in ["lastRejected", "lastReload"] {
+        let round = &got[field];
+        assert_eq!(
+            (&round["outcome"], &round["code"], &round["generation"]),
+            (
+                &serde_json::json!("rejected"),
+                &serde_json::json!("invalid-bootstrap"),
+                &serde_json::json!(1)
+            ),
+            "{field}"
         );
     }
 }

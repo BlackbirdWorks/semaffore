@@ -1,0 +1,213 @@
+//! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use super::{BreakerState, FileId, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
+
+/// The segment stores of the connections, by name.
+///
+/// ```
+/// use semaffore_core::segments::Stores;
+///
+/// assert!(Stores::default().0.is_empty());
+/// ```
+#[derive(Clone, Default)]
+pub struct Stores(pub BTreeMap<String, Arc<dyn Store>>);
+
+impl std::fmt::Debug for Stores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+/// Where the version of a snapshot segment comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionSource {
+    /// Nothing versions it: it is read in full at every refresh.
+    Unversioned,
+    /// The version key of its definition.
+    Key,
+    /// The metadata of the segment writer, as last read.
+    Sdk {
+        /// The record.
+        meta: SdkMeta,
+        /// The last read of it failed.
+        stale: bool,
+    },
+}
+
+/// One snapshot segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotState {
+    /// The segment.
+    pub name: String,
+    /// Where its version comes from.
+    pub source: VersionSource,
+}
+
+/// The served dynamic segments of one flag set by state (semaphore `View.Health` and `SnapshotStatus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SegmentStates {
+    /// Segments whose store answers.
+    pub healthy: usize,
+    /// Segments whose store failed last, or whose breaker is open.
+    pub store_error: usize,
+    /// The snapshot segments, by name.
+    pub snapshots: Vec<SnapshotState>,
+}
+
+/// The held sets of one connection by state (semaphore `ConnectionSnapshots`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldSets {
+    /// Held and current.
+    pub loaded: usize,
+    /// Held after a refresh failed.
+    pub stale: usize,
+    /// The store does not have them.
+    pub missing: usize,
+    /// No set yet.
+    pub never_loaded: usize,
+    /// Members held, all sets together.
+    pub members: usize,
+}
+
+/// What the flag sets share of the dynamic segments: one binding for each segments file and connection, counted once
+/// however many flag sets use it (semaphore `Bindings`).
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{Bindings, Segments, SystemTicker};
+///
+/// let mut bindings = Bindings::default();
+/// bindings.add(&Segments::new(Arc::new(SystemTicker::start()), 256));
+/// assert_eq!((bindings.live(), bindings.snapshots().len()), (0, 0));
+/// ```
+#[derive(Debug, Default)]
+pub struct Bindings {
+    live: HashSet<(Option<FileId>, String)>,
+    counted: HashSet<(Option<FileId>, String)>,
+    snapshots: BTreeMap<String, HeldSets>,
+}
+
+impl Bindings {
+    /// Add the segments of one flag set.
+    pub fn add(&mut self, segments: &Segments) {
+        self.live.extend(
+            segments
+                .checks
+                .iter()
+                .map(|check| (check.file.clone(), check.connection.clone())),
+        );
+        for (name, snap) in &segments.snapshots {
+            // the file that defines it, not the files of the flag set: another set may name more of them
+            if self.counted.insert((snap.file.clone(), name.clone())) {
+                let into = self.snapshots.entry(snap.spec.connection.clone());
+                snap.count(into.or_default());
+            }
+        }
+    }
+
+    /// The number of bindings in use.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The held sets of each connection, by name.
+    #[must_use]
+    pub const fn snapshots(&self) -> &BTreeMap<String, HeldSets> {
+        &self.snapshots
+    }
+}
+
+impl SnapshotSegment {
+    fn count(&self, into: &mut HeldSets) {
+        let members = self
+            .members
+            .load()
+            .as_ref()
+            .as_ref()
+            .map_or(0, HashSet::len);
+        into.members = into.members.saturating_add(members);
+        let failing = self.failing.load(Ordering::Acquire);
+        let state = if !failing && self.missing.load(Ordering::Acquire) {
+            &mut into.missing
+        } else if !self.loaded.load(Ordering::Acquire) {
+            &mut into.never_loaded
+        } else if failing || self.overdue.load(Ordering::Acquire) {
+            &mut into.stale
+        } else {
+            &mut into.loaded
+        };
+        *state = state.saturating_add(1);
+    }
+
+    /// Does the set answer as a healthy one (semaphore `Holder.Answer`)?
+    fn healthy(&self) -> bool {
+        let failing = self.failing.load(Ordering::Acquire);
+        if self.members.load().is_none() {
+            return self.loaded.load(Ordering::Acquire) && !failing;
+        }
+        !failing && !self.overdue.load(Ordering::Acquire)
+    }
+}
+
+impl Segments {
+    /// The connections that the dynamic segments here are served from.
+    pub fn connections(&self) -> impl Iterator<Item = &str> {
+        let lookups = self.lookups.values().map(|seg| &seg.spec.connection);
+        let snapshots = self.snapshots.values().map(|snap| &snap.spec.connection);
+        lookups.chain(snapshots).map(String::as_str)
+    }
+
+    /// The state of the dynamic segments here.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{SegmentStates, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert_eq!(segments.info(), SegmentStates::default());
+    /// ```
+    #[must_use]
+    pub fn info(&self) -> SegmentStates {
+        let lookups = self.lookups.values().map(|seg| {
+            !self.states.of(&seg.spec.connection).lookups_failing()
+                && seg
+                    .breaker
+                    .as_ref()
+                    .is_none_or(|breaker| breaker.state() != BreakerState::Open)
+        });
+        let answers: Vec<bool> = lookups
+            .chain(self.snapshots.values().map(SnapshotSegment::healthy))
+            .collect();
+        let healthy = answers.iter().filter(|healthy| **healthy).count();
+        let mut snapshots: Vec<SnapshotState> = self
+            .snapshots
+            .iter()
+            .map(|(name, snap)| SnapshotState {
+                name: name.clone(),
+                source: match snap.spec.version {
+                    SnapshotVersion::Key(_) => VersionSource::Key,
+                    SnapshotVersion::Fixed | SnapshotVersion::Always => snap
+                        .spec
+                        .meta_key
+                        .as_ref()
+                        .and_then(|_| self.meta_of(name))
+                        .map_or(VersionSource::Unversioned, |status| VersionSource::Sdk {
+                            meta: status.meta,
+                            stale: status.stale,
+                        }),
+                },
+            })
+            .collect();
+        snapshots.sort_by(|a, b| a.name.cmp(&b.name));
+        SegmentStates {
+            healthy,
+            store_error: answers.len().saturating_sub(healthy),
+            snapshots,
+        }
+    }
+}

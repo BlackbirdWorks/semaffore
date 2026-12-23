@@ -756,6 +756,13 @@ impl Tracer for OtelTracer {
         OtelSpan::boxed(&self.tracer, span, server_metric)
     }
 
+    fn dial(&self, name: &'static str) -> Option<Box<dyn semaffore_core::trace::Span>> {
+        let builder = self.tracer.span_builder(name).with_kind(SpanKind::Client);
+        // a new root: a dial is never the work of the request that may run now
+        let span = self.tracer.build_with_context(builder, &Context::new());
+        Some(OtelSpan::boxed(&self.tracer, span, None))
+    }
+
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
         self.background_linked(component, operation, &[])
     }

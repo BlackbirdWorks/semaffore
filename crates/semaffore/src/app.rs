@@ -10,24 +10,26 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap_traced, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
     StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check_counted,
-    run_holder, run_meta_watch,
+    run_holder_traced, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::SegmentSetup;
+use semaffore_core::segments::Stores;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
@@ -233,6 +235,10 @@ pub async fn run(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
 fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
     status.set_request_limits(parts.request_limits.clone());
+    status.set_adapters(
+        Stores(parts.segment_setup.stores.clone()),
+        parts.flusher.clone(),
+    );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
@@ -277,6 +283,31 @@ fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String
         .with_refused_span_headers(refused_headers)
 }
 
+/// Telemetry, then the parts of the relay: the first dial of a connection starts in the wiring, and its span needs the
+/// tracer.
+async fn wired(
+    bootstrap: &Bootstrap,
+    variables: &Variables,
+    var: &Lookup,
+) -> Result<(Telemetry, Parts), RunError> {
+    let version = format!("v{VERSION}");
+    let telemetry = Telemetry::start(bootstrap, &version, variables).await?;
+    match Box::pin(from_bootstrap_traced(
+        bootstrap,
+        var,
+        telemetry.tracer.as_ref(),
+    ))
+    .await
+    {
+        Ok(parts) => Ok((telemetry, parts)),
+        Err(error) => {
+            // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
+            telemetry.shutdown(TELEMETRY_BOUND).await;
+            Err(error.into())
+        }
+    }
+}
+
 /// Run until SIGTERM or SIGINT.
 ///
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
@@ -313,8 +344,7 @@ pub async fn run_with(
     let hangup = signal(SignalKind::hangup());
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let parts = from_bootstrap(&bootstrap, var.as_ref()).await?;
-    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
+    let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
@@ -337,8 +367,8 @@ pub async fn run_with(
     )
     .await?;
     let (stop, stopped) = watch::channel(false);
-    let watchers = spawn_meta_watchers(connections, &registry, &stopped);
-    let holder = spawn_holder(&registry, &stopped);
+    let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
+    let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
@@ -350,7 +380,8 @@ pub async fn run_with(
     );
     let mut settings = parts.settings;
     settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
-    settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
+    let check = (&places, clock, parts.config_sync_interval);
+    settings.config_check = Some(config_check(check, &telemetry));
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
@@ -754,10 +785,16 @@ fn spawn_reload(
                         told = settings;
                     }
                 }
-                Err(error) => tracing::error!(
-                    error = %error.report(),
-                    "the reload of the bootstrap file was refused, the relay keeps its settings"
-                ),
+                Err(error) => {
+                    // semaphore rejects the round of a file whose admin keys cannot be read, and counts it
+                    if matches!(error, RunError::Wire(WireError::AdminKey(_))) {
+                        status.count_rejected_reload(clock.now());
+                    }
+                    tracing::error!(
+                        error = %error.report(),
+                        "the reload of the bootstrap file was refused, the relay keeps its settings"
+                    );
+                }
             }
         }
     })
@@ -932,18 +969,31 @@ async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) ->
     false
 }
 
+/// The background work of the segments, traced under `pass_trace` so that the stores tell of their calls.
+fn spawn_segment_work(
+    (connections, registry): (Vec<String>, &Arc<Registry>),
+    stopped: &watch::Receiver<bool>,
+    (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
+) -> (Vec<JoinHandle<()>>, JoinHandle<()>) {
+    let tracer = tracer.map(|tracer| pass_trace.follow(Arc::clone(tracer)));
+    let watchers = spawn_meta_watchers(connections, registry, stopped, tracer.as_ref());
+    (watchers, spawn_holder(registry, stopped, tracer))
+}
+
 /// The versions and the metadata of the segment writer: one task for each connection, at the shortest `version.interval`
 /// of its segments (5 s by default), off the flag pass.
 fn spawn_meta_watchers(
     connections: Vec<String>,
     registry: &Arc<Registry>,
     stopped: &watch::Receiver<bool>,
+    tracer: Option<&SharedTracer>,
 ) -> Vec<JoinHandle<()>> {
     connections
         .into_iter()
         .map(|connection| {
             let registry = Arc::clone(registry);
             let stop = stopped.clone();
+            let tracer = tracer.cloned();
             // the spread of the first poll of a binding: random in [0, limit), as semaphore `RandomSpread`
             let mut spread = Spread::new(seed());
             tokio::spawn(async move {
@@ -951,7 +1001,7 @@ fn spawn_meta_watchers(
                     connection,
                     registry,
                     on_pass: Arc::new(|_| {}),
-                    tracer: None,
+                    tracer,
                 };
                 run_meta_watch(
                     watch,
@@ -1069,17 +1119,17 @@ async fn bind_all(
 
 /// The check that a client's newer configuration asks for, on the real timer.
 fn config_check(
-    places: &Arc<Places>,
-    clock: Arc<dyn Elapsed>,
-    interval: Duration,
+    (places, clock, interval): (&Arc<Places>, Arc<dyn Elapsed>, Duration),
+    telemetry: &Telemetry,
 ) -> Arc<BoundedCheck> {
-    Arc::new(BoundedCheck::new(
+    let check = BoundedCheck::new(
         Arc::clone(places),
         WAIT,
         (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
         clock,
         interval,
-    ))
+    );
+    Arc::new(check.with_tracer(telemetry.tracer.clone()))
 }
 
 /// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).
@@ -1102,11 +1152,15 @@ fn start_gate(
 }
 
 /// The task that keeps the published snapshot fresh.
-fn spawn_holder(registry: &Arc<Registry>, stopped: &watch::Receiver<bool>) -> JoinHandle<()> {
+fn spawn_holder(
+    registry: &Arc<Registry>,
+    stopped: &watch::Receiver<bool>,
+    tracer: Option<SharedTracer>,
+) -> JoinHandle<()> {
     let registry = Arc::clone(registry);
     let stopped = stopped.clone();
     tokio::spawn(async move {
-        run_holder(registry, &TimerWaiter, stopped).await;
+        run_holder_traced(registry, &TimerWaiter, stopped, tracer).await;
     })
 }
 

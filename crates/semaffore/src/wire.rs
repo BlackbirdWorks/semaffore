@@ -20,7 +20,7 @@ use semaffore_core::segments::{
     BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
 };
 use semaffore_core::source::Source;
-use semaffore_core::trace::PassTrace;
+use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::{Settings, StoreWait};
@@ -28,7 +28,7 @@ use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = "0.0.0.0:1031";
@@ -222,7 +222,7 @@ struct BuiltStore {
 async fn build(
     bootstrap: &Bootstrap,
     (name, connection): (&str, &Connection),
-    pass_trace: &PassTrace,
+    (pass_trace, options): (&PassTrace, &GlideOptions),
     var: &Lookup,
 ) -> Result<Built, WireError> {
     if connection.serves().is_some_and(|serves| !serves.flags)
@@ -234,7 +234,7 @@ async fn build(
         Connection::File(file) => build_file(name, file),
         Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
         Connection::Valkey(valkey) => {
-            build_valkey(name, valkey, call_timeout(bootstrap), var).await
+            build_valkey((name, valkey), call_timeout(bootstrap), options, var).await
         }
         Connection::Unsupported => Ok(Built::default()),
     }
@@ -283,13 +283,13 @@ async fn build_s3(
 
 /// A `valkey` connection: a segment store.
 async fn build_valkey(
-    name: &str,
-    valkey: &ValkeyConnection,
+    (name, valkey): (&str, &ValkeyConnection),
     call_timeout: Duration,
+    options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
     let store = Arc::new(
-        ValkeyStore::connect(name, valkey, var)
+        Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
             .with_call_timeout(call_timeout),
     );
@@ -333,17 +333,50 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
+    Box::pin(from_bootstrap_traced(bootstrap, var, None)).await
+}
+
+/// [`from_bootstrap`] with the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
+///
+/// # Errors
+///
+/// As [`from_bootstrap`].
+///
+/// ```
+/// use semaffore::wire::from_bootstrap_traced;
+/// use semaffore_config::Bootstrap;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let bootstrap = Bootstrap::from_yaml(
+///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
+/// )
+/// .unwrap();
+/// assert!(from_bootstrap_traced(&bootstrap, &|_| None, None).await.is_ok());
+/// # });
+/// ```
+pub async fn from_bootstrap_traced(
+    bootstrap: &Bootstrap,
+    var: &Lookup,
+    tracer: Option<&SharedTracer>,
+) -> Result<Parts, WireError> {
+    let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
-    let usage = usage_exporter(bootstrap, var).await?;
+    let usage = usage_exporter(bootstrap, dial_tracer.clone(), var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     let mut limits: Vec<RequestLimit> = Vec::new();
-    let pass_trace = PassTrace::default();
+    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     for (name, connection) in &bootstrap.connections {
-        let built = build(bootstrap, (name, connection), &pass_trace, var).await?;
+        let built = build(
+            bootstrap,
+            (name, connection),
+            (&pass_trace, &store_options),
+            var,
+        )
+        .await?;
         if let Some(source) = built.source {
             sources.insert(name.clone(), source);
         }
@@ -394,11 +427,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         refused_span_headers: span_entries(bootstrap).refused_headers,
-        max_objects: bootstrap
-            .flag_sets
-            .as_ref()
-            .and_then(|sets| sets.max_objects)
-            .and_then(|max| usize::try_from(max).ok()),
+        max_objects: max_objects(bootstrap),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,
@@ -421,6 +450,12 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts
         flusher: usage.map(|(_, flusher)| flusher),
         admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
+}
+
+/// How many flag set files a place may hold (`flagSets.maxObjects`).
+fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
+    let max = bootstrap.flag_sets.as_ref()?.max_objects?;
+    usize::try_from(max).ok()
 }
 
 /// The set sources of the `flagSets` block, in order.
@@ -573,6 +608,7 @@ fn instance_id() -> String {
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
+    dial_tracer: Option<DialTracer>,
     var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     // one exporter is served, the first by name
@@ -610,7 +646,8 @@ async fn usage_exporter(
         ExporterKind::Valkey => match bootstrap.connections.get(connection) {
             Some(Connection::Valkey(valkey)) => {
                 let target = (connection, valkey);
-                build_valkey_usage_sink((name, exporter), target, retention, var).await?
+                build_valkey_usage_sink((name, exporter), target, retention, dial_tracer, var)
+                    .await?
             }
             Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
                 return Err(fail("connection must name a valkey connection"));
@@ -628,6 +665,7 @@ async fn build_valkey_usage_sink(
     (name, exporter): (&str, &semaffore_config::Exporter),
     (connection, valkey): (&str, &ValkeyConnection),
     retention: Retention,
+    dial_tracer: Option<DialTracer>,
     var: &Lookup,
 ) -> Result<Arc<dyn UsageSink>, WireError> {
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
@@ -635,6 +673,7 @@ async fn build_valkey_usage_sink(
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
     let options = GlideOptions {
         default_io_timeout: Some(EXPORTER_TIMEOUT),
+        dial_tracer,
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
@@ -793,6 +832,17 @@ fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
 struct Gates {
     waits: Vec<(String, Arc<dyn Awaited>)>,
     checks: Vec<(String, Arc<dyn Awaited>)>,
+}
+
+/// The options of the connections of the segments: where their dials and their background calls are told.
+fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions) {
+    let pass_trace = PassTrace::default();
+    let options = GlideOptions {
+        dial_tracer,
+        pass_trace: pass_trace.clone(),
+        ..GlideOptions::default()
+    };
+    (pass_trace, options)
 }
 
 fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {

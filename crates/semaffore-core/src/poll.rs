@@ -801,9 +801,10 @@ pub async fn run_meta_watch(
                         for (segments, due, checks) in work {
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
-                                lines.extend(segments.check_lines(&name, checks).await);
+                                let tracer = pass_tracer.as_ref();
+                                lines.extend(segments.check_lines(&name, checks, tracer).await);
                                 segments
-                                    .watch_pass_lines(&name, due, pass_tracer.as_ref(), &mut lines)
+                                    .watch_pass_lines(&name, due, tracer, &mut lines)
                                     .await;
                             });
                             if read.catch_unwind().await.is_err() {
@@ -811,8 +812,7 @@ pub async fn run_meta_watch(
                             }
                             alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        // the lines after every read of the pass, by the state of the whole connection
-                        // (semaphore `reportErrors`)
+                        // the lines after every read, by the state of the whole connection (`reportErrors`)
                         if !lines.is_empty() {
                             let down = connection_down(&name, &served.load());
                             for line in lines {

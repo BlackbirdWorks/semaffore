@@ -3470,6 +3470,89 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
     );
 }
 
+/// A primary with every slot and its replica: the relay reads from the primary only, so a replica that accepts and never
+/// answers when the relay connects holds neither the connect nor a lookup (semaphore answers the same).
+#[tokio::test]
+async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
+    let mut servers = Vec::new();
+    for role in ["primary", "replica"] {
+        let mut last = String::new();
+        let mut started = None;
+        for _ in 0..START_TRIES {
+            let (port, bus) = (free_port(), free_port().to_string());
+            let args = [
+                "--cluster-enabled",
+                "yes",
+                "--cluster-announce-ip",
+                "127.0.0.1",
+                "--cluster-port",
+                &bus,
+                "--cluster-config-file",
+                "/tmp/nodes.conf",
+            ];
+            match Server::try_start(&format!("replhang-{role}"), port, &args, &[]).await {
+                Ok(server) => {
+                    started = Some((server, bus));
+                    break;
+                }
+                Err(why) => last = why,
+            }
+        }
+        servers.push(started.unwrap_or_else(|| panic!("{last}")));
+    }
+    let [(primary, bus), (replica, _)] =
+        <[_; 2]>::try_from(servers).unwrap_or_else(|_| panic!("two servers"));
+    primary.cli(&["CLUSTER", "ADDSLOTSRANGE", "0", "16383"]);
+    replica.cli(&[
+        "CLUSTER",
+        "MEET",
+        "127.0.0.1",
+        &primary.port.to_string(),
+        &bus,
+    ]);
+    let id = primary.cli(&["CLUSTER", "MYID"]);
+    let every = Duration::from_millis(200);
+    let bound = Duration::from_secs(30);
+    let joined = async || replica.cli(&["CLUSTER", "REPLICATE", &id]) == "OK";
+    assert!(wait_until(every, bound, joined).await, "no replica");
+    let listed = async || {
+        let slots = primary.cli(&["CLUSTER", "SLOTS"]);
+        slots.contains(&replica.port.to_string())
+            && primary
+                .cli(&["CLUSTER", "INFO"])
+                .contains("cluster_state:ok")
+    };
+    assert!(
+        wait_until(every, bound, listed).await,
+        "no replica in the slots"
+    );
+    let key = default_key("", "seg", semaffore_config::Layout::Set);
+    assert_eq!(primary.cli(&["SADD", &key, "alice"]), "1");
+    replica.signal("pause");
+    let store = connect_timed(
+        &[primary.address(), replica.address()],
+        "2s",
+        ", timeouts: {io: 30s, connect: 2s}",
+        &GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        store.wait_up(Duration::from_secs(20)).await,
+        "the hung replica held the connect"
+    );
+    let segments = segments(
+        store,
+        "segments:\n  - {name: seg, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
+    );
+    let got = segments.prefetch(&[("seg", "alice")]).await;
+    let subject = Value::String("alice".to_owned());
+    assert_eq!(got.state("seg", Some(&subject)), SegmentState::Member);
+    replica.signal("unpause");
+}
+
 #[tokio::test]
 async fn the_valkey_store_passes_the_store_rows() {
     let server = Server::start("conformance").await;
