@@ -61,7 +61,7 @@ async fn only_a_listener_with_tls_or_h2_gets_a_certificate() {
         },
     ];
     for case in cases {
-        let parts = from_bootstrap(&bootstrap(case.api, case.ops))
+        let parts = from_bootstrap(&bootstrap(case.api, case.ops), &|_| None)
             .await
             .unwrap_or_else(|e| panic!("{}: {e}", case.name));
         assert_eq!(
@@ -95,7 +95,7 @@ async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
         "tls: {certFile: /nonexistent/tls.crt, keyFile: /nonexistent/tls.key}",
         "",
     );
-    let error = from_bootstrap(&bad).await.err();
+    let error = from_bootstrap(&bad, &|_| None).await.err();
     assert!(
         matches!(
             error,
@@ -110,7 +110,10 @@ async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
         "tls: {cert: {fromEnv: SEMAFFORE_TEST_UNSET_CERT}, key: {fromEnvB64: SEMAFFORE_TEST_UNSET_KEY}}",
         "",
     );
-    let text = from_bootstrap(&unset).await.err().map(|e| e.to_string());
+    let text = from_bootstrap(&unset, &|_| None)
+        .await
+        .err()
+        .map(|e| e.to_string());
     assert_eq!(
         text.as_deref(),
         Some(

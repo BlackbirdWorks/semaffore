@@ -98,8 +98,7 @@ impl Sync {
         settings.config_check = Some(Arc::new(BoundedCheck::new(
             Arc::clone(&places),
             WAIT,
-            bound_port,
-            slots_port,
+            (bound_port, slots_port),
             clock_port.clone(),
             SECOND,
         )));

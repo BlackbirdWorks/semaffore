@@ -40,8 +40,7 @@ mod rows {
         registry.store(Snapshot::new(vec![FlagSetState::new(
             "open".to_owned(),
             Vec::new(),
-            BTreeMap::new(),
-            Queries::default(),
+            (BTreeMap::new(), Queries::default()),
             "v".to_owned(),
             Arc::new(AtomicU64::new(0)),
         )]));

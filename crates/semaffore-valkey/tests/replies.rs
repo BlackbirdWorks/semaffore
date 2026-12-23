@@ -277,7 +277,7 @@ async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
         panic!("no valkey connection");
     };
     Arc::new(
-        ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+        ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
             .await
             .unwrap(),
     )
@@ -300,7 +300,7 @@ async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<Va
         ..GlideOptions::default()
     };
     Arc::new(
-        ValkeyStore::connect_with("v", conn, &options)
+        ValkeyStore::connect_with("v", conn, &options, &|_| None)
             .await
             .unwrap(),
     )

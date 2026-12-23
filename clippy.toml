@@ -3,6 +3,8 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-print-in-tests = true
+# a function takes at most 5 parameters, `self` included (AGENTS.md rule 14)
+too-many-arguments-threshold = 5
 # the Valkey client has a telemetry of its own (its spans carry command text): semaffore never turns it on, the relay's
 # spans are the only ones (semaphore gives its client no telemetry hook)
 disallowed-methods = [{ path = "glide::telemetry::init", reason = "the Valkey client exports no telemetry of its own" }]

@@ -205,7 +205,7 @@ async fn source_for(endpoint: &str, bucket: &str, connection_extra: &str) -> S3S
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
         unreachable!()
     };
-    S3Source::connect("s3", conn).await.unwrap()
+    S3Source::connect("s3", conn, &|_| None).await.unwrap()
 }
 
 async fn rig(endpoint: &str, bucket: &str, page: usize) -> Rig {
@@ -259,11 +259,11 @@ async fn rig_creds(setup: Setup<'_>, secret: &str) -> Rig {
         extra,
         sources,
     );
-    let parts = from_bootstrap(&bootstrap).await.unwrap();
+    let parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
         unreachable!()
     };
-    let source = S3Source::connect("s3", conn)
+    let source = S3Source::connect("s3", conn, &|_| None)
         .await
         .unwrap()
         .with_page_size(page);
@@ -484,7 +484,7 @@ impl Served {
             &file.path().display().to_string(),
             "",
         );
-        let parts = from_bootstrap(&bootstrap).await.unwrap();
+        let parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
         let loader = Loader::new(

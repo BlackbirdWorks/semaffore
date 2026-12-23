@@ -38,7 +38,7 @@ async fn asks_for_the_checksum(setting: &str) -> bool {
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
         panic!("no S3 connection");
     };
-    let source = S3Source::connect("store", s3).await.unwrap();
+    let source = S3Source::connect("store", s3, &|_| None).await.unwrap();
     source.read("f.json").await.unwrap();
     server
         .await

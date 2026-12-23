@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
+use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
@@ -226,9 +226,11 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        Spread::new(7),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
         stopped,
         None,
         None,
@@ -465,9 +467,11 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
             (Arc::<ManualWaiter>::clone(&waiter), waiter);
         let task = tokio::spawn(run_lanes(
             loader,
-            PollSettings::default(),
-            waits,
-            Spread::new(7),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
             stopped,
             None,
             None,
@@ -524,9 +528,11 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
     );
     let task = tokio::spawn(run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        Spread::new(7),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
         stopped,
         None,
         None,
@@ -1215,9 +1221,11 @@ async fn info_lists_the_files_of_what_is_served() {
         );
         let task = tokio::spawn(run_lanes(
             loader,
-            PollSettings::default(),
-            waits,
-            Spread::new(7),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
             stopped,
             None,
             None,
@@ -1322,9 +1330,11 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
         );
         let task = tokio::spawn(run_lanes(
             loader,
-            PollSettings::default(),
-            waits,
-            Spread::new(7),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
             stopped,
             None,
             None,
@@ -1378,9 +1388,11 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        Spread::new(7),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
         stopped,
         None,
         None,
@@ -1515,9 +1527,11 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         );
         let task = tokio::spawn(run_lanes(
             loader,
-            PollSettings::default(),
-            waits,
-            Spread::new(7),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
             stopped,
             None,
             None,
@@ -1582,9 +1596,11 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
     let task = tokio::spawn(run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        Spread::new(7),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
         stopped,
         None,
         None,
@@ -1622,9 +1638,11 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
     );
     let task = tokio::spawn(run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        Spread::new(7),
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
         stopped,
         None,
         None,

@@ -21,6 +21,7 @@ use semaffore_core::poll::{
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
+use semaffore_core::secret::Lookup;
 use semaffore_core::segments::SegmentSetup;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
@@ -30,7 +31,7 @@ use semaffore_http::listen::{Limits, TlsListener, serve_any};
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings, Variables};
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -118,8 +119,8 @@ impl Clock for WallClock {
 
 /// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
 ///
-/// The other crates are the AWS SDK, the Valkey client, the OTLP exporter, `hyper`, `h2` and `rustls`, whatever the
-/// file asks for; the OpenTelemetry libraries are held at `error`. The client
+/// The other crates are the Valkey client, `hyper`, `h2` and `rustls`, whatever the
+/// file asks for; the AWS SDK and the OpenTelemetry libraries are held at `error`. The client
 /// libraries log what they send at `debug` and `trace`: the signed request of the AWS SDK holds the access key id, a
 /// Valkey `AUTH` the password, an OTLP request its headers. Go parity: semaphore never turns the request logging of
 /// its clients on, so no wire log of a client appears at any level. One place, so no level can open the door.
@@ -141,6 +142,11 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     ] {
         filter = filter.with_target(krate, level);
     }
+    // an STS refusal, which quotes the role and the external id, and the provider of a shared profile are `warn` lines
+    // of the AWS SDK: only `error` passes. A target is matched by its prefix, so `aws_smithy` covers `aws_smithy_*`
+    for krate in AWS_TARGETS {
+        filter = filter.with_target(krate, tracing::Level::ERROR);
+    }
     // the OpenTelemetry libraries log under targets of their own (`opentelemetry-otlp` with a hyphen: the library sets
     // it by hand). The exporter quotes the text a collector puts in `partial_success.error_message` at `warn`, inside
     // the library, where the wrapper of the exporter cannot redact it: only `error` passes, and the relay tells the
@@ -150,6 +156,16 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     }
     filter
 }
+
+/// The log targets of the AWS SDK.
+const AWS_TARGETS: [&str; 6] = [
+    "aws_config",
+    "aws_credential_types",
+    "aws_runtime",
+    "aws_sdk",
+    "aws_sigv4",
+    "aws_smithy",
+];
 
 /// The log targets of the OpenTelemetry libraries.
 const OTEL_TARGETS: [&str; 7] = [
@@ -203,11 +219,12 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
 ///
 /// # Errors
 /// As [`run_with`].
-pub async fn run(config: &Path) -> Result<(), RunError> {
+pub async fn run(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
     Box::pin(run_with(
         config,
         &Overrides::default(),
         &Variables::default(),
+        var,
     ))
     .await
 }
@@ -274,6 +291,7 @@ fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String
 ///     std::path::Path::new("bootstrap.yaml"),
 ///     &Overrides::default(),
 ///     &Variables::default(),
+///     std::sync::Arc::new(|_: &str| None),
 /// )
 /// .await
 /// # }
@@ -286,6 +304,7 @@ pub async fn run_with(
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
+    var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
@@ -294,7 +313,7 @@ pub async fn run_with(
     let hangup = signal(SignalKind::hangup());
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let parts = from_bootstrap(&bootstrap).await?;
+    let parts = from_bootstrap(&bootstrap, var.as_ref()).await?;
     let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
@@ -354,7 +373,7 @@ pub async fn run_with(
     let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
-    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap), to);
+    let reload_task = spawn_reload(hangup, (config, overrides, bootstrap, var), to);
     let watchdog = start_watchdog(
         Arc::clone(&status),
         signals.signalled.clone(),
@@ -640,7 +659,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 /// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
     hangup: std::io::Result<tokio::signal::unix::Signal>,
-    (config, overrides, running): (&Path, &Overrides, Bootstrap),
+    (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
         &watch::Sender<bool>,
@@ -673,12 +692,13 @@ fn spawn_reload(
             // the set owns it: a stop below or an abort of this task drops the set, which aborts the read
             let mut job = JoinSet::new();
             job.spawn({
-                let (config, overrides, running) = (
+                let (config, overrides, running, var) = (
                     Arc::clone(&config),
                     Arc::clone(&overrides),
                     Arc::clone(&running),
+                    Arc::clone(&var),
                 );
-                async move { reload::read_again(&config, &overrides, &running).await }
+                async move { reload::read_again(&config, &overrides, &running, var.as_ref()).await }
             });
             let ended = tokio::select! {
                 ended = job.join_next() => ended,
@@ -1056,8 +1076,7 @@ fn config_check(
     Arc::new(BoundedCheck::new(
         Arc::clone(places),
         WAIT,
-        Arc::new(TimerWaiter),
-        Arc::new(TimerWaiter),
+        (Arc::new(TimerWaiter), Arc::new(TimerWaiter)),
         clock,
         interval,
     ))
@@ -1304,7 +1323,8 @@ impl Telemetry {
                 metrics: None,
             });
         }
-        let mut settings = OtelSettings::from_bootstrap(tracing, version, variables.clone());
+        let mut settings =
+            semaffore_otel::Settings::from_bootstrap(tracing, version, variables.clone());
         settings.ca_pem = ca_pem(variables).await?;
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();
@@ -1410,12 +1430,9 @@ pub async fn start_failure(
     std::future::pending::<Result<(), RunError>>().await
 }
 
+/// A random seed for the spread of the poll delays: the keys of a new `RandomState`, no clock needed.
 fn seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(1, |d| {
-            u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(1)
-        })
+    std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0_u8)
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).

@@ -29,7 +29,7 @@ use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
 use semaffore_core::ratelimit::{Limit, REFUSED};
-use semaffore_core::secret::resolve_secret;
+use semaffore_core::secret::{Lookup, resolve_secret_with};
 use semaffore_core::source::{
     BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -206,7 +206,11 @@ impl S3Source {
     ///
     /// # Errors
     /// [`S3BuildError`] when the bucket, a secret or the credentials block is not usable.
-    pub async fn connect(name: &str, connection: &S3Connection) -> Result<Self, S3BuildError> {
+    pub async fn connect(
+        name: &str,
+        connection: &S3Connection,
+        var: &Lookup,
+    ) -> Result<Self, S3BuildError> {
         let bucket = connection
             .bucket
             .clone()
@@ -264,7 +268,7 @@ impl S3Source {
         if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
             builder = builder.endpoint_url(endpoint);
         }
-        if let Some(provider) = Self::provider(name, connection, &base, &region).await? {
+        if let Some(provider) = Self::provider(name, connection, &base, &region, var).await? {
             builder = builder.credentials_provider(provider);
         }
         let stats = Arc::new(S3Stats::default());
@@ -287,8 +291,9 @@ impl S3Source {
         name: &str,
         key: &'static str,
         secret: Option<&semaffore_config::Secret>,
+        var: &Lookup,
     ) -> Result<Option<String>, S3BuildError> {
-        resolve_secret(secret)
+        resolve_secret_with(secret, var)
             .await
             .map_err(|_| S3BuildError::SecretUnresolved {
                 connection: name.to_owned(),
@@ -302,6 +307,7 @@ impl S3Source {
         connection: &S3Connection,
         base: &aws_config::SdkConfig,
         region: &Region,
+        var: &Lookup,
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
         let incomplete = || S3BuildError::Credentials(name.to_owned());
         let Some(block) = connection.credentials.as_ref() else {
@@ -310,14 +316,20 @@ impl S3Source {
         match block.kind.unwrap_or(CredentialsKind::Chain) {
             CredentialsKind::Chain => Ok(None),
             CredentialsKind::Static => {
-                let key = Self::secret(name, "accessKeyId", block.access_key_id.as_ref()).await?;
-                let secret =
-                    Self::secret(name, "secretAccessKey", block.secret_access_key.as_ref()).await?;
+                let key =
+                    Self::secret(name, "accessKeyId", block.access_key_id.as_ref(), var).await?;
+                let secret = Self::secret(
+                    name,
+                    "secretAccessKey",
+                    block.secret_access_key.as_ref(),
+                    var,
+                )
+                .await?;
                 let (Some(key), Some(secret)) = (key, secret) else {
                     return Err(S3BuildError::Secret(name.to_owned()));
                 };
                 let token =
-                    Self::secret(name, "sessionToken", block.session_token.as_ref()).await?;
+                    Self::secret(name, "sessionToken", block.session_token.as_ref(), var).await?;
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
                     Credentials::new(key, secret, token, None, "semaffore"),
                 )))
@@ -355,7 +367,7 @@ impl S3Source {
                     )
                     .configure(base);
                 if let Some(id) =
-                    Self::secret(name, "externalId", block.external_id.as_ref()).await?
+                    Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
                 {
                     assume = assume.external_id(id);
                 }

@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run_lanes};
+use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Monotonic, REFUSED};
 use semaffore_core::refresh::Places;
 use semaffore_core::report::IncompleteSource;
@@ -357,9 +357,11 @@ impl Rig {
                 let (schedule, bound): (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, bound);
                 run_lanes(
                     loader,
-                    PollSettings::default(),
-                    (schedule, bound),
-                    Spread::new(7),
+                    Schedule {
+                        settings: PollSettings::default(),
+                        waits: (schedule, bound),
+                        spread: Spread::new(7),
+                    },
                     stopped,
                     Some(places),
                     Some(counted),

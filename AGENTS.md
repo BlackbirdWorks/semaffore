@@ -66,8 +66,9 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request
-   path. Two exceptions, neither held across a wait: the segment LRU (sharded locks, as semaphore has them) and the
-   table of segment lookups in flight (`segments/flight.rs`, a concurrent `DashMap`, which locks its shards inside).
+   path. Three exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
+   of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
+   both a concurrent `DashMap`, which locks its shards inside.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
@@ -132,8 +133,9 @@ is refused, and a flag that asks for one is left out. The evaluation context and
 through it. At most 8 values of a header, 256 bytes each.
 
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
-`warn`, and the OpenTelemetry libraries at `error` (the OTLP exporter quotes the text of a collector's partial success
-at `warn`, which only the filter can keep out of the log). No level opens the wire logs of a client library.
+`warn`, and the AWS SDK and the OpenTelemetry libraries at `error` (the SDK quotes an STS refusal, with the role and
+the external id, and the OTLP exporter the text of a collector's partial success, both at `warn`, which only the filter
+can keep out of the log). No level opens the wire logs of a client library.
 
 ## Differential test
 
@@ -161,8 +163,8 @@ meet the rule yet and new and changed code must.
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
-  that reads it; `resolve_secret_with` and `slow_factor_from` take a lookup; today `crates/semaffore/src/wire.rs`,
-  `resolve_secret` and `slow_factor` still read the environment directly). No sleeps: see the next bullet.
+  that reads it and hands a `semaffore_core::secret::Lookup` down; `slow_factor` is the edge of the test harness, which
+  has no `main`, and `slow_factor_from` takes a lookup). No sleeps: see the next bullet.
 - **No sleeps in tests, only waits on the resource.** A test never waits a fixed time for something to happen: machines
   differ in speed, and a sleep tuned to one fails on another. Wait for the event itself: a readiness signal or watch
   channel of the code under test, the bounded wait helpers of `semaffore-testhelpers` (poll the real condition up to a
@@ -195,11 +197,10 @@ meet the rule yet and new and changed code must.
   pure getters; from now on on every such new item). **`#[non_exhaustive]`** goes on a public error enum or config
   struct that no other workspace crate matches or constructs exhaustively, and never on a type that they do: it would
   force a `_` arm there (rule 16). The error enums and config structs of `config`, `rules`, `http`, `otel`, `s3`
-  and `valkey` follow this; in `core` `SourceError`, `UsageError` and `InitError` do, and in `semaffore` `RunError`
-  and `WireError` do; `RefreshError` does not yet (from now on).
+  and `valkey` follow this; in `core` `SourceError`, `UsageError`, `InitError` and `RefreshError` do, and in
+  `semaffore` `RunError` and `WireError` do.
 - **Errors:** lower-case messages without a trailing full stop; `#[source]` and `#[from]` keep the chain; no stringly
-  errors (a `String` as the error type of a new function: from now on) and no `Box<dyn Error>` in a library crate
-  (none today).
+  errors (a `String` as the error type) and no `Box<dyn Error>` in a library crate (none of either today).
 - **Context is passed explicitly:** no `lazy_static` or global state. Shared state is a struct handed in (`AppState`).
 - **Cancellation by token or `select!`**; every spawned task has an owner that joins it at shutdown (`Ended` in
   `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.

@@ -33,7 +33,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         a = dir.path().join("a").display(),
         b = dir.path().join("b").display(),
     );
-    let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap())
+    let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
     let registry = Arc::new(Registry::new());

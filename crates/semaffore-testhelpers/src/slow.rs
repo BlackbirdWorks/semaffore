@@ -11,6 +11,7 @@ use std::time::Duration;
 /// ```
 #[must_use]
 pub fn slow_factor() -> u32 {
+    // the one read of the environment below `main`: a test binary has no `main` of ours to hand the value in
     slow_factor_from(|name| std::env::var(name).ok())
 }
 

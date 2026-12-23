@@ -356,9 +356,12 @@ async fn unknown_keys_of_two_sources_are_told_together() {
         "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: one/}}\n    - {{connection: control, prefix: two/}}\n",
         dir.path().display()
     );
-    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
-        .await
-        .unwrap();
+    let parts = Box::pin(from_bootstrap(
+        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &|_| None,
+    ))
+    .await
+    .unwrap();
     let loader = Loader::new(
         parts.loader,
         parts.sources,

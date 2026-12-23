@@ -459,10 +459,20 @@ async fn changed_sources(
     Some(sources.borrow_and_update().clone())
 }
 
+/// When the lanes of [`run_lanes`] run.
+pub struct Schedule {
+    /// The interval and the bounds of a pass.
+    pub settings: PollSettings,
+    /// The waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`] and [`JOIN_BOUND`]), so
+    /// a test ends a hung pass without moving the schedule.
+    pub waits: (Arc<dyn Waiter>, Arc<dyn Waiter>),
+    /// The jitter of the intervals.
+    pub spread: Spread,
+}
+
 /// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
 ///
-/// `waits` is the waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`] and
-/// [`JOIN_BOUND`]), so a test ends a hung pass without moving the schedule. `count` is told how many lanes run.
+/// `count` is told how many lanes run.
 ///
 /// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
 /// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
@@ -470,13 +480,16 @@ async fn changed_sources(
 /// serves is merged in the order of the configuration, never in the order the lanes end.
 pub async fn run_lanes(
     mut loader: Loader,
-    settings: PollSettings,
-    waits: (Arc<dyn Waiter>, Arc<dyn Waiter>),
-    spread: Spread,
+    schedule: Schedule,
     mut stop: watch::Receiver<bool>,
     places: Option<Arc<Places>>,
     count: Option<LaneCount>,
 ) {
+    let Schedule {
+        settings,
+        waits,
+        spread,
+    } = schedule;
     let mut cache = loader.take_cache();
     let (registry, status) = loader.state_parts();
     let (waiter, bound) = waits;

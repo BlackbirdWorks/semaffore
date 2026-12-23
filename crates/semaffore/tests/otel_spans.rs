@@ -707,8 +707,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     let set_state = FlagSetState::new(
         "set0".to_owned(),
         Vec::new(),
-        BTreeMap::new(),
-        Queries::default(),
+        (BTreeMap::new(), Queries::default()),
         "v".to_owned(),
         Arc::new(AtomicU64::new(0)),
     )
