@@ -193,12 +193,6 @@ impl OpenTelemetryInfo {
         &self.reason
     }
 
-    /// The service name of the resource.
-    #[must_use]
-    pub fn service_name(&self) -> &str {
-        &self.service_name
-    }
-
     /// Whether at least one signal is on.
     #[must_use]
     pub const fn enabled(&self) -> bool {

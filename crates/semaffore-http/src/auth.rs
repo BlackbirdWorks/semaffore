@@ -96,9 +96,3 @@ pub fn authenticate(
     }
     Err(Refusal::Invalid)
 }
-
-/// Whether the request carries a credential in a header.
-#[must_use]
-pub fn carries_credential(headers: &HeaderMap) -> bool {
-    headers.contains_key(X_API_KEY) || headers.contains_key(header::AUTHORIZATION)
-}

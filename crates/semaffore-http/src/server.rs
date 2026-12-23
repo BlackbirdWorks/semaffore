@@ -498,7 +498,7 @@ pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
         state.registry.count_into(Arc::clone(ledger));
     }
-    let shared = Arc::new(Shared::of(&state));
+    let shared_of = state.clone();
     let routes = Router::new()
         .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
         .route(EVALUATE_BULK, post(ofrep::evaluate_bulk).fallback(fallback))
@@ -508,10 +508,7 @@ pub fn router(state: AppState) -> MainService<Router> {
         .route("/startupz", get(startupz).fallback(fallback))
         .fallback(fallback)
         .with_state(state);
-    MainService {
-        inner: routes,
-        shared,
-    }
+    MainService::new(routes, &shared_of)
 }
 
 const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";

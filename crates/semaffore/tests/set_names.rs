@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
+use semaffore_testhelpers::from_bootstrap;
 
 #[tokio::test]
 async fn a_flag_set_file_with_a_bad_name_is_not_served() {

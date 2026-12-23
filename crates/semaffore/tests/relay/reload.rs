@@ -1029,7 +1029,7 @@ impl Waiter for Release {
     }
 }
 
-/// The relay as `app::run` wires it: the loader and the poll loop with a start gate over the real status and registry,
+/// The relay as `app::run_with` wires it: the loader and the poll loop with a start gate over the real status and registry,
 /// and the real routes on a bound listener. The test drives time through the store and the ticks only.
 struct Wired {
     status: Arc<Status>,

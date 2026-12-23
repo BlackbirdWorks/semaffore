@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -175,7 +176,7 @@ async fn a_snapshot_answers_by_what_the_store_last_said() {
                     std::time::Duration::ZERO
                 });
                 assert_eq!(
-                    segments.watch_pass_traced("a", Due::ALL, None).await,
+                    watch_pass(&segments, "a", Due::ALL, None).await,
                     1,
                     "{}",
                     row.name

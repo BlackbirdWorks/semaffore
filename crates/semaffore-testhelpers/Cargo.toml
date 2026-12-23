@@ -7,7 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# the helpers of the relay's own tests (it is the relay they build, so only its tests turn this on)
+relay = ["dep:semaffore", "dep:semaffore-otel"]
+
 [dependencies]
+semaffore = { path = "../semaffore", optional = true }
+semaffore-config = { path = "../semaffore-config" }
+semaffore-otel = { path = "../semaffore-otel", optional = true }
 jiff.workspace = true
 reqwest.workspace = true
 rustix = { version = "1", default-features = false, features = ["process", "std"] }

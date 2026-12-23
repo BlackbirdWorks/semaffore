@@ -3,9 +3,9 @@
 
 #![cfg(test)]
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::source::SourceError;
+use semaffore_testhelpers::from_bootstrap;
 
 const CALLS: usize = 40;
 

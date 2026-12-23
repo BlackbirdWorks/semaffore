@@ -8,12 +8,12 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
+use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 

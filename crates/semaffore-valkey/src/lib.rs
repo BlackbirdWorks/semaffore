@@ -973,24 +973,6 @@ impl ValkeyStore {
         self
     }
 
-    /// Make the store of a connection with the default deployment (standalone, primary reads). The connection is made lazily: a store that is down never fails this call.
-    ///
-    /// # Errors
-    /// [`ValkeyBuildError`] for settings that cannot be used.
-    pub async fn connect(
-        name: &str,
-        conn: &ValkeyConnection,
-        var: &Lookup,
-    ) -> Result<Self, ValkeyBuildError> {
-        Box::pin(Self::connect_with(
-            name,
-            conn,
-            &GlideOptions::default(),
-            var,
-        ))
-        .await
-    }
-
     /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
     /// CA bundle.
     async fn roots(
@@ -1070,7 +1052,8 @@ impl ValkeyStore {
         Ok((link, dial))
     }
 
-    /// Like [`Self::connect`], with the deployment settings of `options`.
+    /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a
+    /// store that is down never fails this call.
     ///
     /// # Errors
     /// [`ValkeyBuildError`] for settings that cannot be used.

@@ -137,23 +137,10 @@ impl std::fmt::Debug for SegmentSetup {
 impl Segments {
     /// Check the store once for each segments file and connection, shared with every flag set that holds the same
     /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
-    /// order of their definitions: a later one defines a name that an earlier one has too.
+    /// order of their definitions: a later one defines a name that an earlier one has too. The same [`FileId`] is one
+    /// file wherever it was parsed, which is what `/info` counts.
     #[must_use]
-    pub fn checked_by_file<'a>(
-        self,
-        setup: &SegmentSetup,
-        files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
-    ) -> Self {
-        let files: Vec<_> = files
-            .into_iter()
-            .map(|file| (FileId::Document(Arc::as_ptr(file).addr()), Arc::clone(file)))
-            .collect();
-        self.checked_by_object(setup, &files)
-    }
-
-    /// [`Segments::checked_by_file`] for files whose object is known: the same object and content is one file wherever
-    /// it was parsed, which is what `/info` counts.
-    pub(crate) fn checked_by_object(
+    pub fn checked_by_object(
         mut self,
         setup: &SegmentSetup,
         files: &[(FileId, Arc<SegmentsDocument>)],

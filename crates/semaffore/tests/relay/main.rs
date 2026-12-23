@@ -47,12 +47,12 @@ use std::sync::{Arc, Mutex, Once};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::from_bootstrap;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;

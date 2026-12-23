@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
+use semaffore_testhelpers::from_bootstrap;
 
 // a flag key for each place: public sets may not share one
 fn flag(key: &str, value: u32) -> String {

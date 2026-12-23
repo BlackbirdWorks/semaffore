@@ -6,14 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Spread, Waiter, run};
+use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::source::{BoxFuture, Source};
 use semaffore_core::state::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
+use semaffore_testhelpers::from_bootstrap;
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry
@@ -545,14 +545,14 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     let mut passes = status.subscribe();
     let task = tokio::spawn(async move {
         let waiter: Arc<dyn Waiter> = Arc::new(Ticks(Mutex::new(ticks)));
-        run(
-            prepared.loader,
-            PollSettings::default(),
+        let polling = Polling {
+            loader: prepared.loader,
+            settings: PollSettings::default(),
             waiter,
-            Spread::new(7),
-            stopped,
-        )
-        .await;
+            spread: Spread::new(7),
+            stop: stopped,
+        };
+        run_refreshable(polling, None).await;
     });
     passes.wait_for(|n| *n >= 1).await.unwrap();
     assert_eq!(

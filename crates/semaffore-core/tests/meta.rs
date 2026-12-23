@@ -3,6 +3,7 @@
 //! pull again and a lookup segment forget its cached answers, no metadata means unmanaged, a declared version wins,
 //! a failed read marks the metadata stale and keeps what was read, a denied read turns the following off.
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -266,9 +267,13 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            segments
-                .watch_pass_traced(&connection, semaffore_core::segments::Due::ALL, None)
-                .await,
+            watch_pass(
+                segments,
+                &connection,
+                semaffore_core::segments::Due::ALL,
+                None,
+            )
+            .await,
         );
     }
     unread.saturating_add(segments.refresh().await)

@@ -2,11 +2,12 @@
 //! shutdown: the final export reached the collector before `run` returned.
 #![cfg(test)]
 
+use semaffore_testhelpers::run_relay;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
 
-use semaffore::app::{RunError, run};
+use semaffore::app::RunError;
 
 /// A collector double: answers every export with 200 and says on `seen` what it was asked.
 fn collector(seen: mpsc::Sender<String>) -> String {
@@ -48,7 +49,7 @@ async fn a_bind_failure_ends_through_the_bounded_telemetry_shutdown() {
         ),
     )
     .unwrap();
-    let Err(error) = Box::pin(run(&config, std::sync::Arc::new(|_: &str| None))).await else {
+    let Err(error) = Box::pin(run_relay(&config, std::sync::Arc::new(|_: &str| None))).await else {
         panic!("the relay started on a taken address");
     };
     assert!(

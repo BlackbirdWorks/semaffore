@@ -2,6 +2,8 @@
 //! `setVersionLocked` starts a new generation, and a late answer of the old one writes nothing): the evaluation that
 //! asked gets its answer, nobody after it gets that answer from the cache or from a held set.
 
+use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -152,7 +154,7 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     gated.armed.store(true, Ordering::SeqCst);
     let holding = {
         let segments = Arc::clone(&segments);
-        tokio::spawn(async move { segments.refresh_held_traced(None).await })
+        tokio::spawn(async move { refresh_held(&segments, None).await })
     };
     gated.entered.notified().await;
     store.put_set(SET, &["alice", "bob"]);
@@ -163,7 +165,7 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     // the old set was dropped, not held: bob is looked up and found, and the holder reads again at once
     assert_eq!(ask(&segments, "bob").await, Member);
     let reads = store.set_reads();
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(
         store.set_reads(),
         reads.saturating_add(1),
@@ -176,9 +178,13 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            segments
-                .watch_pass_traced(&connection, semaffore_core::segments::Due::ALL, None)
-                .await,
+            watch_pass(
+                segments,
+                &connection,
+                semaffore_core::segments::Due::ALL,
+                None,
+            )
+            .await,
         );
     }
     unread.saturating_add(segments.refresh().await)

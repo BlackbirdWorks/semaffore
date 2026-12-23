@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
+use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{FixedClock, free_port, scaled};
 use tokio::net::TcpListener;
 

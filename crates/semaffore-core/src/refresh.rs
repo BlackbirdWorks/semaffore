@@ -273,21 +273,16 @@ impl Refresher {
         state.asked_need > state.started
     }
 
-    /// [`Refresher::begin`] that hands over the causes of the pass that begins, forgotten here (`takeCauses`): one step,
-    /// so an ask for the pass after it keeps its cause.
-    pub(crate) fn begin_linked(&self) -> (bool, Vec<SpanLink>) {
-        let mut state = self.state();
-        (state.start(), std::mem::take(&mut state.causes))
-    }
-
     /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
-    /// later asks for the one after.
+    /// later asks for the one after. The causes of the pass come with it and are forgotten here (`takeCauses`): one
+    /// step, so an ask for the pass after it keeps its cause.
     #[expect(
         clippy::must_use_candidate,
         reason = "the pass begins whether or not the caller reads the answer"
     )]
-    pub fn begin(&self) -> bool {
-        self.state().start()
+    pub fn begin(&self) -> (bool, Vec<SpanLink>) {
+        let mut state = self.state();
+        (state.start(), std::mem::take(&mut state.causes))
     }
 
     /// The poll loop ended a pass; `ok` tells that it had no failure.
@@ -446,20 +441,6 @@ impl Places {
         });
         if let Some(gate) = before.get(&place) {
             gate.retire_now();
-        }
-    }
-
-    /// A pass of one place begins.
-    pub fn begin(&self, place: usize) {
-        if let Some(refresher) = self.get(place) {
-            refresher.begin();
-        }
-    }
-
-    /// A pass of one place ended.
-    pub fn end(&self, place: usize, failures: &[usize]) {
-        if let Some(refresher) = self.get(place) {
-            refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
         }
     }
 

@@ -1,6 +1,8 @@
 //! The gate of the checks that clients ask for (`server.configSync.minInterval`): rows on an injected clock and a
 //! waiter that is ticked by the test, no real time. The test plays the poll loop through `begin`, `end` and `asked`.
 
+use semaffore_testhelpers::begin_place;
+use semaffore_testhelpers::end_place;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -178,17 +180,17 @@ impl Rig {
 #[tokio::test]
 async fn begin_tells_whether_a_call_asked_for_the_pass() {
     let rig = rig(SECOND);
-    assert!(!rig.refresher.begin(), "a pass of the schedule");
+    assert!(!rig.refresher.begin().0, "a pass of the schedule");
     rig.refresher.end(true);
     let call = rig.call();
     while !rig.pending_ask().await {
         tokio::task::yield_now().await;
     }
-    assert!(rig.refresher.begin(), "the pass that answers the call");
+    assert!(rig.refresher.begin().0, "the pass that answers the call");
     assert!(!rig.refresher.is_asked());
     rig.refresher.end(true);
     assert_eq!(call.await.unwrap(), Ok(()));
-    assert!(!rig.refresher.begin(), "the ask was taken");
+    assert!(!rig.refresher.begin().0, "the ask was taken");
 }
 
 #[tokio::test]
@@ -279,8 +281,8 @@ async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
                 .collect(),
             );
             for place in asked_places(&gate.places) {
-                gate.places.begin(place);
-                gate.places.end(place, &[0, 0]);
+                begin_place(&gate.places, place);
+                end_place(&gate.places, place, &[0, 0]);
             }
             tokio::task::yield_now().await;
         }
@@ -339,8 +341,8 @@ async fn an_ask_for_one_flag_set_looks_only_at_its_place() {
     let (places, _clock, _waiter) = places(SECOND);
     let call = ask(&places, &["a"]);
     asked(&places, &[0]).await;
-    places.begin(0);
-    places.end(0, &[0, 0]);
+    begin_place(&places, 0);
+    end_place(&places, 0, &[0, 0]);
     assert_eq!(call.await.unwrap(), Ok(()));
     assert!(asked_places(&places).is_empty(), "place 1 was not asked");
 }
@@ -352,12 +354,12 @@ async fn asks_for_two_places_do_not_wait_for_each_other() {
     let second = ask(&places, &["b"]);
     asked(&places, &[0, 1]).await;
     assert_eq!(waiter.waits(), 0, "neither waits for an interval");
-    places.begin(1);
-    places.end(1, &[0, 0]);
+    begin_place(&places, 1);
+    end_place(&places, 1, &[0, 0]);
     assert_eq!(second.await.unwrap(), Ok(()), "b ended before a began");
     assert!(!first.is_finished());
-    places.begin(0);
-    places.end(0, &[0, 0]);
+    begin_place(&places, 0);
+    end_place(&places, 0, &[0, 0]);
     assert_eq!(first.await.unwrap(), Ok(()));
 }
 
@@ -366,8 +368,8 @@ async fn the_interval_is_the_interval_of_a_place() {
     let (places, _clock, waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
     asked(&places, &[0]).await;
-    places.begin(0);
-    places.end(0, &[0, 0]);
+    begin_place(&places, 0);
+    end_place(&places, 0, &[0, 0]);
     first.await.unwrap().unwrap();
     // a again inside its interval waits; b has an interval of its own and asks at once
     let again = ask(&places, &["a"]);
@@ -380,8 +382,8 @@ async fn the_interval_is_the_interval_of_a_place() {
     );
     let other = ask(&places, &["b"]);
     asked(&places, &[1]).await;
-    places.begin(1);
-    places.end(1, &[0, 0]);
+    begin_place(&places, 1);
+    end_place(&places, 1, &[0, 0]);
     other.await.unwrap().unwrap();
     again.abort();
 }
@@ -393,8 +395,8 @@ async fn a_failing_place_fails_only_its_own_asks() {
     let second = ask(&places, &["b"]);
     asked(&places, &[0, 1]).await;
     for (place, failures) in [(0, [2, 0]), (1, [2, 0])] {
-        places.begin(place);
-        places.end(place, &failures);
+        begin_place(&places, place);
+        end_place(&places, place, &failures);
     }
     assert_eq!(first.await.unwrap(), Err(RefreshError::Pass));
     assert_eq!(second.await.unwrap(), Ok(()));
@@ -406,8 +408,8 @@ async fn a_flag_set_that_no_place_holds_asks_every_place() {
     let call = ask(&places, &["nobody"]);
     asked(&places, &[0, 1]).await;
     for place in [0, 1] {
-        places.begin(place);
-        places.end(place, &[0, 0]);
+        begin_place(&places, place);
+        end_place(&places, place, &[0, 0]);
     }
     assert_eq!(call.await.unwrap(), Ok(()));
 }
@@ -534,8 +536,8 @@ impl Gate {
         while !asked_places(&self.places).contains(&place) {
             tokio::task::yield_now().await;
         }
-        self.places.begin(place);
-        self.places.end(place, &[0, 0]);
+        begin_place(&self.places, place);
+        end_place(&self.places, place, &[0, 0]);
     }
 
     async fn settle(&self) {
@@ -1043,8 +1045,8 @@ async fn stop_closes_every_gate_for_waiting_callers() {
                 let (places, clock, waiter) = places(SECOND);
                 let first = ask(&places, &["a"]);
                 asked(&places, &[0]).await;
-                places.begin(0);
-                places.end(0, &[0, 0]);
+                begin_place(&places, 0);
+                end_place(&places, 0, &[0, 0]);
                 assert_eq!(
                     await_join(first, case.name, "initial ask").await,
                     Some(Ok(())),
@@ -1395,8 +1397,8 @@ async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     let (places, _clock, waiter) = places(SECOND);
     let first = ask(&places, &["a"]);
     asked(&places, &[0]).await;
-    places.begin(0);
-    places.end(0, &[0, 0]);
+    begin_place(&places, 0);
+    end_place(&places, 0, &[0, 0]);
     first.await.unwrap().unwrap();
     let again = ask(&places, &["a"]);
     while waiter.waits() < 1 {

@@ -1,5 +1,10 @@
 //! The server span and the background root span, read from an in-memory exporter behind the tracing port.
 
+use semaffore_testhelpers::begin_place;
+use semaffore_testhelpers::end_place;
+use semaffore_testhelpers::probe_store;
+use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::watch_pass;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -713,17 +718,12 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     registry.store(Snapshot::new(vec![set_state]));
 
     run_one_meta_pass(registry, Arc::clone(&shared_tracer)).await;
-    assert_eq!(segments.refresh_held_traced(Some(&shared_tracer)).await, 0);
+    assert_eq!(refresh_held(&segments, Some(&shared_tracer)).await, 0);
 
     store.set_down(true);
-    assert!(
-        segments
-            .watch_pass_traced("audiences", Due::ALL, Some(&shared_tracer))
-            .await
-            > 0
-    );
+    assert!(watch_pass(&segments, "audiences", Due::ALL, Some(&shared_tracer)).await > 0);
     clock.advance(Duration::from_secs(20));
-    assert!(segments.refresh_held_traced(Some(&shared_tracer)).await > 0);
+    assert!(refresh_held(&segments, Some(&shared_tracer)).await > 0);
 
     let spans = exporter.get_finished_spans().unwrap();
     let find = |name: &str| -> Vec<&SpanData> { spans.iter().filter(|s| s.name == name).collect() };
@@ -770,8 +770,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
     .unwrap();
     let segments = setup.build(&doc.segments);
     {
-        let mut fut =
-            std::pin::pin!(segments.watch_pass_traced("audiences", Due::ALL, Some(&tracer)));
+        let mut fut = std::pin::pin!(watch_pass(&segments, "audiences", Due::ALL, Some(&tracer)));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         assert!(matches!(
@@ -816,15 +815,11 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     .unwrap();
     let segments = setup.build(&doc.segments);
     assert_eq!(
-        segments
-            .watch_pass_traced("audiences", Due::ALL, Some(&tracer))
-            .await,
+        watch_pass(&segments, "audiences", Due::ALL, Some(&tracer)).await,
         0
     );
     assert_eq!(
-        segments
-            .watch_pass_traced("audiences", Due::ALL, Some(&tracer))
-            .await,
+        watch_pass(&segments, "audiences", Due::ALL, Some(&tracer)).await,
         0
     );
     let spans = exporter.get_finished_spans().unwrap();
@@ -936,7 +931,7 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
         "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.display(),
     );
-    semaffore::wire::from_bootstrap(
+    semaffore_testhelpers::from_bootstrap(
         &semaffore_config::Bootstrap::from_yaml(&yaml).unwrap(),
         &|_| None,
     )
@@ -1138,8 +1133,8 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
             .collect()
     };
     assert_eq!(checks(), [], "the check goes on");
-    places.begin(0);
-    places.end(0, &[0]);
+    begin_place(&places, 0);
+    end_place(&places, 0, &[0]);
     let ended = async || !checks().is_empty();
     assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ended).await);
     assert_eq!(checks(), [Status::Unset]);
@@ -1181,9 +1176,7 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     .unwrap();
     let segments = setup.build(&doc.segments);
     for _ in 0..4 {
-        segments
-            .probe_store_traced("audiences", Some(&tracer))
-            .await;
+        probe_store(&segments, "audiences", Some(&tracer)).await;
     }
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 3, "a check that passed is not run again");

@@ -4,6 +4,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,11 +229,7 @@ async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
 async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
-        unread = unread.saturating_add(
-            segments
-                .watch_pass_traced(&connection, Due::ALL, None)
-                .await,
-        );
+        unread = unread.saturating_add(watch_pass(segments, &connection, Due::ALL, None).await);
     }
     unread.saturating_add(segments.refresh().await)
 }
@@ -307,7 +304,7 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     segments.watch_overdue("a", start);
     // the version moved: the watcher pulls the set, and the read takes four intervals
     inner.put_version("ver", "2");
-    assert_eq!(segments.watch_pass_traced("a", Due::ALL, None).await, 0);
+    assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
     assert_eq!(clock.elapsed(), start + Duration::from_secs(4));
     // one second after the read ended is fresh; counted from its start it would be five intervals old
     segments.watch_overdue("a", start + Duration::from_secs(5));
@@ -324,7 +321,7 @@ async fn a_load_that_works_after_a_failed_watcher_pass_ends_the_failure() {
     );
     let _ = segments.watch_due("a", Duration::ZERO, &mut |_| Duration::ZERO);
     store.set_down(true);
-    assert_eq!(segments.watch_pass_traced("a", Due::ALL, None).await, 1);
+    assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 1);
     store.set_down(false);
     // the loader's own retry reads the set: it is no longer failing
     assert_eq!(segments.refresh().await, 0);

@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
+use semaffore_testhelpers::from_bootstrap;
 
 #[tokio::test(start_paused = true)]
 async fn a_store_that_is_down_holds_the_start_for_no_time() {

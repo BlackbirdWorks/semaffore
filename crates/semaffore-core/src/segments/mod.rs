@@ -436,7 +436,7 @@ struct SnapshotSegment {
     overdue: AtomicBool,
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
-    /// The file whose definition this is (`checked_by_file`).
+    /// The file whose definition this is (`checked_by_object`).
     file: Option<FileId>,
 }
 
@@ -458,7 +458,7 @@ pub struct Segments {
     states: ConnStates,
     /// The bound of one lookup call.
     call: CallBound,
-    /// The checks of the segments files read here, one for each file and connection (`checked_by_file`); empty for
+    /// The checks of the segments files read here, one for each file and connection (`checked_by_object`); empty for
     /// segments that no file made, which check each connection for themselves.
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
@@ -503,7 +503,7 @@ pub(crate) enum PassLine {
 impl PassLine {
     /// Write the line of `connection`: a warning, or detail while the connection is down (its state line tells that),
     /// except for a set that the store answered about, which is always a warning.
-    pub(crate) fn write(&self, connection: &str, down: bool) {
+    fn write(&self, connection: &str, down: bool) {
         macro_rules! line {
             ($detail:expr, $($rest:tt)*) => {
                 if $detail {
@@ -544,11 +544,29 @@ impl PassLine {
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum FileId {
-    /// A file that a source gave.
-    Object(Arc<((String, String), Option<ContentDigest>)>),
-    /// A document that came with no name: the document itself, by address.
-    Document(usize),
+pub struct FileId(
+    /// The connection and key of the file, and the digest of its content.
+    pub Arc<((String, String), Option<ContentDigest>)>,
+);
+
+/// The lines a pass has to tell, kept until it is over and then written at once.
+#[derive(Debug, Default)]
+pub struct PassLines(pub(crate) Vec<PassLine>);
+
+impl PassLines {
+    /// Write the lines of `connection`: a warning each, or detail while the connection is down (its state line tells
+    /// that), except for a set that the store answered about, which is always a warning.
+    pub fn write(&self, connection: &str, down: bool) {
+        for line in &self.0 {
+            line.write(connection, down);
+        }
+    }
+
+    /// Whether there is nothing to tell.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// One check of the store of a connection (semaphore `segBinding.probe`).
@@ -943,7 +961,8 @@ impl Segments {
     }
 
     /// The checks of `connection`: those of the files read here, else one for these segments.
-    fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
+    #[must_use]
+    pub fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
         if !self.checks.is_empty() {
             return self
                 .checks
@@ -1009,10 +1028,11 @@ impl Segments {
             .collect()
     }
 
-    /// Asks the store of `connection` for what the segments here need, unless that passed before.
+    /// Asks the store of `connection` what `checks` need, unless that passed before. `checks` are of this connection:
+    /// those of [`Segments::watch_probe`], which are due, or all of [`Segments::checks_of`].
     ///
-    /// Returns the failures that were not returned last time. A `segments store check` root span covers it when the store is asked
-    /// (semaphore `segBinding.probe`).
+    /// Returns the failures that were not returned last time. A `segments store check` root span covers it when the
+    /// store is asked (semaphore `segBinding.probe`).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1020,20 +1040,11 @@ impl Segments {
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-    /// assert!(segments.probe_store_traced("audiences", None).await.is_empty());
+    /// let checks = segments.checks_of("audiences");
+    /// assert!(segments.ask_store("audiences", checks, None).await.is_empty());
     /// # });
     /// ```
-    pub async fn probe_store_traced(
-        &self,
-        connection: &str,
-        tracer: Option<&SharedTracer>,
-    ) -> Vec<InitError> {
-        self.ask_store(connection, self.checks_of(connection), tracer)
-            .await
-    }
-
-    /// Runs `checks` of `connection`, the ones [`Segments::watch_probe`] gave.
-    pub(crate) async fn ask_store(
+    pub async fn ask_store(
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,
@@ -1271,7 +1282,7 @@ impl Segments {
     }
 
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
-    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass_traced`]).
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass_lines`]).
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
         if snap.loaded.load(Ordering::Acquire) {
             return Ok(());

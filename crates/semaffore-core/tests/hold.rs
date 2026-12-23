@@ -2,6 +2,7 @@
 //! gives (`modules/core/segment/resolver`: `options.go` defaults 30 s / 5 s / 10000, `held.go` hold period
 //! `min(ttl/2, negativeTtl)`, a held set answers for the ttl, the cache is emptied when a set is held).
 
+use semaffore_testhelpers::refresh_held;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,7 +77,7 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let store = store_of(&refs);
     let (segments, clock) = rig(DEFAULT, &store);
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(store.set_reads(), 1, "due at once");
     for round in 0..3_u64 {
         for n in [0_u32, 7, 999] {
@@ -89,7 +90,7 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
     // the next read is due after min(15 s, 5 s) = 5 s from the first
     for (name, reads) in [("4 s: not due", 1), ("5 s: due", 2)] {
         clock.advance(Duration::from_secs(1));
-        assert_eq!(segments.refresh_held_traced(None).await, 0, "{name}");
+        assert_eq!(refresh_held(&segments, None).await, 0, "{name}");
         assert_eq!(store.set_reads(), reads, "{name}");
     }
 }
@@ -98,20 +99,20 @@ async fn held_set_answers_members_and_non_members_with_no_store_call() {
 async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_down() {
     let store = store_of(&["alice"]);
     let (segments, clock) = rig(DEFAULT, &store);
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     store.put_set("semaphore:segment:{s}", &["alice", "bob"]);
     clock.advance(Duration::from_secs(4));
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(ask(&segments, "bob").await, NotMember, "not due yet");
     clock.advance(Duration::from_secs(1));
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(ask(&segments, "bob").await, Member, "read again at 5 s");
     assert_eq!(store.calls(), 0);
     // the store goes down: the set keeps answering until it is 30 s old, then lookups go to the store
     store.set_down(true);
     for _ in 0..5 {
         clock.advance(Duration::from_secs(5));
-        assert_eq!(segments.refresh_held_traced(None).await, 1);
+        assert_eq!(refresh_held(&segments, None).await, 1);
     }
     assert_eq!(
         ask(&segments, "bob").await,
@@ -120,7 +121,7 @@ async fn held_set_is_read_again_every_negative_ttl_and_ages_out_with_the_store_d
     );
     assert_eq!(store.calls(), 0);
     clock.advance(Duration::from_secs(5));
-    assert_eq!(segments.refresh_held_traced(None).await, 1);
+    assert_eq!(refresh_held(&segments, None).await, 1);
     assert_eq!(
         ask(&segments, "bob").await,
         NotMember,
@@ -158,7 +159,7 @@ async fn sets_that_are_not_held() {
         let ids = ["a", "b", "c"];
         let store = store_of(&ids[..size]);
         let (segments, _) = rig(yaml, &store);
-        assert_eq!(segments.refresh_held_traced(None).await, 0, "{yaml}");
+        assert_eq!(refresh_held(&segments, None).await, 0, "{yaml}");
         let _ = ask(&segments, "a").await;
         assert_eq!(store.calls(), 1, "{yaml}");
     }
@@ -168,7 +169,7 @@ async fn sets_that_are_not_held() {
 async fn a_missing_set_that_means_not_member_is_held_empty() {
     let store = Arc::new(MemoryStore::new());
     let (segments, _) = rig(DEFAULT, &store);
-    assert_eq!(segments.refresh_held_traced(None).await, 0);
+    assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(ask(&segments, "a").await, NotMember);
     assert_eq!(store.calls(), 0);
 }

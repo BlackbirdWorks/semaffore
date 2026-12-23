@@ -3,6 +3,8 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::checked_by_file;
+use semaffore_testhelpers::probe_store;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -55,9 +57,7 @@ fn flag_set(
 ) -> Segments {
     let setup = setup(states, store);
     let definitions: Vec<_> = files.iter().flat_map(|f| f.segments.clone()).collect();
-    setup
-        .build(&definitions)
-        .checked_by_file(&setup, files.iter().copied())
+    checked_by_file(setup.build(&definitions), &setup, files.iter().copied())
 }
 
 #[tokio::test]
@@ -108,11 +108,7 @@ async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_a
     );
     for case in cases {
         assert_eq!(
-            segments
-                .probe_store_traced("a", None)
-                .await
-                .first()
-                .copied(),
+            probe_store(&segments, "a", None).await.first().copied(),
             case.want,
             "{}",
             case.name

@@ -3,6 +3,7 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::process::Command as Process;
@@ -2426,7 +2427,7 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 /// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
 async fn tick(segments: &Segments, at: u64) -> usize {
     let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
-    segments.watch_pass_traced("v", due, None).await
+    watch_pass(segments, "v", due, None).await
 }
 
 thread_local! {

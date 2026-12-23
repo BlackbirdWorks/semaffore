@@ -1,6 +1,7 @@
 //! Segment membership against an in-memory store double: both layouts, the round trip count, the cache, onError,
 //! missing keys and snapshots.
 
+use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -300,9 +301,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     // a version bump reloads
     store.put_version("ver", "2");
     assert_eq!(
-        segments
-            .watch_pass_traced("v", semaffore_core::segments::Due::ALL, None)
-            .await,
+        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
         0
     );
     assert_eq!(segments.stats().snapshot_loads, 2);
@@ -311,9 +310,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     store.set_down(true);
     store.put_version("ver", "3");
     assert_eq!(
-        segments
-            .watch_pass_traced("v", semaffore_core::segments::Due::ALL, None)
-            .await,
+        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
         1
     ); // the read fails: one segment unread, the set stays
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
