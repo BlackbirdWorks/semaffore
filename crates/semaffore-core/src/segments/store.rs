@@ -295,6 +295,7 @@ pub trait Store: Send + Sync {
         })
     }
 
-    /// Read a version key (`GET`); `None` when it does not exist.
+    /// Read a version key; `None` when it does not exist. The answer is an opaque token: it changes when the value
+    /// changes, and need not be the value.
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>>;
 }
