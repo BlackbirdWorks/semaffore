@@ -232,7 +232,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = crate::fold::lower(have);
+            let have = crate::fold::lowered(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
@@ -243,7 +243,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 | CompareOp::Gt
                 | CompareOp::Lt
                 | CompareOp::Ge
-                | CompareOp::Le => from_ordering(op, have.as_str().cmp(folded.as_str())),
+                | CompareOp::Le => from_ordering(op, have.as_ref().cmp(folded.as_str())),
             }
         }
         Literal::Int(want) => from_ordering(op, left.to_int()?.cmp(want)),
