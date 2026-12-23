@@ -128,9 +128,7 @@ The claude-review workflow posts one review comment on the owner's pull requests
     version also holds `vX.Y.Z`, so the command never selects it. That tag is harmless: it is not a version and no
     tool resolves it.
 - Pre-releases publish the image under `vX.Y.Z-rc.N` only and are marked as pre-releases on GitHub.
-- The release helper logic (version plan, tag creation on rerun, moving image tags never backwards) is tested in
-  `BlackbirdWorks/toolkit`. CI does not build the release: a dry run of the release workflow does. `task release-check`
-  checks the configuration, `task release-snapshot` builds a snapshot into `dist/`.
+- Every pull request runs `.github/ci-scripts/test-release-scripts.sh` (in the CI job `actionlint`) for the repo-specific release scripts (`import-binary.sh`, `pgo-train.sh`), while shared release helper logic (version plan, tag creation on rerun, moving image tags never backwards) is tested in `BlackbirdWorks/toolkit`. CI does not build the release: a dry run of the release workflow does. `task release-check` checks the configuration, `task release-snapshot` builds a snapshot into `dist/`.
 
 ## Rules
 

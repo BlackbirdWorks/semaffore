@@ -303,6 +303,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
       - name: Lint the workflows
         run: '"$RUNNER_TEMP/actionlint" -color'
+      - name: Test the repo-specific release scripts (import-binary, pgo-train)
+        run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
   zizmor:
@@ -331,10 +333,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          refs=$(grep -rniE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'\'']?BlackbirdWorks/toolkit' .github --include='*.yml' --include='*.yaml' || true)
-          bad=$(printf '%s\n' "$refs" | grep -viE '^$|uses:[[:space:]]*["'\'']?BlackbirdWorks/toolkit(/[^@[:space:]"'\'']*)?@[0-9a-f]{64}["'\'']?([[:space:]]|#|$)' || true)
+          repo='BlackbirdWorks/toolkit'
+          refs=$(grep -rniE "${repo}(/[^@[:space:]\"'},]*)?@" .github --include='*.yml' --include='*.yaml' \
+            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+          bad=$(printf '%s\n' "$refs" \
+            | grep -viE "^$|${repo}(/[^@[:space:]\"'},]*)?@[0-9a-f]{64}([\"'[:space:]},#]|$)" || true)
           if [[ -n "$bad" ]]; then
-            echo "::error::BlackbirdWorks/toolkit actions must be pinned to a 64-hex SHA-256 commit:"
+            echo "::error::${repo} actions must be pinned to a 64-hex SHA-256 commit:"
             printf '%s\n' "$bad"
             exit 1
           fi
