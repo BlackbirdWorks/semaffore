@@ -148,6 +148,9 @@ pub enum InitError {
     /// available and what to change.
     #[error("{0}")]
     Transaction(&'static str),
+    /// The store has no connection yet, so nothing was asked (semaphore `ErrNotConnected`).
+    #[error("the segment store is not connected")]
+    NotConnected,
     /// The store did not answer the check.
     #[error("store unavailable")]
     Unanswered,
@@ -180,6 +183,7 @@ impl InitError {
             Self::Command(_) | Self::Transaction(_) => {
                 format!("{self}: {store} segment: store returned an error")
             }
+            Self::NotConnected => self.to_string(),
             Self::Unanswered => format!("{store} segment: {self}"),
         }
     }
