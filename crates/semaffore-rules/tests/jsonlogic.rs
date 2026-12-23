@@ -816,6 +816,14 @@ fn references_to_variables_count_against_the_node_limit() {
     );
 }
 
+/// The weight of what is compiled, without the text kept beside it.
+fn compiled_weight(text: &str) -> usize {
+    // a document that does not compile is heavier than any row allows
+    JsonLogic::compile(text).map_or(usize::MAX, |(logic, _)| {
+        logic.weight().saturating_sub(text.len())
+    })
+}
+
 /// A list of 1 000 zeros as the subject of `map`, wrapped `wraps` times; `wrap` writes one level around the one below.
 fn wrapped_list(wraps: usize, wrap: impl Fn(&str) -> String) -> String {
     let zeros = vec!["0"; 1000].join(",");
@@ -838,7 +846,7 @@ fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
             ),
         ];
         for (name, text) in rows {
-            let weight = JsonLogic::compile(&text).unwrap().0.weight();
+            let weight = compiled_weight(&text);
             assert!(
                 (1000..=text.len()).contains(&weight),
                 "{name}, {wraps} wraps: {weight} for {} bytes",
@@ -847,7 +855,7 @@ fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
         }
         // computed names, the shape that once doubled per level
         let text = nested_names(wraps);
-        let weight = JsonLogic::compile(&text).unwrap().0.weight();
+        let weight = compiled_weight(&text);
         assert!(weight <= text.len(), "names, {wraps} wraps: {weight}");
     }
 }
@@ -855,11 +863,11 @@ fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
 #[test]
 fn a_large_plain_list_weighs_about_its_size() {
     let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
-    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    let weight = compiled_weight(&text);
     assert!((100_000..100_010).contains(&weight), "{weight}");
 
     let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", 100_000));
-    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    let weight = compiled_weight(&text);
     assert!((100_000..100_010).contains(&weight), "{weight}");
 
     // a name that is a number is kept written out, longer than the text: still a rule
@@ -875,7 +883,7 @@ fn a_rule_that_keeps_much_more_than_its_text_is_refused() {
         })
     };
     let text = defaults(2);
-    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    let weight = compiled_weight(&text);
     assert!((3000..3200).contains(&weight), "{weight}");
 
     for wraps in [9, 12] {
@@ -887,5 +895,46 @@ fn a_rule_that_keeps_much_more_than_its_text_is_refused() {
                 if error.limit == Limit::Weight && error.max == max),
             "{wraps} wraps: {got:?}"
         );
+    }
+}
+
+#[test]
+fn rules_that_differ_only_in_an_operand_outside_the_tree_are_not_equal() {
+    // the third operand of `map` is dropped from the tree but still bound by the `some` around it
+    let rule = |name: &str| {
+        format!(r#"{{"some":[[1],{{"or":[true,{{"map":[[1],1,{{"var":{name}}}]}}]}}]}}"#)
+    };
+    let compile = |text: &str| JsonLogic::compile(text).unwrap().0;
+    let (boolean, null) = (compile(&rule("true")), compile(&rule("null")));
+    assert_eq!(boolean.nodes(), null.nodes());
+    assert_ne!(boolean, null);
+    assert_eq!(boolean, compile(&rule("true")));
+}
+
+#[test]
+fn an_object_put_in_a_written_list_is_charged() {
+    let doc = r#"{"some":[[1],{"some":[[{"var":"a"}],{"==":[1,1]}]}]}"#;
+    let used = |value: Value| {
+        let (result, usage) = counted(doc, &json!({ "a": value }));
+        assert_eq!(result, Ok(Match::Yes));
+        usage.bytes
+    };
+    // the empty object that stands for the data is built by the evaluator: one slot more than a scalar
+    assert_eq!(used(json!({"x": 1})), used(json!("s")) + 32);
+    assert_eq!(used(json!([1])), used(json!("s")) + 32);
+}
+
+#[test]
+fn the_copy_of_a_computed_name_is_charged() {
+    let rows = [
+        ("looked up", r#"{"var":{"var":"n"}}"#),
+        (
+            "bound before the first element",
+            r#"{"some":[[1],{"or":[true,{"var":{"var":"n"}}]}]}"#,
+        ),
+    ];
+    for (name, doc) in rows {
+        let used = |length: usize| counted(doc, &json!({"n": "x".repeat(length)})).1.bytes;
+        assert_eq!(used(1001), used(1) + 1000, "{name}");
     }
 }

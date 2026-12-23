@@ -91,11 +91,20 @@ fn too_deep(error: &serde_json::Error) -> bool {
 }
 
 /// A compiled JSON Logic query.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Two are equal when their texts are: the compiled form does not show every operand that can fail an evaluation.
+#[derive(Debug, Clone)]
 pub struct JsonLogic {
+    source: Arc<str>,
     root: Arc<Skel>,
     nodes: usize,
     weight: usize,
+}
+
+impl PartialEq for JsonLogic {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
 }
 
 impl JsonLogic {
@@ -175,9 +184,10 @@ impl JsonLogic {
             Skel::Leaf(compiler.expr(&doc, 0)?)
         };
         let logic = Self {
+            source: Arc::from(text),
             root: Arc::new(root),
             nodes: compiler.built(),
-            weight: compiler.weight,
+            weight: compiler.weight.saturating_add(text.len()),
         };
         Ok((logic, compiler.terms))
     }
@@ -190,8 +200,9 @@ impl JsonLogic {
     }
 
     /// What the compiled document keeps: one for each node, each value inside a literal or a written list, each byte
-    /// of kept text and each further reference to a variable; every kept copy counts, a shared variable once. At most
-    /// [`MAX_WEIGHT_PER_BYTE`] times the length of the text, plus [`WEIGHT_SLACK`].
+    /// of kept text and each further reference to a variable; every kept copy counts, a shared variable once. What is
+    /// compiled is at most [`MAX_WEIGHT_PER_BYTE`] times the length of the text, plus [`WEIGHT_SLACK`]; the text itself,
+    /// kept once for comparison, counts beside that.
     #[must_use]
     pub const fn weight(&self) -> usize {
         self.weight
@@ -228,7 +239,7 @@ impl JsonLogic {
 }
 
 /// The logical skeleton of a document that has `inSegment` terms (a document without is one leaf).
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Skel {
     Leaf(Expr),
     Term(usize),
@@ -280,7 +291,7 @@ impl Skel {
 ///
 /// Not `Clone`: a tree is built once, and what is needed in a second place is shared. What may still be kept twice (a
 /// written list, and the operands of a `var` in it) is bounded by [`JsonLogic::weight`], checked while compiling.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Expr {
     /// A constant: a scalar, an array of scalars, or an object with several keys (taken as data).
     Lit(Value),
@@ -314,7 +325,7 @@ enum Expr {
 }
 
 /// A variable.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Var {
     /// `{"var": "a.b"}` or `{"var": ["a.b", default]}` with a constant name.
     Named {
@@ -342,7 +353,7 @@ enum ArrOp {
 }
 
 /// Where the list of an array operator comes from (`extractSubject`).
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum SubjectSrc {
     /// Neither a list nor an operation.
     Nil,
@@ -358,7 +369,7 @@ enum SubjectSrc {
 }
 
 /// An item of a written list that is not read as data when an operator around it rewrites the list.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Slot {
     /// A `var`.
     Var(Arc<Var>),
@@ -367,7 +378,7 @@ enum Slot {
 }
 
 /// The rule an array operator applies to each element.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Rule {
     expr: Box<Expr>,
     /// An object: only an object can be applied to an element in the library (`apply`).
@@ -379,15 +390,9 @@ struct Rule {
     early: Early,
 }
 
-/// References to variables that are part of the rule's own tree. They are derived from it, so a comparison and a debug
-/// text do not walk them: walked once per operator around them, a nested rule would take exponential time.
+/// The variables an array operator reads up front, shared with the tree or left of a dropped operand. A debug text does
+/// not walk them: walked once per operator around them, a nested rule would take exponential time.
 struct Early(Vec<Arc<Var>>);
-
-impl PartialEq for Early {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
 
 impl fmt::Debug for Early {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -396,7 +401,7 @@ impl fmt::Debug for Early {
 }
 
 /// The arguments of an operator: a literal list, or one expression that may yield a list.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Args {
     items: Vec<Expr>,
     list: bool,
@@ -2075,11 +2080,13 @@ fn lookup_var_value<'a>(
         return Ok(default);
     }
     let text = match &name {
-        Val::Str(_) | Val::Num(_) => name.text()?.into_owned(),
+        Val::Str(_) | Val::Num(_) => name.text()?,
         Val::Null | Val::Bool(_) | Val::Json(_) | Val::List(_) | Val::Data => {
             return Err(EvalError::JsonLogic);
         }
     };
+    // the lookup keeps a copy of the name, part by part
+    env.budget.produce(text.len())?;
     Ok(lookup_in(&split_path(&text), scope, env)?.unwrap_or(default))
 }
 
@@ -2307,7 +2314,10 @@ fn rewritten<'a>(
                 }
                 (_, Some(Slot::Var(var))) => match var.answered_around(env)? {
                     Some(found @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => found,
-                    Some(_) => Val::Json(Doc::Made(Rc::new(Value::Object(Map::new())))),
+                    Some(_) => {
+                        env.budget.produce(SLOT_BYTES)?;
+                        Val::Json(Doc::Made(Rc::new(Value::Object(Map::new()))))
+                    }
                     None => Val::from_json(item),
                 },
                 _ => Val::from_json(item),
