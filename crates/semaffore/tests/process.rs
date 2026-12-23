@@ -2173,7 +2173,7 @@ fn unnamed_header_lines() -> [StartLine; 3] {
 }
 
 /// Rows of the logged endpoint: host and port, or a fixed text when they can not be told apart from user info.
-fn endpoint_lines() -> [StartLine; 4] {
+fn endpoint_lines() -> [StartLine; 5] {
     [
         StartLine {
             name: "a slash in the password",
@@ -2225,6 +2225,20 @@ fn endpoint_lines() -> [StartLine; 4] {
             logged: &[
                 "\"traces.endpoint\":\"127.0.0.1:1\"",
                 "\"metrics.endpoint\":\"127.0.0.1:1\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an at sign in a path that dot segments remove",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://@VALUE@/x@127.0.0.1:1/..",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
             ],
             absent: &[],
         },

@@ -357,6 +357,93 @@ fn an_endpoint_whose_host_cannot_be_told_apart_is_not_shown() {
             "http://Collector:80/x",
             "Collector:80",
         ),
+        (
+            "an at sign in a path that dot segments remove",
+            "http://@TOKEN@/x@collector:4318/..",
+            "invalid",
+        ),
+        (
+            "a path at sign removed by an encoded dot segment",
+            "http://@TOKEN@/x@collector/%2e%2e",
+            "invalid",
+        ),
+        (
+            "a real at sign in a path",
+            "http://collector:4318/a@b",
+            "invalid",
+        ),
+        (
+            "a percent encoded at sign after the authority",
+            "http://@TOKEN@/x%40collector:4318",
+            "invalid",
+        ),
+        (
+            "a percent encoded at sign for the userinfo",
+            "http://@TOKEN@%40collector:4318",
+            "invalid",
+        ),
+        (
+            "a percent encoded at sign after a password",
+            "http://user:@TOKEN@%40collector:4318",
+            "invalid",
+        ),
+        (
+            "a wide at sign",
+            "http://@TOKEN@＠collector:4318",
+            "invalid",
+        ),
+        (
+            "a backslash before the at sign",
+            "http://@TOKEN@\\x@collector:4318",
+            "invalid",
+        ),
+        (
+            "a backslash after the host",
+            "http://@TOKEN@\\collector:4318",
+            "invalid",
+        ),
+        ("a tab in the host", "http://@TOKEN@\tx:4318", "invalid"),
+        (
+            "a newline in the password",
+            "http://user:@TOKEN@\n/x@collector:4318",
+            "invalid",
+        ),
+        (
+            "a second pair of slashes",
+            "http:////user:@TOKEN@@collector:4318",
+            "invalid",
+        ),
+        (
+            "a second scheme",
+            "http://http://user:@TOKEN@@collector:4318",
+            "invalid",
+        ),
+        (
+            "an empty host after user info",
+            "http://user:@TOKEN@@:4318",
+            "invalid",
+        ),
+        ("no host at all", "http://@TOKEN@@", "invalid"),
+        (
+            "a user with a colon and no password",
+            "http://@TOKEN@:@collector:4318",
+            "collector:4318",
+        ),
+        (
+            "a second pair of slashes in the path",
+            "http://collector:4318//x",
+            "collector:4318",
+        ),
+        (
+            "an IPv6 address stays as written",
+            "http://[0:0:0:0:0:0:0:1]:4318",
+            "[0:0:0:0:0:0:0:1]:4318",
+        ),
+        (
+            "a host that is not ASCII stays as written",
+            "http://collecteur-é:4318",
+            "collecteur-é:4318",
+        ),
     ];
     let token = token();
     for (name, endpoint, want) in cases {

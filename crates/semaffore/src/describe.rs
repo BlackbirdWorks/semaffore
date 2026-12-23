@@ -134,28 +134,32 @@ fn signal_of(
     SignalInfo::new("otlp", "http/protobuf", source).with_endpoint(host_of(&raw))
 }
 
-/// The host and port of an endpoint, which is a URL or a host and port: nothing else of it is shown.
+/// The host and port of an endpoint, which is a URL or a host and port, as written: nothing else of it is shown.
 ///
-/// [`INVALID_ENDPOINT`] when it does not parse, and when an `@` follows the authority: that is a password with an
-/// unencoded `/`, `?` or `#`, so what stands where the host should be is a piece of the user info.
+/// The authority is taken from the raw text, up to the first `/`, `?` or `#`, and what follows its last `@` is shown:
+/// a parser can normalise a path away, or write a host in another form. [`Url::parse`] only refuses input that does not
+/// parse. [`INVALID_ENDPOINT`] also when an `@`, as written or as `%40`, follows the authority (a password with an
+/// unencoded `/`, `?` or `#` ends it early, so what stands where the host should be is a piece of the user info), and
+/// when what would be shown is not made of letters, digits and `.`, `-`, `_`, `:`, `[`, `]`.
 fn host_of(endpoint: &str) -> String {
     let rest = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
-    // under a scheme of no standard the host and the port stay as written: no lower case, no default port removed
-    let Ok(url) = Url::parse(&format!("endpoint://{rest}")) else {
+    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let shown = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let plain = |c: char| c.is_alphanumeric() || ".-_:[]".contains(c);
+    if shown.is_empty()
+        || !shown.chars().all(plain)
+        || after.contains('@')
+        || after.contains("%40")
+        // a scheme of no standard, so the check is the same whatever the scheme written
+        || Url::parse(&format!("endpoint://{rest}")).is_err()
+    {
         return INVALID_ENDPOINT.to_owned();
-    };
-    let at_after_the_authority = [Some(url.path()), url.query(), url.fragment()]
-        .into_iter()
-        .flatten()
-        .any(|part| part.contains('@'));
-    match url.host_str() {
-        Some(host) if !host.is_empty() && !at_after_the_authority => url
-            .port()
-            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
-        _ => INVALID_ENDPOINT.to_owned(),
     }
+    shown.to_owned()
 }
 
 /// The sampler that runs, where it comes from, and the setting as written when the sampler did not take it as it is.
