@@ -92,6 +92,11 @@ fn encodes_as_go_does() {
             want: "0.1",
         },
         Case {
+            name: "a sign that starts as the line separators do stays",
+            json: r#""\u20ac 5 \u2030""#,
+            want: "\"\u{20ac} 5 \u{2030}\"",
+        },
+        Case {
             name: "control characters",
             json: r#""\u0001\t\b\f""#,
             want: r#""\u0001\t\b\f""#,
