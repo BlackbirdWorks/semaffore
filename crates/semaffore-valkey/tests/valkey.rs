@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::poll::{Check, Class, Waiter};
-use semaffore_core::segments::{ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
+use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
@@ -3445,4 +3445,102 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
         "{} sends after the loss",
         store.lookup_sends().saturating_sub(before)
     );
+}
+
+/// A TCP proxy to `target` that can be cut: it then ends every connection and closes each new one at once.
+struct Cut {
+    port: u16,
+    down: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Cut {
+    async fn start(target: u16) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let down = tokio::sync::watch::Sender::new(false);
+        let task = tokio::spawn({
+            let down = down.clone();
+            async move {
+                while let Ok((mut client, _)) = listener.accept().await {
+                    let mut down = down.subscribe();
+                    tokio::spawn(async move {
+                        let relay = async {
+                            if let Ok(mut server) =
+                                tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                            {
+                                let _ =
+                                    tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                            }
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = down.wait_for(|down| *down) => {}
+                            () = relay => {}
+                        }
+                    });
+                }
+            }
+        });
+        Self { port, down, task }
+    }
+}
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// semaphore `TestResolver_Contains_AReconnectLetsTheOpenBreakerProbeAtOnce`: the store is down, five lookups open
+/// the breaker, the store comes back: the first lookup after the reconnect asks it, long before the cool-down ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
+    let server = Server::start("reconnect-breaker").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let proxy = Cut::start(server.port).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        ", timeouts: {connect: 60s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let dynamic: Arc<dyn Store> = store.clone();
+    let cooldown = Duration::from_secs(3600);
+    let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::new(
+            None,
+            Arc::new(semaffore_core::poll::TimerWaiter),
+        )
+        .with_breaker(Some(BreakerTuning::new(Some(5), Some(cooldown)))),
+        stores: BTreeMap::from([("v".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+    };
+    let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
+    let segments = setup.build(&SegmentsDocument::from_yaml(defs).unwrap().segments);
+    let member = (SegmentState::Member, false);
+    assert_eq!(state(&segments, "s", "alice").await, member);
+
+    proxy.down.send_replace(true);
+    for call in 0..5 {
+        assert!(state(&segments, "s", "alice").await.1, "call {call}");
+    }
+    proxy.down.send_replace(false);
+    let reconnected = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(30),
+        async || store.reconnects() > 0,
+    )
+    .await;
+    assert!(reconnected, "the store never told its reconnect");
+    assert_eq!(state(&segments, "s", "alice").await, member);
 }

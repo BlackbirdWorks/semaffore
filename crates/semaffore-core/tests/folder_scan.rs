@@ -555,3 +555,58 @@ async fn a_prefix_over_its_bound_is_listed_once_for_every_set_that_names_it() {
     let (lists, _, _) = rig.pass().await;
     assert_eq!(lists, 2, "asked again at the next round");
 }
+
+// semaphore `resolveAll` and `TestSource_Poll_Problems`: a flag set file lists 1000 flag and segments files and 16
+// `prefix` entries at most; one over a bound is refused as a whole, and nothing of it is asked for
+#[tokio::test]
+async fn a_flag_set_file_over_a_bound_is_refused_without_a_request() {
+    let keys = |count: usize| {
+        (0..count)
+            .map(|i| format!("  - {{key: flags/f-{i}.yaml}}\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let prefixes = |count: usize| {
+        (0..count)
+            .map(|i| format!("  - {{prefix: p{i}/}}\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    // the lists and reads of the store, and the problem told; `(1, 1)` is the listing of the sets and the set file
+    let cases = [
+        ("1000 files", format!("flags:\n{}", keys(1000)), None),
+        (
+            "1001 files",
+            format!("flags:\n{}", keys(1001)),
+            Some("the file lists more than 1000 flag files and segments files"),
+        ),
+        (
+            "flag files and segments files count together",
+            format!("flags:\n{}segments:\n{}", keys(1000), keys(1)),
+            Some("the file lists more than 1000 flag files and segments files"),
+        ),
+        ("16 prefixes", format!("flags:\n{}", prefixes(16)), None),
+        (
+            "17 prefixes",
+            format!("flags:\n{}segments:\n{}", prefixes(16), prefixes(1)),
+            Some("the file has more than 16 prefix entries"),
+        ),
+    ];
+    for (name, entries, problem) in cases {
+        let log = semaffore_testhelpers::capture_logs();
+        let store = Store::paged(1000);
+        store.put("sets/a.yaml", &format!("apiKeys: [key-a]\n{entries}"));
+        let mut rig = Rig::new(&store, None);
+        let (lists, heads, reads) = rig.pass().await;
+        assert_eq!(
+            (lists, heads, reads) == (1, 0, 1),
+            problem.is_some(),
+            "{name}: {lists} {heads} {reads}"
+        );
+        if let Some(problem) = problem {
+            // a problem is told once it is seen twice
+            rig.pass().await;
+            assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
+        }
+    }
+}

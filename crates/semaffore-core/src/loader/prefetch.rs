@@ -53,7 +53,10 @@ impl Loader {
         let mut prefixes: Vec<Group> = Vec::new();
         let mut keys: Vec<Group> = Vec::new();
         for def in defs {
-            if def.cached || only.is_some_and(|place| place != def.place) {
+            if def.cached
+                || only.is_some_and(|place| place != def.place)
+                || super::over_entries(def).is_some()
+            {
                 continue;
             }
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);

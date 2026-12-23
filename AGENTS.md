@@ -107,8 +107,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
     `Instant::now()` or `sleep`. Check: grep `std::thread::sleep`, `SystemTime::now`.
 23. Secrets and logs: no secret, key, id, targeting key, user data or key fragment in a log line, error text or span. The
     bootstrap names where a secret lives (`Secret`: environment variable, base64 variable or file); the value is not kept
-    in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. Check: review;
-    `task secrets-check`.
+    in a type that prints. Fake secrets in tests and docs stay base64 and are decoded in the test. One opt-in exception on
+    spans: `spanAttributes`, see Tracing. Check: review; `task secrets-check`.
 
 ## Tracing
 
@@ -121,6 +121,15 @@ trace, never under a request; the attribute `semaphore.work` tells the two apart
 one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the
 S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
 evaluation context, targeting key, flag value, credential or error text.
+
+One opt-in exception, `spanAttributes`, as in Go (`pkgs/spanattr`): nothing is added unless it is named. The bootstrap
+(`observability.tracing.spanAttributes`) names request headers and flag metadata keys, and a flag's own `spanAttributes`
+block in its flag file adds to both. A named header goes on the evaluation span as `http.request.header.<name>`, a named
+metadata key on the span of a single evaluation as `flagEvaluation.metadata.<key>`; the bulk span and a failed
+evaluation have the bootstrap's headers alone. Headers that carry a credential (`Authorization`, `Cookie`, `X-API-Key`
+and the rest of the built-in list) and the names in `refusedHeaders` never go on a span: a bootstrap that asks for one
+is refused, and a flag that asks for one is left out. The evaluation context and the targeting key never go on a span
+through it. At most 8 values of a header, 256 bytes each.
 
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
 `warn`, and the OpenTelemetry libraries at `error` (the OTLP exporter quotes the text of a collector's partial success

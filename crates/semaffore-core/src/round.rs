@@ -228,6 +228,21 @@ impl Round {
         self.hard
     }
 
+    /// Whether a listing of this pass failed for another reason than the limit: a refusal of the store ends no round
+    /// (it is not [`Round::hard`]), and the flag source is degraded all the same.
+    #[must_use]
+    pub fn listing_failed(&self) -> bool {
+        self.failed
+            .values()
+            .any(|error| !matches!(error, SourceError::Failed(text) if text == REFUSED))
+    }
+
+    /// Take back the refusals counted since there were `count`: the caller only looked, and whoever reads what was
+    /// refused asks again and counts it.
+    pub(crate) const fn uncount(&mut self, count: usize) {
+        self.refused = count;
+    }
+
     /// The pass ends. Some when the round is now long and was not told yet.
     pub fn end(&mut self) -> Option<Long> {
         if self.hard || self.refused == 0 {
