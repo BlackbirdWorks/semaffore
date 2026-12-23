@@ -95,6 +95,7 @@ fn too_deep(error: &serde_json::Error) -> bool {
 pub struct JsonLogic {
     root: Arc<Skel>,
     nodes: usize,
+    weight: usize,
 }
 
 impl JsonLogic {
@@ -162,6 +163,11 @@ impl JsonLogic {
             binding: has_array_op(&doc),
             fallible: Vec::new(),
             references: 0,
+            weight: 0,
+            max_weight: text
+                .len()
+                .saturating_mul(MAX_WEIGHT_PER_BYTE)
+                .saturating_add(WEIGHT_SLACK),
         };
         let root = if segments {
             compiler.skeleton(&doc, "$", 0)?
@@ -171,6 +177,7 @@ impl JsonLogic {
         let logic = Self {
             root: Arc::new(root),
             nodes: compiler.built(),
+            weight: compiler.weight,
         };
         Ok((logic, compiler.terms))
     }
@@ -180,6 +187,14 @@ impl JsonLogic {
     #[must_use]
     pub const fn nodes(&self) -> usize {
         self.nodes
+    }
+
+    /// What the compiled document keeps: one for each node, each value inside a literal or a written list, each byte
+    /// of kept text and each further reference to a variable; every kept copy counts, a shared variable once. At most
+    /// [`MAX_WEIGHT_PER_BYTE`] times the length of the text, plus [`WEIGHT_SLACK`].
+    #[must_use]
+    pub const fn weight(&self) -> usize {
+        self.weight
     }
 
     /// Evaluate with the membership answers of `term`, asked by the index in the terms of [`Self::compile`].
@@ -263,8 +278,8 @@ impl Skel {
 
 /// An expression of the document.
 ///
-/// Not `Clone`: a tree is built once, and what is needed in a second place is shared, so that a rule cannot make the
-/// compiled form larger than its text.
+/// Not `Clone`: a tree is built once, and what is needed in a second place is shared. What may still be kept twice (a
+/// written list, and the operands of a `var` in it) is bounded by [`JsonLogic::weight`], checked while compiling.
 #[derive(Debug, PartialEq)]
 enum Expr {
     /// A constant: a scalar, an array of scalars, or an object with several keys (taken as data).
@@ -334,11 +349,21 @@ enum SubjectSrc {
     /// A list written in the rule: its items are data, not rules.
     Raw {
         items: Vec<Value>,
-        /// The same list compiled, where an operator around this one can rewrite a `var` in it (`bindVars`).
-        vars: Option<Box<Expr>>,
+        /// Where the list holds a `var` that an operator around this one can rewrite (`bindVars`): only the places,
+        /// so that the list is not kept a second time compiled. `None`: a list of plain values.
+        vars: Option<Vec<(usize, Slot)>>,
     },
     /// An operation, such as `{"var": "items"}`.
     Expr(Box<Expr>),
+}
+
+/// An item of a written list that is not read as data when an operator around it rewrites the list.
+#[derive(Debug, PartialEq)]
+enum Slot {
+    /// A `var`.
+    Var(Arc<Var>),
+    /// A list that holds more than plain values, with its own places.
+    List(Vec<(usize, Self)>),
 }
 
 /// The rule an array operator applies to each element.
@@ -543,10 +568,14 @@ struct Compiler {
     terms: Vec<SegmentTerm>,
     /// The document has an array operator: only then can a `var` read the data of an element first.
     binding: bool,
-    /// The variables compiled so far that can fail (see [`Rule::bind`]).
-    fallible: Vec<Arc<Var>>,
+    /// The variables compiled so far that can fail (see [`Rule::bind`]), each with its weight.
+    fallible: Vec<(Arc<Var>, usize)>,
+    /// What is kept so far (see [`JsonLogic::weight`]).
+    weight: usize,
     /// The references in the [`Rule::early`] lists: they count against the node limit, not against a rule's cost.
     references: usize,
+    /// The most that may be kept, from the length of the text.
+    max_weight: usize,
 }
 
 fn segment_error(path: &str, reason: &str) -> JsonLogicError {
@@ -574,7 +603,32 @@ impl Compiler {
         Ok(())
     }
 
+    /// Account for `weight` that the compiled form keeps.
+    fn hold(&mut self, weight: usize) -> Result<(), JsonLogicError> {
+        self.weight = self.weight.saturating_add(weight);
+        if self.weight > self.max_weight {
+            return Err(LimitError {
+                limit: Limit::Weight,
+                value: self.weight,
+                max: self.max_weight,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    /// What was compiled since `weight` and `found` is not kept, but its variables that can fail may still be: an
+    /// operator around it refers to them ([`Rule::early`]).
+    fn discard(&mut self, weight: usize, found: usize) {
+        self.weight = self
+            .fallible
+            .iter()
+            .skip(found)
+            .fold(weight, |sum, (_, kept)| sum.saturating_add(*kept));
+    }
+
     fn count(&mut self, depth: usize) -> Result<(), JsonLogicError> {
+        self.hold(1)?;
         self.nodes = self.nodes.saturating_add(1);
         self.within_limit()?;
         if depth > MAX_JSON_DEPTH {
@@ -594,6 +648,7 @@ impl Compiler {
         match node {
             Value::Array(list) => {
                 if list.iter().all(is_scalar) {
+                    self.hold(value_weight(node))?;
                     return Ok(Expr::Lit(node.clone()));
                 }
                 let items = list
@@ -607,11 +662,17 @@ impl Compiler {
                 match (entries.next(), entries.next()) {
                     // an empty object is not valid, an object of several keys is data
                     (None, _) => Err(JsonLogicError::Invalid),
-                    (Some(_), Some(_)) => Ok(Expr::Lit(node.clone())),
+                    (Some(_), Some(_)) => {
+                        self.hold(value_weight(node))?;
+                        Ok(Expr::Lit(node.clone()))
+                    }
                     (Some((name, args)), None) => self.operation(name, args, next),
                 }
             }
-            scalar => Ok(Expr::Lit(scalar.clone())),
+            scalar => {
+                self.hold(value_weight(scalar))?;
+                Ok(Expr::Lit(scalar.clone()))
+            }
         }
     }
 
@@ -641,14 +702,18 @@ impl Compiler {
             "var" => {
                 // the library's `bindVars` does not look for variables inside the operands of a variable
                 let outside = self.fallible.len();
+                let before = self.weight;
                 let var = Arc::new(self.var(args, depth)?);
                 self.fallible.truncate(outside);
                 if var.can_fail_early() {
-                    self.fallible.push(Arc::clone(&var));
+                    // one for the variable itself, and what it holds
+                    let kept = self.weight.saturating_sub(before).saturating_add(1);
+                    self.fallible.push((Arc::clone(&var), kept));
                 }
                 return Ok(Expr::Var(var));
             }
             "and" | "or" => {
+                let (before, found) = (self.weight, self.fallible.len());
                 let parsed = self.args(args, depth)?;
                 return Ok(if parsed.list {
                     Expr::Logic {
@@ -656,14 +721,17 @@ impl Compiler {
                         items: parsed.items,
                     }
                 } else {
+                    self.discard(before, found);
                     Expr::Fail
                 });
             }
             "if" | "?:" => {
+                let (before, found) = (self.weight, self.fallible.len());
                 let parsed = self.args(args, depth)?;
                 return Ok(if parsed.list {
                     Expr::If(parsed.items)
                 } else {
+                    self.discard(before, found);
                     Expr::Fail
                 });
             }
@@ -719,7 +787,7 @@ impl Compiler {
         match args {
             Value::String(text) => {
                 return Ok(Var::Named {
-                    path: split_path(text),
+                    path: self.path(text)?,
                     default: None,
                     extra: Vec::new(),
                     bindable: self.binding && !(text.is_empty() || text.starts_with('.')),
@@ -738,7 +806,7 @@ impl Compiler {
                         }
                     }
                     return Ok(Var::Named {
-                        path: split_path(&first),
+                        path: self.path(&first)?,
                         default,
                         extra,
                         bindable: self.binding,
@@ -757,7 +825,7 @@ impl Compiler {
             Value::Number(_) => {
                 if let Some(text) = name(args) {
                     return Ok(Var::Named {
-                        path: split_path(&text),
+                        path: self.path(&text)?,
                         default: None,
                         extra: Vec::new(),
                         bindable: self.binding,
@@ -769,10 +837,22 @@ impl Compiler {
         Ok(Var::Computed(Box::new(self.expr(args, depth)?)))
     }
 
+    /// The parts of a variable name, held.
+    fn path(&mut self, name: &str) -> Result<Vec<String>, JsonLogicError> {
+        let path = split_path(name);
+        let weight = path.iter().fold(0_usize, |sum, part| {
+            sum.saturating_add(part.len()).saturating_add(1)
+        });
+        self.hold(weight)?;
+        Ok(path)
+    }
+
     fn array_op(&mut self, op: ArrOp, args: &Value, depth: usize) -> Result<Expr, JsonLogicError> {
         let Value::Array(list) = args else {
             // the library panics on anything but a list; the document is still checked
+            let (before, found) = (self.weight, self.fallible.len());
             self.args(args, depth)?;
+            self.discard(before, found);
             return Ok(Expr::Fail);
         };
         let needed = match op {
@@ -781,14 +861,31 @@ impl Compiler {
             ArrOp::All | ArrOp::Some | ArrOp::None => 1,
         };
         // each operand is compiled once
+        let (start, outside) = (self.weight, self.fallible.len());
+        let used = if op == ArrOp::Reduce { 3 } else { 2 };
         let mut early = Vec::new();
+        let mut slots = None;
         let mut compiled = list
             .iter()
             .enumerate()
             .map(|(index, item)| {
                 let before = self.nodes;
                 let found = self.fallible.len();
-                let expr = self.expr(item, depth)?;
+                let weight = self.weight;
+                let expr = match item {
+                    // a written subject list: its items are kept as data, not compiled
+                    Value::Array(items) if index == 0 => {
+                        self.count(depth)?;
+                        if !items.iter().all(is_scalar) {
+                            slots = Some(self.scan(items, depth.saturating_add(1))?);
+                        }
+                        None
+                    }
+                    other => Some(self.expr(other, depth)?),
+                };
+                if index >= used {
+                    self.discard(weight, found);
+                }
                 if index == 1
                     && matches!(op, ArrOp::Filter | ArrOp::All | ArrOp::Some | ArrOp::None)
                 {
@@ -797,8 +894,9 @@ impl Compiler {
                         .get(found..)
                         .unwrap_or_default()
                         .iter()
-                        .map(Arc::clone)
+                        .map(|(var, _)| Arc::clone(var))
                         .collect();
+                    self.hold(early.len())?;
                     self.references = self.references.saturating_add(early.len());
                     self.within_limit()?;
                 }
@@ -807,23 +905,27 @@ impl Compiler {
             .collect::<Result<Vec<_>, _>>()?
             .into_iter();
         if list.len() < needed {
+            self.discard(start, outside);
             return Ok(match op {
                 ArrOp::Map | ArrOp::Filter => Expr::Lit(Value::Array(Vec::new())),
                 ArrOp::Reduce => Expr::Lit(Value::from(0)),
                 ArrOp::All | ArrOp::Some | ArrOp::None => Expr::Fail,
             });
         }
-        let first = compiled.next().map(|(expr, _)| expr);
+        let first = compiled.next().and_then(|(expr, _)| expr);
         let subject = match (list.first(), first) {
-            (Some(Value::Array(items)), expr) => SubjectSrc::Raw {
-                items: items.clone(),
-                vars: expr
-                    .filter(|expr| self.binding && matches!(expr, Expr::List(_)))
-                    .map(Box::new),
+            (Some(Value::Array(items)), _) => SubjectSrc::Raw {
+                items: {
+                    self.hold(items_weight(items))?;
+                    items.clone()
+                },
+                vars: slots,
             },
             (Some(Value::Object(_)), Some(expr)) => SubjectSrc::Expr(Box::new(expr)),
             _ => SubjectSrc::Nil,
         };
+        // only a written subject list has no expression of its own, and it is the first operand
+        let mut compiled = compiled.filter_map(|(expr, nodes)| expr.map(|expr| (expr, nodes)));
         let rule = compiled.next().map(|(expr, nodes)| Rule {
             expr: Box::new(expr),
             is_map: list.get(1).is_some_and(Value::is_object),
@@ -841,6 +943,34 @@ impl Compiler {
             rule,
             init,
         })
+    }
+
+    /// Check the items of a written subject list and keep the places of its variables. What else is compiled here is
+    /// dropped at once, so that no level of a nested list keeps the levels below it a second time.
+    fn scan(
+        &mut self,
+        items: &[Value],
+        depth: usize,
+    ) -> Result<Vec<(usize, Slot)>, JsonLogicError> {
+        let mut slots = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                Value::Array(list) if !list.iter().all(is_scalar) => {
+                    self.count(depth)?;
+                    let inner = self.scan(list, depth.saturating_add(1))?;
+                    slots.push((index, Slot::List(inner)));
+                }
+                _ => {
+                    let (weight, found) = (self.weight, self.fallible.len());
+                    if let Expr::Var(var) = self.expr(item, depth)? {
+                        slots.push((index, Slot::Var(var)));
+                    } else {
+                        self.discard(weight, found);
+                    }
+                }
+            }
+        }
+        Ok(slots)
     }
 
     fn skeleton(&mut self, node: &Value, path: &str, depth: usize) -> Result<Skel, JsonLogicError> {
@@ -964,6 +1094,7 @@ impl Compiler {
                 ),
             ));
         }
+        let held = attribute.len().saturating_add(segment.len());
         let term = SegmentTerm {
             path: attribute.split('.').map(str::to_owned).collect(),
             name: segment.to_owned(),
@@ -977,11 +1108,32 @@ impl Compiler {
                     &format!("at most {MAX_SEGMENT_TERMS} segment terms in a query"),
                 ));
             }
+            self.hold(held.saturating_add(1))?;
             self.terms.push(term);
             self.terms.len().saturating_sub(1)
         };
         Ok(Skel::Term(index))
     }
+}
+
+/// The weight of a kept value: one for it and each value inside it, and one for each byte of text and of member names.
+/// Recursive: a document is at most [`MAX_JSON_DEPTH`] levels deep.
+fn value_weight(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len().saturating_add(1),
+        Value::Array(list) => items_weight(list).saturating_add(1),
+        Value::Object(map) => map.iter().fold(1, |sum, (name, member)| {
+            sum.saturating_add(name.len())
+                .saturating_add(value_weight(member))
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 1,
+    }
+}
+
+fn items_weight(items: &[Value]) -> usize {
+    items
+        .iter()
+        .fold(0, |sum, item| sum.saturating_add(value_weight(item)))
 }
 
 /// The parts of a variable name: empty parts are skipped, as the library does.
@@ -1020,6 +1172,19 @@ pub const MAX_JSONLOGIC_BYTES: usize = 1 << 20;
 /// whatever its length; a real rule has tens of nodes, so 10 000 is never reached by one. The Go library has no such
 /// limit.
 pub const MAX_JSONLOGIC_NODES: usize = 10_000;
+
+/// Most weight ([`JsonLogic::weight`]) of a compiled document for each byte of its text, above [`WEIGHT_SLACK`].
+///
+/// Every value and every byte of text of the document is at least one byte of the text, so a tree that keeps each
+/// once weighs about the length of the text, or less. A written list that an operator keeps as data beside the places
+/// of its variables, and the references to variables, add to that; 4 leaves room for them. A rule that makes the
+/// relay keep its data again at each level of nesting is over it and is refused at load. With
+/// [`MAX_JSONLOGIC_BYTES`] this also bounds one rule absolutely. The Go library has no such limit.
+pub const MAX_WEIGHT_PER_BYTE: usize = 4;
+
+/// Weight allowed to any document, however short: a variable named by a number such as `1e300` keeps the number
+/// written out, a few hundred bytes for a few bytes of text.
+pub const WEIGHT_SLACK: usize = 1024;
 
 /// Most steps of one evaluation: the bound on the WORK of a rule.
 ///
@@ -2099,8 +2264,8 @@ impl SubjectSrc {
             Self::Nil => Subject::Nil,
             Self::Raw { items, vars } => {
                 env.budget.slots(items.len())?;
-                Subject::List(match vars.as_deref() {
-                    Some(Expr::List(vars)) if env.binders.is_some() => rewritten(items, vars, env)?,
+                Subject::List(match vars {
+                    Some(vars) if env.binders.is_some() => rewritten(items, vars, env)?,
                     _ => items.iter().map(Val::from_json).collect(),
                 })
             }
@@ -2126,23 +2291,26 @@ impl SubjectSrc {
 /// acts as an empty object. A variable inside another operation of the list stays as written.
 fn rewritten<'a>(
     items: &'a [Value],
-    vars: &'a [Expr],
+    vars: &'a [(usize, Slot)],
     env: &Env<'_, 'a>,
 ) -> Result<Vec<Val<'a>>, EvalError> {
+    let mut vars = vars.iter().peekable();
     items
         .iter()
-        .zip(vars)
-        .map(|(item, var)| {
-            Ok(match (item, var) {
-                (Value::Array(items), Expr::List(vars)) => {
+        .enumerate()
+        .map(|(index, item)| {
+            let slot = vars.next_if(|(at, _)| *at == index).map(|(_, slot)| slot);
+            Ok(match (item, slot) {
+                (Value::Array(items), Some(Slot::List(vars))) => {
                     env.budget.slots(items.len())?;
                     Val::list(rewritten(items, vars, env)?)
                 }
-                _ => match var.answered_around(env)? {
+                (_, Some(Slot::Var(var))) => match var.answered_around(env)? {
                     Some(found @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => found,
                     Some(_) => Val::Json(Doc::Made(Rc::new(Value::Object(Map::new())))),
                     None => Val::from_json(item),
                 },
+                _ => Val::from_json(item),
             })
         })
         .collect()

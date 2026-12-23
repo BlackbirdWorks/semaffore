@@ -9,7 +9,8 @@
 //!
 //! Known and left, so a new seed or a larger count can draw it: in a list written in a rule inside
 //! `filter`, `all`, `some` or `none`, the library also rewrites a `var` that is an operand of another
-//! operation of that list; this relay leaves that operation as written.
+//! operation of that list; this relay leaves that operation as written. In the same place, a list that the data puts
+//! into the written list acts as `{}` here.
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;

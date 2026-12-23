@@ -7,11 +7,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use semaffore_rules::jsonlogic::{
-    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, MAX_WEIGHT_PER_BYTE,
+    Usage, WEIGHT_SLACK,
 };
 use semaffore_rules::{
-    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentAnswer,
-    SegmentLookup, SegmentState, SegmentStatus,
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Limit, Match, ParseError, Query,
+    SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -787,18 +788,9 @@ fn nested_computed_names_compile_to_a_tree_as_large_as_the_text() {
         let attributes = Map::new();
         let context = EvalContext::new(&attributes, "user", false);
         let (got, used) = logic.evaluate_counted(&context, &mut |_| Ok(Match::No));
-        assert!(
-            used.steps <= MAX_STEPS && used.bytes <= MAX_PRODUCED_BYTES,
-            "{wraps} wraps: {used:?}"
-        );
-        // the answer is not the point here, but no other failure is expected
-        assert!(
-            matches!(
-                got,
-                Ok(_) | Err(EvalError::JsonLogic | EvalError::JsonLogicLimit)
-            ),
-            "{wraps} wraps: {got:?}"
-        );
+        assert!(used.steps < MAX_STEPS / 2, "{wraps} wraps: {used:?}");
+        // a computed name that the library cannot read: the `all` around the first name answers no name
+        assert_eq!(got, Err(EvalError::JsonLogic), "{wraps} wraps");
     }
 }
 
@@ -822,4 +814,78 @@ fn references_to_variables_count_against_the_node_limit() {
         matches!(&got, Err(JsonLogicError::Limit(error)) if error.max == MAX_JSONLOGIC_NODES),
         "{got:?}"
     );
+}
+
+/// A list of 1 000 zeros as the subject of `map`, wrapped `wraps` times; `wrap` writes one level around the one below.
+fn wrapped_list(wraps: usize, wrap: impl Fn(&str) -> String) -> String {
+    let zeros = vec!["0"; 1000].join(",");
+    (0..wraps).fold(format!(r#"{{"map":[[{zeros}],1]}}"#), |rule, _| wrap(&rule))
+}
+
+#[test]
+fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
+    for wraps in [3, 6, 9, 20] {
+        let rows = [
+            (
+                "a list that holds only the level below",
+                wrapped_list(wraps, |rule| format!(r#"{{"map":[[{rule}],1]}}"#)),
+            ),
+            (
+                "a var beside each inner operator",
+                wrapped_list(wraps, |rule| {
+                    format!(r#"{{"map":[[{rule},{{"var":"a"}}],1]}}"#)
+                }),
+            ),
+        ];
+        for (name, text) in rows {
+            let weight = JsonLogic::compile(&text).unwrap().0.weight();
+            assert!(
+                (1000..=text.len()).contains(&weight),
+                "{name}, {wraps} wraps: {weight} for {} bytes",
+                text.len()
+            );
+        }
+        // computed names, the shape that once doubled per level
+        let text = nested_names(wraps);
+        let weight = JsonLogic::compile(&text).unwrap().0.weight();
+        assert!(weight <= text.len(), "names, {wraps} wraps: {weight}");
+    }
+}
+
+#[test]
+fn a_large_plain_list_weighs_about_its_size() {
+    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
+    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    assert!((100_000..100_010).contains(&weight), "{weight}");
+
+    let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", 100_000));
+    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    assert!((100_000..100_010).contains(&weight), "{weight}");
+
+    // a name that is a number is kept written out, longer than the text: still a rule
+    assert!(JsonLogic::compile(r#"{"var":1e300}"#).is_ok());
+}
+
+#[test]
+fn a_rule_that_keeps_much_more_than_its_text_is_refused() {
+    // the default of a `var` in a written list is kept compiled, beside the list itself: once more at each level
+    let defaults = |wraps| {
+        wrapped_list(wraps, |rule| {
+            format!(r#"{{"map":[[{{"var":["a",{rule}]}}],1]}}"#)
+        })
+    };
+    let text = defaults(2);
+    let weight = JsonLogic::compile(&text).unwrap().0.weight();
+    assert!((3000..3200).contains(&weight), "{weight}");
+
+    for wraps in [9, 12] {
+        let text = defaults(wraps);
+        let max = text.len() * MAX_WEIGHT_PER_BYTE + WEIGHT_SLACK;
+        let got = JsonLogic::compile(&text).map(|(logic, _)| logic.weight());
+        assert!(
+            matches!(&got, Err(JsonLogicError::Limit(error))
+                if error.limit == Limit::Weight && error.max == max),
+            "{wraps} wraps: {got:?}"
+        );
+    }
 }
