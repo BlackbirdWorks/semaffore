@@ -577,7 +577,12 @@ pub fn evaluate<'a>(
     ctx: &Context,
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
-    let now = current_date(ctx, inputs.clock);
+    // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
+    let now = if original.reads_date() {
+        current_date(ctx, inputs.clock)
+    } else {
+        i128::MIN
+    };
     if let Some(stage) = original.at(now) {
         return on_stage(original, stage, flag_key, (ctx, now), inputs);
     }

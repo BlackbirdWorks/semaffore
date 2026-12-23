@@ -47,6 +47,8 @@ pub struct PreparedFlag {
     stages: Box<[Arc<Stage>]>,
     steps_applied: usize,
     requires_bucketing: bool,
+    /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
+    reads_date: bool,
 }
 
 impl PreparedFlag {
@@ -76,6 +78,14 @@ impl PreparedFlag {
         };
         let requires_bucketing = requires_bucketing(&flag);
         let values = json_values(&flag);
+        let reads_date = !dates.is_empty()
+            || flag.experimentation.is_some()
+            || flag
+                .targeting
+                .iter()
+                .flatten()
+                .chain(&flag.default_rule)
+                .any(|rule| rule.progressive_rollout.is_some());
         let mut prepared = Self {
             base: Arc::new(Stage::new(
                 Arc::new(flag),
@@ -89,6 +99,7 @@ impl PreparedFlag {
             stages: Box::default(),
             steps_applied: 0,
             requires_bucketing,
+            reads_date,
         };
         prepared.extend(now);
         prepared
@@ -103,6 +114,11 @@ impl PreparedFlag {
     /// Whether any rule splits users.
     pub(crate) const fn requires_bucketing(&self) -> bool {
         self.requires_bucketing
+    }
+
+    /// Whether an evaluation compares its date with one of the flag.
+    pub(crate) const fn reads_date(&self) -> bool {
+        self.reads_date
     }
 
     /// How many stages of scheduled dates are held.
