@@ -19,7 +19,7 @@ use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{capture_logs, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -159,9 +159,8 @@ impl Server {
         server_args: &[&str],
         docker_args: &[&str],
     ) -> Result<Self, String> {
-        // the one subscriber of the binary is installed before any store logs, so no callsite is cached as disabled
-        static LOGS: std::sync::Once = std::sync::Once::new();
-        LOGS.call_once(|| drop(capture_logs()));
+        // the one subscriber of the binary is installed before any store, ahead of the logger of the Valkey client
+        install_logs();
         let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
         let port_text = port.to_string();
