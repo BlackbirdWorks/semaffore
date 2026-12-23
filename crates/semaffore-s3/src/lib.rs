@@ -243,7 +243,7 @@ impl S3Source {
             )
             .load()
             .await;
-        let mut builder = aws_sdk_s3::config::Builder::from(&base)
+        let mut builder = aws_sdk_s3::config::Builder::from(&client_config(&base, None))
             .force_path_style(connection.path_style)
             .request_checksum_calculation(match connection.request_checksum_calculation {
                 Some(ChecksumMode::WhenRequired) => RequestChecksumCalculation::WhenRequired,
@@ -331,7 +331,7 @@ impl S3Source {
                     .session_name
                     .clone()
                     .unwrap_or_else(|| "semaffore".to_owned());
-                let config = sts_config(base, block.sts_endpoint.as_deref());
+                let config = client_config(base, block.sts_endpoint.as_deref());
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
                     WebIdentity {
                         sts: aws_sdk_sts::Client::new(&config),
@@ -350,7 +350,7 @@ impl S3Source {
                             .clone()
                             .unwrap_or_else(|| "semaffore".to_owned()),
                     )
-                    .configure(&sts_config(base, block.sts_endpoint.as_deref()));
+                    .configure(&client_config(base, block.sts_endpoint.as_deref()));
                 if let Some(id) =
                     Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
                 {
@@ -568,11 +568,9 @@ fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Op
     err.raw_response().map(|r| r.status().as_u16())
 }
 
-/// The settings of the token service client of `assumeRole` and `webIdentity`.
-///
 /// `base` without the endpoints of the process environment and the shared files, which semaphore never gives its
-/// clients: the token service is the one of the region, or `endpoint`.
-fn sts_config(base: &SdkConfig, endpoint: Option<&str>) -> SdkConfig {
+/// clients: the service of a client is the one of the region, or `endpoint`.
+fn client_config(base: &SdkConfig, endpoint: Option<&str>) -> SdkConfig {
     let mut builder = base.to_builder();
     builder.set_endpoint_url(endpoint.filter(|e| !e.is_empty()).map(str::to_owned));
     builder.set_service_config(None::<NoServiceConfig>);

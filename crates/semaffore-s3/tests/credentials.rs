@@ -106,6 +106,8 @@ struct Row {
     name: &'static str,
     credentials: String,
     environment: Vec<(&'static str, String)>,
+    /// A connection with no `endpoint`, in this region, instead of one that names the scripted server.
+    region_only: Option<&'static str>,
     answers: Vec<Vec<u8>>,
     read: Result<(), SourceError>,
     want: Vec<Seen>,
@@ -155,6 +157,7 @@ fn key_rows() -> Vec<Row> {
             name: "no block is the default chain",
             credentials: String::new(),
             environment: chain(),
+            region_only: None,
             answers: vec![object()],
             read: Ok(()),
             want: vec![signed(CHAIN_ID, false)],
@@ -163,6 +166,7 @@ fn key_rows() -> Vec<Row> {
             name: "type chain",
             credentials: "    credentials: {type: chain}\n".to_owned(),
             environment: chain(),
+            region_only: None,
             answers: vec![object()],
             read: Ok(()),
             want: vec![signed(CHAIN_ID, false)],
@@ -175,6 +179,7 @@ fn key_rows() -> Vec<Row> {
                 ("AWS_WEB_IDENTITY_TOKEN_FILE", TOKEN_FILE.to_owned()),
                 ("AWS_ROLE_SESSION_NAME", "pod".to_owned()),
             ],
+            region_only: None,
             answers: vec![issued("AssumeRoleWithWebIdentity"), object()],
             read: Ok(()),
             want: vec![web_identity_call("pod"), signed(ISSUED_ID, true)],
@@ -183,6 +188,7 @@ fn key_rows() -> Vec<Row> {
             name: "static wins over the environment",
             credentials: fixed.to_owned(),
             environment: chain(),
+            region_only: None,
             answers: vec![object()],
             read: Ok(()),
             want: vec![signed(STATIC_ID, false)],
@@ -191,6 +197,7 @@ fn key_rows() -> Vec<Row> {
             name: "static with a session token",
             credentials: format!("{fixed}      sessionToken: {{fromEnv: SESSION}}\n"),
             environment: Vec::new(),
+            region_only: None,
             answers: vec![object()],
             read: Ok(()),
             want: vec![signed(STATIC_ID, true)],
@@ -198,7 +205,37 @@ fn key_rows() -> Vec<Row> {
     ]
 }
 
-/// Stands for the address of the scripted server in a credentials block.
+/// A region that AWS does not have: without an `endpoint` the client asks a host that is not there.
+const NO_REGION: &str = "xx-nowhere-1";
+
+/// The rows of a connection with no `endpoint` while the environment names one.
+// semaphore gives its S3 client no endpoint of the environment: the address is the one of the region
+fn no_endpoint_rows() -> Vec<Row> {
+    let row = |name, variable| Row {
+        name,
+        credentials:
+            "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ID}\n      \
+            secretAccessKey: {fromEnv: SIGNING}\n    retry: {maxAttempts: 1}\n"
+                .to_owned(),
+        environment: vec![(variable, SCRIPTED.to_owned())],
+        region_only: Some(NO_REGION),
+        answers: vec![object()],
+        read: Err(SourceError::failed("connect")),
+        want: Vec::new(),
+    };
+    vec![
+        row(
+            "no endpoint, AWS_ENDPOINT_URL_S3 is not read",
+            "AWS_ENDPOINT_URL_S3",
+        ),
+        row(
+            "no endpoint, AWS_ENDPOINT_URL is not read",
+            "AWS_ENDPOINT_URL",
+        ),
+    ]
+}
+
+/// Stands for the address of the scripted server in a credentials block and in the environment.
 const SCRIPTED: &str = "SCRIPTED";
 
 /// Nothing listens here.
@@ -227,6 +264,7 @@ fn explicit_rows() -> Vec<Row> {
             name: "web identity",
             credentials: web("", TOKEN_FILE),
             environment: Vec::new(),
+            region_only: None,
             answers: vec![issued("AssumeRoleWithWebIdentity"), object()],
             read: Ok(()),
             want: vec![web_identity_call("semaffore"), signed(ISSUED_ID, true)],
@@ -235,6 +273,7 @@ fn explicit_rows() -> Vec<Row> {
             name: "web identity with a session name",
             credentials: web("      sessionName: relay\n", TOKEN_FILE),
             environment: Vec::new(),
+            region_only: None,
             answers: vec![issued("AssumeRoleWithWebIdentity"), object()],
             read: Ok(()),
             want: vec![web_identity_call("relay"), signed(ISSUED_ID, true)],
@@ -243,6 +282,7 @@ fn explicit_rows() -> Vec<Row> {
             name: "web identity that the token service refuses",
             credentials: web("", TOKEN_FILE),
             environment: Vec::new(),
+            region_only: None,
             answers: vec![answer(403, "Content-Type: text/xml\r\n", REFUSAL)],
             read: Err(SourceError::failed("connect")),
             want: vec![web_identity_call("semaffore")],
@@ -251,6 +291,7 @@ fn explicit_rows() -> Vec<Row> {
             name: "web identity whose token file is not there",
             credentials: web("", NO_FILE),
             environment: Vec::new(),
+            region_only: None,
             answers: Vec::new(),
             read: Err(SourceError::failed("connect")),
             want: Vec::new(),
@@ -263,6 +304,7 @@ fn explicit_rows() -> Vec<Row> {
                  stsEndpoint: {SCRIPTED}\n"
             ),
             environment: chain(),
+            region_only: None,
             answers: vec![issued("AssumeRole"), object()],
             read: Ok(()),
             want: vec![
@@ -282,7 +324,11 @@ fn explicit_rows() -> Vec<Row> {
 
 /// The child process of one row: its environment is the one of the row, which the AWS SDK reads by itself.
 async fn read_as(row: Row, endpoint: &str) {
-    let settings = connection(endpoint, &row.credentials.replace(SCRIPTED, endpoint));
+    let mut settings = connection(endpoint, &row.credentials.replace(SCRIPTED, endpoint));
+    if let Some(region) = row.region_only {
+        settings.endpoint = None;
+        region.clone_into(&mut settings.region);
+    }
     let store = S3Source::connect("store", &settings, &var).await.unwrap();
     let got = store.read("f.json").await.map(drop);
     assert_eq!(got, row.read, "{}", row.name);
@@ -295,13 +341,18 @@ async fn the_credentials_block_decides_who_signs() {
         let row = key_rows()
             .into_iter()
             .chain(token_service_rows())
+            .chain(no_endpoint_rows())
             .find(|row| row.name == name)
             .unwrap();
         read_as(row, &std::env::var(ENDPOINT).unwrap()).await;
         return;
     }
     std::fs::write(TOKEN_FILE, decoded(IDENTITY)).unwrap();
-    for row in key_rows().into_iter().chain(token_service_rows()) {
+    let rows = key_rows()
+        .into_iter()
+        .chain(token_service_rows())
+        .chain(no_endpoint_rows());
+    for row in rows {
         let (endpoint, requests) = server(row.answers).await;
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "the_credentials_block_decides_who_signs"]);
@@ -317,7 +368,11 @@ async fn the_credentials_block_decides_who_signs() {
             .env("AWS_CONFIG_FILE", NO_FILE)
             .env("AWS_SHARED_CREDENTIALS_FILE", NO_FILE)
             .env("AWS_EC2_METADATA_DISABLED", "true")
-            .envs(row.environment);
+            .envs(
+                row.environment
+                    .iter()
+                    .map(|(name, value)| (name, value.replace(SCRIPTED, &endpoint))),
+            );
         let output = tokio::task::spawn_blocking(move || child.output())
             .await
             .unwrap()
