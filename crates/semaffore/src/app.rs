@@ -1053,7 +1053,7 @@ fn spawn_checkers(
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
 ///
 /// # Errors
-/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread.
+/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread, and no stop was asked.
 ///
 /// # Examples
 ///
@@ -1091,8 +1091,10 @@ pub async fn start_watchdog(
         }
     };
     tokio::select! {
-        // the deadline is looked at first: with both ready, the check below decides, and its row runs it every time
+        // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
+        // over the read: with both ready, the check below decides, and its row runs it every time
         biased;
+        _ = signal_rx.changed() => {}
         () = expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
@@ -1106,7 +1108,6 @@ pub async fn start_watchdog(
             }
         }
         () = read => {}
-        _ = signal_rx.changed() => {}
     }
     std::future::pending().await
 }
