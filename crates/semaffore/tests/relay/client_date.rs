@@ -61,38 +61,47 @@ async fn post(rig: &Rig, path: &str, body: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn the_date_of_the_client_is_ignored_when_the_setting_is_off() {
-    // flag, outcome at the clock of the relay, outcome at the date of the client
+    // the dates of semaphore's table: inside the window that ended, at the end of the one still to open, and 1000 hours
+    // after the clock of the relay
+    const DATES: [&str; 3] = [
+        "2025-06-15T10:00:00Z",
+        "2025-06-15T14:00:00Z",
+        "2025-07-27T04:00:00Z",
+    ];
+    // flag, outcome at the clock of the relay, outcome at each of the `DATES`
     let table = [
-        ("step-flag", "old", "new"),
-        ("ramp-flag", "old", "new"),
-        ("window-flag", DISABLED, DISABLED),
-        ("ended-flag", DISABLED, DISABLED),
-        ("static-flag", "a", "a"),
+        ("step-flag", "old", ["old", "new", "new"]),
+        ("ramp-flag", "old", ["old", "new", "new"]),
+        ("window-flag", DISABLED, [DISABLED, "on", DISABLED]),
+        ("ended-flag", DISABLED, ["on", DISABLED, DISABLED]),
+        ("static-flag", "a", ["a", "a", "a"]),
     ];
     let files = vec![
         ("flagsets/tenant.yaml", super::tenant_set()),
         ("flags-a.yaml", FLAGS.to_owned()),
     ];
-    // the control rig (setting on) shows that the date of these requests does move the clock
+    // the control rig (setting on) shows that the dates of these requests do move the clock
     for (setting, allowed) in [("false", false), ("true", true)] {
         let extra = format!("  allowContextDateTime: {setting}\n");
         let rig = Box::pin(Rig::start(&files, &extra)).await;
         for name in ["semaphore", "gofeatureflag"] {
-            // 1000 hours after the clock of the relay, as semaphore's table
-            let body = format!(
-                r#"{{"context":{{"targetingKey":"u","{name}":{{"currentDateTime":"2025-07-27T04:00:00Z"}}}}}}"#
-            );
-            let bulk = post(&rig, "/ofrep/v1/evaluate/flags", &body).await;
-            for (flag, at_clock, at_client) in table {
-                let want = if allowed { at_client } else { at_clock };
-                let path = format!("/ofrep/v1/evaluate/flags/{flag}");
-                let single = post(&rig, &path, &body).await;
-                assert_eq!(outcome(&single), want, "single {setting} {name} {flag}");
-                let item = bulk["flags"]
-                    .as_array()
-                    .and_then(|flags| flags.iter().find(|item| item["key"] == flag))
-                    .unwrap();
-                assert_eq!(outcome(item), want, "bulk {setting} {name} {flag}");
+            for (index, date) in DATES.iter().enumerate() {
+                let body = format!(
+                    r#"{{"context":{{"targetingKey":"u","{name}":{{"currentDateTime":"{date}"}}}}}}"#
+                );
+                let bulk = post(&rig, "/ofrep/v1/evaluate/flags", &body).await;
+                for (flag, at_clock, at_client) in table {
+                    let want = if allowed { at_client[index] } else { at_clock };
+                    let case = format!("{setting} {name} {date} {flag}");
+                    let path = format!("/ofrep/v1/evaluate/flags/{flag}");
+                    let single = post(&rig, &path, &body).await;
+                    assert_eq!(outcome(&single), want, "single {case}");
+                    let item = bulk["flags"]
+                        .as_array()
+                        .and_then(|flags| flags.iter().find(|item| item["key"] == flag))
+                        .unwrap();
+                    assert_eq!(outcome(item), want, "bulk {case}");
+                }
             }
         }
         rig.stop().await;
