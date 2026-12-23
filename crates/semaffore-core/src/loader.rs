@@ -405,23 +405,48 @@ fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentT
         .collect()
 }
 
-/// The flags of a parsed file, each behind the pointer that every holder of it shares.
-fn shared_flags(flags: Flags, queries: &Queries) -> FlagMap {
+/// The flags of a parsed file made ready from `now` on, each behind the pointer that every holder of it shares.
+fn shared_flags(flags: Flags, queries: &Queries, now: i128) -> FlagMap {
     flags
         .0
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, queries))))
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new_at(flag, queries, now))))
         .collect()
+}
+
+/// `flags` with the next scheduled dates of each flag that has used up its ready ones prepared.
+fn advanced_flags(flags: &FlagMap, now: i128) -> FlagMap {
+    flags
+        .iter()
+        .map(|(key, flag)| {
+            let next = flag
+                .advanced(now)
+                .map_or_else(|| Arc::clone(flag), Arc::new);
+            (key.clone(), next)
+        })
+        .collect()
+}
+
+/// Read a flag file and make its flags ready: CPU bound, for a blocking thread.
+fn prepare_flags(body: &[u8], refused: &[String], now: i128) -> Result<Parsed, Refusal> {
+    let (flags, unknown, queries, rejected) = read_flags(body, refused)?;
+    Ok(Parsed {
+        flags: Arc::new(shared_flags(flags, &queries, now)),
+        queries: Arc::new(queries),
+        unknown,
+        rejected,
+    })
 }
 
 fn parse_flags(
     object: Object,
     key: &str,
     refused: &[String],
-) -> (Object, Result<FlagsParsed, Refusal>) {
+    now: i128,
+) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|e| Refusal::Document(redact(&e)))
-        .and_then(|()| read_flags(&object.body, refused));
+        .and_then(|()| prepare_flags(&object.body, refused, now));
     (object, parsed)
 }
 
@@ -927,7 +952,7 @@ pub struct Loader {
     tracer: Option<SharedTracer>,
     // the parses that run on the blocking threads; they outlive a pass that is dropped
     set_parsing: Offload<ParseOf, (Object, SetParsed)>,
-    flags_parsing: Parsing<FlagsParsed>,
+    flags_parsing: Parsing<Parsed>,
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
@@ -1531,21 +1556,18 @@ impl Loader {
                 ));
                 continue;
             }
-            let (flags, unknown, queries, left_out) =
-                read_flags(&object.body, &self.refused_span_headers).ok()?;
+            let body = Arc::clone(&object.body);
+            let refused = Arc::clone(&self.refused_span_headers);
+            let now = self.prepare_from();
+            let parsed = offload::run_blocking(move || prepare_flags(&body, &refused, now))
+                .await
+                .ok()?;
+            let left_out = parsed.rejected;
             rejected = rejected.saturating_add(left_out);
-            let flags = Arc::new(shared_flags(flags, &queries));
-            let queries = Arc::new(queries);
+            let flags = Arc::clone(&parsed.flags);
+            let queries = Arc::clone(&parsed.queries);
             let digest = ContentDigest::of(&object.body);
-            let parse = self.registry.parses().keep(
-                digest.clone(),
-                Ok(Parsed {
-                    flags: Arc::clone(&flags),
-                    queries: Arc::clone(&queries),
-                    unknown,
-                    rejected: left_out,
-                }),
-            );
+            let parse = self.registry.parses().keep(digest.clone(), Ok(parsed));
             let version = Version::new("restored");
             flag_files.push((
                 id,
@@ -2561,19 +2583,15 @@ impl Loader {
         let parse_of = (id.clone(), object.version.clone());
         let key = id.1.clone();
         let refused = Arc::clone(&self.refused_span_headers);
-        let (object, parsed) = self
+        let now = self.prepare_from();
+        let (object, parse) = self
             .flags_parsing
-            .run(parse_of, move || parse_flags(object, &key, &refused))
+            .run(parse_of, move || parse_flags(object, &key, &refused, now))
             .await;
-        let parse = parsed.map(|(flags, unknown, queries, rejected)| {
-            self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(queries.parses());
-            Parsed {
-                flags: Arc::new(shared_flags(flags, &queries)),
-                queries: Arc::new(queries),
-                unknown,
-                rejected,
-            }
-        });
+        if let Ok(parsed) = &parse {
+            let parses = parsed.queries.parses();
+            self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(parses);
+        }
         let parse = if yaml {
             self.registry.parses().keep(digest, parse)
         } else {
@@ -2963,11 +2981,11 @@ impl Loader {
         self.lacks.unlisted = parts.is_empty() && !all_listed;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
-        // that name it)
-        let unchanged = self
-            .served
-            .get(&def.name)
-            .filter(|held| held.version == version);
+        // that name it), unless a flag has the next scheduled dates to take over from the advanced files
+        let now = self.prepare_from();
+        let unchanged = self.served.get(&def.name).filter(|held| {
+            held.version == version && !held.flags.values().any(|flag| flag.is_behind(now))
+        });
         let (shared, terms) = unchanged.map_or_else(
             || {
                 let (flags, queries) = Self::merge_parts(parts);
@@ -3990,7 +4008,28 @@ impl Loader {
         }
     }
 
+    /// The time flags are made ready from; without a clock, from their first scheduled date.
+    fn prepare_from(&self) -> i128 {
+        self.clock
+            .as_ref()
+            .map_or(i128::MIN, |clock| clock.now().as_nanosecond())
+    }
+
+    /// Prepare the next scheduled dates of the files this loader holds, so that no request has to.
+    async fn advance_schedules(&mut self) {
+        let now = self.prepare_from();
+        for cached in self.flag_files.values_mut() {
+            if !cached.flags.values().any(|flag| flag.is_behind(now)) {
+                continue;
+            }
+            let held = Arc::clone(&cached.flags);
+            cached.flags =
+                offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+        }
+    }
+
     async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
+        self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;
         self.begin_pass(only);

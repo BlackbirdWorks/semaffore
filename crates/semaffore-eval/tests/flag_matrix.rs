@@ -99,11 +99,11 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
             Reason::Disabled => "DISABLED",
             Reason::Error => "ERROR",
         },
-        "variant": if error { "" } else { got.variation },
+        "variant": if error { "" } else { &got.variation },
     });
     let fields = out.as_object_mut()?;
-    if let Some(value) = got.value {
-        fields.insert("value".into(), value.clone());
+    if let Some(value) = &got.value {
+        fields.insert("value".into(), value.as_ref().clone());
     }
     if let Some(code) = got.error_code {
         fields.insert("errorCode".into(), json!(code.as_str()));
@@ -114,6 +114,9 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    if let Some(name) = got.evaluated_rule_name() {
+        metadata.insert("evaluatedRuleName".into(), json!(name));
+    }
     if got.reason == Reason::Default {
         metadata.insert("semaphore_defaultRule".into(), json!(true));
     }

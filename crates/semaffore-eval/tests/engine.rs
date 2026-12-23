@@ -164,13 +164,8 @@ fn rule_name_and_metadata() {
         &admin,
         EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
     );
-    assert_eq!(got.rule_name, Some("admins"));
-    assert_eq!(
-        got.metadata
-            .get("evaluatedRuleName")
-            .and_then(|v| v.as_str()),
-        Some("admins")
-    );
+    assert_eq!(got.evaluated_rule_name(), Some("admins"));
+    assert!(!got.metadata.contains_key("evaluatedRuleName"));
     assert!(got.track_events);
 }
 
@@ -207,7 +202,7 @@ sub-micro:
             EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         )
         .variation
-        .to_owned()
+        .into_owned()
     };
     let keys: Vec<String> = (0..1000).map(|i| format!("user-{i}")).collect();
     let new_at = |at: &str| keys.iter().filter(|k| served(k, at) == "new").count();
@@ -250,7 +245,7 @@ late:
             EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         )
         .variation
-        .to_owned()
+        .into_owned()
     };
     assert_eq!(at("9999-12-31T11:59:59Z"), "a");
     assert_eq!(at("9999-12-31T12:00:00Z"), "b");
@@ -424,5 +419,34 @@ unset:
             "{}",
             case.name
         );
+    }
+}
+
+/// One copy of the flag's metadata serves every rule: a copy for each named rule grew as rules times metadata.
+#[test]
+fn every_rule_answers_with_the_one_copy_of_the_metadata() {
+    let yaml = r#"
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - {name: admins, query: 'role eq "admin"', variation: on}
+    - {name: staff, query: 'role eq "staff"', variation: on}
+  defaultRule: {variation: off}
+  metadata: {owner: team}
+"#;
+    let flags = Flags::from_yaml(yaml).unwrap().0;
+    let flag = prepared(&flags["f"]);
+    let as_role = |role: &str| Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(&format!(r#"{{"role":"{role}"}}"#)).unwrap(),
+        ..Context::default()
+    };
+    let answer = |role: &str| {
+        let inputs = EvalInputs::new(&Fixed, &semaffore_rules::NoSegments);
+        evaluate(&flag, "f", &as_role(role), inputs).metadata
+    };
+    let unnamed = answer("guest");
+    for role in ["admin", "staff"] {
+        assert!(std::ptr::eq(answer(role), unnamed), "{role}");
     }
 }

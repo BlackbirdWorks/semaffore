@@ -408,7 +408,7 @@ async fn value_in(rig: &Rig, key: &str, flag: &str) -> Option<i64> {
     evaluate_one(&set, flag, &ctx, &clock)
         .await
         .and_then(|o| o.value)
-        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| value.as_i64())
 }
 
 /// A bad flag file holds only itself: the other files serve what they read now, a file that never loaded is left out,

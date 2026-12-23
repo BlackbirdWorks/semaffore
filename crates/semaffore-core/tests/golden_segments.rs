@@ -114,7 +114,8 @@ async fn segment_rules_agree_with_semaphore() {
             ("variation", got.variation == text(&want, "variation")),
             (
                 "value",
-                got.value.unwrap_or(&Value::Null) == want.get("value").unwrap_or(&Value::Null),
+                got.value.as_deref().unwrap_or(&Value::Null)
+                    == want.get("value").unwrap_or(&Value::Null),
             ),
             ("reason", got.reason.as_str() == text(&want, "reason")),
             (
@@ -131,10 +132,7 @@ async fn segment_rules_agree_with_semaphore() {
                 Some(got.track_events) == want["trackEvents"].as_bool(),
             ),
             ("segmentStatus", status == text(&want, "segmentStatus")),
-            (
-                "ruleName",
-                got.rule_name.filter(|n| !n.is_empty()) == want_rule,
-            ),
+            ("ruleName", got.evaluated_rule_name() == want_rule),
         ];
         for (field, ok) in row {
             if !ok {

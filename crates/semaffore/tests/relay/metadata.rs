@@ -8,6 +8,12 @@ m:
   variations: {on: \"on\"}
   defaultRule: {variation: on}
   metadata: {zzz: x, semaphore_cacheable: mine, aaa: 1, nested: {a: 1}}
+named:
+  variations: {on: \"on\"}
+  targeting:
+    - {name: admins, query: 'targetingKey eq \"u\"', variation: on}
+  defaultRule: {variation: on}
+  metadata: {zzz: x, evaluatedRuleName: mine, aaa: 1}
 ";
 
 #[tokio::test]
@@ -25,9 +31,15 @@ async fn the_metadata_of_the_flag_and_of_the_relay_are_one_object() {
 "#,
         },
         Case {
+            name: "single: the rule name takes its place between the flag's entries, and replaces one of its name",
+            path: "/ofrep/v1/evaluate/flags/named",
+            want: r#"{"key":"named","value":"on","reason":"TARGETING_MATCH","variant":"on","metadata":{"aaa":1,"evaluatedRuleName":"admins","gofeatureflag_cacheable":true,"semaphore_cacheable":true,"zzz":"x"}}
+"#,
+        },
+        Case {
             name: "bulk: an item adds no cacheable entry, so the flag's stays",
             path: "/ofrep/v1/evaluate/flags",
-            want: r#"{"flags":[{"key":"m","value":"on","reason":"STATIC","variant":"on","metadata":{"aaa":1,"semaphore_cacheable":"mine","zzz":"x"}}]}
+            want: r#"{"flags":[{"key":"m","value":"on","reason":"STATIC","variant":"on","metadata":{"aaa":1,"semaphore_cacheable":"mine","zzz":"x"}},{"key":"named","value":"on","reason":"TARGETING_MATCH","variant":"on","metadata":{"aaa":1,"evaluatedRuleName":"admins","zzz":"x"}}]}
 "#,
         },
     ];

@@ -27,6 +27,7 @@ use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 const JSON: &str = "application/json";
 const CACHEABLE: &str = "semaphore_cacheable";
 const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
+const RULE_NAME: &str = "evaluatedRuleName";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
 const MAX_CONVERT_DEPTH: u8 = 16;
@@ -60,15 +61,21 @@ struct Item<'a> {
 }
 
 /// What the relay adds to the metadata of a flag, in the order of the names.
-const ADDED: [&str; 4] = [LEGACY_CACHEABLE, CACHEABLE, DEFAULT_RULE, SEGMENT_STATUS];
+const ADDED: [&str; 5] = [
+    RULE_NAME,
+    LEGACY_CACHEABLE,
+    CACHEABLE,
+    DEFAULT_RULE,
+    SEGMENT_STATUS,
+];
 
 #[derive(Clone, Copy)]
-enum Added {
+enum Added<'a> {
     Set,
-    Text(&'static str),
+    Text(&'a str),
 }
 
-impl Serialize for Added {
+impl Serialize for Added<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Set => serializer.serialize_bool(true),
@@ -83,7 +90,7 @@ struct Metadata<'a> {
     /// `None` for a failed evaluation.
     held: Option<&'a Map<String, Value>>,
     /// The entries of the relay, by the place of their name in [`ADDED`].
-    added: [Option<Added>; 4],
+    added: [Option<Added<'a>>; 5],
 }
 
 impl Metadata<'_> {
@@ -387,7 +394,7 @@ async fn evaluate_in_span<'a>(
             headers,
             set.and_then(|set| set.flags.get(flag_key))
                 .map(|prepared| prepared.flag()),
-            outcome.metadata,
+            outcome,
         );
     } else {
         // a failed evaluation has the request headers of the bootstrap alone
@@ -408,11 +415,11 @@ fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome<'_>) 
         Attr::Bool(outcome.track_events),
     );
     span.set_with("flagEvaluation.variant", || {
-        Attr::Str(outcome.variation.to_owned())
+        Attr::Str(outcome.variation.as_ref().to_owned())
     });
     span.set("flagEvaluation.failed", Attr::Bool(false));
     span.set_with("flagEvaluation.version", || {
-        Attr::Str(outcome.version.unwrap_or_default().to_owned())
+        Attr::Str(outcome.version.as_deref().unwrap_or_default().to_owned())
     });
     span.set_with("flagEvaluation.reason", || {
         Attr::Str(outcome.reason.as_str().to_owned())
@@ -432,10 +439,15 @@ fn details(code: Option<ErrorCode>, key: &str) -> String {
 }
 
 /// The entries the relay adds to the metadata of an answer that did not fail.
-fn added(outcome: &Outcome<'_>, legacy_only: bool, cacheable: bool) -> [Option<Added>; 4] {
+fn added<'a>(
+    outcome: &'a Outcome<'_>,
+    legacy_only: bool,
+    cacheable: bool,
+) -> [Option<Added<'a>>; 5] {
     let default_rule = outcome.reason == Reason::Default && !legacy_only;
     let status = outcome.segment_status.reported().filter(|_| !legacy_only);
     [
+        outcome.evaluated_rule_name().map(Added::Text),
         cacheable.then_some(Added::Set),
         (cacheable && !legacy_only).then_some(Added::Set),
         default_rule.then_some(Added::Set),
@@ -537,7 +549,7 @@ pub async fn evaluate_one(
     let value = if outcome.reason == Reason::Disabled {
         None
     } else {
-        outcome.value
+        outcome.value.as_deref()
     };
     json_body(
         StatusCode::OK,
@@ -545,7 +557,7 @@ pub async fn evaluate_one(
             key: &flag_key,
             value,
             reason: ofrep_reason(outcome.reason),
-            variant: outcome.variation,
+            variant: &outcome.variation,
             metadata,
         },
     )
@@ -588,13 +600,13 @@ async fn checked_set(
 }
 
 /// One flag of a bulk answer.
-fn item<'a>(key: &'a str, outcome: &Outcome<'a>, legacy_only: bool) -> Item<'a> {
+fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
     // a bulk item does not say that it may be cached; a failed one has no metadata at all
     let metadata = if failed {
         Metadata {
             held: None,
-            added: [None; 4],
+            added: [None; 5],
         }
     } else {
         Metadata {
@@ -607,14 +619,14 @@ fn item<'a>(key: &'a str, outcome: &Outcome<'a>, legacy_only: bool) -> Item<'a> 
         value: if matches!(outcome.reason, Reason::Disabled | Reason::Error) {
             None
         } else {
-            outcome.value
+            outcome.value.as_deref()
         },
         reason: if failed {
             "ERROR"
         } else {
             ofrep_reason(outcome.reason)
         },
-        variant: if failed { "" } else { outcome.variation },
+        variant: if failed { "" } else { &outcome.variation },
         metadata,
         error_code: failed.then(|| error_code(outcome)),
         error_details: failed.then(|| details(outcome.error_code, key)),

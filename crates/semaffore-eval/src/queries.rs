@@ -102,6 +102,22 @@ impl Queries {
         self.parsed.get(text.trim()).map(AsRef::as_ref)
     }
 
+    /// The part of this set that the rules of `flag` use, shared and not parsed again.
+    pub(crate) fn of_flag(&self, flag: &Flag) -> Self {
+        let steps = flag.scheduled_rollout.iter().flatten();
+        let rules = flag
+            .default_rule
+            .iter()
+            .chain(flag.targeting.iter().flatten())
+            .chain(steps.clone().flat_map(|s| s.default_rule.iter()))
+            .chain(steps.flat_map(|s| s.targeting.iter().flatten()));
+        let parsed = rules
+            .filter_map(rule_queries)
+            .filter_map(|text| Some((text.to_owned(), self.shared(text)?)))
+            .collect();
+        Self { parsed, parses: 0 }
+    }
+
     pub(crate) fn shared(&self, text: &str) -> Option<Arc<Query>> {
         self.parsed.get(text.trim()).map(Arc::clone)
     }

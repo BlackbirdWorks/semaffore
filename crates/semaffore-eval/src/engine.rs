@@ -1,14 +1,18 @@
 //! Evaluation of a flag (port of `InternalFlag.Value`, `selectVariation` and `Rule.evaluateWith`).
 
 use jiff::Timestamp;
-use semaffore_config::Rule;
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState};
+use semaffore_config::{Flag, Rule};
+use semaffore_rules::{EvalContext, Query, SegmentLookup, SegmentState};
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use crate::bucket::{MULTIPLIER, hash, percentage_variation, trunc_u32};
-use crate::prepared::{PreparedFlag, Stage};
+use crate::prepared::PreparedFlag;
+use crate::queries::Queries;
 
 /// The variation name of an answer that serves the default value of the caller.
 pub const SDK_DEFAULT: &str = "SdkDefault";
@@ -136,9 +140,9 @@ pub struct Outcome<'a> {
     /// Only the place of the rule is named, never the context or the document, so a caller can count or log it.
     pub rule_failures: Vec<RuleFailure>,
     /// Variation name; [`SDK_DEFAULT`] when the flag serves no variation.
-    pub variation: &'a str,
+    pub variation: Cow<'a, str>,
     /// The value of the variation (`None` when no variation is served).
-    pub value: Option<&'a Value>,
+    pub value: Option<Cow<'a, Value>>,
     /// Reason.
     pub reason: Reason,
     /// Error code, with [`Reason::Error`].
@@ -146,13 +150,114 @@ pub struct Outcome<'a> {
     /// A client may cache the answer.
     pub cacheable: bool,
     /// Name of the rule that gave the answer.
-    pub rule_name: Option<&'a str>,
+    pub rule_name: Option<Cow<'a, str>>,
     /// Whether events of the flag are exported.
     pub track_events: bool,
     /// Version of the flag after the scheduled steps that are due.
-    pub version: Option<&'a str>,
-    /// Metadata of the flag, plus `evaluatedRuleName` when a named rule answered.
+    pub version: Option<Cow<'a, str>>,
+    /// Metadata of the flag. An answer of a named rule carries `evaluatedRuleName` too, which whoever writes the
+    /// answer adds from [`Outcome::evaluated_rule_name`]: a map of its own for each rule would grow as rules times
+    /// metadata.
     pub metadata: &'a Map<String, Value>,
+}
+
+impl Outcome<'_> {
+    /// The `evaluatedRuleName` of the answer's metadata: the name of the rule that answered, when it has one.
+    #[must_use]
+    pub fn evaluated_rule_name(&self) -> Option<&str> {
+        self.rule_name.as_deref().filter(|name| !name.is_empty())
+    }
+
+    /// The same answer holding its own copy of what it borrowed from a stage built for it, with the metadata of the
+    /// flag that stays.
+    fn into_owned(self, metadata: &Map<String, Value>) -> Outcome<'_> {
+        let owned = |text: Cow<'_, str>| Cow::Owned(text.into_owned());
+        Outcome {
+            segment_status: self.segment_status,
+            rule_failures: self.rule_failures,
+            variation: owned(self.variation),
+            value: self.value.map(|value| Cow::Owned(value.into_owned())),
+            reason: self.reason,
+            error_code: self.error_code,
+            cacheable: self.cacheable,
+            rule_name: self.rule_name.map(owned),
+            track_events: self.track_events,
+            version: self.version.map(owned),
+            metadata,
+        }
+    }
+}
+
+/// The variation values of a stage in their JSON form.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Values {
+    Ready(BTreeMap<String, Value>),
+    /// A stage built for one request converts the one value it serves.
+    OnDemand,
+}
+
+/// The flag as it serves between two dates of its scheduled steps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stage {
+    pub(crate) flag: Arc<Flag>,
+    /// The parsed query of each targeting rule, by the place of the rule.
+    queries: Box<[Option<Arc<Query>>]>,
+    values: Values,
+    /// The one copy of the flag's metadata: steps do not change it.
+    pub(crate) metadata: Arc<Map<String, Value>>,
+}
+
+pub(crate) fn json_values(flag: &Flag) -> Values {
+    Values::Ready(
+        flag.variations()
+            .into_iter()
+            .flat_map(semaffore_config::Variations::iter)
+            .filter_map(|(name, value)| Some((name.to_owned(), serde_json::to_value(value).ok()?)))
+            .collect(),
+    )
+}
+
+impl Stage {
+    pub(crate) fn new(
+        flag: Arc<Flag>,
+        queries: &Queries,
+        metadata: Arc<Map<String, Value>>,
+        values: Values,
+    ) -> Self {
+        let parsed = |rule: &Rule| rule.query.as_deref().and_then(|text| queries.shared(text));
+        Self {
+            queries: flag.targeting.iter().flatten().map(parsed).collect(),
+            values,
+            metadata,
+            flag,
+        }
+    }
+
+    /// The parsed query of the targeting rule at `rule_index`.
+    #[must_use]
+    pub(crate) fn query(&self, rule_index: usize) -> Option<&Query> {
+        self.queries.get(rule_index)?.as_deref()
+    }
+
+    /// The value of a variation.
+    #[must_use]
+    pub(crate) fn value(&self, variation: &str) -> Option<Cow<'_, Value>> {
+        match &self.values {
+            Values::Ready(values) => values.get(variation).map(Cow::Borrowed),
+            Values::OnDemand => self
+                .flag
+                .variations()?
+                .iter()
+                .find(|(name, _)| *name == variation)
+                .and_then(|(_, value)| serde_json::to_value(value).ok())
+                .map(Cow::Owned),
+        }
+    }
+
+    /// The metadata of the flag.
+    pub(crate) fn metadata(&self) -> &Map<String, Value> {
+        &self.metadata
+    }
 }
 
 /// An answer that serves no variation.
@@ -160,15 +265,15 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
     Outcome {
         rule_failures: Vec::new(),
         segment_status: SegmentStatus::None,
-        variation: SDK_DEFAULT,
+        variation: Cow::Borrowed(SDK_DEFAULT),
         value: None,
         reason,
         error_code: None,
         cacheable: false,
         rule_name: None,
         track_events: stage.flag.track_events.unwrap_or(true),
-        version: stage.flag.version.as_deref(),
-        metadata: stage.metadata(None),
+        version: stage.flag.version.as_deref().map(Cow::Borrowed),
+        metadata: stage.metadata(),
     }
 }
 
@@ -473,7 +578,21 @@ pub fn evaluate<'a>(
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
     let now = current_date(ctx, inputs.clock);
-    let stage = original.at(now);
+    if let Some(stage) = original.at(now) {
+        return on_stage(original, stage, flag_key, (ctx, now), inputs);
+    }
+    let stepped = original.stepped(now);
+    on_stage(original, &stepped, flag_key, (ctx, now), inputs).into_owned(original.metadata())
+}
+
+/// The answer of the flag as `stage` has it, at the date `now`.
+fn on_stage<'a>(
+    original: &PreparedFlag,
+    stage: &'a Stage,
+    flag_key: &str,
+    (ctx, now): (&Context, i128),
+    inputs: EvalInputs<'_>,
+) -> Outcome<'a> {
     let flag = &stage.flag;
     let Some(key) = bucketing_key(original, ctx) else {
         return failed(stage, ErrorCode::TargetingKeyMissing, Vec::new());
@@ -551,15 +670,16 @@ pub fn evaluate<'a>(
         rule_failures: tally.failures,
         segment_status: tally.status,
         value: stage.value(variation),
-        variation,
+        variation: Cow::Borrowed(variation),
         reason,
         error_code: None,
         cacheable: cacheable && tally.status == SegmentStatus::None,
-        metadata: stage.metadata(rule_index),
+        metadata: stage.metadata(),
         rule_name: rule_index
             .and_then(|at| rules.get(at))
-            .and_then(|rule| rule.name.as_deref()),
+            .and_then(|rule| rule.name.as_deref())
+            .map(Cow::Borrowed),
         track_events: flag.track_events.unwrap_or(true),
-        version: flag.version.as_deref(),
+        version: flag.version.as_deref().map(Cow::Borrowed),
     }
 }
