@@ -1,0 +1,21 @@
+# Relay on port 1031 for the provider tests. The flags are the files of the file store in ./store (a flag set file whose
+# API key is __SCENARIO_API_KEY__, and its flag file); flags.yaml is the source of store/flags/integration.yaml.
+# inProcessEvaluation is on: the GO Feature Flag providers read /v1/flag/configuration.
+version: 2
+server:
+  inProcessEvaluation: true
+  listeners:
+    - {name: api, address: ":1031"}
+    - {name: ops, address: ":2031", role: ops}
+observability:
+  logging: {level: info, format: json}
+connections:
+  control: {type: file, path: ./openfeature/provider_tests/store}
+flagSets:
+  sources:
+    - {connection: control, prefix: flagsets/}
+  pollInterval: 1s
+evaluation:
+  contextEnrichment: {environment: integration-test}
+  # Upstream providers compare the response metadata strictly: only send the legacy gofeatureflag_cacheable key.
+  disableSemaphoreMetadata: true
