@@ -1930,6 +1930,51 @@ async fn a_set_that_loses_a_claim_tells_the_stores_nothing() {
     assert!(told.iter().all(|key| key.contains("won")), "{told:?}");
 }
 
+/// A served flag set that now loses a claim makes its new segments once, not once for each pass.
+#[tokio::test]
+async fn a_served_set_that_loses_a_claim_makes_its_segments_once() {
+    let lookup = |key: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: mem, key: {key}}}\n"
+        )
+    };
+    let mem = Arc::new(Mem::default());
+    mem.put(
+        "sets/b.yaml",
+        &format!(
+            "name: b\napiKeys: [{KEY}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n"
+        ),
+    );
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("segs.yaml", &lookup("one"));
+    let store = Arc::new(MemoryStore::new());
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), store.clone());
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    rig.loader.pass().await;
+    mem.put(
+        "sets/a.yaml",
+        &format!("name: a\napiKeys: [{KEY}]\nflags:\n  - key: g.yaml\n"),
+    );
+    mem.put("g.yaml", &flag_file(7));
+    mem.put("segs.yaml", &lookup("two"));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(7), "the earlier file wins");
+    let read = store.meta_calls();
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(store.meta_calls(), read, "no new provider");
+}
+
 /// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
 #[tokio::test]
 async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() {

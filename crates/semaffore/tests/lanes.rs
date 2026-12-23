@@ -1651,6 +1651,32 @@ async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_i
     rig.stopped().await;
 }
 
+/// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another
+/// place from being kept as served: its last good content is what stands in (semaphore `choose`, by file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept() {
+    let other = format!(
+        "name: x\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&other, ONE)];
+    doubles[0].put("sets/w.yaml", &keyed("w"));
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("w"), Some(1), "the key of the first place");
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place serves x", || rig.serves("x") == Some(2))
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(rig.serves("x"), Some(2), "the last good content");
+    rig.stopped().await;
+}
+
 /// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {

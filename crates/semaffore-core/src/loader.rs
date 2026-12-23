@@ -790,7 +790,7 @@ struct Made {
     modified: Option<jiff::Timestamp>,
 }
 
-/// A build that is served unless its flag set loses a claim.
+/// A build that is served if the claims give it to its flag set.
 struct Pending {
     state: FlagSetState,
     made: Made,
@@ -1158,6 +1158,8 @@ pub struct Loader {
     segment_refused: HashMap<ObjectId, Version>,
     // the segments of each flag set with the versions of the files they were built from
     built_segments: HashMap<String, (String, SegmentsHandle)>,
+    // those of the builds of a served flag set that lost a claim: apart from the served ones, and made once
+    losing_segments: HashMap<String, (String, SegmentsHandle)>,
     // the segments files each flag set used at its last complete listing: they stay known while a listing fails
     segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
@@ -1172,7 +1174,7 @@ pub struct Loader {
     // what the flag set that is being built read fresh, and whether a segments file never loaded
     build_fresh: usize,
     lacks: Lacks,
-    /// Where a lane asks which of its flag sets lose a claim.
+    /// Where a lane asks which of its flag sets stand.
     gather: Option<Arc<Gather>>,
     // an entry of the flag set that is being built could not be listed: the files it names are not all known
     build_partial: bool,
@@ -1327,6 +1329,7 @@ impl Loader {
             unknown_fields: HashMap::new(),
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
+            losing_segments: HashMap::new(),
             segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
             told_unusable: BTreeSet::new(),
@@ -1436,7 +1439,7 @@ impl Loader {
         lane
     }
 
-    /// Ask `gather` which flag sets of this lane lose a claim, before what they made is kept.
+    /// Ask `gather` which flag sets of this lane stand, before what they made is kept.
     pub(crate) fn with_gather(mut self, gather: Arc<Gather>) -> Self {
         self.gather = Some(gather);
         self
@@ -3488,8 +3491,10 @@ impl Loader {
 
     /// The provider of the last build, when it was made from the same files.
     fn same_provider(&self, set: &str, files: &str) -> Option<SegmentsHandle> {
-        let (built, handle) = self.built_segments.get(set)?;
-        (built == files).then(|| handle.clone())
+        let held = [&self.built_segments, &self.losing_segments];
+        let mut held = held.into_iter().filter_map(|map| map.get(set));
+        held.find(|(built, _)| built == files)
+            .map(|(_, handle)| handle.clone())
     }
 
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
@@ -3851,6 +3856,7 @@ impl Loader {
         self.declared.retain(|name, _| stays(name));
         self.segment_ids.retain(|name, _| names.contains(name));
         self.built_segments.retain(|name, _| stays(name));
+        self.losing_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
     }
 
@@ -4109,6 +4115,7 @@ impl Loader {
             self.built_segments.remove(&def.name);
             self.declared.remove(&def.name);
         }
+        self.losing_segments.remove(&def.name);
         if let Some(lists) = self.entry_objects.get_mut(&def.name) {
             lists.retain(|index, _| *index < def.entries.len());
         }
@@ -4175,7 +4182,7 @@ impl Loader {
         None
     }
 
-    /// Keep what a build made. Only for a set that the claims let be served: a loser keeps what it served last and
+    /// Keep what a build made. Only for an entry that the claims let stand: a loser keeps what it served last and
     /// tells the stores nothing (semaphore `choose`: `lastGood` and `good` move only for a chosen version).
     fn commit_served(&mut self, def: &SetDef, pending: Pending) {
         let Pending {
@@ -4207,13 +4214,16 @@ impl Loader {
         self.served_files.insert(def.name.clone(), touched);
     }
 
-    /// The names of the flag sets of this pass that lose a claim: over all the places, when this is one lane.
-    fn lost_claims(&self, entries: &[LaneEntry]) -> BTreeSet<String> {
+    /// The names of the entries of this pass that stand: over all the places, when this is one lane.
+    fn standing(&self, entries: &[LaneEntry]) -> BTreeSet<String> {
         if let (Some(gather), Some(key)) = (&self.gather, &self.lane) {
-            return gather.lost(key.key(), entries);
+            return gather.standing(key.key(), entries);
         }
         let claimants = entries.iter().map(|entry| (entry, ()));
-        lanes::resolve(claimants, std::iter::empty()).1
+        let (kept, _) = lanes::resolve(claimants, std::iter::empty());
+        kept.into_iter()
+            .map(|(entry, ())| entry.name.clone())
+            .collect()
     }
 
     /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
@@ -4513,9 +4523,12 @@ impl Loader {
             pending.extend(made.map(|made| (def, made)));
         }
         self.end_round();
-        let lost = self.lost_claims(&entries);
+        let standing = self.standing(&entries);
         for (def, made) in pending {
-            if lost.contains(&def.name) {
+            if !standing.contains(&def.name) {
+                if let Some(segments) = made.made.segments {
+                    self.losing_segments.insert(def.name.clone(), segments);
+                }
                 continue;
             }
             self.commit_served(def, made);

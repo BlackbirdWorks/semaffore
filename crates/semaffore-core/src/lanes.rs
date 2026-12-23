@@ -403,9 +403,9 @@ impl Gather {
         drop(slots);
     }
 
-    /// The names among `entries`, what the lane `key` is about to publish, that lose a claim to what the places
-    /// serve now.
-    pub(crate) fn lost(&self, key: &LaneKey, entries: &[LaneEntry]) -> BTreeSet<String> {
+    /// The names among `entries`, what the lane `key` is about to publish, that stand beside what the places serve
+    /// now. It is decided for each entry: another place may have a losing flag set of the same name.
+    pub(crate) fn standing(&self, key: &LaneKey, entries: &[LaneEntry]) -> BTreeSet<String> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key);
         let placed =
@@ -415,21 +415,30 @@ impl Gather {
                 .zip(&slots.held)
                 .enumerate()
                 .flat_map(|(at, (slot, held))| {
-                    let answered: &[LaneEntry] = if Some(at) == index {
+                    let own = Some(at) == index;
+                    let answered: &[LaneEntry] = if own {
                         entries
                     } else {
                         slot.as_ref().map_or(&[], |out| out.entries.as_slice())
                     };
-                    let standing = held.iter().filter_map(move |(entry, _)| {
+                    let waiting = held.iter().filter_map(move |(entry, _)| {
                         let listed = answered.iter().any(|e| e.name == entry.name);
-                        (!listed).then_some((entry, ()))
+                        (!listed).then_some((entry, false))
                     });
-                    answered.iter().map(|entry| (entry, ())).chain(standing)
+                    answered
+                        .iter()
+                        .map(move |entry| (entry, own))
+                        .chain(waiting)
                 });
-        let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, ()));
-        let lost = resolve(placed, unconfirmed).1;
+        let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, false));
+        let (kept, _) = resolve(placed, unconfirmed);
+        let standing = kept
+            .into_iter()
+            .filter(|(_, own)| *own)
+            .map(|(entry, _)| entry.name.clone())
+            .collect();
         drop(slots);
-        lost
+        standing
     }
 
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
