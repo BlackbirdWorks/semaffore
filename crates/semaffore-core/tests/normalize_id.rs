@@ -1,4 +1,5 @@
-//! The id of a segment lookup: trimmed and lowercased as the segment says, and bounded after that.
+//! The id of a segment lookup: trimmed and lowercased as the segment says, and bounded after that. The wanted ids
+//! are those of semaphore `resolver.KeyWithin` (`strings.TrimSpace`, `strings.ToLower`).
 
 use semaffore_core::segments::{Normalize, TooLong, normalize_id};
 
@@ -31,9 +32,29 @@ fn trim_lower_bounds_the_id_as_it_is_looked_up() {
             want: Ok("kk"),
         },
         Case {
-            name: "lowercasing brings it over the limit (two dotted capital I, 4 bytes)",
+            name: "lowercasing brings it under the limit (two dotted capital I, 4 bytes, each lowers to i)",
             id: "\u{130}\u{130}",
+            want: Ok("ii"),
+        },
+        Case {
+            name: "lowercasing brings it over the limit (two A with stroke, 4 bytes, each lowers to 3)",
+            id: "\u{23a}\u{23a}",
             want: Err(TooLong),
+        },
+        Case {
+            name: "a capital sigma at the end of a word is not the final form",
+            id: "ΟΣ",
+            want: Ok("οσ"),
+        },
+        Case {
+            name: "next line and no-break space are padding",
+            id: "\u{85}\u{a0}ABCD\u{a0}\u{85}",
+            want: Ok("abcd"),
+        },
+        Case {
+            name: "a zero width space is not padding",
+            id: "\u{200b}A",
+            want: Ok("\u{200b}a"),
         },
     ];
     for case in cases {
