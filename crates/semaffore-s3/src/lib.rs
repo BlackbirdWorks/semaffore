@@ -1,6 +1,6 @@
 //! The S3 flag source: a [`Source`] over one bucket, on the official AWS SDK.
 //!
-//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` as the version stamp, objects over
+//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` (the size where there is none) as the version stamp, objects over
 //! [`MAX_OBJECT_BYTES`] refused with a bounded read. No body is kept: the caller reads an object when its listed version
 //! changed, so there is no version to make a `GET` conditional on.
 //!
@@ -491,10 +491,11 @@ impl S3Source {
 
 /// The entry of one object of a listing.
 fn entry_of(content: &aws_sdk_s3::types::Object) -> Option<ObjectInfo> {
+    let size = content.size().and_then(|size| u64::try_from(size).ok());
     Some(ObjectInfo {
         key: content.key()?.to_owned(),
-        version: etag_of(content.e_tag().unwrap_or_default()),
-        size: content.size().and_then(|size| u64::try_from(size).ok()),
+        version: version_of(content.e_tag(), size),
+        size,
         modified: content.last_modified().and_then(|at| {
             // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
             let seconds = u64::try_from(at.secs()).ok()?;
@@ -572,8 +573,13 @@ fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Op
     err.raw_response().map(|r| r.status().as_u16())
 }
 
-fn etag_of(raw: &str) -> Version {
-    Version::new(raw.trim().trim_matches('"'))
+/// The `ETag` without its quotes. A store that sends none is told apart by the size, as in semaphore's marker
+/// (`ETag/size`), so a listing and a read of the same bytes agree.
+fn version_of(etag: Option<&str>, size: Option<u64>) -> Version {
+    match etag.map(|raw| raw.trim().trim_matches('"')) {
+        Some(etag) if !etag.is_empty() => Version::new(etag),
+        _ => Version::new(size.map_or_else(String::new, |size| format!("/{size}"))),
+    }
 }
 
 impl Source for S3Source {
@@ -657,10 +663,7 @@ impl Source for S3Source {
             {
                 return Err(SourceError::TooLarge);
             }
-            let version = output
-                .e_tag()
-                .map(etag_of)
-                .ok_or_else(|| SourceError::failed("no ETag"))?;
+            let etag = output.e_tag().map(str::to_owned);
             let mut body: Vec<u8> = Vec::new();
             while let Some(chunk) = output
                 .body
@@ -675,6 +678,7 @@ impl Source for S3Source {
                 }
                 body.extend_from_slice(&chunk);
             }
+            let version = version_of(etag.as_deref(), u64::try_from(body.len()).ok());
             Ok(Object {
                 key: key.to_owned(),
                 version,
