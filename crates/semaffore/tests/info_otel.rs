@@ -356,6 +356,14 @@ fn an_endpoint_whose_host_cannot_be_told_apart_is_not_shown() {
             "http://Collector:80/x",
             "Collector:80",
         ),
+    ];
+    check_endpoints(&cases);
+}
+
+/// The host and port are those written: nothing a parser removes or rewrites changes what is decided or shown.
+#[test]
+fn the_endpoint_is_decided_on_the_written_text() {
+    let cases = [
         (
             "an at sign in a path that dot segments remove",
             "http://@TOKEN@/x@collector:4318/..",
@@ -444,8 +452,13 @@ fn an_endpoint_whose_host_cannot_be_told_apart_is_not_shown() {
             "collecteur-é:4318",
         ),
     ];
+    check_endpoints(&cases);
+}
+
+/// Each endpoint as `/info` shows it, with `@TOKEN@` filled in: the token and the user are never in the answer.
+fn check_endpoints(cases: &[(&str, &str, &str)]) {
     let token = token();
-    for (name, endpoint, want) in cases {
+    for &(name, endpoint, want) in cases {
         let endpoint = endpoint.replace("@TOKEN@", &token);
         let variables = variables(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
         let info = describe(None, (true, true), &variables);
