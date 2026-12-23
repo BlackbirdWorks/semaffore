@@ -243,7 +243,8 @@ pub fn reached(response: &Response<'_>) -> Vec<String> {
                 ids.push(format!("{property} {value}"));
             }
         }
-        if item.get("reason").is_none() {
+        // an error answer has no value either, and is no code default
+        if item.get("reason").is_none() || item.get("errorCode").is_some() {
             continue;
         }
         let branch = match item.get("value") {
