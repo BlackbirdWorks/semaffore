@@ -558,7 +558,8 @@ async fn the_gate_waits_for_the_rest_of_the_interval() {
     gate.slots.tick();
     gate.pass(0).await;
     assert!(second.await.unwrap());
-    assert!(gate.bound.delays().len() <= 2);
+    // the bound of each request and of each check
+    assert_eq!(gate.bound.delays().len(), 4);
 }
 
 // Port of `TestGateWithMinInterval`: the interval is the one the gate was given.
@@ -1029,7 +1030,7 @@ async fn stop_closes_every_gate_for_waiting_callers() {
                     "{}",
                     case.name
                 );
-                assert!(gate.bound.delays().len() <= 1, "{}", case.name);
+                assert!(gate.bound.delays().len() <= 2, "{}", case.name);
             }
         }
     }
