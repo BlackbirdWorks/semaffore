@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -658,4 +659,100 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             log.text()
         );
     }
+}
+
+/// Go (`lane.note`): an object the store refuses is an answer about that object, so it does not end the round; a store
+/// that failed does.
+#[test]
+fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not() {
+    struct Case {
+        name: &'static str,
+        error: SourceError,
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "the store refuses it",
+            error: SourceError::Denied,
+            want: false,
+        },
+        Case {
+            name: "the store failed",
+            error: SourceError::Failed("down".to_owned()),
+            want: true,
+        },
+    ];
+    for case in cases {
+        let mut round = Round::default();
+        round.note::<()>("c", "dir/", &Err(case.error));
+        assert_eq!(round.hard(), case.want, "{}", case.name);
+    }
+}
+
+/// Files whose `denied/` prefix the store refuses to list.
+struct Refusing(Shared);
+
+#[cfg(test)]
+impl Source for Refusing {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        if prefix == "denied/" {
+            return Box::pin(async { Err(SourceError::Denied) });
+        }
+        self.0.list(prefix)
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        self.0.read(key)
+    }
+}
+
+/// The failures and the readiness of the first pass over flag sets `s00`, `s01`, ... with these `flags` lists.
+#[cfg(test)]
+async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
+    let files = Arc::new(Files::default());
+    files.put("f.yaml", FLAGS);
+    files.put("g.yaml", &FLAGS.replace("f1", "g1"));
+    for (i, entry) in entries.iter().enumerate() {
+        files.put(
+            &format!("flagsets/s{i:02}.yaml"),
+            &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags: {entry}\n"),
+        );
+    }
+    let clock = Arc::new(AtomicU64::new(0));
+    let source = Limited::new(Refusing(Shared(files)), limit, TestClock(clock));
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: Some("flagsets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(source);
+    let status = Arc::new(Status::new());
+    let mut loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::clone(&status),
+    );
+    (loader.pass().await.failures, status.readiness())
+}
+
+/// A prefix that the request limit refused is one refusal, so it does not take the invalid file of the same pass off
+/// the failures.
+#[tokio::test]
+async fn a_refused_prefix_beside_an_invalid_file_leaves_the_pass_failed() {
+    let (failures, _) = first_pass_of(3, &["[", "[{prefix: big/}]"]).await;
+    assert_eq!(failures, 1);
+}
+
+/// semaphore `Readiness.state`: a listing that the store refused says `degraded`, also when the limit cut the pass.
+#[tokio::test]
+async fn a_denied_listing_is_degraded_beside_a_read_that_the_limit_refused() {
+    // `s00` is served, so the answer is not `empty`; the limit refuses the read of `g.yaml`
+    let entries = ["[{key: f.yaml}]", "[{prefix: denied/}]", "[{key: g.yaml}]"];
+    let (_, readiness) = first_pass_of(8, &entries).await;
+    assert_eq!(readiness, Readiness::Ready("degraded"));
 }

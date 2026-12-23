@@ -1563,17 +1563,21 @@ fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
     struct Case {
         name: &'static str,
         max_objects: usize,
+        // the line of the listing over the bound, waited for first: before it a 503 is only the start
+        told: Option<&'static str>,
         readyz: u16,
     }
     let cases = [
         Case {
             name: "the bound below the flag set files",
             max_objects: 1,
+            told: Some("2 flag set files, the limit is 1"),
             readyz: 503,
         },
         Case {
             name: "the bound at the flag set files",
             max_objects: 2,
+            told: None,
             readyz: 200,
         },
     ];
@@ -1586,6 +1590,9 @@ fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
         site.write(&site.bootstrap(port, "").replace("jitter: 0", &bound));
         let config = site.config();
         let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+        if let Some(told) = case.told {
+            assert!(relay.has_logged(told), "{}: {}", case.name, relay.output());
+        }
         let mut got = None;
         until(|| {
             got = status(port, "/readyz");

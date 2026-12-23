@@ -280,6 +280,8 @@ struct LookupSegment {
     epoch: AtomicU64,
     /// `None` with `noBreaker`.
     breaker: Option<Breaker>,
+    /// The reconnects of the store when the breaker last looked while open.
+    recovered: AtomicU64,
     flights: Arc<Flights>,
 }
 
@@ -963,6 +965,7 @@ impl Segments {
             name.to_owned(),
             LookupSegment {
                 breaker: self.call.breaker().map(Breaker::new),
+                recovered: AtomicU64::new(0),
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
                 spec,
@@ -1314,13 +1317,18 @@ impl Segments {
             out.answers.extend(got.answers);
         }
         let mut left = Vec::new();
-        for (miss, mut waiting) in joined {
+        for (mut miss, mut waiting) in joined {
             let told = waiting
                 .wait_for(Option::is_some)
                 .await
                 .ok()
                 .and_then(|told| *told);
-            let (Some(told), Some(seg)) = (told, self.lookups.get(&miss.segment)) else {
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            let Some(told) = told else {
+                // asked again as of now: a version that changed meanwhile has its own call, which this one joins
+                miss.epoch = seg.epoch.load(Ordering::Acquire);
                 left.push(miss);
                 continue;
             };
@@ -1521,11 +1529,14 @@ impl Segments {
         {
             tally.failed = true;
         }
-        let errors = match &reply {
-            Ok(replies) => replies.iter().find_map(|reply| reply.as_ref().err()),
-            Err(error) => Some(error),
-        };
-        if let Some(error) = errors {
+        // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
+        // (semaphore `LookupError`: the most severe class)
+        let errors = reply
+            .iter()
+            .flatten()
+            .filter_map(|reply| reply.as_ref().err())
+            .chain(reply.as_ref().err());
+        for error in errors {
             tally.note_class(error.class());
             // a lookup that waited its bound for the first dial ran over it, as a call does
             tally.timed_out |= error.class() == poll::Class::Timeout;
@@ -1645,6 +1656,24 @@ impl Segments {
         out
     }
 
+    /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last
+    /// looked while open (semaphore `reviveBreaker`).
+    fn revive(&self, seg: &LookupSegment) {
+        let Some(breaker) = &seg.breaker else {
+            return;
+        };
+        if breaker.state() != BreakerState::Open {
+            return;
+        }
+        let Some(store) = self.stores.get(&seg.spec.connection) else {
+            return;
+        };
+        let done = store.reconnects();
+        if seg.recovered.swap(done, Ordering::Relaxed) != done {
+            breaker.revive();
+        }
+    }
+
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
     /// `onError` and are not sent.
     fn admit<'a>(
@@ -1661,6 +1690,7 @@ impl Segments {
             };
             if !permits.iter().any(|permit| permit.name == name) {
                 let breaker = seg.breaker.as_ref();
+                self.revive(seg);
                 permits.push(Permit {
                     name,
                     breaker,
