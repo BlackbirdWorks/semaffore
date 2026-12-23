@@ -800,7 +800,9 @@ pub async fn run_meta_watch(
                         for (segments, due, checks) in work {
                             // the check of the store first, then the reads (semaphore `poll`)
                             let read = AssertUnwindSafe(async {
-                                let failed = segments.ask_store(&name, checks).await;
+                                let failed = segments
+                                    .ask_store(&name, checks, pass_tracer.as_ref())
+                                    .await;
                                 lines.extend(failed.into_iter().map(PassLine::Check));
                                 segments
                                     .watch_pass_lines(&name, due, pass_tracer.as_ref(), &mut lines)

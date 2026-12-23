@@ -35,7 +35,7 @@ pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProb
 pub use store::{Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
 use crate::poll;
-use crate::trace::{Attr, Child, SpanKind, Trace};
+use crate::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
 
 /// The key prefix of a segment that names no key.
 pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
@@ -882,7 +882,18 @@ impl Segments {
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures
     /// that were not returned last time.
     pub async fn probe_store(&self, connection: &str) -> Vec<InitError> {
-        self.ask_store(connection, self.checks_of(connection)).await
+        self.probe_store_traced(connection, None).await
+    }
+
+    /// [`Segments::probe_store`] under a `segments store check` root span when the store is asked (semaphore
+    /// `segBinding.probe`).
+    pub async fn probe_store_traced(
+        &self,
+        connection: &str,
+        tracer: Option<&SharedTracer>,
+    ) -> Vec<InitError> {
+        self.ask_store(connection, self.checks_of(connection), tracer)
+            .await
     }
 
     /// Runs `checks` of `connection`, the ones [`Segments::watch_probe`] gave.
@@ -890,11 +901,14 @@ impl Segments {
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,
+        tracer: Option<&SharedTracer>,
     ) -> Vec<InitError> {
         let mut failures = Vec::new();
         let Some(store) = self.stores.get(connection) else {
             return failures;
         };
+        // one span for the checks of the connection, started when the store is first asked
+        let (mut span, mut failed) = (None, false);
         for StoreCheck {
             mut plan, probe, ..
         } in checks
@@ -906,11 +920,16 @@ impl Segments {
             if self.states.of(connection).is_off() {
                 plan.meta_key = None;
             }
+            span.get_or_insert_with(|| meta::segment_span(tracer, "store check", connection));
             let Some(answer) = store.init(&plan).await else {
                 continue;
             };
             self.states.of(connection).record(answer.is_ok());
+            failed |= answer.is_err();
             failures.extend(Self::note_probe(&mut lock(&probe), answer));
+        }
+        if let Some(span) = span {
+            span.finish(failed);
         }
         failures
     }

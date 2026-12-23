@@ -888,6 +888,10 @@ pub struct Loader {
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<String>,
+    /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
+    listed_keys: usize,
+    /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
+    changed_sets: usize,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
@@ -1025,6 +1029,8 @@ impl Loader {
             folders: prefetch::Folders::default(),
             incomplete: false,
             listing_failures: Vec::new(),
+            listed_keys: 0,
+            changed_sets: 0,
             unlisted: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
@@ -2080,6 +2086,9 @@ impl Loader {
         };
         if paged {
             self.round.paid_part();
+        }
+        if !exact && let Ok(found) = &outcome {
+            self.listed_keys = self.listed_keys.saturating_add(found.len());
         }
         match &outcome {
             // a listing that was stopped is not the listing of the prefix
@@ -3410,14 +3419,17 @@ impl Loader {
     }
 
     /// Tell of the flag sets whose version changed.
-    fn announce(&mut self, states: &[FlagSetState]) {
+    fn announce(&mut self, states: &[FlagSetState]) -> usize {
+        let mut count = 0_usize;
         for state in states {
             let changed = self.announced.get(&state.name) != Some(&state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
                 self.note_change(state);
+                count = count.saturating_add(1);
             }
         }
+        count
     }
 
     /// The state a pass starts from: a pass of every place forgets the problems and files of the last one, a pass of
@@ -3524,6 +3536,7 @@ impl Loader {
             "poll",
             "incomplete",
         );
+        (self.listed_keys, self.changed_sets) = (0, 0);
         let report = Box::pin(self.pass_once(only)).await;
         if span.is_recording() {
             self.describe_pass(&mut span, only, report.failures > 0);
@@ -3555,6 +3568,9 @@ impl Loader {
         span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
         let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
+        let count = |n: usize| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        span.set("semaphore.flagsource.listed", count(self.listed_keys));
+        span.set("semaphore.flagsource.changed", count(self.changed_sets));
     }
 
     /// The segments files of `ids`, as `/info` lists them.
@@ -3904,7 +3920,7 @@ impl Loader {
             lanes::tell_lost(lost, &mut self.told_lost);
             kept.iter().filter_map(|(e, ())| e.state.clone()).collect()
         };
-        self.announce(&states);
+        self.changed_sets = self.announce(&states);
         self.forget_sets(&names);
         if only.is_none() {
             self.forget_untouched();

@@ -917,3 +917,101 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
     );
     assert_eq!(span.status, Status::error("timeout"));
 }
+
+/// Semaphore `lane.endPass`: the span of a pass says how many keys the listings held and how many flag sets changed.
+#[tokio::test]
+async fn the_poll_span_counts_what_was_listed_and_what_changed() {
+    use semaffore_core::loader::Loader;
+    use semaffore_core::state::{Registry, Status};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sets")).unwrap();
+    std::fs::write(
+        dir.path().join("sets/a.yaml"),
+        "name: a\nflags:\n  - key: f.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("f.yaml"),
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let port = semaffore_testhelpers::free_port();
+    let yaml = format!(
+        "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
+        dir.path().display(),
+    );
+    let parts =
+        semaffore::wire::from_bootstrap(&semaffore_config::Bootstrap::from_yaml(&yaml).unwrap())
+            .await
+            .unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let mut loader = Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    )
+    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    )));
+    loader.pass().await;
+    loader.pass().await;
+    let got: Vec<(String, String)> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .iter()
+        .filter(|span| span.name == "flagsource poll")
+        .map(|span| {
+            let attrs = seg_attrs(span);
+            (
+                attrs["semaphore.flagsource.listed"].clone(),
+                attrs["semaphore.flagsource.changed"].clone(),
+            )
+        })
+        .collect();
+    let want = [("1", "1"), ("1", "0")].map(|(l, c)| (l.to_owned(), c.to_owned()));
+    assert_eq!(got, want);
+}
+
+/// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
+#[tokio::test]
+async fn the_store_check_has_a_root_span_until_it_passes() {
+    use semaffore_config::SegmentsDocument;
+    use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Store};
+    use semaffore_testhelpers::{ManualTicker, MemoryStore};
+    use std::collections::BTreeMap;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let store = Arc::new(MemoryStore::new());
+    store.script_init([Some(Err(InitError::Transaction)), Some(Ok(()))]);
+    let shared: Arc<dyn Store> = store;
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
+        stores: BTreeMap::from([("audiences".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(
+        "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
+    )
+    .unwrap();
+    let segments = setup.build(&doc.segments);
+    for _ in 0..3 {
+        segments
+            .probe_store_traced("audiences", Some(&tracer))
+            .await;
+    }
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 2, "a check that passed is not run again");
+    assert_segment_span(&spans[0], "segments store check", true);
+    assert_segment_span(&spans[1], "segments store check", false);
+}

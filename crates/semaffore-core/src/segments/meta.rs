@@ -336,7 +336,7 @@ struct VersionOutcome<'a> {
     text: Option<String>,
 }
 
-fn segment_span(
+pub(super) fn segment_span(
     tracer: Option<&SharedTracer>,
     operation: &str,
     connection: &str,
