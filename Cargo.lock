@@ -3361,6 +3361,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
+ "http",
  "jiff",
  "jsonschema",
  "opentelemetry 0.33.1",

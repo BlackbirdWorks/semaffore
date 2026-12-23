@@ -442,7 +442,7 @@ async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records(
     let request = Request::builder()
         .method("POST")
         .uri("/echo")
-        .version(axum::http::Version::HTTP_2)
+        .version(http::Version::HTTP_2)
         .header("host", "relay.local")
         .body(Body::from("twelve bytes"))
         .unwrap();

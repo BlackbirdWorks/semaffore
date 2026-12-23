@@ -2131,6 +2131,42 @@ fn start_lines() -> [StartLine; 6] {
             )],
             endpoint: true,
             logged: &["\"otlp_header_names\":\"[\\\"x-auth\\\", \\\"x-team\\\"]\""],
+            absent: &["otlp_header_names_left_out"],
+        },
+    ]
+}
+
+/// Rows of the start line whose entries are not header names: what stands before their `=` is a secret.
+fn unnamed_header_lines() -> [StartLine; 3] {
+    [
+        StartLine {
+            name: "a padded token without a header name",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@=")],
+            endpoint: true,
+            logged: &["\"otlp_header_names_left_out\":1"],
+            absent: &["otlp_header_names\""],
+        },
+        StartLine {
+            name: "a twice padded token without a header name",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@==")],
+            endpoint: true,
+            logged: &["\"otlp_header_names_left_out\":1"],
+            absent: &["otlp_header_names\""],
+        },
+        StartLine {
+            name: "a comma in a value before a padded piece, and a name that is no header name",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-auth=abc,@VALUE@==,a/@VALUE@=b",
+            )],
+            endpoint: true,
+            logged: &[
+                "\"otlp_header_names\":\"[\\\"x-auth\\\"]\"",
+                "\"otlp_header_names_left_out\":2",
+            ],
             absent: &[],
         },
     ]
@@ -2148,7 +2184,7 @@ fn the_start_says_what_telemetry_is_on() {
         .unwrap(),
     )
     .unwrap();
-    for case in start_lines() {
+    for case in start_lines().into_iter().chain(unnamed_header_lines()) {
         let port = free_port();
         let site = Site::new(port, &shutdown("0s"));
         if case.endpoint {

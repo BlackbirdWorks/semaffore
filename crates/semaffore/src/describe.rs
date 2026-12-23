@@ -3,6 +3,7 @@
 //! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
+use http::header::HeaderName;
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
@@ -188,7 +189,7 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     let on = info.enabled();
     let traces = info.traces();
     let metrics = info.metrics();
-    let names = header_names(variables);
+    let (names, left_out) = header_names(variables);
     tracing::info!(
         enabled = on,
         reason = (!on).then(|| info.reason()),
@@ -212,6 +213,7 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
         metrics.source = metrics.map(SignalInfo::source),
         trusted_caller = tracing.is_some_and(|t| t.trusted_caller),
         otlp_header_names = (on && !names.is_empty()).then(|| field::debug(&names)),
+        otlp_header_names_left_out = (on && left_out > 0).then_some(left_out),
         "OpenTelemetry"
     );
     if let Some(reason) = nothing_leaves(info, tracing, variables) {
@@ -219,12 +221,29 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     }
 }
 
-/// The names of the OTLP headers the operator set, sorted. The values carry credentials and are dropped here.
-fn header_names(variables: &Variables) -> Vec<String> {
-    variables
+/// The names of the OTLP headers the operator set, sorted, and how many entries are not told. The values carry
+/// credentials and are dropped here.
+///
+/// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
+/// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
+/// padding. semaphore tells every name; this is stricter on purpose.
+fn header_names(variables: &Variables) -> (Vec<String>, usize) {
+    let entries = variables
         .get("OTEL_EXPORTER_OTLP_TRACES_HEADERS")
         .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
-        .map_or_default(|raw| semaffore_otel::parse_headers(raw).into_keys().collect())
+        .map_or_default(semaffore_otel::parse_headers);
+    let set = entries.len();
+    let names: Vec<String> = entries
+        .into_iter()
+        .filter(|(name, value)| {
+            HeaderName::from_bytes(name.as_bytes()).is_ok()
+                && !value.is_empty()
+                && !value.starts_with('=')
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let left_out = set.saturating_sub(names.len());
+    (names, left_out)
 }
 
 /// Why no span can leave although tracing was asked for (Go `nothingLeaves`).

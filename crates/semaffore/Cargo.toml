@@ -19,6 +19,7 @@ semaffore-otel = { path = "../semaffore-otel" }
 semaffore-s3 = { path = "../semaffore-s3" }
 semaffore-valkey = { path = "../semaffore-valkey" }
 thiserror.workspace = true
+http = "1"
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing.workspace = true
