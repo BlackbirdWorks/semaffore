@@ -38,8 +38,8 @@ struct Rig {
 fn rig(interval: Duration) -> Rig {
     let clock = Arc::new(TestClock::default());
     let waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = clock.clone();
-    let waiter_port: Arc<dyn Waiter> = waiter.clone();
+    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     Rig {
         refresher: Refresher::new(interval, clock_port, waiter_port),
         clock,
@@ -298,8 +298,8 @@ fn places(
 ) {
     let clock = Arc::new(TestClock::default());
     let waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = clock.clone();
-    let waiter_port: Arc<dyn Waiter> = waiter.clone();
+    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     let places = Arc::new(semaffore_core::refresh::Places::new(
         2,
         interval,
@@ -467,8 +467,8 @@ fn gate(interval: Duration) -> Gate {
     let place_waits = Arc::new(Recording::default());
     let slots = Arc::new(Recording::default());
     let bound = Arc::new(Recording::default());
-    let clock_port: Arc<dyn Elapsed> = clock.clone();
-    let place_port: Arc<dyn Waiter> = place_waits.clone();
+    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let place_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&place_waits);
     let places = Arc::new(semaffore_core::refresh::Places::new(
         2,
         SECOND,
@@ -487,7 +487,10 @@ fn gate(interval: Duration) -> Gate {
     let check = Arc::new(semaffore_core::refresh::BoundedCheck::new(
         Arc::clone(&places),
         Duration::from_secs(2),
-        (bound.clone(), slots.clone()),
+        (
+            Arc::<Recording>::clone(&bound),
+            Arc::<Recording>::clone(&slots),
+        ),
         clock_port,
         interval,
     ));
@@ -847,9 +850,9 @@ fn start_loop(
     let clock = Arc::new(TestClock::default());
     let interval_waiter = Arc::new(ManualWaiter::new());
     let schedule_waiter = Arc::new(ManualWaiter::new());
-    let clock_port: Arc<dyn Elapsed> = clock.clone();
-    let interval_port: Arc<dyn Waiter> = interval_waiter.clone();
-    let schedule_port: Arc<dyn Waiter> = schedule_waiter.clone();
+    let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+    let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval_waiter);
+    let schedule_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule_waiter);
     let places = Arc::new(semaffore_core::refresh::Places::new(
         sources.len(),
         min_interval,
@@ -896,7 +899,7 @@ fn start_loop(
 }
 
 async fn await_join<T: std::fmt::Debug>(
-    mut handle: tokio::task::JoinHandle<T>,
+    mut handle: JoinHandle<T>,
     name: &str,
     what: &str,
 ) -> Option<T> {
@@ -921,7 +924,7 @@ fn start_paused_loop(
 ) -> (
     Arc<semaffore_core::refresh::Places>,
     tokio::sync::watch::Sender<bool>,
-    tokio::task::JoinHandle<()>,
+    JoinHandle<()>,
 ) {
     let registry = Arc::new(semaffore_core::state::Registry::new());
     let status = Arc::new(semaffore_core::state::Status::new());
@@ -1347,7 +1350,7 @@ async fn asked_passes_do_not_push_the_scheduled_deadline_later() {
         let f_body = flag_yaml(1);
         let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
         let schedule = Arc::new(Recording::default());
-        let schedule_port: Arc<dyn Waiter> = schedule.clone();
+        let schedule_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&schedule);
         let (places, stop, task) = start_paused_loop(vec![src_a], schedule_port);
         schedule.armed(1).await;
         assert_eq!(schedule.delays()[0], SECOND, "{}", case.name);

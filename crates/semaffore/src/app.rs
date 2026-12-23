@@ -53,7 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub enum RunError {
     /// The bootstrap file could not be read.
     #[error("reading the bootstrap file: {0}")]
-    Read(#[from] std::io::Error),
+    Read(#[from] io::Error),
     /// The bootstrap file is not valid.
     #[error("bootstrap file: {0}")]
     Config(#[from] ConfigError),
@@ -68,7 +68,7 @@ pub enum RunError {
         /// Its address.
         address: String,
         /// The I/O error.
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
     /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
@@ -414,11 +414,11 @@ pub async fn run_with(
         Arc::clone(&status),
         signals.signalled.clone(),
         parts.start_timeout,
+        &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
-    let both = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone());
     let outcome = tokio::select! {
-        result = both => result,
+        result = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone()) => result,
         ended = first_start_end(gate, watchdog) => ended,
         _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };
@@ -438,7 +438,7 @@ pub async fn run_with(
             ended,
             telemetry,
             bound: parts.shutdown_timeout,
-            drained_at: signals.drained_at.clone(),
+            drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
         },
         hard_rx,
         signals.task,
@@ -488,7 +488,7 @@ fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
-fn held_stores(parts: &crate::wire::Parts) -> Vec<Arc<dyn Awaited>> {
+fn held_stores(parts: &Parts) -> Vec<Arc<dyn Awaited>> {
     parts
         .waits
         .iter()
@@ -694,7 +694,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 /// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
 /// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
-    hangup: std::io::Result<tokio::signal::unix::Signal>,
+    hangup: io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
@@ -1025,7 +1025,7 @@ fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
     tally: &Arc<Tally>,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {
@@ -1051,37 +1051,62 @@ fn spawn_checkers(
 /// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
 /// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
-async fn start_watchdog(
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+///
+/// use semaffore::app::start_watchdog;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::state::Status;
+///
+/// let (_stop, signal) = tokio::sync::watch::channel(false);
+/// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);
+/// drop(watchdog);
+/// ```
+pub async fn start_watchdog(
     status: Arc<Status>,
     mut signal_rx: watch::Receiver<bool>,
     deadline: Duration,
+    waiter: &dyn Waiter,
 ) -> Result<(), RunError> {
+    // subscribed before the first look, so no pass is missed
+    let mut passes = status.subscribe();
     let read = async {
         while !status.flag_sources_read() {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            if passes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
         }
     };
-    let gate_done = async {
+    let expired = async {
+        waiter.wait(deadline).await;
         while status.is_waiting() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            waiter.wait(Duration::from_millis(20)).await;
         }
     };
     tokio::select! {
-        () = read => std::future::pending::<Result<(), RunError>>().await,
-        () = async {
-            tokio::time::sleep(deadline).await;
-            gate_done.await;
-        } => {
-            // semaphore `Consumer.noteTimeout`: the one line of the bound
-            // the bound in force, so that an operator sees which value ended the start
-            tracing::error!(
-                startTimeout = ?deadline,
-                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
-            );
-            Err(RunError::StartTimeout)
+        () = read => {}
+        () = expired => {
+            // a source read just as the deadline fell made the start
+            if !status.flag_sources_read() {
+                // semaphore `Consumer.noteTimeout`: the one line of the bound
+                // the bound in force, so that an operator sees which value ended the start
+                tracing::error!(
+                    startTimeout = ?deadline,
+                    "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+                );
+                return Err(RunError::StartTimeout);
+            }
         }
-        _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
+        _ = signal_rx.changed() => {}
     }
+    std::future::pending().await
 }
 
 /// Bind a listener; the error names the role and the address.

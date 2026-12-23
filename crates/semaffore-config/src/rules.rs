@@ -218,7 +218,7 @@ impl<'de> Deserialize<'de> for StrictText {
 /// The deserializer's error for a value of another type.
 pub fn null_default<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
-    T: serde::Deserialize<'de> + Default,
+    T: Deserialize<'de> + Default,
     D: Deserializer<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
@@ -478,7 +478,8 @@ fn flag_entries(path: &str, entries: &[FlagEntry], toml: bool, errs: &mut Vec<Co
 fn flag_key_extension(key: &str, toml: bool) -> bool {
     let ext = key
         .rfind('.')
-        .map_or(String::new(), |dot| key[dot..].to_ascii_lowercase());
+        .and_then(|dot| key.get(dot..))
+        .map_or_else(String::new, str::to_ascii_lowercase);
     match ext.as_str() {
         ".yaml" | ".yml" | ".json" => true,
         ".toml" => toml,

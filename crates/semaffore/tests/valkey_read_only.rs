@@ -265,7 +265,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
         },
         exporter.clone(),
     ));
-    let shared: SharedTracer = tracer.clone();
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
     let app = Traced::new(router(state), shared);
     // a member the LRU has not seen asks the store again
     for (path, user, lookups_parent) in [

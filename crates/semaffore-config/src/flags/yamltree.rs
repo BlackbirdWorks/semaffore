@@ -1296,27 +1296,23 @@ pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, 
 
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
-    pub(crate) fn read_bootstrap<T: serde::de::DeserializeOwned>(
-        text: &str,
-    ) -> Result<Option<T>, Self> {
+    pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
         Self::read_config(text, true, false)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
-    pub(crate) fn read_yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
+    pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
         Self::read_config(text, false, false)
     }
 
     /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
-    pub(crate) fn read_set_file<T: serde::de::DeserializeOwned>(
-        text: &str,
-    ) -> Result<Option<T>, Self> {
+    pub(crate) fn read_set_file<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
         Self::read_config(text, false, true)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
     /// place, never a value.
-    fn read_config<T: serde::de::DeserializeOwned>(
+    fn read_config<T: de::DeserializeOwned>(
         text: &str,
         bootstrap: bool,
         loose_tail: bool,

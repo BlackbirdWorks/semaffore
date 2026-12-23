@@ -307,7 +307,7 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         panic!("no valkey connection");
     };
     let options = GlideOptions {
-        retry_waiter: Some(RetryWaiter(waiter.clone())),
+        retry_waiter: Some(RetryWaiter(Arc::<ManualWaiter>::clone(&waiter))),
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)

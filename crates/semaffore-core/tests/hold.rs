@@ -14,13 +14,13 @@ use semaffore_testhelpers::{ManualTicker, MemoryStore};
 #[cfg(test)]
 fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
     };

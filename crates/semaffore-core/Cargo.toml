@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 lru.workspace = true
-arc-swap = "1"
+arc-swap.workspace = true
 base64.workspace = true
 dashmap = "6"
 jiff.workspace = true
@@ -18,15 +18,15 @@ semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
 serde_json.workspace = true
 sha1 = "0.11"
-sha2 = "0.11"
+sha2.workspace = true
 thiserror.workspace = true
 # the channel and timer primitives (`sync`, `time`, `macros` for `select!`) and `rt` for `JoinSet` and `spawn_blocking`; no runtime is chosen here
-tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tracing = "0.1"
+tracing.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

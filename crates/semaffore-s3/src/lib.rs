@@ -296,7 +296,7 @@ impl S3Source {
     async fn provider(
         name: &str,
         connection: &S3Connection,
-        base: &aws_config::SdkConfig,
+        base: &SdkConfig,
         var: &Lookup,
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
         let incomplete = || S3BuildError::Credentials(name.to_owned());
@@ -494,7 +494,7 @@ fn entry_of(content: &aws_sdk_s3::types::Object) -> Option<ObjectInfo> {
         modified: content.last_modified().and_then(|at| {
             // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
             let seconds = u64::try_from(at.secs()).ok()?;
-            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+            std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
         }),
     })
 }

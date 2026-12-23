@@ -75,7 +75,7 @@ fn store() -> Arc<Gated> {
 
 fn gated() -> (Arc<Gated>, Segments) {
     let store = store();
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -227,7 +227,7 @@ impl Store for HalfAnswering {
 #[tokio::test]
 async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_segment() {
     let gate = Arc::new(HalfAnswering(Semaphore::new(0)));
-    let dynamic: Arc<dyn Store> = gate.clone();
+    let dynamic: Arc<dyn Store> = Arc::<HalfAnswering>::clone(&gate);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -273,7 +273,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 #[tokio::test]
 async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let (hung, healthy) = (store(), store());
-    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { store.clone() };
+    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { Arc::<Gated>::clone(store) };
     let setup = SegmentSetup {
         stores: BTreeMap::from([
             ("hung".to_owned(), dynamic(&hung)),

@@ -87,7 +87,7 @@ async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_ru
             FlushSettings::default(),
         ));
         let waiter = Arc::new(ManualWaiter::new());
-        let ticking: Arc<dyn Waiter> = waiter.clone();
+        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
         let (stop, stopped) = watch::channel(false);
         count(&ledger, "s", "a", 100);
         let task = spawn_flusher(flusher, ticking, stopped);
@@ -191,7 +191,7 @@ async fn a_second_signal_ends_the_exporter_window() {
             },
         ));
         let waiter = Arc::new(ManualWaiter::new());
-        let ticking: Arc<dyn Waiter> = waiter.clone();
+        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
         let (stop, stopped) = watch::channel(false);
         let (hard, mut hard_rx) = watch::channel(false);
         count(&ledger, "s", "a", 100);

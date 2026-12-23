@@ -684,9 +684,10 @@ fn etag_failure(got: Option<&str>, want: &str, vars: &Saved) -> Option<String> {
         got.is_some_and(|tag| !tag.is_empty())
     } else if let Some(name) = want.strip_prefix("same:") {
         got == Some(saved(name))
-    } else {
-        let name = want.strip_prefix("differs:").unwrap();
+    } else if let Some(name) = want.strip_prefix("differs:") {
         got.is_some_and(|tag| !tag.is_empty() && tag != saved(name))
+    } else {
+        false
     };
     (!holds).then(|| format!("ETag {got:?}, want {want}"))
 }

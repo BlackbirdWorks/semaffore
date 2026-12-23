@@ -116,7 +116,7 @@ fn write_flag_set(dir: &Path) {
 }
 
 fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
-    let api_port = semaffore_testhelpers::free_port();
+    let api_port = free_port();
     format!(
         "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{settings}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
         dir.display()

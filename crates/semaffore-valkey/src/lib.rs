@@ -325,6 +325,44 @@ enum Client {
     Cluster(GlideClusterClient),
 }
 
+/// A task of a store: ended and waited for by [`Self::end`], aborted when the store is dropped without a close.
+#[derive(Default)]
+struct Owned(Mutex<Option<tokio::task::JoinHandle<()>>>);
+
+impl Owned {
+    fn keep(&self, task: tokio::task::JoinHandle<()>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    async fn end(&self) {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let task = self
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+}
+
 /// The segment store of one `type: valkey` connection on GLIDE.
 pub struct ValkeyStore {
     name: String,
@@ -344,19 +382,19 @@ pub struct ValkeyStore {
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
-    retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    retry: Owned,
     /// The tracer of the background work of the store.
     tracer: Option<DialTracer>,
     /// The task of the last read of the slots; ended with the store.
-    reload: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    reload: Owned,
     /// The task that owns the connection's life ([`connector`]); ended with the store.
-    late: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    late: Owned,
     /// Whether the connection was made, as lookups wait for it (Go: `connection.first`).
     phases: Arc<connector::Phases>,
     pass_trace: PassTrace,
     read_retry: bool,
     /// The reconnect wait the client was configured with.
-    reconnect: Option<glide::BackoffStrategy>,
+    reconnect: Option<BackoffStrategy>,
     lookup_timeout: Duration,
     io_timeout: Duration,
     /// The bound of one reconnect (`timeouts.connect`).
@@ -364,7 +402,7 @@ pub struct ValkeyStore {
     /// What the reconnect after a lost connection keeps.
     revival: Arc<Revival>,
     /// The task of the last reconnect; ended with the store.
-    revive: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    revive: Owned,
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
@@ -501,51 +539,15 @@ const TIMED_OUT: &str = "context.deadlineExceededError";
 const FAILED: &str = "valkey.Error";
 
 impl ValkeyStore {
-    /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
-    /// the connection has ended; one still dialling is cancelled.
+    /// Ends every task of the store and waits for it, so the shutdown owns them: the one that dials (a task that
+    /// already made the connection has ended), the read of the slots, the reconnect and the try of a refused
+    /// transaction.
     async fn close(&self) {
         // the reload first, so that no shard is made after the shards are closed
-        for owned in [&self.late, &self.reload, &self.revive] {
-            let task = owned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if let Some(task) = task {
-                task.abort();
-                let _ = task.await;
-            }
+        for owned in [&self.late, &self.reload, &self.revive, &self.retry] {
+            owned.end().await;
         }
         self.endpoint.shards.close().await;
-    }
-}
-
-impl Drop for ValkeyStore {
-    fn drop(&mut self) {
-        let task = self
-            .retry
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            task.abort();
-        }
-        let reload = self
-            .reload
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = reload {
-            task.abort();
-        }
-        for owned in [&mut self.late, &mut self.revive] {
-            let task = owned
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if let Some(task) = task {
-                task.abort();
-            }
-        }
     }
 }
 
@@ -878,7 +880,7 @@ struct Link {
 
 impl Link {
     /// The reconnect wait of the client the link makes.
-    fn reconnect(&self, cluster: bool) -> Result<Option<glide::BackoffStrategy>, GlideError> {
+    fn reconnect(&self, cluster: bool) -> Result<Option<BackoffStrategy>, GlideError> {
         Ok(if cluster {
             self.cluster_config(true)?.reconnect_strategy
         } else {
@@ -1008,7 +1010,7 @@ impl ValkeyStore {
             None => None,
         };
         let system = match &options.system_roots {
-            Some(system) => system.clone(),
+            Some(system) => Arc::<[rustls::pki_types::CertificateDer<'_>]>::clone(system),
             None => dial::native_roots().await,
         };
         Ok(Some(dial::Roots::new(system, ca)))
@@ -1134,7 +1136,7 @@ impl ValkeyStore {
             endpoint,
             link,
             cluster_link,
-            late: Mutex::new(Some(connector)),
+            late: Owned(Mutex::new(Some(connector))),
             phases,
             pass_trace: options.pass_trace.clone(),
             tx: Arc::new(Transaction {
@@ -1151,16 +1153,16 @@ impl ValkeyStore {
             plan: arc_swap::ArcSwapOption::empty(),
             eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
-            retry: Mutex::new(None),
+            retry: Owned::default(),
             tracer: options.dial_tracer.clone(),
-            reload: Mutex::new(None),
+            reload: Owned::default(),
             read_retry: retries_of(conn),
             reconnect,
             lookup_timeout,
             io_timeout,
             connect_timeout,
             revival: Arc::default(),
-            revive: Mutex::new(None),
+            revive: Owned::default(),
             waiter: options.waiter(),
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
@@ -1217,7 +1219,7 @@ impl ValkeyStore {
     /// The reconnect wait the client of the connection was configured with: the same for a standalone and a cluster
     /// client ([`RECONNECT_STRATEGY`]).
     #[must_use]
-    pub const fn reconnect_strategy(&self) -> Option<&glide::BackoffStrategy> {
+    pub const fn reconnect_strategy(&self) -> Option<&BackoffStrategy> {
         self.reconnect.as_ref()
     }
 
@@ -1745,15 +1747,15 @@ impl ValkeyStore {
             .and_then(|plan| probe_commands(&plan, true).into_iter().next())
             .map(|(_, words)| words);
         let tracer = self.tracer.clone();
+        // a try that panics or is ended gives its claim back (semaphore `retryTx`), so the next one can run
+        let mut guard = Claim {
+            tx: Arc::clone(&tx),
+            settled: false,
+        };
         let task = tokio::spawn(async move {
             // background work with a root span of its own, never a child of the request that claimed it (semaphore
             // `startRetryTx`); dropping it ends it
             let _span = tracer.map(|t| t.0.background(Component::Segments, "transaction recheck"));
-            // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
-            let mut guard = Claim {
-                tx: Arc::clone(&tx),
-                settled: false,
-            };
             // no lookup command declared: nothing to try, the claim goes back
             let Some(words) = command else {
                 return;
@@ -1774,11 +1776,7 @@ impl ValkeyStore {
                 tx.failed();
             }
         });
-        let mut slot = self
-            .retry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(task);
+        self.retry.keep(task);
     }
 
     /// Starts a read of the slots when one is due; no evaluation waits for it.
@@ -1793,10 +1791,7 @@ impl ValkeyStore {
             let cluster = endpoint.client.load_full();
             endpoint.shards.load(&link, &cluster, bound).await;
         });
-        *self
-            .reload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+        self.reload.keep(task);
     }
 
     fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
@@ -1906,7 +1901,7 @@ impl ValkeyStore {
         // returned only when no attempt fit before the deadline
         let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
-        while tokio::time::Instant::now() < deadline {
+        while Instant::now() < deadline {
             match self.once(commands, plain, call, node.as_deref()).await {
                 Ok(values) => {
                     self.note(true);
@@ -1937,7 +1932,7 @@ impl ValkeyStore {
                 break;
             }
             failures = failures.saturating_add(1);
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             tokio::time::sleep(backoff(failures).min(left)).await;
         }
         Err(last)
@@ -1953,7 +1948,7 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
-        let now = tokio::time::Instant::now();
+        let now = Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
         // which client serves the call is known once the connection is made
@@ -2126,10 +2121,7 @@ impl ValkeyStore {
             }
             waiter.wait(REVIVE_GAP).await;
         });
-        *self
-            .revive
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+        self.revive.keep(task);
     }
 
     /// One send of background work with its client span under the segment pass of this task.
@@ -2256,10 +2248,6 @@ impl Store for ValkeyStore {
             connector::Phase::Down => DialState::Failed,
             connector::Phase::Up => DialState::Connected,
         }
-    }
-
-    fn dialing(&self) -> bool {
-        self.phases.now() == connector::Phase::Dialing
     }
 
     fn read_only(&self) -> bool {
@@ -2521,7 +2509,7 @@ struct Call<'a> {
     /// Where the client span of a round trip goes.
     trace: &'a Trace,
     /// The one deadline of the call.
-    deadline: tokio::time::Instant,
+    deadline: Instant,
 }
 
 /// The places of the commands of one batch of a cluster call, and its replies.

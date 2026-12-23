@@ -38,7 +38,7 @@ struct Case<'a> {
 fn published() -> (Snapshot, Arc<Segments>) {
     let store = Arc::new(MemoryStore::new());
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", store.clone());
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     let mut yaml = String::new();
     for at in 0..COUNT {
         let name = format!("s{at:03}");

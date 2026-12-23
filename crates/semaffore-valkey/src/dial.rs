@@ -39,16 +39,17 @@ static NATIVE: OnceCell<SystemRoots> = OnceCell::const_new();
 
 /// The platform roots. The files are read once, on a thread of the blocking pool, never on a runtime worker.
 pub async fn native_roots() -> SystemRoots {
-    NATIVE
-        .get_or_init(|| async {
-            tokio::task::spawn_blocking(|| {
-                SystemRoots::from(rustls_native_certs::load_native_certs().certs)
+    Arc::<[CertificateDer<'_>]>::clone(
+        NATIVE
+            .get_or_init(|| async {
+                tokio::task::spawn_blocking(|| {
+                    SystemRoots::from(rustls_native_certs::load_native_certs().certs)
+                })
+                .await
+                .unwrap_or_else(|_| SystemRoots::from(Vec::new()))
             })
-            .await
-            .unwrap_or_else(|_| SystemRoots::from(Vec::new()))
-        })
-        .await
-        .clone()
+            .await,
+    )
 }
 
 /// What a connection trusts: the system roots and, in addition, the CA bundle of the connection.
@@ -138,7 +139,7 @@ impl Dial {
     /// Like [`Self::class`], with the lookup of the name given (a resolver that answers as the test wants).
     pub async fn class_with<F>(&self, lookup: F) -> Option<Class>
     where
-        F: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+        F: Future<Output = std::io::Result<Vec<SocketAddr>>>,
     {
         // one deadline for the steps: the whole dial is bounded by the connect timeout
         let now = tokio::time::Instant::now();

@@ -18,6 +18,7 @@ use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -293,7 +294,7 @@ async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool
     let subject = Value::String(id.to_owned());
     (
         got.state(name, Some(&subject)),
-        got.failed(name, Some(&subject)),
+        got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
     )
 }
 
@@ -559,7 +560,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     )
     .await;
     assert!(store.wait_up(Duration::from_secs(20)).await);
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let replica_before = replica.calls("smismember");
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -686,7 +687,10 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
                 SegmentState::Member,
                 "{name} {atomic}"
             );
-            assert!(!got.failed(name, Some(&subject)), "{name} {atomic}");
+            assert!(
+                got.answer(name, Some(&subject)).status != SegmentStatus::StoreError,
+                "{name} {atomic}"
+            );
         }
         assert_eq!(segments.stats().round_trips, 1);
     }
@@ -775,7 +779,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{name}: {segment}"
@@ -992,7 +996,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SET", "snap-version", "1"]);
     wait_replicated(&primary, 10_000).await;
     let store = read_only(&replica).await;
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     // lookup, both layouts
     for (name, id, want) in [
         ("s", "alice", SegmentState::Member),
@@ -1167,7 +1171,7 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
         &GlideOptions::default(),
     )
     .await;
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let (_, failed) = state(&segments, "err-unknown", "alice").await;
     assert!(failed, "down at the start");
     let main_port = main.port.to_string();
@@ -1283,7 +1287,7 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
         store.wait_read_only(scaled(Duration::from_secs(30))).await,
         "the endpoint was not found read-only"
     );
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false)
@@ -1472,7 +1476,12 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
         },
         ..FlushSettings::default()
     };
-    let flusher = Flusher::new("usage", Arc::clone(&ledger), gate.clone(), settings);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Gate>::clone(&gate),
+        settings,
+    );
     // 21:30:00, 22:30:00 and 23:30:00 of 2099-12-31
     for (at, uses) in [
         (4_102_435_800_i64, 2),
@@ -1808,7 +1817,7 @@ async fn one_segment_answers_an_error() {
             let subject = Value::String(id.to_owned());
             (
                 got.state(name, Some(&subject)),
-                got.failed(name, Some(&subject)),
+                got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
             )
         };
         let want = [
@@ -1848,7 +1857,7 @@ async fn the_key_check_of_a_set_fails() {
         assert_eq!(
             (
                 got.state("gone", Some(&subject)),
-                got.failed("gone", Some(&subject))
+                got.answer("gone", Some(&subject)).status == SegmentStatus::StoreError
             ),
             want,
             "{id}"
@@ -2404,7 +2413,7 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 
 /// One tick of the watcher of the connection `v` at `at` seconds of its own time (a step of more than the default
 /// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
-async fn tick(segments: &semaffore_core::segments::Segments, at: u64) -> usize {
+async fn tick(segments: &Segments, at: u64) -> usize {
     let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
     segments.watch_pass("v", due).await
 }
@@ -2415,7 +2424,7 @@ thread_local! {
 }
 
 /// One tick of the watcher, six seconds after the last one of this test.
-async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
+async fn tick_next(segments: &Segments) -> usize {
     let at = WATCH_AT.get().saturating_add(6);
     WATCH_AT.set(at);
     tick(segments, at).await
@@ -2423,7 +2432,7 @@ async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
 
 /// One watcher tick and one flag pass, as the relay runs them (the watcher pulls what is due, the flag pass loads what
 /// never loaded).
-async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+async fn pass(segments: &Segments) -> usize {
     segments
         .follow_meta()
         .await
@@ -2597,7 +2606,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: {segment}"
@@ -2788,7 +2797,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: mixed: {segment}"
@@ -3068,7 +3077,9 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         "300ms",
         ", timeouts: {connect: 500ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<WatchedWaiter>::clone(
+                &waiter,
+            ))),
             ..GlideOptions::default()
         },
     )
@@ -3305,7 +3316,7 @@ async fn closing_the_store_ends_the_dial_task() {
         "300ms",
         ", timeouts: {connect: 300ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<Parked>::clone(&waiter))),
             ..GlideOptions::default()
         },
     )
@@ -3381,7 +3392,9 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
         "300ms",
         ", timeouts: {connect: 300ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<PanicThenHold>::clone(
+                &waiter,
+            ))),
             ..GlideOptions::default()
         },
     )
@@ -3645,7 +3658,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     )
     .await;
     assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&store);
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),

@@ -241,11 +241,6 @@ pub trait Store: Send + Sync {
         false
     }
 
-    /// Has the first dial of the store no outcome yet (semaphore `FirstDialPending`)?
-    fn dialing(&self) -> bool {
-        false
-    }
-
     /// How many times the store has opened a lost connection again (semaphore `Reconnects().Succeeded`): an open
     /// circuit breaker that sees a new count probes at once. A store that does not tell keeps it at zero.
     fn reconnects(&self) -> u64 {
