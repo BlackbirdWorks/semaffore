@@ -6,3 +6,5 @@
 /release/THIRD_PARTY_LICENSES.txt
 /fuzz/target
 /fuzz/artifacts
+/provider_tests/*/node_modules
+/provider_tests/*/__pycache__
