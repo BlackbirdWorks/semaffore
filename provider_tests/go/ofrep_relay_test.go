@@ -83,11 +83,11 @@ func writeOFREPStore(t *testing.T, flagsYAML string) string {
 	return dir
 }
 
-// freeLoopbackPort is a loopback port that nothing listens on.
-func freeLoopbackPort(t *testing.T) int {
+// freePort is a port that nothing listens on, on any address: the relay listens on every one.
+func freePort(t *testing.T) int {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
 	require.NoError(t, err)
 
 	addr, ok := listener.Addr().(*net.TCPAddr)
@@ -109,12 +109,11 @@ func startOFREPRelay(t *testing.T, flagsYAML string) string {
 	var lastErr error
 
 	for range ofrepStartTries {
-		port, opsPort := freeLoopbackPort(t), freeLoopbackPort(t)
+		port, opsPort := freePort(t), freePort(t)
 
-		// the copied file has the `:port` form, which this relay does not listen on yet
 		cfg := strings.NewReplacer(
-			`address: ":1031"`, fmt.Sprintf(`address: "127.0.0.1:%d"`, port),
-			`address: ":2031"`, fmt.Sprintf(`address: "127.0.0.1:%d"`, opsPort),
+			`address: ":1031"`, fmt.Sprintf(`address: ":%d"`, port),
+			`address: ":2031"`, fmt.Sprintf(`address: ":%d"`, opsPort),
 			"path: ./openfeature/provider_tests/store", "path: "+store,
 			"pollInterval: 1s", "pollInterval: 1h",
 		).Replace(string(raw))
@@ -216,8 +215,8 @@ func runOFREPRelay(t *testing.T, cfgPath, baseURL, opsURL string) error {
 // ofrepListening tells that the log of the process holds the addresses of both listeners: /readyz answers for this
 // process only once it logged them (another process may hold a port this one failed to bind).
 func ofrepListening(logged, baseURL, opsURL string) bool {
-	return strings.Contains(logged, `"address":"`+strings.TrimPrefix(baseURL, "http://")+`"`) &&
-		strings.Contains(logged, `"address":"`+strings.TrimPrefix(opsURL, "http://")+`"`)
+	return strings.Contains(logged, `"address":"`+strings.TrimPrefix(baseURL, "http://127.0.0.1")+`"`) &&
+		strings.Contains(logged, `"address":"`+strings.TrimPrefix(opsURL, "http://127.0.0.1")+`"`)
 }
 
 // ofrepReady asks /readyz of the ops listener and tells whether it answered 200.

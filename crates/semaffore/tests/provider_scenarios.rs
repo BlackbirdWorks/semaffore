@@ -130,13 +130,9 @@ impl Relay {
     /// Start the relay with `provider_tests/bootstrap.yaml` over the file store `store`, and wait until it is ready.
     async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (api, ops) = (
-            format!("127.0.0.1:{}", free_port()),
-            format!("127.0.0.1:{}", free_port()),
-        );
+        let (api, ops) = (format!(":{}", free_port()), format!(":{}", free_port()));
         let mut config = read("bootstrap.yaml");
         let replacements = [
-            // the copied file has the `:port` form, which this relay does not listen on yet
             (r#"address: ":1031""#, format!(r#"address: "{api}""#)),
             (r#"address: ":2031""#, format!(r#"address: "{ops}""#)),
             (
@@ -174,7 +170,7 @@ impl Relay {
             .unwrap();
         let mut relay = Self {
             child,
-            api: format!("http://{api}"),
+            api: format!("http://127.0.0.1{api}"),
             log,
             _dir: dir,
         };
@@ -190,7 +186,7 @@ impl Relay {
                 .iter()
                 .all(|address| logged.contains(&format!(r#""address":"{address}""#)))
                 && client
-                    .get(format!("http://{ops}/readyz"))
+                    .get(format!("http://127.0.0.1{ops}/readyz"))
                     .send()
                     .await
                     .is_ok_and(|response| response.status() == StatusCode::OK)
