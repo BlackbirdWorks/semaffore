@@ -22,8 +22,8 @@ use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
@@ -364,6 +364,8 @@ struct RefusedSet<'a> {
 /// What one round built of a flag set: whether the request limit cut it, whether a file had a problem, and the
 /// objects it read.
 struct Built<'a> {
+    // no problem and no failed request: a served build replaces the saved copy of the set
+    clean: bool,
     state: FlagSetState,
     cut: bool,
     had_problem: bool,
@@ -772,6 +774,48 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
 }
 
+/// What a build made that a later pass reads as what is served: it is kept only when the build is served.
+#[derive(Default)]
+struct Made {
+    entry_lists: EntryLists,
+    segments: Option<(String, SegmentsHandle)>,
+    segment_ids: Option<BTreeSet<ObjectId>>,
+    /// The content of each file the build used.
+    content: Good,
+    /// The rules that use a segment nobody defines: (flag, segment).
+    undefined: Vec<(String, String)>,
+    /// The provider with the files it was made from, and how many dynamic definitions it rejected.
+    provider: Option<(String, usize, SegmentsHandle)>,
+}
+
+/// The content of the files of a flag set as it was last served: what stands in for a file that is not usable
+/// (semaphore: `unit.good`).
+#[derive(Debug, Clone, Default)]
+struct Good {
+    flags: BTreeMap<ObjectId, CachedFlags>,
+    segments: BTreeMap<ObjectId, SegmentCopy>,
+}
+
+impl Good {
+    fn unknown(&self) -> Vec<UnknownFields> {
+        let flags = self.flags.values().map(|cached| &cached.unknown);
+        let segments = self.segments.values().map(|copy| &copy.unknown);
+        flags.chain(segments).flatten().cloned().collect()
+    }
+}
+
+/// The content of one segments file.
+#[derive(Debug, Clone)]
+struct SegmentCopy {
+    version: Version,
+    doc: Arc<SegmentsDocument>,
+    /// The bytes, for the cache directory (none without one).
+    body: Option<DatedBody>,
+    /// The checksum that `/info` lists the file with.
+    digest: Option<ContentDigest>,
+    unknown: Option<UnknownFields>,
+}
+
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
 
@@ -826,21 +870,12 @@ impl RebuiltSets {
 pub struct FileCopy {
     id: ObjectId,
     content: Copied,
-    /// The unknown fields of the content: a file that is not read again has no other source of them.
-    unknown: Option<UnknownFields>,
 }
 
 #[derive(Debug, Clone)]
 enum Copied {
     Flags(CachedFlags),
-    /// The version the document was read at, its bytes for the cache directory (none without one), and the checksum
-    /// that `/info` lists it with (the document is not read again while the version stays).
-    Segments(
-        Version,
-        Arc<SegmentsDocument>,
-        Option<DatedBody>,
-        Option<ContentDigest>,
-    ),
+    Segments(SegmentCopy),
 }
 
 #[derive(Debug, Clone)]
@@ -868,7 +903,13 @@ struct CachedFlags {
         reason = "held so that the parse lives while this object refers to it"
     )]
     parse: Option<Arc<Parse>>,
+    #[expect(
+        dead_code,
+        reason = "held so that a refused content is not parsed again for another object"
+    )]
     refusal: Option<Arc<Parse>>,
+    /// The unknown fields of the good content.
+    unknown: Option<UnknownFields>,
 }
 
 #[derive(Debug, Clone)]
@@ -1044,6 +1085,12 @@ fn span_place(spec: &SetSource) -> String {
     text.split(['?', '#']).next().unwrap_or_default().to_owned()
 }
 
+/// The last listing of each entry of a flag set, by the index of the entry.
+type EntryLists = BTreeMap<usize, (EntryIdentity, Vec<ObjectInfo>)>;
+
+/// How many loaders name each prefix or key of a connection.
+type Namers = Arc<Mutex<BTreeMap<(String, String), usize>>>;
+
 /// Loads flag sets and publishes them.
 pub struct Loader {
     cfg: LoaderConfig,
@@ -1056,6 +1103,8 @@ pub struct Loader {
     set_files: HashMap<ObjectId, CachedSetFile>,
     // the prefixes and keys that the last pass of every place named, each with its connection
     named_places: BTreeSet<(String, String)>,
+    // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
+    namers: Namers,
     // what the last listing that worked named at each place: `set_files` holds nothing else
     place_files: HashMap<usize, BTreeSet<ObjectId>>,
     flag_files: HashMap<ObjectId, CachedFlags>,
@@ -1064,7 +1113,7 @@ pub struct Loader {
     spec_read: Vec<bool>,
     // what each entry of a flag set listed last time, with the entry (connection, key, prefix) it was listed for: a
     // listing of another entry is not a stand-in when the listing of this one fails
-    entry_objects: HashMap<(String, usize), (EntryIdentity, Vec<ObjectInfo>)>,
+    entry_objects: HashMap<String, EntryLists>,
     announced: HashMap<String, String>,
     /// When each flag set last changed, for `/info`.
     modified: BTreeMap<String, jiff::Timestamp>,
@@ -1085,6 +1134,8 @@ pub struct Loader {
     // whether what is served is recorded for the cache directory
     recording: bool,
     build_records: Vec<ObjectRecord>,
+    // what the flag set being built made for the maps that stand for what is served (see [`Loader::commit_made`])
+    made: Made,
     // the flags the files of the flag set being built left out
     build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
@@ -1153,6 +1204,10 @@ pub struct Loader {
     taken: HashMap<String, (ObjectId, Vec<FileCopy>)>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
     served_place: HashMap<String, (usize, Option<ObjectId>)>,
+    // the content that each flag set served last; a build that is not served adds nothing here
+    good: HashMap<String, Good>,
+    // the files of the served provider whose commands the stores were told, by flag set
+    declared: HashMap<String, String>,
     /// The files what a flag set served last was built from, as `/info` lists them.
     served_objects: HashMap<String, Vec<ServedObject>>,
     // the failures of the last pass, by place
@@ -1229,6 +1284,7 @@ impl Loader {
             set_files: HashMap::new(),
             place_files: HashMap::new(),
             named_places: BTreeSet::new(),
+            namers: Namers::default(),
             flag_files: HashMap::new(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -1249,6 +1305,7 @@ impl Loader {
             cache: None,
             recording: false,
             build_records: Vec::new(),
+            made: Made::default(),
             build_rejected: 0,
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
@@ -1286,6 +1343,8 @@ impl Loader {
             taken: HashMap::new(),
             served_place: HashMap::new(),
             served_objects: HashMap::new(),
+            good: HashMap::new(),
+            declared: HashMap::new(),
             place_failures: Vec::new(),
             refusal_failures: 0,
             build_modified: None,
@@ -1356,6 +1415,7 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.clock.clone_from(&self.clock);
@@ -1547,7 +1607,7 @@ impl Loader {
                 (cached.flags.len(), cached.rejected),
             ))
         });
-        let segments = self.segment_objects(&rebuilt.segment_ids);
+        let segments = self.segment_objects(&record.name);
         self.served_objects
             .insert(record.name.clone(), files.chain(segments).collect());
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
@@ -1558,14 +1618,10 @@ impl Loader {
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.
-    fn last_objects(
-        &self,
-        set: &str,
-        id: &(String, usize),
-        identity: &EntryIdentity,
-    ) -> Vec<ObjectInfo> {
+    fn last_objects(&self, set: &str, index: usize, identity: &EntryIdentity) -> Vec<ObjectInfo> {
         self.entry_objects
-            .get(id)
+            .get(set)
+            .and_then(|lists| lists.get(&index))
             .filter(|(cached, _)| cached == identity)
             .map_or_else(
                 || {
@@ -1717,6 +1773,7 @@ impl Loader {
                     digest: Some(digest),
                     parse: Some(parse),
                     refusal: None,
+                    unknown: None,
                 },
             ));
             parts.push((flags, queries));
@@ -1768,16 +1825,27 @@ impl Loader {
 
     /// Take a built flag set into this lane: its files stay known as the last good content of their objects.
     fn adopt(&mut self, name: &str, rebuilt: &Rebuilt) -> FlagSetState {
+        let mut good = Good::default();
         for (id, cached) in &rebuilt.flag_files {
             self.flag_files.insert(id.clone(), cached.clone());
+            good.flags.insert(id.clone(), cached.clone());
         }
         for (id, body, doc) in &rebuilt.segment_files {
+            let copy = SegmentCopy {
+                version: Version::new("restored"),
+                doc: Arc::clone(doc),
+                body: Some(body.clone()),
+                digest: Some(ContentDigest::of(&body.0)),
+                unknown: None,
+            };
+            good.segments.insert(id.clone(), copy);
             self.segment_bodies.insert(id.clone(), body.clone());
             self.segment_digests
                 .insert(id.clone(), ContentDigest::of(&body.0));
             self.segment_files
                 .insert(id.clone(), (Version::new("restored"), Arc::clone(doc)));
         }
+        self.good.insert(name.to_owned(), good);
         // the last good content of the segments files, as for the flag files: a pass that cannot list or read them
         // keeps the segments
         if let Some(handle) = &rebuilt.state.segments {
@@ -2166,20 +2234,17 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         failures: &mut usize,
-    ) -> Option<(Arc<SegmentsDocument>, Version)> {
+    ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
-        if let Some((version, doc)) = self.segment_files.get(&id)
-            && *version == info.version
+        if let Some(read) = self.read_segments(&id)
+            && read.version == info.version
         {
             self.build_fresh = self.build_fresh.saturating_add(1);
-            return Some((Arc::clone(doc), version.clone()));
+            return Some(read);
         }
-        // the last good document and the stamp it was read at: it versions what is built from it
-        let previous = self
-            .segment_files
-            .get(&id)
-            .map(|(version, doc)| (Arc::clone(doc), version.clone()));
+        // what was served last: its version stamps what is built from it
+        let previous = self.good_segments(owner.set_name, &id);
         let kept = previous.is_some();
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
@@ -2238,10 +2303,9 @@ impl Loader {
                 }
                 self.segment_digests
                     .insert(id.clone(), ContentDigest::of(&object.body));
-                self.segment_files
-                    .insert(id, (object.version.clone(), Arc::clone(&doc)));
+                self.segment_files.insert(id.clone(), (object.version, doc));
                 self.build_fresh = self.build_fresh.saturating_add(1);
-                Some((doc, object.version))
+                self.read_segments(&id)
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
@@ -2256,6 +2320,26 @@ impl Loader {
         }
     }
 
+    /// The content that was read last of a segments file.
+    fn read_segments(&self, id: &ObjectId) -> Option<SegmentCopy> {
+        let (version, doc) = self.segment_files.get(id)?;
+        Some(SegmentCopy {
+            version: version.clone(),
+            doc: Arc::clone(doc),
+            body: self.segment_bodies.get(id).cloned(),
+            digest: self.segment_digests.get(id).cloned(),
+            unknown: self.unknown_fields.get(id).cloned(),
+        })
+    }
+
+    fn good_flags(&self, set: &str, id: &ObjectId) -> Option<CachedFlags> {
+        self.good.get(set)?.flags.get(id).cloned()
+    }
+
+    fn good_segments(&self, set: &str, id: &ObjectId) -> Option<SegmentCopy> {
+        self.good.get(set)?.segments.get(id).cloned()
+    }
+
     /// The counters of the loader.
     #[must_use]
     pub fn stats(&self) -> LoaderStats {
@@ -2268,7 +2352,7 @@ impl Loader {
             flag_parses_held: self.registry.parses().len(),
             set_files_held: self.set_files.len(),
             segment_providers_held: self.built_segments.len(),
-            entry_lists_held: self.entry_objects.len(),
+            entry_lists_held: self.entry_objects.values().map(BTreeMap::len).sum(),
             ..self.stats
         }
     }
@@ -2605,53 +2689,45 @@ impl Loader {
         claims_only.or(previous)
     }
 
-    /// One flag file of a flag set: the content, whether it was read and valid now (not: the last good content that
-    /// stands in for a file that is not usable) and the stamp of the object the content was read at (semaphore: the
-    /// object name of a served file follows the content, `Consumer.add`). `None` for a file that never loaded: it is
-    /// left out.
+    /// One flag file of a flag set: the content and whether it was read and valid now (not: what the flag set served
+    /// last, which stands in for a file that is not usable). The content carries the stamp of the object it was read at
+    /// (semaphore: the object name of a served file follows the content, `Consumer.add`). `None` for a file that the
+    /// flag set never served and that does not load now: it is left out.
     async fn flag_file(
         &mut self,
         owner: &Owner<'_>,
         connection: &str,
         info: &ObjectInfo,
         failures: &mut usize,
-    ) -> Option<(FlagFile, bool, Version)> {
+    ) -> Option<(CachedFlags, bool)> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
+        let previous = self.good_flags(owner.set_name, &id);
+        let kept = previous.is_some();
+        let stand_in = previous.map(|cached| (cached, false));
         if let Some(cached) = self
             .flag_files
             .get(&id)
             .filter(|c| c.version == info.version)
         {
-            let file = (Arc::clone(&cached.flags), Arc::clone(&cached.queries));
-            let content = cached.content.clone();
-            let good = cached.good;
-            let refused = self.refusals.get(&id).cloned();
-            let fresh = refused.is_none();
-            if let Some(reason) = refused {
-                self.note_child(owner, Child::flags(&id), invalid(reason), good);
-            }
-            // a file that never loaded and was refused is left out, and is not read again until it changes
-            return good.then_some((file, fresh, content));
+            let Some(reason) = self.refusals.get(&id).cloned() else {
+                return cached.good.then(|| (cached.clone(), true));
+            };
+            // a refused object is not read again until it changes
+            self.note_child(owner, Child::flags(&id), invalid(reason), kept);
+            return stand_in;
         }
-        let previous = self.flag_files.get(&id).filter(|c| c.good).map(|c| {
-            (
-                (Arc::clone(&c.flags), Arc::clone(&c.queries)),
-                c.content.clone(),
-            )
-        });
-        let kept = previous.is_some();
         let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
                 self.note_child(owner, Child::flags(&id), problem, kept);
-                return previous.map(|(file, content)| (file, false, content));
+                return stand_in;
             }
             Err(SourceError::Empty) => {
                 let problem = (ProblemKind::Empty, "the object is empty".to_owned());
                 self.note_child(owner, Child::flags(&id), problem, kept);
-                return previous.map(|(file, content)| (file, false, content));
+                return stand_in;
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
@@ -2660,40 +2736,34 @@ impl Loader {
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::flags(&id), problem, kept);
-                return previous.map(|(file, content)| (file, false, content));
+                return stand_in;
             }
         };
         let digest = ContentDigest::of(&object.body);
         let (object, parse) = self.parsed_flags(&id, object, digest.clone()).await;
         match parse.as_ref() {
             Ok(parsed) => {
-                self.unknown_fields.insert(
-                    id.clone(),
-                    UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone()),
-                );
-                let flags = Arc::clone(&parsed.flags);
-                let queries = Arc::clone(&parsed.queries);
-                let content = object.version.clone();
+                let unknown = UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone());
+                self.unknown_fields.insert(id.clone(), unknown.clone());
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
-                self.flag_files.insert(
-                    id,
-                    CachedFlags {
-                        version: object.version,
-                        content: content.clone(),
-                        good: true,
-                        flags: Arc::clone(&flags),
-                        rejected: parsed.rejected,
-                        queries: Arc::clone(&queries),
-                        refused: None,
-                        body,
-                        modified: modified_of(info),
-                        digest: Some(digest),
-                        parse: Some(parse),
-                        refusal: None,
-                    },
-                );
-                Some(((flags, queries), true, content))
+                let cached = CachedFlags {
+                    version: object.version.clone(),
+                    content: object.version,
+                    good: true,
+                    flags: Arc::clone(&parsed.flags),
+                    rejected: parsed.rejected,
+                    queries: Arc::clone(&parsed.queries),
+                    refused: None,
+                    body,
+                    modified: modified_of(info),
+                    digest: Some(digest),
+                    parse: Some(parse),
+                    refusal: None,
+                    unknown: Some(unknown),
+                };
+                self.flag_files.insert(id, cached.clone());
+                Some((cached, true))
             }
             Err(reason) => {
                 let reason = reason.to_string();
@@ -2708,7 +2778,7 @@ impl Loader {
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, Child::flags(&id), invalid(reason), kept);
                 self.remember_refused_flags(id, &info.version, object.version, parse);
-                previous.map(|(file, content)| (file, false, content))
+                stand_in
             }
         }
     }
@@ -2746,8 +2816,7 @@ impl Loader {
         (object, parse)
     }
 
-    /// Remember that the object of `listed` was read and refused: an entry that had good content keeps it, one that
-    /// never loaded gets an entry that holds only the refusal, so the object is not read again until it changes.
+    /// Remember that the object of `listed` was read and refused, so that it is not read again until it changes.
     fn remember_refused_flags(
         &mut self,
         id: ObjectId,
@@ -2755,29 +2824,24 @@ impl Loader {
         read: Version,
         refusal: Arc<Parse>,
     ) {
-        if let Some(cached) = self.flag_files.get_mut(&id) {
-            cached.version = listed.clone();
-            cached.refused = Some(read);
-            cached.refusal = Some(refusal);
-        } else {
-            self.flag_files.insert(
-                id,
-                CachedFlags {
-                    version: listed.clone(),
-                    content: listed.clone(),
-                    good: false,
-                    flags: Arc::new(BTreeMap::new()),
-                    rejected: 0,
-                    queries: Arc::new(Queries::default()),
-                    refused: Some(read),
-                    body: Arc::default(),
-                    modified: None,
-                    digest: None,
-                    parse: None,
-                    refusal: Some(refusal),
-                },
-            );
-        }
+        self.flag_files.insert(
+            id,
+            CachedFlags {
+                version: listed.clone(),
+                content: listed.clone(),
+                good: false,
+                flags: Arc::new(BTreeMap::new()),
+                rejected: 0,
+                queries: Arc::new(Queries::default()),
+                refused: Some(read),
+                body: Arc::default(),
+                modified: None,
+                digest: None,
+                parse: None,
+                refusal: Some(refusal),
+                unknown: None,
+            },
+        );
     }
 
     /// The restored definition that stands in for a flag set file the place cannot give. The problem of such a file
@@ -2946,11 +3010,21 @@ impl Loader {
     /// A source may keep where a listing that the request limit cut goes on: a place that no flag set names any more
     /// will not be listed again.
     fn forget_places(&mut self, named: BTreeSet<(String, String)>) {
-        for (connection, place) in self.named_places.difference(&named) {
-            if let Some(source) = self.sources.get(connection) {
-                source.forget_listing(place);
+        // held while the source is told, so that no lane names the place in between; no request takes it
+        let mut namers = self.namers.lock().unwrap_or_else(PoisonError::into_inner);
+        for place in named.difference(&self.named_places) {
+            let count = namers.entry(place.clone()).or_default();
+            *count = count.saturating_add(1);
+        }
+        for place in self.named_places.difference(&named) {
+            let left = namers.remove(place).unwrap_or_default().saturating_sub(1);
+            if left > 0 {
+                namers.insert(place.clone(), left);
+            } else if let Some(source) = self.sources.get(&place.0) {
+                source.forget_listing(&place.1);
             }
         }
+        drop(namers);
         self.named_places = named;
     }
 
@@ -2990,15 +3064,10 @@ impl Loader {
         connection: &str,
         key: &str,
         listed: bool,
-    ) -> Option<(FlagFile, Version)> {
+    ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
-        let previous = self.flag_files.get(&file_id).filter(|c| c.good).map(|c| {
-            (
-                (Arc::clone(&c.flags), Arc::clone(&c.queries)),
-                c.content.clone(),
-            )
-        });
+        let previous = self.good_flags(owner.set_name, &file_id);
         let problem = if listed {
             (ProblemKind::Missing, "the object does not exist".to_owned())
         } else {
@@ -3029,6 +3098,10 @@ impl Loader {
         {
             copies.retain(|copy| files.contains(&copy.id));
         }
+        // semaphore `forgetUnnamed`: the content of a flag file that left the definition never serves again
+        if let Some(good) = self.good.get_mut(&def.name) {
+            good.flags.retain(|id, _| files.contains(id));
+        }
         // nor is it handed on to a place that takes the flag set over, when the set goes on with what it served
         if self.held_of(def).is_some()
             && let Some(served) = self.served_files.get_mut(&def.name)
@@ -3042,47 +3115,40 @@ impl Loader {
     fn begin_build(&mut self, def: &SetDef) {
         self.build_modified = def.modified;
         self.build_records.clear();
+        self.made = Made::default();
         // a pass abandoned at its bound leaves what it had counted
         self.build_rejected = 0;
         let Some(copies) = self.taken_of(def) else {
             return;
         };
         let copies = copies.to_vec();
-        for FileCopy {
-            id,
-            content,
-            unknown,
-        } in copies
-        {
-            if let Some(unknown) = unknown {
-                self.unknown_fields.entry(id.clone()).or_insert(unknown);
-            }
+        for FileCopy { id, content } in copies {
+            let good = self.good.entry(def.name.clone()).or_default();
             match content {
-                Copied::Flags(cached) => match self.flag_files.entry(id) {
-                    std::collections::hash_map::Entry::Vacant(free) => {
-                        free.insert(cached);
+                Copied::Flags(cached) => {
+                    if let Some(unknown) = cached.unknown.clone() {
+                        self.unknown_fields.entry(id.clone()).or_insert(unknown);
                     }
-                    // another flag set of the pass stored a refusal of this file: the content still stands in for
-                    // the one that was taken over, and the refused object is not read again
-                    std::collections::hash_map::Entry::Occupied(known) => {
-                        let known = known.into_mut();
-                        if !known.good {
-                            *known = CachedFlags {
-                                version: known.version.clone(),
-                                refused: known.refused.clone(),
-                                ..cached
-                            };
-                        }
+                    good.flags
+                        .entry(id.clone())
+                        .or_insert_with(|| cached.clone());
+                    // the unchanged object is not read again
+                    self.flag_files.entry(id).or_insert(cached);
+                }
+                Copied::Segments(copy) => {
+                    good.segments
+                        .entry(id.clone())
+                        .or_insert_with(|| copy.clone());
+                    if let Some(unknown) = copy.unknown {
+                        self.unknown_fields.entry(id.clone()).or_insert(unknown);
                     }
-                },
-                Copied::Segments(version, doc, body, digest) => {
                     self.segment_files
                         .entry(id.clone())
-                        .or_insert((version, doc));
-                    if let Some(digest) = digest {
+                        .or_insert((copy.version, copy.doc));
+                    if let Some(digest) = copy.digest {
                         self.segment_digests.entry(id.clone()).or_insert(digest);
                     }
-                    if let Some(body) = body {
+                    if let Some(body) = copy.body {
                         self.segment_bodies.entry(id).or_insert(body);
                     }
                 }
@@ -3111,7 +3177,6 @@ impl Loader {
                 // refused above: there is nothing to list
                 continue;
             }
-            let id = (def.name.clone(), index);
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
             let (objects, listed) = match self
@@ -3119,7 +3184,8 @@ impl Loader {
                 .await
             {
                 Ok(objects) => {
-                    self.entry_objects.insert(id, (identity, objects.clone()));
+                    let listing = (identity, objects.clone());
+                    self.made.entry_lists.insert(index, listing);
                     (objects, true)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), true),
@@ -3127,7 +3193,7 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    let held = self.last_objects(&def.name, &id, &identity);
+                    let held = self.last_objects(&def.name, index, &identity);
                     // semaphore: an entry whose last content stands in leaves the flag set `serving`
                     if !held.is_empty() {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
@@ -3140,25 +3206,23 @@ impl Loader {
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
-                if let Some(((file, file_queries), version)) =
-                    self.missing_flag_file(&owner, &connection, key, listed)
-                {
-                    versions.push(format!("{key}:{}", version.as_str()));
-                    parts.push((file, file_queries));
-                    self.record_flags(&connection, key);
+                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
+                    versions.push(format!("{key}:{}", cached.content.as_str()));
+                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    self.record_flags((connection.clone(), key.to_owned()), cached);
                 }
             }
             for info in &objects {
                 self.build_modified = self.build_modified.max(modified_of(info));
-                if let Some(((file, file_queries), fresh, content)) =
+                if let Some((cached, fresh)) =
                     self.flag_file(&owner, &connection, info, failures).await
                 {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
-                    versions.push(format!("{}:{}", info.key, content.as_str()));
-                    parts.push((file, file_queries));
-                    self.record_flags(&connection, &info.key);
+                    versions.push(format!("{}:{}", info.key, cached.content.as_str()));
+                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                    self.record_flags((connection.clone(), info.key.clone()), cached);
                 }
             }
         }
@@ -3187,7 +3251,7 @@ impl Loader {
         );
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
-        self.warn_undefined(def, segments.as_ref(), &terms);
+        self.made.undefined = undefined_in(segments.as_ref(), &terms);
         let mut state = FlagSetState::shared(
             def.name.clone(),
             def.api_keys.clone(),
@@ -3274,21 +3338,18 @@ impl Loader {
         }));
     }
 
-    fn record_flags(&mut self, connection: &str, key: &str) {
-        let id = (connection.to_owned(), key.to_owned());
-        let left_out = self.flag_files.get(&id).map_or(0, |cached| cached.rejected);
-        self.build_rejected = self.build_rejected.saturating_add(left_out);
-        if self.recording
-            && let Some(cached) = self.flag_files.get(&id)
-        {
+    fn record_flags(&mut self, id: ObjectId, cached: CachedFlags) {
+        self.build_rejected = self.build_rejected.saturating_add(cached.rejected);
+        if self.recording {
             self.build_records.push(ObjectRecord {
                 segments: false,
-                connection: id.0,
-                key: id.1,
+                connection: id.0.clone(),
+                key: id.1.clone(),
                 body: Arc::clone(&cached.body),
                 modified: cached.modified,
             });
         }
+        self.made.content.flags.insert(id, cached);
     }
 
     /// The bytes to keep for the cache directory, empty without one.
@@ -3300,8 +3361,8 @@ impl Loader {
         }
     }
 
-    fn record_segments(&mut self, id: &ObjectId) {
-        if let Some((body, modified)) = self.segment_bodies.get(id) {
+    fn record_segments(&mut self, id: ObjectId, copy: SegmentCopy) {
+        if let Some((body, modified)) = &copy.body {
             self.build_records.push(ObjectRecord {
                 segments: true,
                 connection: id.0.clone(),
@@ -3310,6 +3371,7 @@ impl Loader {
                 modified: *modified,
             });
         }
+        self.made.content.segments.insert(id, copy);
     }
 
     /// The flags and queries of the files of a flag set in the order of the files, a later file wins on a flag key. One
@@ -3332,26 +3394,27 @@ impl Loader {
         (Arc::new(flags.into_iter().collect()), Arc::new(queries))
     }
 
-    /// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; one warning for each.
-    fn warn_undefined(
-        &mut self,
-        def: &SetDef,
-        segments: Option<&SegmentsHandle>,
-        terms: &BTreeMap<String, Vec<SegmentTerm>>,
-    ) {
-        for (flag, flag_terms) in terms {
-            for term in flag_terms {
-                if !segments.is_some_and(|handle| handle.0.defines(&term.name))
-                    && self.warned_undefined.insert((
-                        def.name.clone(),
-                        flag.clone(),
-                        term.name.clone(),
-                    ))
-                {
-                    tracing::warn!(flag_set = %def.name, flag = %flag, segment = %term.name, "the rule uses a segment that is not defined: it matches nobody");
-                }
+    /// The build is served: its stores are told its commands and what it found is logged. The Go relay builds only
+    /// what it serves, so a build that is not served does neither.
+    fn tell_served(&mut self, set: &str) {
+        for (flag, segment) in std::mem::take(&mut self.made.undefined) {
+            let found = (set.to_owned(), flag, segment);
+            if self.warned_undefined.insert(found.clone()) {
+                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "the rule uses a segment that is not defined: it matches nobody");
             }
         }
+        let Some((files, rejected, handle)) = self.made.provider.take() else {
+            return;
+        };
+        if self.declared.get(set) == Some(&files) {
+            return;
+        }
+        if rejected > 0 {
+            // no segment name: it is user data
+            tracing::warn!(flag_set = %set, rejected, "dynamic segment definitions rejected: the connections cannot serve them, the others are applied");
+        }
+        handle.0.declare_uses();
+        self.declared.insert(set.to_owned(), files);
     }
 
     /// A segments file that a flag set names by its key and the store does not give: told as a problem, and its last
@@ -3362,13 +3425,10 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         key: &str,
-    ) -> Option<(Arc<SegmentsDocument>, Version)> {
+    ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), key.to_owned());
         self.touched.insert(id.clone());
-        let previous = self
-            .segment_files
-            .get(&id)
-            .map(|(version, doc)| (Arc::clone(doc), version.clone()));
+        let previous = self.good_segments(owner.set_name, &id);
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, Child::segments(&id), problem, previous.is_some());
         self.lacks.segments |= previous.is_none();
@@ -3408,14 +3468,6 @@ impl Loader {
         (built == files).then(|| handle.clone())
     }
 
-    /// The flag set names no segments file. A file that could not be read says nothing: the provider of the last
-    /// build stays then, for a later listing that fails.
-    fn forget_provider(&mut self, set: &str) {
-        if !self.lacks.segments && !self.build_partial {
-            self.built_segments.remove(set);
-        }
-    }
-
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3428,8 +3480,8 @@ impl Loader {
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut versions: Vec<String> = Vec::new();
         let mut used: BTreeSet<ObjectId> = BTreeSet::new();
-        // the files read, in the order of their definitions
-        let mut read: Vec<ObjectId> = Vec::new();
+        // the files used, in the order of their definitions
+        let mut read: Vec<(ObjectId, Option<ContentDigest>, Arc<SegmentsDocument>)> = Vec::new();
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
@@ -3450,7 +3502,10 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     self.build_partial = true;
-                    if let Some((_, handle)) = self.built_segments.get(&def.name) {
+                    // a flag set that was never served holds only the providers of builds that were not
+                    let held = self.built_segments.get(&def.name);
+                    if let Some((_, handle)) = held.filter(|_| self.served.contains_key(&def.name))
+                    {
                         // a listing that failed shows nothing about its files: their documents stay known
                         if let Some(ids) = self.segment_ids.get(&def.name) {
                             self.touched.extend(ids.iter().cloned());
@@ -3464,6 +3519,10 @@ impl Loader {
                             self.build_records
                                 .extend(record.objects.iter().filter(|o| o.segments).cloned());
                         }
+                        // their content stays what was served, also that of the entries listed above
+                        let good = self.good.get(&def.name);
+                        self.made.content.segments =
+                            good.map_or_else(BTreeMap::new, |good| good.segments.clone());
                         return Some(handle);
                     }
                     // a taken-over flag set is not built without the segments that it was served with
@@ -3472,28 +3531,30 @@ impl Loader {
                 }
             };
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty())
-                && let Some((doc, content)) = self.missing_segments_file(owner, &connection, key)
+                && let Some(copy) = self.missing_segments_file(owner, &connection, key)
             {
-                used.insert((connection.clone(), key.to_owned()));
-                read.push((connection.clone(), key.to_owned()));
-                self.record_segments(&(connection.clone(), key.to_owned()));
-                versions.push(format!("{key}:{}", content.as_str()));
-                definitions.extend(doc.segments.iter().cloned());
+                let id = (connection.clone(), key.to_owned());
+                used.insert(id.clone());
+                versions.push(format!("{key}:{}", copy.version.as_str()));
+                definitions.extend(copy.doc.segments.iter().cloned());
+                read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
+                self.record_segments(id, copy);
             }
             for info in &objects {
                 self.build_modified = self.build_modified.max(modified_of(info));
-                used.insert((connection.clone(), info.key.clone()));
-                if let Some((doc, content)) =
+                let id = (connection.clone(), info.key.clone());
+                used.insert(id.clone());
+                if let Some(copy) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
-                    versions.push(format!("{}:{}", info.key, content.as_str()));
-                    definitions.extend(doc.segments.iter().cloned());
-                    read.push((connection.clone(), info.key.clone()));
-                    self.record_segments(&(connection.clone(), info.key.clone()));
+                    versions.push(format!("{}:{}", info.key, copy.version.as_str()));
+                    definitions.extend(copy.doc.segments.iter().cloned());
+                    read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
+                    self.record_segments(id, copy);
                 }
             }
         }
-        self.segment_ids.insert(def.name.clone(), used);
+        self.made.segment_ids = Some(used);
         // the later definition of a name stands
         let effective: BTreeMap<&str, &SegmentDefinition> =
             definitions.iter().map(|d| (d.name.as_str(), d)).collect();
@@ -3502,34 +3563,27 @@ impl Loader {
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
         if versions.is_empty() {
-            self.forget_provider(&def.name);
             return None;
         }
         let key = versions.join("\n");
         if let Some(handle) = self.same_provider(&def.name, &key) {
+            let rejected = handle.0.rejected().count();
+            self.made.provider = Some((key.clone(), rejected, handle.clone()));
+            self.made.segments = Some((key, handle.clone()));
             return Some(handle);
         }
         let files: Vec<_> = read
             .into_iter()
-            .filter_map(|id| {
-                let doc = Arc::clone(&self.segment_files.get(&id)?.1);
-                let digest = self.segment_digests.get(&id).cloned();
-                Some((FileId::Object(Arc::new((id, digest))), doc))
-            })
+            .map(|(id, digest, doc)| (FileId::Object(Arc::new((id, digest))), doc))
             .collect();
         let built = setup.build(&definitions).checked_by_object(&setup, &files);
         let rejected = built.rejected().count();
-        if rejected > 0 {
-            // no segment name: it is user data
-            tracing::warn!(flag_set = %def.name, rejected, "dynamic segment definitions rejected: the connections cannot serve them, the others are applied");
-        }
-        built.declare_uses();
         // the first read of the metadata, as the segment writer's provider does at load (`probeMeta`); the watcher reads it
         // from then on, off the pass
         Box::pin(built.follow_meta()).await;
         let handle = SegmentsHandle(Arc::new(built));
-        self.built_segments
-            .insert(def.name.clone(), (key, handle.clone()));
+        self.made.provider = Some((key.clone(), rejected, handle.clone()));
+        self.made.segments = Some((key, handle.clone()));
         Some(handle)
     }
 
@@ -3766,9 +3820,11 @@ impl Loader {
         self.served_place.retain(|name, _| stays(name));
         self.served_objects.retain(|name, _| stays(name));
         self.served_files.retain(|name, _| stays(name));
+        self.good.retain(|name, _| stays(name));
+        self.declared.retain(|name, _| stays(name));
         self.segment_ids.retain(|name, _| names.contains(name));
         self.built_segments.retain(|name, _| stays(name));
-        self.entry_objects.retain(|(name, _), _| stays(name));
+        self.entry_objects.retain(|name, _| stays(name));
     }
 
     /// Tell of the flag sets whose version changed.
@@ -3961,40 +4017,74 @@ impl Loader {
         span.set("semaphore.flagsource.changed", count(self.changed_sets));
     }
 
-    /// The segments files of `ids`, as `/info` lists them.
-    fn segment_objects<'a>(
-        &'a self,
-        ids: impl IntoIterator<Item = &'a ObjectId>,
-    ) -> impl Iterator<Item = ServedObject> {
-        ids.into_iter().filter_map(|id| {
-            let (_, doc) = self.segment_files.get(id)?;
-            let digest = self.segment_digests.get(id)?;
-            Some(ServedObject::segments(
-                (&id.0, &id.1),
-                digest,
-                doc.segments.len(),
-            ))
-        })
+    /// The segments files that the flag set serves, as `/info` lists them.
+    fn segment_objects(&self, set: &str) -> impl Iterator<Item = ServedObject> {
+        let good = self.good.get(set).into_iter();
+        good.flat_map(|good| &good.segments)
+            .filter_map(|(id, copy)| {
+                Some(ServedObject::segments(
+                    (&id.0, &id.1),
+                    copy.digest.as_ref()?,
+                    copy.doc.segments.len(),
+                ))
+            })
     }
 
-    /// The files of a build of `def` that touched `touched`: its flag files, its flag set file and its segments files.
-    fn built_objects(&self, def: &SetDef, touched: &BTreeSet<ObjectId>) -> Vec<ServedObject> {
-        let flags = touched.iter().filter_map(|id| {
-            let cached = self.flag_files.get(id)?;
-            let digest = cached.digest.as_ref()?;
-            Some(ServedObject::flags(
-                &id.0,
-                &id.1,
-                digest,
-                (cached.flags.len(), cached.rejected),
-            ))
-        });
+    /// The files of what `def` serves: its flag files, its flag set file and its segments files.
+    fn built_objects(&self, def: &SetDef) -> Vec<ServedObject> {
+        let good = self.good.get(&def.name).into_iter();
+        let flags = good
+            .flat_map(|good| &good.flags)
+            .filter_map(|(id, cached)| {
+                Some(ServedObject::flags(
+                    &id.0,
+                    &id.1,
+                    cached.digest.as_ref()?,
+                    (cached.flags.len(), cached.rejected),
+                ))
+            });
         let set = def.file.as_ref().and_then(|id| {
             let digest = self.set_files.get(id)?.digest.as_ref()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
-        let segments = self.segment_objects(self.segment_ids.get(&def.name).into_iter().flatten());
+        let segments = self.segment_objects(&def.name);
         flags.chain(set).chain(segments).collect()
+    }
+
+    /// Keep what the served build of the flag set `set` listed and made.
+    fn commit_made(&mut self, set: &str) {
+        let entry_lists = std::mem::take(&mut self.made.entry_lists);
+        if !entry_lists.is_empty() {
+            let lists = self.entry_objects.entry(set.to_owned()).or_default();
+            lists.extend(entry_lists);
+        }
+        self.commit_segments(set);
+    }
+
+    /// Keep the segment provider of the build and the names of its files. A flag set that serves nothing keeps them
+    /// too, so that its provider is not made again on every pass; its listings are not kept, as a listing that stands
+    /// in would bring what only that build read.
+    fn commit_segments(&mut self, set: &str) {
+        if let Some(segments) = self.made.segments.take() {
+            self.built_segments.insert(set.to_owned(), segments);
+        }
+        if let Some(ids) = self.made.segment_ids.take() {
+            self.segment_ids.insert(set.to_owned(), ids);
+        }
+    }
+
+    /// The build of `def` is served: what only an earlier one used is dropped. A build that is not served releases
+    /// nothing, as the state that stays may use it.
+    fn release_left(&mut self, def: &SetDef, without_segments: bool, was_served: bool) {
+        // a listing that failed says nothing about the segments: the provider stays for a later one that fails. A set
+        // that was not served yet holds only the providers of builds that were not
+        if without_segments && (!self.build_partial || !was_served) {
+            self.built_segments.remove(&def.name);
+            self.declared.remove(&def.name);
+        }
+        if let Some(lists) = self.entry_objects.get_mut(&def.name) {
+            lists.retain(|index, _| *index < def.entries.len());
+        }
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
@@ -4003,34 +4093,55 @@ impl Loader {
             state,
             cut,
             had_problem,
+            clean,
             touched,
         } = built;
+        if !self.served.contains_key(&def.name) {
+            self.commit_segments(&def.name);
+        }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
+            self.touch_held(&def.name);
             self.keep_held(def, entries);
             return;
         }
         let unusable = self.judge_whole(def, had_problem);
         match def.standing {
             Standing::BadKeys => {
+                self.touch_held(&def.name);
                 entries
                     .push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
                 return;
             }
             Standing::Current if !unusable => {
-                self.served.insert(def.name.clone(), state.clone());
+                let was_served = self
+                    .served
+                    .insert(def.name.clone(), state.clone())
+                    .is_some();
                 self.served_place
                     .insert(def.name.clone(), (def.place, None));
                 self.note_date(&def.name);
+                // built from what the store holds now: the saved copy of the set stands in for nothing any more
+                if clean {
+                    self.restored_records.remove(&def.name);
+                    self.taken.remove(&def.name);
+                }
+                self.commit_made(&def.name);
+                let content = std::mem::take(&mut self.made.content);
+                self.good.insert(def.name.clone(), content);
+                self.tell_served(&def.name);
+                self.release_left(def, state.segments.is_none(), was_served);
                 serve_state(def, state, entries);
-                let built = self.built_objects(def, touched);
+                let built = self.built_objects(def);
                 self.served_objects.insert(def.name.clone(), built);
                 self.served_files.insert(def.name.clone(), touched.clone());
                 return;
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
         }
+        // the segments files of what stays served stay known: this build may not have named them
+        self.touch_held(&def.name);
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self.held_of(def) {
@@ -4080,29 +4191,21 @@ impl Loader {
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
     /// takes it over reads a file that differs from it.
     fn copies_of(&self, set: &str) -> Vec<FileCopy> {
-        let served = self.served_files.get(set).into_iter().flatten();
-        let listed = self.segment_ids.get(set).into_iter().flatten();
-        let ids: BTreeSet<&ObjectId> = served.chain(listed).collect();
-        let flags = ids.iter().filter_map(|&id| {
-            let cached = self.flag_files.get(id).filter(|c| c.good)?;
+        let Some(good) = self.good.get(set) else {
+            return Vec::new();
+        };
+        let flags = good.flags.iter().map(|(id, cached)| {
             let mut cached = cached.clone();
             cached.version = cached.content.clone();
             cached.refused = None;
-            Some(FileCopy {
+            FileCopy {
                 id: id.clone(),
                 content: Copied::Flags(cached),
-                unknown: self.unknown_fields.get(id).cloned(),
-            })
+            }
         });
-        let segments = ids.iter().filter_map(|&id| {
-            let (version, doc) = self.segment_files.get(id)?;
-            let body = self.segment_bodies.get(id).cloned();
-            let digest = self.segment_digests.get(id).cloned();
-            Some(FileCopy {
-                id: id.clone(),
-                content: Copied::Segments(version.clone(), Arc::clone(doc), body, digest),
-                unknown: self.unknown_fields.get(id).cloned(),
-            })
+        let segments = good.segments.iter().map(|(id, copy)| FileCopy {
+            id: id.clone(),
+            content: Copied::Segments(copy.clone()),
         });
         flags.chain(segments).collect()
     }
@@ -4241,21 +4344,22 @@ impl Loader {
         if !cut {
             self.drop_left_copies(def, &files);
         }
-        // built from what the store holds now: the saved copy of the set stands in for nothing any more
-        if !cut && !had_problem && *failures == failed_before && def.standing == Standing::Current {
-            self.restored_records.remove(&def.name);
-            self.taken.remove(&def.name);
-        }
+        let clean = !had_problem && *failures == failed_before;
         let built = Built {
             state,
             cut,
             had_problem,
+            clean,
             touched: &files,
         };
         self.settle(def, built, entries);
         // every way of settling a flag set pushes exactly one entry
         if let Some(entry) = entries.last_mut() {
-            entry.unknown = unknown;
+            // what stands in names its own unknown fields, not those of content that is not served
+            entry.unknown = match self.good.get(&def.name) {
+                Some(good) if entry.state.is_some() => good.unknown(),
+                _ => unknown,
+            };
         }
     }
 
@@ -4269,13 +4373,26 @@ impl Loader {
     /// Prepare the next scheduled dates of the files this loader holds, so that no request has to.
     async fn advance_schedules(&mut self) {
         let now = self.prepare_from();
-        for cached in self.flag_files.values_mut() {
+        let served = self
+            .good
+            .values_mut()
+            .flat_map(|good| good.flags.values_mut());
+        // one file is held by the read cache and by each flag set that served it: each content is advanced once and
+        // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
+        let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
+        for cached in self.flag_files.values_mut().chain(served) {
+            let address = Arc::as_ptr(&cached.flags).addr();
+            if let Some((_, ready)) = advanced.get(&address) {
+                cached.flags = Arc::clone(ready);
+                continue;
+            }
             if !cached.flags.values().any(|flag| flag.is_behind(now)) {
                 continue;
             }
             let held = Arc::clone(&cached.flags);
-            cached.flags =
-                offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+            let ready = offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+            let old = std::mem::replace(&mut cached.flags, Arc::clone(&ready));
+            advanced.insert(address, (old, ready));
         }
     }
 
@@ -4383,6 +4500,19 @@ impl Loader {
         self.tell_unknown_fields();
         self.report_status(failures, sets);
     }
+}
+
+/// As semaphore: a rule that uses a segment nobody defines is kept and matches nobody; (flag, segment) of each.
+fn undefined_in(
+    segments: Option<&SegmentsHandle>,
+    terms: &BTreeMap<String, Vec<SegmentTerm>>,
+) -> Vec<(String, String)> {
+    let all = terms
+        .iter()
+        .flat_map(|(flag, found)| found.iter().map(move |term| (flag, &term.name)));
+    all.filter(|(_, name)| !segments.is_some_and(|handle| handle.0.defines(name)))
+        .map(|(flag, name)| (flag.clone(), name.clone()))
+        .collect()
 }
 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key

@@ -2,7 +2,6 @@ package integrationtests_test
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,8 +20,8 @@ import (
 )
 
 const (
-	// the public test key of the scenario files, which hold a placeholder in its place
-	ofrepPublicB64    = "YXV0aG9yaXplZF90b2tlbg=="
+	// the scenario files hold this placeholder where their public test key was; the store is served to it as it is
+	ofrepKey          = "__SCENARIO_API_KEY__"
 	ofrepReadyTimeout = 20 * time.Second
 	ofrepReadyTick    = 50 * time.Millisecond
 	ofrepStopTimeout  = 10 * time.Second
@@ -41,16 +40,6 @@ type ofrepLog struct {
 	mu   sync.Mutex
 }
 
-// ofrepKey is the API key the store serves the flags to.
-func ofrepKey(t *testing.T) string {
-	t.Helper()
-
-	key, err := base64.StdEncoding.DecodeString(ofrepPublicB64)
-	require.NoError(t, err)
-
-	return string(key)
-}
-
 // ofrepRelayBinary is the relay the suite starts: RELAY_BIN, else the debug binary of this repository.
 func ofrepRelayBinary(t *testing.T) string {
 	t.Helper()
@@ -65,7 +54,7 @@ func ofrepRelayBinary(t *testing.T) string {
 	return bin
 }
 
-// writeOFREPStore writes a file store: the flag file, and the flag set file that serves it to the key ofrepAPIKey.
+// writeOFREPStore writes a file store: the flag file, and the flag set file that serves it to the key ofrepKey.
 func writeOFREPStore(t *testing.T, flagsYAML string) string {
 	t.Helper()
 
@@ -78,13 +67,14 @@ func writeOFREPStore(t *testing.T, flagsYAML string) string {
 
 	put("flags/integration.yaml", flagsYAML)
 	put("flagsets/integration.yaml",
-		"name: integration\napiKeys: ["+ofrepKey(t)+"]\nflags:\n  - {key: flags/integration.yaml}\n")
+		"name: integration\napiKeys: ["+ofrepKey+"]\nflags:\n  - {key: flags/integration.yaml}\n")
 
 	return dir
 }
 
-// freeLoopbackPort is a loopback port that nothing listens on.
-func freeLoopbackPort(t *testing.T) int {
+// freePort is a port that nothing listens on, on loopback; one that another address holds makes the start fail,
+// which is tried again.
+func freePort(t *testing.T) int {
 	t.Helper()
 
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -109,12 +99,11 @@ func startOFREPRelay(t *testing.T, flagsYAML string) string {
 	var lastErr error
 
 	for range ofrepStartTries {
-		port, opsPort := freeLoopbackPort(t), freeLoopbackPort(t)
+		port, opsPort := freePort(t), freePort(t)
 
-		// the copied file has the `:port` form, which this relay does not listen on yet
 		cfg := strings.NewReplacer(
-			`address: ":1031"`, fmt.Sprintf(`address: "127.0.0.1:%d"`, port),
-			`address: ":2031"`, fmt.Sprintf(`address: "127.0.0.1:%d"`, opsPort),
+			`address: ":1031"`, fmt.Sprintf(`address: ":%d"`, port),
+			`address: ":2031"`, fmt.Sprintf(`address: ":%d"`, opsPort),
 			"path: ./openfeature/provider_tests/store", "path: "+store,
 			"pollInterval: 1s", "pollInterval: 1h",
 		).Replace(string(raw))
@@ -216,8 +205,8 @@ func runOFREPRelay(t *testing.T, cfgPath, baseURL, opsURL string) error {
 // ofrepListening tells that the log of the process holds the addresses of both listeners: /readyz answers for this
 // process only once it logged them (another process may hold a port this one failed to bind).
 func ofrepListening(logged, baseURL, opsURL string) bool {
-	return strings.Contains(logged, `"address":"`+strings.TrimPrefix(baseURL, "http://")+`"`) &&
-		strings.Contains(logged, `"address":"`+strings.TrimPrefix(opsURL, "http://")+`"`)
+	return strings.Contains(logged, `"address":"`+strings.TrimPrefix(baseURL, "http://127.0.0.1")+`"`) &&
+		strings.Contains(logged, `"address":"`+strings.TrimPrefix(opsURL, "http://127.0.0.1")+`"`)
 }
 
 // ofrepReady asks /readyz of the ops listener and tells whether it answered 200.
