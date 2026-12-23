@@ -2806,3 +2806,30 @@ async fn a_released_build_keeps_its_own_segment_provider() {
     );
     rig.stopped().await;
 }
+
+/// A release during a pass gives the losing set its content back, not its turn: a flag set file that the pass found
+/// invalid still yields its API key to a readable one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
+    let doubles = [
+        Double::new(&keyed("x"), ONE),
+        Double::new(&with_key("z", OTHER_KEY, "f.yaml"), ONE),
+        Double::new(&keyed("v"), ONE),
+    ];
+    let rig = Rig::start(&doubles);
+    rig.passes(3).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the second place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read().await;
+    rig.hold_pass(&doubles[1]).await;
+    doubles[1].put("sets/x.yaml", "{");
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    assert_eq!(rig.serves("z"), None, "the invalid file yields");
+    assert_eq!(rig.serves("v"), Some(1), "to the readable one");
+    rig.stopped().await;
+}

@@ -439,7 +439,10 @@ impl Gather {
             }) else {
                 continue;
             };
+            // the content goes back, not the turn: what the pass found of the flag set file stands
+            let yields = entry.yields;
             entry.clone_from(served);
+            entry.yields = yields;
             match before.modified.get(name) {
                 Some(date) => out.modified.insert(name.clone(), *date),
                 None => out.modified.remove(name),
