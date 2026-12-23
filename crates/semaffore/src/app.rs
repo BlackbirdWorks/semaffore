@@ -1449,19 +1449,22 @@ impl Telemetry {
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();
         let built = tokio::task::spawn_blocking(move || {
-            let otel = if traces_on {
-                Some(Arc::new(
-                    OtelTracer::otlp(&settings)
-                        .map_err(|error| WireError::Telemetry(error.to_string()))?,
-                ))
-            } else {
-                None
-            };
             let metrics = if metrics_on {
                 Some(
                     RuntimeMetrics::otlp(&settings, &handle)
                         .map_err(|error| WireError::Telemetry(error.to_string()))?,
                 )
+            } else {
+                None
+            };
+            let otel = if traces_on {
+                let tracer = OtelTracer::otlp(&settings)
+                    .map_err(|error| WireError::Telemetry(error.to_string()))?;
+                // the request duration is recorded by the server span, so only a traced relay has it, as semaphore
+                Some(Arc::new(match &metrics {
+                    Some(metrics) => tracer.with_meter_provider(&metrics.meter_provider()),
+                    None => tracer,
+                }))
             } else {
                 None
             };
