@@ -786,6 +786,8 @@ struct Made {
     undefined: Vec<(String, String)>,
     /// The provider with the files it was made from, and how many dynamic definitions it rejected.
     provider: Option<(String, usize, SegmentsHandle)>,
+    /// The newest modification time that the store reported among the files of the flag set.
+    modified: Option<jiff::Timestamp>,
 }
 
 /// A build that is served unless its flag set loses a claim.
@@ -1225,8 +1227,6 @@ pub struct Loader {
     place_failures: Vec<usize>,
     /// Failures of this pass that were a refused file: told, but not a source in trouble.
     refusal_failures: usize,
-    // the newest modification time that the store reported among the files of the flag set being built
-    build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
     // set on the loader of a lane: it hands what it serves to the gather instead of storing it
@@ -1359,7 +1359,6 @@ impl Loader {
             declared: HashMap::new(),
             place_failures: Vec::new(),
             refusal_failures: 0,
-            build_modified: None,
             place_map: None,
             lane: None,
             outbox: None,
@@ -3131,9 +3130,11 @@ impl Loader {
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
     /// the last good content that the removed place had of its flag files; no other definition gets it.
     fn begin_build(&mut self, def: &SetDef) {
-        self.build_modified = def.modified;
         self.build_records.clear();
-        self.made = Made::default();
+        self.made = Made {
+            modified: def.modified,
+            ..Made::default()
+        };
         // a pass abandoned at its bound leaves what it had counted
         self.build_rejected = 0;
         let Some(copies) = self.taken_of(def) else {
@@ -3233,7 +3234,7 @@ impl Loader {
                 }
             }
             for info in &objects {
-                self.build_modified = self.build_modified.max(modified_of(info));
+                self.made.modified = self.made.modified.max(modified_of(info));
                 if let Some((cached, fresh)) =
                     self.flag_file(&owner, &connection, info, failures).await
                 {
@@ -3567,7 +3568,7 @@ impl Loader {
                 self.record_segments(id, copy);
             }
             for info in &objects {
-                self.build_modified = self.build_modified.max(modified_of(info));
+                self.made.modified = self.made.modified.max(modified_of(info));
                 let id = (connection.clone(), info.key.clone());
                 used.insert(id.clone());
                 if let Some(copy) =
@@ -3790,7 +3791,7 @@ impl Loader {
 
     /// The date of the flag set that was just built: what the store reported, none when it said nothing.
     fn note_date(&mut self, name: &str) {
-        match self.build_modified.take() {
+        match self.made.modified.take() {
             Some(date) => {
                 self.modified.insert(name.to_owned(), date);
             }
