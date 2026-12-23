@@ -71,9 +71,13 @@ pub async fn read_again(
         },
     };
     for name in connections_named(&next) {
-        let held = running.connections.get(name);
-        if held.is_none() || matches!(held, Some(Connection::Valkey(_))) && flag_source(&next, name)
-        {
+        let cannot_serve = match running.connections.get(name) {
+            None => true,
+            // no source was built for it at the start
+            Some(Connection::Valkey(_)) => flag_source(&next, name),
+            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) => false,
+        };
+        if cannot_serve {
             return Err(RunError::Config(ConfigError::Invalid {
                 path: "flagSets.sources".to_owned(),
                 reason: "unknown connection: a reload cannot add a connection".to_owned(),
