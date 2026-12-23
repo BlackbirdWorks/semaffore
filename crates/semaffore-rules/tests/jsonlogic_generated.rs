@@ -7,10 +7,9 @@
 //! `"error"` or `"invalid"`; `pin` is the rule wrapped in `===` against the value the library returned,
 //! so the value is compared too and not only its truthiness.
 //!
-//! One difference is known and left, so a new seed or a larger count can draw it: a `var` whose name is
-//! a boolean, null, a list or an object, anywhere in the rule of `filter`, `all`, `some` or `none`. The
-//! library reads it once before the first element and fails; this relay fails only where the evaluation
-//! reaches it. `{"filter":[[],{"map":[{"var":[true]}]}]}` is an error there and false here.
+//! Known and left, so a new seed or a larger count can draw it: in a list written in a rule inside
+//! `filter`, `all`, `some` or `none`, the library also rewrites a `var` that is an operand of another
+//! operation of that list; this relay leaves that operation as written.
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -66,6 +65,7 @@ const NAMES: &[&str] = &[
     "c",
     "items",
     "obj",
+    "many",
     "obj.x",
     "items.0",
     "x",
@@ -109,6 +109,19 @@ fn object(op: &str, operand: Value) -> Value {
     Value::Object(map)
 }
 
+/// Names of a `var` that are not text: the library fails on most of them.
+fn odd_name() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::from),
+        Just(json!([true])),
+        Just(json!([null])),
+        Just(json!([])),
+        Just(json!([["a"]])),
+        Just(json!({ "a": 1, "b": 2 })),
+    ]
+}
+
 fn expression() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         4 => scalar(),
@@ -123,6 +136,9 @@ fn expression() -> impl Strategy<Value = Value> {
             2 => Just(json!({ "var": "items" })),
             2 => prop::collection::vec(scalar(), 0..4).prop_map(Value::Array),
             1 => inner.clone(),
+            1 => prop::sample::select(vec!["obj", "many", "named", "empty"])
+                .prop_map(|n| json!({ "var": n })),
+            1 => name().prop_map(|n| json!([{ "var": n }])),
         ];
         prop_oneof![
             6 => (operator.clone(), prop::collection::vec(inner.clone(), 2))
@@ -138,6 +154,9 @@ fn expression() -> impl Strategy<Value = Value> {
                 }),
             1 => (name(), inner.clone())
                 .prop_map(|(n, default)| json!({ "var": [n, default] })),
+            1 => (name(), scalar(), inner.clone())
+                .prop_map(|(n, default, extra)| json!({ "var": [n, default, extra] })),
+            1 => odd_name().prop_map(|n| json!({ "var": n })),
             1 => prop::collection::vec(inner, 0..3).prop_map(Value::Array),
         ]
     })
@@ -155,9 +174,13 @@ fn rule() -> impl Strategy<Value = Value> {
 
 fn context() -> impl Strategy<Value = Value> {
     let list = || prop::collection::vec(scalar(), 0..4);
-    (scalar(), scalar(), scalar(), list(), scalar()).prop_map(
-        |(a, b, c, items, x)| json!({ "a": a, "b": b, "c": c, "items": items, "obj": { "x": x } }),
-    )
+    (scalar(), scalar(), scalar(), list(), scalar()).prop_map(|(a, b, c, items, x)| {
+        json!({
+            "a": a, "b": b, "c": c, "items": items, "obj": { "x": x },
+            // objects of several keys, with an operator name as the key, and empty
+            "many": { "a": 1, "b": 2 }, "named": { "merge": [1] }, "empty": {},
+        })
+    })
 }
 
 /// The same cases on every run and every machine.

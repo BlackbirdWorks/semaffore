@@ -157,6 +157,7 @@ impl JsonLogic {
             nodes: 0,
             terms: Vec::new(),
             binding: has_array_op(&doc),
+            fallible: Vec::new(),
         };
         let root = if segments {
             compiler.skeleton(&doc, "$", 0)?
@@ -306,7 +307,11 @@ enum SubjectSrc {
     /// Neither a list nor an operation.
     Nil,
     /// A list written in the rule: its items are data, not rules.
-    Raw(Vec<Value>),
+    Raw {
+        items: Vec<Value>,
+        /// The same list compiled, where an operator around this one can rewrite a `var` in it (`bindVars`).
+        vars: Option<Box<Expr>>,
+    },
     /// An operation, such as `{"var": "items"}`.
     Expr(Box<Expr>),
 }
@@ -319,6 +324,9 @@ struct Rule {
     is_map: bool,
     /// Steps one element costs: one, and one for each node of the rule (the work of applying it).
     cost: usize,
+    /// The variables of the rule of `filter`, `all`, `some` or `none` that can fail before the first element
+    /// (see [`Rule::bind`]).
+    early: Vec<Expr>,
 }
 
 /// The arguments of an operator: a literal list, or one expression that may yield a list.
@@ -494,6 +502,8 @@ struct Compiler {
     terms: Vec<SegmentTerm>,
     /// The document has an array operator: only then can a `var` read the data of an element first.
     binding: bool,
+    /// The variables compiled so far that can fail (see [`Rule::bind`]).
+    fallible: Vec<Expr>,
 }
 
 fn segment_error(path: &str, reason: &str) -> JsonLogicError {
@@ -575,7 +585,16 @@ impl Compiler {
         depth: usize,
     ) -> Result<Expr, JsonLogicError> {
         match name {
-            "var" => return self.var(args, depth),
+            "var" => {
+                // the library's `bindVars` does not look for variables inside the operands of a variable
+                let outside = self.fallible.len();
+                let var = self.var(args, depth)?;
+                self.fallible.truncate(outside);
+                if var.can_fail_early() {
+                    self.fallible.push(var.clone());
+                }
+                return Ok(var);
+            }
             "and" | "or" => {
                 let parsed = self.args(args, depth)?;
                 return Ok(if parsed.list {
@@ -707,11 +726,19 @@ impl Compiler {
             ArrOp::All | ArrOp::Some | ArrOp::None => 1,
         };
         // each operand is compiled once
+        let mut early = Vec::new();
         let mut compiled = list
             .iter()
-            .map(|item| {
+            .enumerate()
+            .map(|(index, item)| {
                 let before = self.nodes;
+                let found = self.fallible.len();
                 let expr = self.expr(item, depth)?;
+                if index == 1
+                    && matches!(op, ArrOp::Filter | ArrOp::All | ArrOp::Some | ArrOp::None)
+                {
+                    early = self.fallible.get(found..).unwrap_or_default().to_vec();
+                }
                 Ok::<_, JsonLogicError>((expr, self.nodes.saturating_sub(before)))
             })
             .collect::<Result<Vec<_>, _>>()?
@@ -725,7 +752,12 @@ impl Compiler {
         }
         let first = compiled.next().map(|(expr, _)| expr);
         let subject = match (list.first(), first) {
-            (Some(Value::Array(items)), _) => SubjectSrc::Raw(items.clone()),
+            (Some(Value::Array(items)), expr) => SubjectSrc::Raw {
+                items: items.clone(),
+                vars: expr
+                    .filter(|expr| self.binding && matches!(expr, Expr::List(_)))
+                    .map(Box::new),
+            },
             (Some(Value::Object(_)), Some(expr)) => SubjectSrc::Expr(Box::new(expr)),
             _ => SubjectSrc::Nil,
         };
@@ -733,6 +765,7 @@ impl Compiler {
             expr: Box::new(expr),
             is_map: list.get(1).is_some_and(Value::is_object),
             cost: nodes.saturating_add(1),
+            early,
         });
         let init = if op == ArrOp::Reduce {
             compiled.next().map(|(expr, _)| Box::new(expr))
@@ -1823,6 +1856,27 @@ fn lookup_var_value<'a>(
 }
 
 impl Expr {
+    /// A `var` whose operands the library can fail on: a computed name, or an operation after the name.
+    fn can_fail_early(&self) -> bool {
+        match self {
+            Self::VarDyn(_) => true,
+            Self::Var { default, extra, .. } => default
+                .iter()
+                .map(Box::as_ref)
+                .chain(extra)
+                .any(|operand| !matches!(operand, Self::Lit(_))),
+            Self::Lit(_)
+            | Self::List(_)
+            | Self::Fail
+            | Self::Array { .. }
+            | Self::Not { .. }
+            | Self::Logic { .. }
+            | Self::If(_)
+            | Self::Cmp { .. }
+            | Self::Op { .. } => false,
+        }
+    }
+
     /// The value that the data around an array operator gives a variable, which then stands in place of the lookup.
     /// `None`: not a variable, or one that the data around it does not answer.
     fn answered_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
@@ -1830,9 +1884,12 @@ impl Expr {
             Self::Var {
                 path,
                 default,
+                extra,
                 bindable: true,
-                ..
             } => bound(env.binders, env, &mut |scope, at| {
+                for operand in extra {
+                    operand.eval(at)?;
+                }
                 let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
                 Ok(lookup_in(path, scope, env)?.or(fallback))
             }),
@@ -1874,6 +1931,10 @@ impl Expr {
                 extra,
                 ..
             } => {
+                // a variable that the data around an operator answers is not looked up in the element
+                if let Some(found) = self.answered_around(env)? {
+                    return Ok(found);
+                }
                 for operand in extra {
                     operand.eval(&env.unbound())?;
                 }
@@ -1882,18 +1943,15 @@ impl Expr {
                     .as_ref()
                     .map(|d| d.eval(&env.unbound()))
                     .transpose()?;
-                if let Some(found) = self.answered_around(env)? {
-                    return Ok(found);
-                }
                 Ok(lookup_in(path, env.scope, env)?
                     .or(fallback)
                     .unwrap_or(Val::Null))
             }
             Self::VarDyn(name) => {
-                let value = name.eval(&env.unbound())?;
                 if let Some(found) = self.answered_around(env)? {
                     return Ok(found);
                 }
+                let value = name.eval(&env.unbound())?;
                 lookup_var_value(value, env.scope, env)
             }
             Self::Not { operand, twice } => {
@@ -1973,9 +2031,12 @@ impl SubjectSrc {
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Subject<'a>, EvalError> {
         Ok(match self {
             Self::Nil => Subject::Nil,
-            Self::Raw(list) => {
-                env.budget.slots(list.len())?;
-                Subject::List(list.iter().map(Val::from_json).collect())
+            Self::Raw { items, vars } => {
+                env.budget.slots(items.len())?;
+                Subject::List(match vars.as_deref() {
+                    Some(Expr::List(vars)) if env.binders.is_some() => rewritten(items, vars, env)?,
+                    _ => items.iter().map(Val::from_json).collect(),
+                })
             }
             Self::Expr(expr) => {
                 // a variable that the data around an operator answered is a constant to the library: a list is
@@ -1991,6 +2052,48 @@ impl SubjectSrc {
                 }
             }
         })
+    }
+}
+
+/// A list written in a rule inside `filter`, `all`, `some` or `none`, with its variables as the operator around it
+/// rewrote them. A list or an object that the data gives stands there as a value that the library cannot read, which
+/// acts as an empty object. A variable inside another operation of the list stays as written.
+fn rewritten<'a>(
+    items: &'a [Value],
+    vars: &'a [Expr],
+    env: &Env<'_, 'a>,
+) -> Result<Vec<Val<'a>>, EvalError> {
+    items
+        .iter()
+        .zip(vars)
+        .map(|(item, var)| {
+            Ok(match (item, var) {
+                (Value::Array(items), Expr::List(vars)) => {
+                    env.budget.slots(items.len())?;
+                    Val::list(rewritten(items, vars, env)?)
+                }
+                _ => match var.answered_around(env)? {
+                    Some(found @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => found,
+                    Some(_) => Val::Json(Doc::Made(Rc::new(Value::Object(Map::new())))),
+                    None => Val::from_json(item),
+                },
+            })
+        })
+        .collect()
+}
+
+impl Rule {
+    /// `bindVars` of the library: before the first element it evaluates every `var` of the rule of `filter`, `all`,
+    /// `some` and `none` against the data around the operator, also one that no element reaches. A name that is a
+    /// boolean, `[null]`, a list or an object, and an operation among the operands that fails, fail the whole rule.
+    /// It looks through operators and lists, not into objects of several keys or the operands of a `var`. Only the
+    /// variables that can fail are kept, found when the rule is built.
+    fn bind(&self, env: &Env<'_, '_>) -> Result<(), EvalError> {
+        env.budget.touch(self.early.len())?;
+        for var in &self.early {
+            var.answered_around(env)?;
+        }
+        Ok(())
     }
 }
 
@@ -2034,10 +2137,9 @@ fn eval_map_filter<'a>(
         scope: env.scope,
         up: env.binders,
     };
-    // `filter` binds its rule before the first element, so a name that fails there fails on an empty list too
+    // `filter` binds its rule before the first element, so this fails on an empty list too
     if op == ArrOp::Filter {
-        rule.expr
-            .answered_around(&env.with(env.scope, Some(&binder)))?;
+        rule.bind(&env.with(env.scope, Some(&binder)))?;
     }
     let mut out = Vec::new();
     for item in &items {
@@ -2082,6 +2184,7 @@ fn eval_quantifier<'a>(
         scope: env.scope,
         up: env.binders,
     };
+    rule.bind(&env.with(env.scope, Some(&binder)))?;
     // A rule that is one variable which the data around the operator answers with a scalar is that scalar to the
     // library (`bindVars`), and it cannot apply a scalar as a rule: it panics.
     if let Some(Val::Bool(_) | Val::Num(_) | Val::Str(_)) = rule
