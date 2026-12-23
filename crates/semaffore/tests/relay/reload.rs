@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::{capture, decode};
 use semaffore_core::evaluation::evaluate_one;
+use semaffore_core::lanes::LaneKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
@@ -35,6 +36,8 @@ struct Mem {
     refuse_list: AtomicBool,
     down: Mutex<BTreeSet<String>>,
     fail_prefix: Mutex<Option<String>>,
+    // a key whose read the request limit refuses
+    throttled: Mutex<Option<String>>,
     forgotten: Mutex<Vec<String>>,
 }
 
@@ -96,6 +99,9 @@ impl Source for Mem {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.gets.fetch_add(1, Ordering::SeqCst);
+            if self.throttled.lock().unwrap().as_deref() == Some(key) {
+                return Err(SourceError::Throttled);
+            }
             let down = self.down.lock().unwrap().contains(key);
             if down {
                 return Err(SourceError::failed("service"));
@@ -1389,6 +1395,112 @@ async fn a_flag_set_that_left_is_not_held() {
     mem.delete("sets/d.yaml");
     rig.loader.pass().await;
     assert_eq!(held(&rig), (0, 0, 0), "no flag set is left");
+}
+
+/// A build that removes `segments` and is not served keeps the segment provider: the served state still uses it, and a
+/// later listing that fails must find it.
+#[tokio::test]
+async fn a_build_that_is_not_served_keeps_the_segment_provider() {
+    struct Case {
+        name: &'static str,
+        // the flags entry of the edit, and the read that the request limit refuses in that pass
+        flags: &'static str,
+        throttled: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "the flags are not usable",
+            flags: "gone.yaml",
+            throttled: None,
+        },
+        Case {
+            name: "the request limit cuts the build",
+            flags: "f.yaml",
+            throttled: Some("f.yaml"),
+        },
+    ];
+    for case in cases {
+        let mem = segments_bucket();
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert!(defines_beta(&rig), "{}: first load", case.name);
+
+        mem.put(
+            "sets/s.yaml",
+            &format!(
+                "name: s\napiKeys: [reload-key]\nflags:\n  - key: {}\n",
+                case.flags
+            ),
+        );
+        mem.put("f.yaml", &flag_file(2));
+        *mem.throttled.lock().unwrap() = case.throttled.map(str::to_owned);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: refused", case.name);
+
+        mem.put("sets/s.yaml", SEGMENTS_SET);
+        *mem.throttled.lock().unwrap() = None;
+        *mem.fail_prefix.lock().unwrap() = Some("segs.yaml".to_owned());
+        // a pass of the one place drops the listings that a cut round kept, so it sees the revert
+        rig.loader.pass_place(Some(0)).await;
+        assert_eq!(value(&rig, "f").await, Some(2), "{}: served", case.name);
+        assert!(defines_beta(&rig), "{}: the listing fails", case.name);
+    }
+}
+
+/// The listing of an entry that a served set file no longer has is not held.
+#[tokio::test]
+async fn the_listing_of_a_removed_entry_is_not_held() {
+    let mem = Arc::new(Mem::default());
+    for prefix in ["a", "b", "c"] {
+        mem.put(&format!("{prefix}/f.yaml"), &named(prefix, 1));
+    }
+    mem.put(
+        "sets/s.yaml",
+        &format!("{ENTRY_SET}a/\n  - prefix: b/\n  - prefix: c/\n"),
+    );
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 0, 3), "three entries");
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 0, 1), "one entry");
+}
+
+/// Lanes share their sources: a place is forgotten only when no lane names it any more.
+#[tokio::test]
+async fn a_place_that_another_lane_names_is_not_forgotten() {
+    let mem = Arc::new(Mem::default());
+    mem.put("shared/f.yaml", &flag_file(1));
+    mem.put("own/f.yaml", &flag_file(1));
+    let set = |name: &str, prefix: &str| {
+        format!("name: {name}\napiKeys: [{name}-{KEY}]\nflags:\n  - prefix: {prefix}\n")
+    };
+    mem.put("one/s.yaml", &set("one", "shared/"));
+    mem.put("two/s.yaml", &set("two", "shared/"));
+    let rig = rig_over(&mem);
+    let lane = |place: usize, prefix: &str| {
+        let spec = SetSource {
+            connection: "mem".to_owned(),
+            prefix: Some(prefix.to_owned()),
+            key: None,
+        };
+        rig.loader.lane_of(LaneKey::Source(spec), place)
+    };
+    let (mut one, mut two) = (lane(0, "one/"), lane(1, "two/"));
+    one.pass().await;
+    two.pass().await;
+    let told = || std::mem::take(&mut *mem.forgotten.lock().unwrap());
+    mem.put("one/s.yaml", &set("one", "own/"));
+    one.pass().await;
+    assert_eq!(told(), Vec::<String>::new(), "the other lane names it");
+    drop(one);
+    let mut left = told();
+    left.sort();
+    assert_eq!(left, ["one/", "own/"], "the first lane ends");
+    drop(two);
+    let mut left = told();
+    left.sort();
+    assert_eq!(left, ["shared/", "two/"], "no lane names it");
 }
 
 /// The source is told of a place that no flag set names any more, so it drops what it kept of a listing of it.
