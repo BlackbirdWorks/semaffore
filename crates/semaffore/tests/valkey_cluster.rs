@@ -78,8 +78,11 @@ impl Server {
     async fn start(cluster: bool) -> Self {
         for _ in 0..3 {
             let (port, bus) = (free_port().to_string(), free_port().to_string());
+            let owner = semaffore_testhelpers::containers::owned();
             let mut args = vec![
                 "run",
+                "--label",
+                &owner,
                 "-d",
                 "--network",
                 "host",

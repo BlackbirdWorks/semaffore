@@ -173,7 +173,17 @@ impl Server {
         let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
         let port_text = port.to_string();
-        let mut args = vec!["run", "-d", "--network", "host", "--name", &name];
+        let owner = semaffore_testhelpers::containers::owned();
+        let mut args = vec![
+            "run",
+            "--label",
+            &owner,
+            "-d",
+            "--network",
+            "host",
+            "--name",
+            &name,
+        ];
         args.extend_from_slice(docker_args);
         args.extend_from_slice(&[IMAGE, "valkey-server", "--bind", "127.0.0.1", "--port"]);
         let tls = server_args.contains(&"--tls-port");
