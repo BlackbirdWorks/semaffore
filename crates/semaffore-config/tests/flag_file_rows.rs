@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use semaffore_config::{ConfigError, Flags};
+use semaffore_config::ConfigError;
 use serde_json::Value;
 
 const ROWS: &str = include_str!("fixtures/flag_file_rows.jsonl");
@@ -19,7 +19,7 @@ fn read(text: &str) -> Option<BTreeMap<String, Value>> {
     if text.is_empty() {
         return None;
     }
-    let flags = Flags::from_yaml(text).ok()?;
+    let flags = semaffore_testhelpers::flags(text).ok()?;
     let mut served = BTreeMap::new();
     for (key, flag) in flags.0 {
         let name = flag.default_rule.clone()?.variation?;
@@ -173,7 +173,7 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
         count += 1;
     }
     assert!(text.len() > limit - 2_000 && text.len() <= limit);
-    let flags = Flags::from_yaml(&text).expect("read");
+    let flags = semaffore_testhelpers::flags(&text).expect("read");
     assert_eq!(flags.0.len(), count);
 
     let mut one_rule = String::new();
@@ -183,7 +183,13 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
             "f{n}: {{variations: {{a: 1}}, targeting: [{{query: 'a eq 1', variation: a}}], defaultRule: {{variation: a}}}}"
         );
     }
-    assert_eq!(Flags::from_yaml(&one_rule).expect("read").0.len(), 50_000);
+    assert_eq!(
+        semaffore_testhelpers::flags(&one_rule)
+            .expect("read")
+            .0
+            .len(),
+        50_000
+    );
 }
 
 /// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3. The
@@ -246,7 +252,7 @@ fn alias_bombs_are_refused() {
         ),
     ];
     for (name, text, want) in cases {
-        match (Flags::from_yaml(&text), want) {
+        match (semaffore_testhelpers::flags(&text), want) {
             (Ok(_), None) => {}
             (Err(ConfigError::Invalid { reason, .. }), Some(want)) => {
                 assert_eq!(reason, want, "{name}");

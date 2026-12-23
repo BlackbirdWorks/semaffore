@@ -41,8 +41,8 @@ fn paths(bootstrap: &Bootstrap) -> Vec<String> {
 async fn check(cases: Vec<Case>) {
     install_logs();
     for case in cases {
-        let bootstrap =
-            Bootstrap::from_yaml(&case.input).unwrap_or_else(|err| panic!("{}: {err}", case.name));
+        let bootstrap = semaffore_testhelpers::bootstrap(&case.input)
+            .unwrap_or_else(|err| panic!("{}: {err}", case.name));
         assert_eq!(paths(&bootstrap), case.want, "{}", case.name);
         let wired = from_bootstrap(&bootstrap, &|name| std::env::var(name).ok()).await;
         assert!(wired.is_ok(), "{}: {:?}", case.name, wired.err());
@@ -186,7 +186,7 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             client.join(", ")
         );
         let log = capture_logs();
-        let bootstrap = Bootstrap::from_yaml(&input).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&input).unwrap();
         assert!(
             from_bootstrap(&bootstrap, &|name| std::env::var(name).ok())
                 .await
@@ -262,7 +262,7 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
         ),
     ];
     for case in cases {
-        let got: Result<Bootstrap, ConfigError> = Bootstrap::from_yaml(&case.input);
+        let got: Result<Bootstrap, ConfigError> = semaffore_testhelpers::bootstrap(&case.input);
         let text = got.map_or_else(|err| err.to_string(), |_| "loaded".to_owned());
         assert!(text.contains(case.want), "{}: {text}", case.name);
     }

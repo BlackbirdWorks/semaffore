@@ -384,30 +384,6 @@ pub async fn speaks_http<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Resul
     }
 }
 
-/// Serve `service` on `listener` in cleartext HTTP/1.1 until `shutdown` resolves, then finish the requests in flight
-/// (at most [`DEFAULT_DRAIN`]).
-///
-/// # Errors
-/// The I/O error of the listener.
-pub async fn serve<S>(
-    listener: TcpListener,
-    service: S,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()>
-where
-    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
-    S::Future: Send,
-{
-    accept_loop(
-        listener,
-        service,
-        None,
-        Limits::api(false, DEFAULT_DRAIN),
-        shutdown,
-    )
-    .await
-}
-
 /// Serve `service` in cleartext, or over TLS when `tls` is set, until `shutdown` resolves.
 ///
 /// # Errors

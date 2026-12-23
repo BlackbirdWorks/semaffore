@@ -9,7 +9,7 @@ use std::sync::{Arc, Barrier};
 
 use semaffore_config::ApiKey;
 use semaffore_core::secret::decode_base64;
-use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
+use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ fn snapshot(keys: &[&ApiKey]) -> Snapshot {
         keys.iter()
             .enumerate()
             .map(|(i, key)| {
-                FlagSetState::new(
+                semaffore_testhelpers::flag_set(
                     format!("s{i}"),
                     vec![(*key).clone()],
                     (BTreeMap::new(), Queries::default()),
@@ -92,7 +92,7 @@ fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set() {
     // two keys of different length, decoded so that no secret text is in the source
     const SHORT: &str = "dGVzdA==";
     const LONGEST: &str = "dGVuYW50LWtleS1kaWZm";
-    let snapshot = Snapshot::new(vec![FlagSetState::new(
+    let snapshot = Snapshot::new(vec![semaffore_testhelpers::flag_set(
         "a".to_owned(),
         vec![key(SHORT), key(LONGEST)],
         (BTreeMap::new(), Queries::default()),

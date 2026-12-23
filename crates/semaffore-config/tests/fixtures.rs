@@ -3,8 +3,7 @@
 use std::time::Duration as Std;
 
 use semaffore_config::{
-    ApiKey, Bootstrap, ConfigError, Connection, FlagSetDocument, Flags, ScalarError,
-    SegmentsDocument, SetFile, UtcTime, require_yaml,
+    ApiKey, ConfigError, Connection, FlagSetDocument, ScalarError, SetFile, UtcTime, require_yaml,
 };
 
 macro_rules! fixture {
@@ -15,7 +14,7 @@ macro_rules! fixture {
 
 #[test]
 fn bootstrap_s3_valkey_is_typed() {
-    let boot = Bootstrap::from_yaml(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
     assert_eq!(boot.version, 2);
     assert_eq!(boot.connections.len(), 2);
     let Some(Connection::S3(s3)) = boot.connections.get("control") else {
@@ -48,7 +47,7 @@ fn bootstrap_s3_valkey_is_typed() {
 
 #[test]
 fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
-    let boot = Bootstrap::from_yaml(fixture!("bootstrap-full-ignored.yaml")).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(fixture!("bootstrap-full-ignored.yaml")).unwrap();
     let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
     assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
@@ -98,7 +97,9 @@ fn bootstrap_table() {
         },
     ];
     for row in rows {
-        let err = Bootstrap::from_yaml(row.text).unwrap_err().to_string();
+        let err = semaffore_testhelpers::bootstrap(row.text)
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains(row.want),
             "{}: got {err:?}, want {:?}",
@@ -111,7 +112,7 @@ fn bootstrap_table() {
 #[test]
 fn plain_api_keys_and_admin_keys_work() {
     let text = "version: 2\nconnections:\n  c: {type: s3, region: r}\nflags:\n  sources:\n    - {connection: c, key: f.yaml}\n  apiKeys: [plain-one]\nauth:\n  adminKeys: [plain-admin]\n";
-    let boot = Bootstrap::from_yaml(text).unwrap();
+    let boot = semaffore_testhelpers::bootstrap(text).unwrap();
     assert_eq!(
         boot.flags.unwrap().api_keys,
         vec![ApiKey::from("plain-one".to_owned())]
@@ -121,14 +122,14 @@ fn plain_api_keys_and_admin_keys_work() {
 
 #[test]
 fn flags_keep_source_text_keys_and_utc_dates() {
-    let flags = Flags::from_yaml(
+    let flags = semaffore_testhelpers::flags(
         "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n123:\n  defaultRule: {variation: a}\n2024-01-01:\n  defaultRule: {variation: a}\n",
     )
     .unwrap();
     let keys: Vec<&str> = flags.0.keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["123", "2024-01-01", "on"]);
 
-    let rollouts = Flags::from_yaml(fixture!("flags-rollouts.yaml")).unwrap();
+    let rollouts = semaffore_testhelpers::flags(fixture!("flags-rollouts.yaml")).unwrap();
     let flag = rollouts.0.get("rollout-flag").unwrap();
     assert_eq!(flag.version.as_deref(), Some("1.2"));
     let start = flag.experimentation.unwrap().start.unwrap();
@@ -155,7 +156,7 @@ fn flags_keep_source_text_keys_and_utc_dates() {
 
 #[test]
 fn quoted_strings_stay_strings() {
-    let flags = Flags::from_yaml(fixture!("flags-quoted-strings.yaml")).unwrap();
+    let flags = semaffore_testhelpers::flags(fixture!("flags-quoted-strings.yaml")).unwrap();
     let variations = flags.0.get("quoted").unwrap().variations().unwrap();
     let values: Vec<Option<&str>> = ["a", "b", "c", "d", "e", "f"]
         .iter()
@@ -246,7 +247,8 @@ fn byte_sizes() {
 
 #[test]
 fn segments_files() {
-    let doc = SegmentsDocument::from_yaml(fixture!("segments-valkey-lookup.yaml")).unwrap();
+    let doc =
+        semaffore_testhelpers::segments_document(fixture!("segments-valkey-lookup.yaml")).unwrap();
     assert_eq!(doc.segments.len(), 2);
     let beta = doc.segments.first().unwrap();
     assert_eq!(beta.name, "beta");
@@ -258,7 +260,7 @@ fn segments_files() {
             .is_some_and(|k| k.starts_with("semaphore:segment:") && k.ends_with("beta}"))
     );
 
-    let mixed = SegmentsDocument::from_yaml(fixture!("segments-mixed.yaml")).unwrap();
+    let mixed = semaffore_testhelpers::segments_document(fixture!("segments-mixed.yaml")).unwrap();
     assert_eq!(
         mixed
             .segments
@@ -284,7 +286,8 @@ fn segments_files() {
     );
 
     let err =
-        SegmentsDocument::from_yaml(fixture!("invalid-segments-keys-snapshot.yaml")).unwrap_err();
+        semaffore_testhelpers::segments_document(fixture!("invalid-segments-keys-snapshot.yaml"))
+            .unwrap_err();
     assert!(
         err.to_string().contains("the keys layout is lookup-only"),
         "{err}"
@@ -337,7 +340,7 @@ fn secret_looking_values_stay_encoded() {
         String::from_utf8(decoded).unwrap()
     );
     assert_eq!(
-        Bootstrap::from_yaml(&text)
+        semaffore_testhelpers::bootstrap(&text)
             .unwrap()
             .flags
             .unwrap()
@@ -358,7 +361,7 @@ fn valkey_atomic_unset_stays_unset_for_the_store_default() {
         let yaml = format!(
             "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"h:1\"]{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
         );
-        let boot = Bootstrap::from_yaml(&yaml).unwrap();
+        let boot = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let Some(Connection::Valkey(conn)) = boot.connections.get("v") else {
             panic!("not valkey");
         };

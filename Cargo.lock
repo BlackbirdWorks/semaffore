@@ -3588,15 +3588,18 @@ dependencies = [
 name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "jiff",
  "reqwest",
  "rustix 1.1.6",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
+ "semaffore-http",
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

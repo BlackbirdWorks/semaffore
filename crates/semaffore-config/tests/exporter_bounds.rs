@@ -1,7 +1,7 @@
 //! The bounds of an exporter entry (semaphore `Exporter` and `ExporterRetry` tags): a value outside one is refused at
 //! its key path, and no negative number reaches the wiring.
 
-use semaffore_config::{Bootstrap, ConfigError};
+use semaffore_config::ConfigError;
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n  v: {type: valkey, addresses: [\"h:6379\"]}\nexporters:\n  u:\n    kind: valkey\n    connection: v\n    eventType: usage\n";
 
@@ -17,7 +17,7 @@ fn paths(err: &ConfigError, out: &mut Vec<String>) {
 
 fn refused_at(extra: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Err(err) = Bootstrap::from_yaml(&format!("{HEAD}{extra}")) {
+    if let Err(err) = semaffore_testhelpers::bootstrap(&format!("{HEAD}{extra}")) {
         paths(&err, &mut out);
     }
     out

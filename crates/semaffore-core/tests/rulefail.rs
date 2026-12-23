@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_config::Flags;
 use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
@@ -65,7 +64,7 @@ fn relay_log(clock: &Arc<Millis>) -> Arc<RuleFailureLog> {
 
 /// One load of a flag set, telling into the log of the relay.
 fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState {
-    let flags = Flags::from_yaml(yaml).unwrap().0;
+    let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let flags: BTreeMap<_, _> = flags.into_iter().collect();
     FlagSetState::shared(

@@ -10,9 +10,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use criterion::{Criterion, criterion_group, criterion_main};
-use semaffore_config::{ApiKey, Flags, Layout, SegmentsDocument};
+use semaffore_config::{ApiKey, Layout};
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, default_key};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
@@ -78,11 +78,13 @@ fn app(beta: Beta) -> MainService<Router> {
         lru: None,
         max_id: 0,
     };
-    let document = must(SegmentsDocument::from_yaml(&segments_file(match beta {
-        Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-        Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
-    })));
-    let flags = must(Flags::from_yaml(&flags_yaml())).0;
+    let document = must(semaffore_testhelpers::segments_document(&segments_file(
+        match beta {
+            Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
+        },
+    )));
+    let flags = must(semaffore_testhelpers::flags(&flags_yaml())).0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -92,7 +94,7 @@ fn app(beta: Beta) -> MainService<Router> {
         })
         .collect();
     let segments = Some(SegmentsHandle(Arc::new(setup.build(&document.segments))));
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "bench".to_owned(),
         vec![ApiKey::from("k".repeat(24))],
         (flags, queries),

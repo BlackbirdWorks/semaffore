@@ -1,14 +1,15 @@
 //! The `retry` block of a Valkey connection (semaphore `TestConnection_Retry`): attempts 0 to 10 and a backoff up to
 //! 10s are accepted, a value past a bound is refused at its path.
 
-use semaffore_config::{Bootstrap, Connection};
+use semaffore_config::Connection;
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n  c:\n    type: valkey\n    addresses: [\"cache.example.com:6379\"]\n";
 
 type Block = Option<(Option<i64>, Option<std::time::Duration>)>;
 
 fn read(retry: &str) -> Result<Block, String> {
-    let bootstrap = Bootstrap::from_yaml(&format!("{HEAD}{retry}")).map_err(|e| e.to_string())?;
+    let bootstrap =
+        semaffore_testhelpers::bootstrap(&format!("{HEAD}{retry}")).map_err(|e| e.to_string())?;
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("c") else {
         return Err("no valkey connection".to_owned());
     };

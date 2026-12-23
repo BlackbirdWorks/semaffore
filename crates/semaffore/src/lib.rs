@@ -13,7 +13,7 @@ pub mod unapplied;
 /// use semaffore::wire::from_bootstrap;
 /// use semaffore_config::Bootstrap;
 ///
-/// let bootstrap = Bootstrap::from_yaml(
+/// let bootstrap = Bootstrap::from_yaml_with(
 ///     "
 /// version: 2
 /// connections:
@@ -22,6 +22,7 @@ pub mod unapplied;
 ///   sources:
 ///     - {connection: control, prefix: flagsets/}
 /// ",
+///     &Default::default(),
 /// )?;
 /// let runtime = tokio::runtime::Runtime::new()?;
 /// let parts = runtime.block_on(from_bootstrap(&bootstrap, &|_| None, None))?;

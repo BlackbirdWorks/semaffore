@@ -7,7 +7,6 @@
 pub mod from_bootstrap;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::source::SourceError;
 
 const CALLS: usize = 40;
@@ -22,7 +21,7 @@ async fn refused(extra: &str) -> usize {
         "version: 2\nconnections:\n  control: {{type: file, path: {}{extra}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.path().display()
     );
-    let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap(), &|_| None)
+    let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
     let source = parts.sources.get("control").unwrap();

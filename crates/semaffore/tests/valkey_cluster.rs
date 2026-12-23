@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;
@@ -292,7 +292,7 @@ impl Relay {
             dir.path().display()
         );
         let parts = Box::pin(from_bootstrap(
-            &Bootstrap::from_yaml(&yaml).unwrap(),
+            &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,
         ))
         .await
