@@ -560,14 +560,14 @@ fn work_is_bounded_with_a_typed_error() {
     assert_eq!(Query::parse(&one).unwrap().matches(&ctx), Ok(true));
     assert_eq!(
         Query::parse(&two).unwrap().matches(&ctx),
-        Err(semaffore_rules::EvalError::JsonLogicLimit)
+        Err(EvalError::JsonLogicLimit)
     );
     // a text that doubles on every step stops at the byte cap
     let doubling = r#"{"reduce":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25],
         {"cat":[{"var":"accumulator"},{"var":"accumulator"}]},"x"]}"#;
     assert_eq!(
         Query::parse(doubling).unwrap().matches(&ctx),
-        Err(semaffore_rules::EvalError::JsonLogicLimit)
+        Err(EvalError::JsonLogicLimit)
     );
 }
 
@@ -596,15 +596,12 @@ fn a_document_past_the_reader_limit_says_so() {
     ));
 }
 
-fn counted(doc: &str, attrs: &Value) -> (Result<Match, semaffore_rules::EvalError>, Usage) {
+fn counted(doc: &str, attrs: &Value) -> (Result<Match, EvalError>, Usage) {
     let attrs = attributes(attrs);
     let ctx = EvalContext::new(&attrs, "k", false);
     // a document that does not compile is an error that no row expects
     JsonLogic::compile(doc).map_or(
-        (
-            Err(semaffore_rules::EvalError::JsonLogic),
-            Usage { steps: 0, bytes: 0 },
-        ),
+        (Err(EvalError::JsonLogic), Usage { steps: 0, bytes: 0 }),
         |(compiled, _)| compiled.evaluate_counted(&ctx, &mut |_| Ok(Match::No)),
     )
 }
@@ -718,11 +715,7 @@ fn hostile_shapes_end_in_the_limit_after_bounded_work() {
     ];
     for (name, doc) in &rows {
         let (result, usage) = counted(doc, &json!({}));
-        assert_eq!(
-            result,
-            Err(semaffore_rules::EvalError::JsonLogicLimit),
-            "{name}"
-        );
+        assert_eq!(result, Err(EvalError::JsonLogicLimit), "{name}");
         assert!(usage.steps <= MAX_STEPS, "{name}: {usage:?}");
         assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{name}: {usage:?}");
     }
@@ -741,7 +734,7 @@ fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
         many("7", 20_000)
     );
     let (result, usage) = counted(&doc, &json!({}));
-    assert_eq!(result, Err(semaffore_rules::EvalError::JsonLogicLimit));
+    assert_eq!(result, Err(EvalError::JsonLogicLimit));
     assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
     // an ordinary rule
     let (result, usage) = counted(

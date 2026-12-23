@@ -215,7 +215,7 @@ pub struct Snapshot {
     /// The flag sets `public` was made from, in the order they were merged.
     keyless: Vec<Arc<FlagSetState>>,
     admin: Arc<Vec<ApiKey>>,
-    modified: BTreeMap<String, jiff::Timestamp>,
+    modified: BTreeMap<String, Timestamp>,
 }
 
 impl Snapshot {
@@ -364,14 +364,14 @@ impl Snapshot {
 
     /// The time each flag set last changed, as this relay saw it (`/info` `flagsets`).
     #[must_use]
-    pub fn with_modified(mut self, modified: BTreeMap<String, jiff::Timestamp>) -> Self {
+    pub fn with_modified(mut self, modified: BTreeMap<String, Timestamp>) -> Self {
         self.modified = modified;
         self
     }
 
     /// When each flag set last changed, by flag set name.
     #[must_use]
-    pub const fn modified(&self) -> &BTreeMap<String, jiff::Timestamp> {
+    pub const fn modified(&self) -> &BTreeMap<String, Timestamp> {
         &self.modified
     }
 
@@ -601,9 +601,7 @@ impl Registry {
     }
 
     fn writer(&self) -> MutexGuard<'_, Writer> {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {

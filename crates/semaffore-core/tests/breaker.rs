@@ -177,7 +177,10 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
         let start = Arc::new(tokio::sync::Barrier::new(TASKS));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..TASKS {
-            let (breaker, start) = (breaker.clone(), start.clone());
+            let (breaker, start) = (
+                Arc::<Breaker>::clone(&breaker),
+                Arc::<tokio::sync::Barrier>::clone(&start),
+            );
             tasks.spawn(async move {
                 start.wait().await;
                 breaker.allow(COOLDOWN)
@@ -298,11 +301,11 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     for case in cases {
         let clock = Arc::new(ManualTicker::default());
         let store = Arc::new(Switched::default());
-        let dynamic: Arc<dyn Store> = store.clone();
+        let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), dynamic)]),
             prefixes: BTreeMap::new(),
-            clock: clock.clone(),
+            clock: Arc::<ManualTicker>::clone(&clock),
             lru: None,
             max_id: 0,
             states: ConnStates::default(),
@@ -335,11 +338,11 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
 async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
     let clock = Arc::new(ManualTicker::default());
     let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
         states: ConnStates::default(),
@@ -432,7 +435,7 @@ fn a_revived_breaker_probes_at_once_and_once() {
 async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let clock = Arc::new(ManualTicker::default());
     let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),

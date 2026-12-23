@@ -172,7 +172,8 @@ mod rows {
             .await
             .expect("identity");
         let waiter = Arc::new(ManualWaiter::new());
-        let tls = TlsListener::new(identity, waiter.clone()).with_handshake_timeout(handshake);
+        let tls = TlsListener::new(identity, Arc::<ManualWaiter>::clone(&waiter))
+            .with_handshake_timeout(handshake);
         let failures = tls.failures();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");

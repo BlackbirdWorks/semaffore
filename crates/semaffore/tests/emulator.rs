@@ -808,7 +808,10 @@ struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for Log {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -859,14 +862,21 @@ async fn a_denied_pass_logs_no_credential_material() {
         String::from_utf8_lossy(&log.0.lock().unwrap()),
         denied.status.readiness()
     );
-    for part in [&secret[..], &secret[..8], &secret[8..], &secret[4..12]] {
+    for part in [
+        secret.as_str(),
+        secret.get(..8).unwrap(),
+        secret.get(8..).unwrap(),
+        secret.get(4..12).unwrap(),
+    ] {
         assert!(
             !text.contains(part),
             "credential fragment of {} bytes in: {}",
             part.len(),
             text.lines()
                 .find(|l| l.contains(part))
-                .and_then(|l| l.find(part).map(|i| l[i.saturating_sub(120)..i].to_owned()))
+                .and_then(|l| l
+                    .find(part)
+                    .map(|i| l.get(i.saturating_sub(120)..i).unwrap().to_owned()))
                 .unwrap_or_default()
         );
     }
@@ -994,7 +1004,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         .await
         .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
     let stats = source.stats();
-    let shared: Arc<dyn semaffore_core::source::Source> = Arc::new(source);
+    let shared: Arc<dyn Source> = Arc::new(source);
     let mut loader = Loader::new(
         semaffore_core::loader::LoaderConfig {
             unusable: BTreeMap::default(),
@@ -1005,7 +1015,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
             }],
             default_set: None,
         },
-        std::collections::BTreeMap::from([("s3".to_owned(), shared)]),
+        BTreeMap::from([("s3".to_owned(), shared)]),
         Arc::new(Registry::new()),
         Arc::new(Status::new()),
     );

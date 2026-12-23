@@ -113,7 +113,7 @@ struct Rig {
 }
 
 fn rig_over(mem: &Arc<Mem>) -> Rig {
-    let source: Arc<dyn Source> = mem.clone();
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(mem);
     let cfg = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -826,7 +826,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(serve(listener, router(state), async move {
         let _ = stopped.await;
     }));
@@ -1702,7 +1702,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     let store = Arc::new(MemoryStore::new());
     store.set_down(true);
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
@@ -1973,7 +1973,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
         semaffore_core::segments::MetaRead::Denied,
     );
     let mut rig = rig_over(mem);
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),

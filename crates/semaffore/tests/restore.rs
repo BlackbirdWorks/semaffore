@@ -502,7 +502,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     let shared: Arc<dyn Source> = Arc::<Bucket>::clone(&files);
     let cfg = LoaderConfig {
-        unusable: std::collections::BTreeMap::new(),
+        unusable: BTreeMap::new(),
         set_sources: ["one/", "two/"]
             .into_iter()
             .map(|prefix| SetSource {

@@ -63,6 +63,7 @@ unsafe_code = "forbid"
 missing_docs = "deny"
 unreachable_pub = "deny"
 unused_crate_dependencies = "deny"
+unused_qualifications = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -82,6 +83,16 @@ print_stdout = "deny"
 print_stderr = "deny"
 as_conversions = "deny"
 arithmetic_side_effects = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+rc_mutex = "deny"
+unwrap_in_result = "deny"
+unused_result_ok = "deny"
+large_futures = "deny"
+large_stack_frames = "deny"
+string_slice = "deny"
+clone_on_ref_ptr = "deny"
 
 # Release binaries carry no debug symbols; build and registry paths are remapped by the release build (.goreleaser.yaml).
 # Whole-program optimisation: most of a request is library code (HTTP parsing, routing, runtime). Unwinding stays, the

@@ -33,8 +33,8 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnErro
 
 fn rig(store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
-    let mut segments = Segments::new(clock.clone(), 0);
-    segments.add_store("v", store.clone());
+    let mut segments = Segments::new(Arc::<ManualTicker>::clone(&clock), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(store));
     (segments, clock)
 }
 
@@ -326,7 +326,7 @@ async fn static_snapshot_normalisation_and_undefined() {
 async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
     let store = populated();
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 8);
-    segments.add_store("v", store.clone());
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     segments.add_lookup(
         "s",
         spec(

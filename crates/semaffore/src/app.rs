@@ -433,7 +433,7 @@ pub async fn run_with(
             ended,
             telemetry,
             bound: parts.shutdown_timeout,
-            drained_at: signals.drained_at.clone(),
+            drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
         },
         hard_rx,
         signals.task,
@@ -483,7 +483,7 @@ fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
-fn held_stores(parts: &crate::wire::Parts) -> Vec<Arc<dyn Awaited>> {
+fn held_stores(parts: &Parts) -> Vec<Arc<dyn Awaited>> {
     parts
         .waits
         .iter()
@@ -1020,7 +1020,7 @@ fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
     tally: &Arc<Tally>,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {

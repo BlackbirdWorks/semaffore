@@ -13,7 +13,7 @@ use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
-    store.clone()
+    Arc::<MemoryStore>::clone(store)
 }
 
 fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {

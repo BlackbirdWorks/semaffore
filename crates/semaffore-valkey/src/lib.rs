@@ -394,7 +394,7 @@ pub struct ValkeyStore {
     pass_trace: PassTrace,
     read_retry: bool,
     /// The reconnect wait the client was configured with.
-    reconnect: Option<glide::BackoffStrategy>,
+    reconnect: Option<BackoffStrategy>,
     lookup_timeout: Duration,
     io_timeout: Duration,
     /// The bound of one reconnect (`timeouts.connect`).
@@ -880,7 +880,7 @@ struct Link {
 
 impl Link {
     /// The reconnect wait of the client the link makes.
-    fn reconnect(&self, cluster: bool) -> Result<Option<glide::BackoffStrategy>, GlideError> {
+    fn reconnect(&self, cluster: bool) -> Result<Option<BackoffStrategy>, GlideError> {
         Ok(if cluster {
             self.cluster_config(true)?.reconnect_strategy
         } else {
@@ -1010,7 +1010,7 @@ impl ValkeyStore {
             None => None,
         };
         let system = match &options.system_roots {
-            Some(system) => system.clone(),
+            Some(system) => Arc::<[rustls::pki_types::CertificateDer<'_>]>::clone(system),
             None => dial::native_roots().await,
         };
         Ok(Some(dial::Roots::new(system, ca)))
@@ -1219,7 +1219,7 @@ impl ValkeyStore {
     /// The reconnect wait the client of the connection was configured with: the same for a standalone and a cluster
     /// client ([`RECONNECT_STRATEGY`]).
     #[must_use]
-    pub const fn reconnect_strategy(&self) -> Option<&glide::BackoffStrategy> {
+    pub const fn reconnect_strategy(&self) -> Option<&BackoffStrategy> {
         self.reconnect.as_ref()
     }
 
@@ -1901,7 +1901,7 @@ impl ValkeyStore {
         // returned only when no attempt fit before the deadline
         let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
-        while tokio::time::Instant::now() < deadline {
+        while Instant::now() < deadline {
             match self.once(commands, plain, call, node.as_deref()).await {
                 Ok(values) => {
                     self.note(true);
@@ -1932,7 +1932,7 @@ impl ValkeyStore {
                 break;
             }
             failures = failures.saturating_add(1);
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             tokio::time::sleep(backoff(failures).min(left)).await;
         }
         Err(last)
@@ -1948,7 +1948,7 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
-        let now = tokio::time::Instant::now();
+        let now = Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
         // which client serves the call is known once the connection is made
@@ -2513,7 +2513,7 @@ struct Call<'a> {
     /// Where the client span of a round trip goes.
     trace: &'a Trace,
     /// The one deadline of the call.
-    deadline: tokio::time::Instant,
+    deadline: Instant,
 }
 
 /// The places of the commands of one batch of a cluster call, and its replies.

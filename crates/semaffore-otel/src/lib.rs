@@ -122,7 +122,7 @@ pub(crate) fn resource(
     version: &str,
     variables: &Variables,
 ) -> Resource {
-    resource::build_resource(service_name, version, variables)
+    build_resource(service_name, version, variables)
 }
 
 /// The endpoint of the file when the HTTP exporter can use it. semaphore accepts `host:port` at load but its default
@@ -209,7 +209,7 @@ pub(crate) fn http_client(
         .map_err(|_| OtelError::Exporter("building the HTTP client failed".to_owned()))?;
     let observed = std::sync::Arc::new(export_state::Observed::default());
     Ok((
-        export_state::ObservingClient::new(client, observed.clone()),
+        export_state::ObservingClient::new(client, std::sync::Arc::clone(&observed)),
         observed,
     ))
 }

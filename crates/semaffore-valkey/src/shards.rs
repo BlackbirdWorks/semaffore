@@ -67,7 +67,7 @@ pub struct Shard<N> {
 #[derive(Default)]
 struct Dialing {
     task: Option<JoinHandle<()>>,
-    started: Option<tokio::time::Instant>,
+    started: Option<Instant>,
     closed: bool,
 }
 
@@ -155,7 +155,7 @@ impl<N: Node> Shard<N> {
         {
             return;
         }
-        dialing.started = Some(tokio::time::Instant::now());
+        dialing.started = Some(Instant::now());
         let node = Arc::clone(&self.node);
         let down = Arc::clone(&self.down);
         let waiter = Arc::clone(&self.waiter);

@@ -34,7 +34,7 @@ const SLOW: &str = "segments:\n  - {name: w, connection: a, mode: lookup, lru: {
 const MIXED: &str = "segments:\n  - {name: fast, connection: a, mode: snapshot, version: {key: fast-ver, interval: 1s}}\n  - {name: slow, connection: a, mode: lookup, version: {key: slow-ver, interval: 10s}}\n";
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
