@@ -388,7 +388,7 @@ jobs:
         run: |
           .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
           rustup component add llvm-tools-preview
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked"
+          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Upload the optimised arm64 binary for its check
         id: upload
         if: ${{ !cancelled() }}
@@ -436,6 +436,16 @@ jobs:
             dist/*.json
           retention-days: 3
           if-no-files-found: error
+      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      - name: Measure plain against PGO (report only)
+        id: measure
+        continue-on-error: true
+        timeout-minutes: 15
+        run: .github/ci-scripts/pgo-train.sh measure "$RUNNER_TEMP/pgo-plain/x86_64-unknown-linux-gnu/semaffore-plain" "$RUNNER_TEMP/dry-prebuilt/x86_64-unknown-linux-gnu/semaffore"
+      - name: Say that there are no numbers, when measuring did not finish
+        if: steps.measure.outcome == 'failure'
+        run: |
+          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
 
   # Compiles the third-party code (build scripts and procedural macros run here) with a read-only token: no
   # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
@@ -492,7 +502,7 @@ jobs:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           rustup component add llvm-tools-preview
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" prebuilt "$RUNNER_TEMP/pgo-unchecked"
+          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" prebuilt "$RUNNER_TEMP/pgo-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
         run: |
@@ -530,6 +540,16 @@ jobs:
             release/THIRD_PARTY_LICENSES.txt
           retention-days: 3
           if-no-files-found: error
+      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      - name: Measure plain against PGO (report only)
+        id: measure
+        continue-on-error: true
+        timeout-minutes: 15
+        run: .github/ci-scripts/pgo-train.sh measure "$RUNNER_TEMP/pgo-plain/x86_64-unknown-linux-gnu/semaffore-plain" prebuilt/x86_64-unknown-linux-gnu/semaffore
+      - name: Say that there are no numbers, when measuring did not finish
+        if: steps.measure.outcome == 'failure'
+        run: |
+          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
 
   # The optimised arm64 binary is cross-built, so nothing has run it yet: it has to answer the training workload on an
   # arm64 runner. `release` reads the outcome of that step; anything but success (this job failed or was skipped) leaves
@@ -539,7 +559,8 @@ jobs:
     needs: [plan, build, dry-run]
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.dry-run.result == 'success') }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    # room for the check (30) and the report after it (15): a job that times out loses the check's outcome
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:
@@ -570,7 +591,7 @@ jobs:
         run: |
           rustup toolchain install
           dir="$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu"
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh check "$dir/semaffore" "$dir/semaffore-plain"
+          .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh check "$dir/semaffore"
       - name: Say that the plain arm64 binary ships, when the check did not pass
         if: steps.check.outcome != 'success'
         run: |
@@ -587,6 +608,17 @@ jobs:
           .github/ci-scripts/pgo-report.sh \
             "download the optimised binary" "$DOWNLOAD" "" \
             "run the training workload against it" "$CHECK" "$CHECK_CAUSE"
+      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      - name: Measure plain against PGO (report only)
+        id: measure
+        if: steps.check.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: .github/ci-scripts/pgo-train.sh measure "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore-plain" "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore"
+      - name: Say that there are no numbers, when measuring did not finish
+        if: steps.measure.outcome == 'failure'
+        run: |
+          echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
 
   # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
   # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's

@@ -49,11 +49,18 @@ when the optimised build has answered the whole training workload. The arm64 one
 the `release` job takes it only when that step succeeded. When it fails, the job log holds the end of the relay log.
 
 When a PGO step fails, the release goes on with the plain binary of that platform and the run says so in a warning and
-in its summary: read the summary of a release run. The job `outcome of the run` repeats, per job, the step that failed and
-its first error line. The summaries of `build` (amd64) and `arm64 optimised binary check` (arm64) hold the requests per
-second, p50 and p99 of the training workload against the plain and the optimised binary; they report and gate nothing. A dry run builds and checks the same way and publishes nothing; it
-lists the size and SHA-256 of the optimised binaries. The optimised binary is not bit-for-bit reproducible, because each
-profile run differs a little; signatures, attestations and SBOMs are made of the file that is published.
+in its summary: read the summary of a release run. The job `outcome of the run` repeats these warnings per job. For a
+step whose command failed, it names the exit status and the first error line of its output (its last line when there
+is no error line); a build or training that fails inside the optimised build step is named the same way in its
+warning. A step that was stopped by its time limit, and a failed download or upload, is named with its outcome only;
+the step log has the rest.
+
+The summaries of `build` (amd64) and `arm64 optimised binary check` (arm64) hold the requests per second, p50 and p99
+of the training workload against the plain and the optimised binary. A step of its own measures them, after everything
+that ships. It reports and gates nothing: when it fails, the summary says "not measured", the job `outcome of the run`
+does not repeat it, and the same binaries ship. A dry run builds and checks the same way and publishes nothing; it
+lists the size and SHA-256 of the optimised binaries. The optimised binary is not bit-for-bit reproducible, because
+each profile run differs a little; signatures, attestations and SBOMs are made of the file that is published.
 
 To build one yourself (Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 
