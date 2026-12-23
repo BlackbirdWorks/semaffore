@@ -2582,14 +2582,18 @@ impl Loader {
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
             }
+            // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
                 self.note_set(
                     &id,
                     ProblemKind::Missing,
                     "the object does not exist".to_owned(),
-                    false,
+                    kept,
                 );
-                return None;
+                if kept {
+                    self.set_read = SetRead::Held;
+                }
+                return previous;
             }
             Err(SourceError::Empty) => {
                 self.note_set(

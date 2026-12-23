@@ -41,6 +41,8 @@ struct Mem {
     fail_prefix: Mutex<Option<String>>,
     // a key whose read the request limit refuses
     throttled: Mutex<Option<String>>,
+    // a key that the listing shows and whose read finds no object (`false`) or an empty one (`true`)
+    vanished: Mutex<Option<(&'static str, bool)>>,
     forgotten: Mutex<Vec<String>>,
 }
 
@@ -108,6 +110,15 @@ impl Source for Mem {
             let down = self.down.lock().unwrap().contains(key);
             if down {
                 return Err(SourceError::failed("service"));
+            }
+            if let Some((gone, empty)) = *self.vanished.lock().unwrap()
+                && gone == key
+            {
+                return Err(if empty {
+                    SourceError::Empty
+                } else {
+                    SourceError::NotFound
+                });
             }
             let found = self.files.lock().unwrap().get(key).cloned();
             let (stamp, body) = found.ok_or(SourceError::NotFound)?;
@@ -696,6 +707,32 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
             ],
             want: vec![
                 "the file is not served until it is fixed, the other files of the flag set are served",
+            ],
+        },
+        Row {
+            name: "a bad date is told with its path, the expected form and the line",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                (
+                    "bad.yaml",
+                    "f:\n  variations:\n    a: 1\n    b: 2\n  defaultRule:\n    variation: a\n  scheduledRollout:\n    - date: notadate\n".to_owned(),
+                ),
+            ],
+            want: vec![
+                "the object is not a valid document: f.scheduledRollout[0].date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8",
+            ],
+        },
+        Row {
+            name: "a date as a variation value names the flag",
+            files: vec![
+                ("sets/s.yaml", set("k1", &["bad.yaml"])),
+                (
+                    "bad.yaml",
+                    "f:\n  variations:\n    a: 2001-01-01\n  defaultRule:\n    variation: a\n".to_owned(),
+                ),
+            ],
+            want: vec![
+                "the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\"",
             ],
         },
         Row {
@@ -2979,5 +3016,76 @@ async fn the_span_attributes_block_of_a_flag_is_checked_as_semaphore_checks_it()
         rig.loader.pass().await;
         let got = (value(&rig, "f").await, value(&rig, "g").await);
         assert_eq!(got, want, "{name}");
+    }
+}
+
+/// An object that the listing shows and that the read does not find, or finds empty: semaphore keeps the last good
+/// content of a segments file (`Consumer.serve`) and the last good version of a flag set file (`assignClaims`, phase
+/// two).
+#[tokio::test]
+async fn an_object_gone_or_empty_between_listing_and_read() {
+    struct Row {
+        name: &'static str,
+        key: &'static str,
+        body: &'static str,
+        empty: bool,
+        served: Option<i64>,
+        defined: bool,
+        told: &'static str,
+    }
+    let rows = [
+        Row {
+            name: "a segments file is gone",
+            key: "segs.yaml",
+            body: STATIC_SEGMENTS,
+            empty: false,
+            served: Some(1),
+            defined: true,
+            told: "the object does not exist",
+        },
+        Row {
+            name: "a segments file is empty",
+            key: "segs.yaml",
+            body: STATIC_SEGMENTS,
+            empty: true,
+            served: Some(1),
+            defined: true,
+            told: "the object is empty",
+        },
+        Row {
+            name: "a flag set file is gone",
+            key: "sets/s.yaml",
+            body: SEGMENTS_SET,
+            empty: false,
+            served: Some(1),
+            defined: true,
+            told: "the object does not exist",
+        },
+        Row {
+            name: "a flag set file is empty",
+            key: "sets/s.yaml",
+            body: SEGMENTS_SET,
+            empty: true,
+            served: Some(1),
+            defined: true,
+            told: "the object is empty",
+        },
+    ];
+    for row in rows {
+        let sink = capture();
+        let mem = segments_bucket();
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert!(defines_beta(&rig), "{}: before", row.name);
+        // a new version, so that the object is read again
+        mem.put(row.key, row.body);
+        *mem.vanished.lock().unwrap() = Some((row.key, row.empty));
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, row.served, "{}", row.name);
+        assert_eq!(defines_beta(&rig), row.defined, "{}", row.name);
+        let logged = sink.text();
+        assert!(logged.contains(row.told), "{}: {logged}", row.name);
     }
 }
