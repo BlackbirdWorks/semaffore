@@ -427,7 +427,9 @@ impl Gather {
                     answered.iter().map(|entry| (entry, ())).chain(standing)
                 });
         let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, ()));
-        resolve(placed, unconfirmed).1
+        let lost = resolve(placed, unconfirmed).1;
+        drop(slots);
+        lost
     }
 
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can

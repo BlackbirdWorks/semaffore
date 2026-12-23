@@ -3491,6 +3491,29 @@ impl Loader {
         (built == files).then(|| handle.clone())
     }
 
+    /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
+    /// content stay. None when it holds nothing or holds no provider.
+    fn keep_provider(&mut self, def: &SetDef) -> Option<SegmentsHandle> {
+        // a set that holds nothing has only the providers of builds that were not served
+        self.held_of(def)?;
+        let (_, handle) = self.built_segments.get(&def.name)?;
+        let handle = handle.clone();
+        // a listing that failed shows nothing about its files: their documents stay known
+        if let Some(ids) = self.segment_ids.get(&def.name) {
+            self.touched.extend(ids.iter().cloned());
+        }
+        if let Some(record) = self.served.get(&def.name).and_then(|s| s.record.clone()) {
+            // the served record has the segments files of every entry, also of the ones listed above
+            self.build_records.retain(|o| !o.segments);
+            self.build_records
+                .extend(record.objects.iter().filter(|o| o.segments).cloned());
+        }
+        // their content stays what was served, also that of the entries listed above
+        let good = self.good.get(&def.name);
+        self.made.content.segments = good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+        Some(handle)
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3525,27 +3548,7 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     self.build_partial = true;
-                    // a set that holds nothing has only the providers of builds that were not served
-                    let holds = self.held_of(def).is_some();
-                    let held = self.built_segments.get(&def.name);
-                    if let Some((_, handle)) = held.filter(|_| holds) {
-                        // a listing that failed shows nothing about its files: their documents stay known
-                        if let Some(ids) = self.segment_ids.get(&def.name) {
-                            self.touched.extend(ids.iter().cloned());
-                        }
-                        let handle = handle.clone();
-                        if let Some(record) =
-                            self.served.get(&def.name).and_then(|s| s.record.clone())
-                        {
-                            // the served record has the segments files of every entry, also of the ones listed above
-                            self.build_records.retain(|o| !o.segments);
-                            self.build_records
-                                .extend(record.objects.iter().filter(|o| o.segments).cloned());
-                        }
-                        // their content stays what was served, also that of the entries listed above
-                        let good = self.good.get(&def.name);
-                        self.made.content.segments =
-                            good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+                    if let Some(handle) = self.keep_provider(def) {
                         return Some(handle);
                     }
                     // semaphore: the set serves its last good version, else nothing; never without these segments
