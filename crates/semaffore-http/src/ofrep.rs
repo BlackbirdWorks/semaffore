@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
@@ -454,9 +455,10 @@ pub async fn evaluate_one(
     State(state): State<AppState>,
     Path(flag_key): Path<String>,
     trace: Option<Extension<Trace>>,
-    headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Response {
+    // the headers are taken out of the request: the `HeaderMap` extractor would copy them
+    let (Parts { headers, .. }, body) = request.into_parts();
     let set = match flag_set_of(&state, &headers) {
         Ok(set) => set,
         Err(response) => return response,
@@ -489,7 +491,7 @@ pub async fn evaluate_one(
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
     let ctx = eval_context(context, &state.settings.context_enrichment);
-    let details_text = format!("Error while evaluating the flag: {flag_key}");
+    let details_text = || format!("Error while evaluating the flag: {flag_key}");
     let asked = Asked {
         set: set.as_deref(),
         flag_key: &flag_key,
@@ -503,7 +505,7 @@ pub async fn evaluate_one(
             StatusCode::NOT_FOUND,
             &NotFound {
                 error_code: "FLAG_NOT_FOUND",
-                error_details: details_text,
+                error_details: details_text(),
                 key: &flag_key,
             },
         );
@@ -518,7 +520,7 @@ pub async fn evaluate_one(
             StatusCode::BAD_REQUEST,
             &EvaluateError {
                 error_code: error_code(&outcome),
-                error_details: details_text,
+                error_details: details_text(),
                 reason: "ERROR",
                 key: &flag_key,
             },
@@ -624,9 +626,9 @@ pub async fn evaluate_bulk(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     trace: Option<Extension<Trace>>,
-    headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Response {
+    let (Parts { headers, .. }, body) = request.into_parts();
     // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
     let snapshot = state.registry.load();
     let set = match authenticate(&snapshot, &headers).map_err(refused) {
