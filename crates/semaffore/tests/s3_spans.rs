@@ -1,12 +1,14 @@
 //! The whole wiring of the S3 client spans: a relay with an S3 flag source exports them to its collector.
 #![cfg(test)]
 
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
-
-use semaffore::app::run;
 
 /// Reads one request with its body, and answers 200 with `body`.
 fn answer(mut stream: TcpStream, body: &str) -> Vec<u8> {
@@ -69,7 +71,7 @@ async fn the_first_pass_exports_a_listing_span_and_the_pass_attributes() {
     )
     .unwrap();
     let relay = tokio::spawn(async move {
-        run(&config, std::sync::Arc::new(|_: &str| None))
+        run_relay(&config, std::sync::Arc::new(|_: &str| None))
             .await
             .map_err(|e| e.to_string())
     });

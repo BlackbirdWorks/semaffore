@@ -140,18 +140,11 @@ impl Refresher {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ask for a pass and wait for its end: a pass that starts after this call.
+    /// Ask for a pass and wait for its end: a pass that starts after this call. It is asked on behalf of the span
+    /// `cause` (`wakeFor`): the pass that answers links to it.
     ///
     /// # Errors
     /// [`RefreshError::Pass`] when the pass had failures, [`RefreshError::Stopped`] when the poll loop stopped.
-    pub async fn refresh(&self) -> Result<(), RefreshError> {
-        self.refresh_for(None).await
-    }
-
-    /// [`Refresher::refresh`] on behalf of the span `cause` (`wakeFor`): the pass that answers links to it.
-    ///
-    /// # Errors
-    /// As [`Refresher::refresh`].
     ///
     /// ```
     /// use std::sync::Arc;
@@ -280,21 +273,16 @@ impl Refresher {
         state.asked_need > state.started
     }
 
-    /// [`Refresher::begin`] that hands over the causes of the pass that begins, forgotten here (`takeCauses`): one step,
-    /// so an ask for the pass after it keeps its cause.
-    pub(crate) fn begin_linked(&self) -> (bool, Vec<SpanLink>) {
-        let mut state = self.state();
-        (state.start(), std::mem::take(&mut state.causes))
-    }
-
     /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
-    /// later asks for the one after.
+    /// later asks for the one after. The causes of the pass come with it and are forgotten here (`takeCauses`): one
+    /// step, so an ask for the pass after it keeps its cause.
     #[expect(
         clippy::must_use_candidate,
         reason = "the pass begins whether or not the caller reads the answer"
     )]
-    pub fn begin(&self) -> bool {
-        self.state().start()
+    pub fn begin(&self) -> (bool, Vec<SpanLink>) {
+        let mut state = self.state();
+        (state.start(), std::mem::take(&mut state.causes))
     }
 
     /// The poll loop ended a pass; `ok` tells that it had no failure.
@@ -456,62 +444,17 @@ impl Places {
         }
     }
 
-    /// The places with a pass that a call asked for and the poll loop has not begun.
-    #[must_use]
-    pub fn asked_places(&self) -> Vec<usize> {
-        self.all()
-            .into_iter()
-            .filter(|(_, refresher)| refresher.is_asked())
-            .map(|(place, _)| place)
-            .collect()
-    }
-
-    /// A pass of every place begins.
-    pub fn begin_all(&self) {
-        self.all().iter().for_each(|(_, gate)| {
-            gate.begin();
-        });
-    }
-
-    /// A pass of every place ended; `failures` is the failures of each place.
-    pub fn end_all(&self, failures: &[usize]) {
-        for (place, refresher) in self.all() {
-            refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
-        }
-    }
-
-    /// A pass of one place begins.
-    pub fn begin(&self, place: usize) {
-        if let Some(refresher) = self.get(place) {
-            refresher.begin();
-        }
-    }
-
-    /// A pass of one place ended.
-    pub fn end(&self, place: usize, failures: &[usize]) {
-        if let Some(refresher) = self.get(place) {
-            refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
-        }
-    }
-
     /// The poll loop stopped.
     pub fn stop(&self) {
         self.all().iter().for_each(|(_, gate)| gate.stop());
     }
 
-    /// Ask the places of the flag sets for a pass each and wait for all of them (`RefreshFiles`); every place when
-    /// none of the flag sets has a place. The places wait for their own intervals, none for another.
+    /// Ask the places that hold `flag_sets` for a pass each and wait for all of them (`RefreshFiles`); every place when
+    /// none of the flag sets has a place. The places wait for their own intervals, none for another. The call is on
+    /// behalf of the span `cause`: the passes it asks for link to it.
     ///
     /// # Errors
     /// The error of the first place whose pass failed or that stopped.
-    pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
-        self.refresh_for(flag_sets, None).await
-    }
-
-    /// [`Places::refresh`] on behalf of the span `cause`: the passes it asks for link to it.
-    ///
-    /// # Errors
-    /// As [`Places::refresh`].
     pub async fn refresh_for(
         &self,
         flag_sets: &[String],

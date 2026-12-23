@@ -15,7 +15,7 @@ use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::source::Source;
 use semaffore_s3::S3Source;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
-use semaffore_valkey::ValkeyStore;
+use semaffore_valkey::{GlideOptions, ValkeyStore};
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -245,7 +245,11 @@ async fn a_valkey_connect_logs_no_password() {
         unreachable!()
     };
     let bound = semaffore_testhelpers::scaled(Duration::from_secs(60));
-    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn, &|_| None)).await;
+    let made = tokio::time::timeout(
+        bound,
+        ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None),
+    )
+    .await;
     // the start check dials and probes too, when the client could be made
     if let Ok(Ok(store)) = made {
         let _ = tokio::time::timeout(bound, store.probe()).await;

@@ -40,7 +40,8 @@ impl Reader {
                 "f:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  zz: {value}\n"
             ),
             Self::FlagSets => format!("flagSets: []\nzz: {value}\n"),
-            Self::Segments | Self::SetFile | Self::Bootstrap => format!("zz: {value}\n"),
+            Self::Segments => semaffore_testhelpers::segments_file(&format!("zz: {value}\n")),
+            Self::SetFile | Self::Bootstrap => format!("zz: {value}\n"),
         }
     }
 

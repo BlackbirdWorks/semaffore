@@ -8,6 +8,8 @@ mod client_date;
 mod configsync;
 #[cfg(test)]
 mod enrichment;
+#[path = "../common/from_bootstrap.rs"]
+pub mod from_bootstrap;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
@@ -47,7 +49,7 @@ use std::sync::{Arc, Mutex, Once};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};

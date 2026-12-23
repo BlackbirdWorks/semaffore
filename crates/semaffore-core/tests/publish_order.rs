@@ -72,7 +72,7 @@ fn a_reload_and_a_publication_never_undo_each_other() {
             });
             let now = registry.load();
             assert_eq!(
-                (now.set_count(), now.resolve(first.expose()).is_some()),
+                (now.sets().count(), now.resolve(first.expose()).is_some()),
                 (case.published, false),
                 "{}",
                 case.name

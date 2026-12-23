@@ -3,12 +3,14 @@
 //! pull again and a lookup segment forget its cached answers, no metadata means unmanaged, a declared version wins,
 //! a failed read marks the metadata stale and keeps what was read, a denied read turns the following off.
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -28,12 +30,12 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
     (setup.build(&doc.segments), clock)
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     semaffore_rules::SegmentLookup::state(
         &got,
         name,
@@ -265,9 +267,13 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            segments
-                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
-                .await,
+            watch_pass(
+                segments,
+                &connection,
+                semaffore_core::segments::Due::ALL,
+                None,
+            )
+            .await,
         );
     }
     unread.saturating_add(segments.refresh().await)

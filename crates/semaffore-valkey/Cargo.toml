@@ -29,7 +29,7 @@ tracing.workspace = true
 emulator = []
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde_json.workspace = true

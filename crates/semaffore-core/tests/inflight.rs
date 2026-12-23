@@ -2,6 +2,8 @@
 //! `setVersionLocked` starts a new generation, and a late answer of the old one writes nothing): the evaluation that
 //! asked gets its answer, nobody after it gets that answer from the cache or from a held set.
 
+use semaffore_testhelpers::refresh_held;
+use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,6 +13,7 @@ use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use tokio::sync::Notify;
@@ -110,12 +113,12 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
     (Arc::new(setup.build(&doc.segments)), inner, gated)
 }
 
 async fn ask(segments: &Segments, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[("s", id)]).await;
+    let got = segments.prefetch_traced(&[("s", id)], &Trace::off()).await;
     semaffore_rules::SegmentLookup::state(
         &got,
         "s",
@@ -151,7 +154,7 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     gated.armed.store(true, Ordering::SeqCst);
     let holding = {
         let segments = Arc::clone(&segments);
-        tokio::spawn(async move { segments.refresh_held().await })
+        tokio::spawn(async move { refresh_held(&segments, None).await })
     };
     gated.entered.notified().await;
     store.put_set(SET, &["alice", "bob"]);
@@ -161,7 +164,13 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     assert_eq!(holding.await.unwrap(), 0);
     // the old set was dropped, not held: bob is looked up and found, and the holder reads again at once
     assert_eq!(ask(&segments, "bob").await, Member);
-    assert_eq!(segments.held_wait(), Some(std::time::Duration::ZERO));
+    let reads = store.set_reads();
+    assert_eq!(refresh_held(&segments, None).await, 0);
+    assert_eq!(
+        store.set_reads(),
+        reads.saturating_add(1),
+        "read again at once"
+    );
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
@@ -169,9 +178,13 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            segments
-                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
-                .await,
+            watch_pass(
+                segments,
+                &connection,
+                semaffore_core::segments::Due::ALL,
+                None,
+            )
+            .await,
         );
     }
     unread.saturating_add(segments.refresh().await)

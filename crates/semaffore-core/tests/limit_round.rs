@@ -1,13 +1,14 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
+use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
@@ -145,7 +146,7 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
         );
     }
     let clock = Arc::new(AtomicU64::new(0));
-    let source = Limited::new(
+    let source = limited(
         Shared(Arc::clone(&files)),
         limit,
         TestClock(Arc::clone(&clock)),
@@ -739,7 +740,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
         );
     }
     let clock = Arc::new(AtomicU64::new(0));
-    let source = Limited::new(Refusing(Shared(files)), limit, TestClock(clock));
+    let source = limited(Refusing(Shared(files)), limit, TestClock(clock));
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -878,7 +879,7 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
 #[tokio::test]
 async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     let files = Arc::new(Files::default());
-    let source = Limited::new(
+    let source = limited(
         Shared(Arc::clone(&files)),
         1,
         TestClock(Arc::new(AtomicU64::new(0))),

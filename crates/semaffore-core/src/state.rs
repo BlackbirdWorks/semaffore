@@ -527,12 +527,6 @@ impl Snapshot {
         self.public.clone()
     }
 
-    /// Number of flag sets.
-    #[must_use]
-    pub fn set_count(&self) -> usize {
-        self.sets.len()
-    }
-
     /// The flag sets by name.
     pub fn sets(&self) -> impl Iterator<Item = &Arc<FlagSetState>> {
         self.sets.values()

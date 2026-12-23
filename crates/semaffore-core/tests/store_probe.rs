@@ -3,15 +3,18 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::checked_by_file;
+use semaffore_testhelpers::probe_store;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::{MetaWatch, run_holder, run_meta_watch};
+use semaffore_core::poll::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, wait_until,
@@ -43,7 +46,7 @@ fn segments(yaml: &str, store: &Arc<MemoryStore>) -> Segments {
 }
 
 fn file(yaml: &str) -> Arc<SegmentsDocument> {
-    Arc::new(SegmentsDocument::from_yaml(yaml).unwrap())
+    Arc::new(SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap())
 }
 
 /// The segments of a flag set that reads `files`, as the loader makes them.
@@ -54,9 +57,7 @@ fn flag_set(
 ) -> Segments {
     let setup = setup(states, store);
     let definitions: Vec<_> = files.iter().flat_map(|f| f.segments.clone()).collect();
-    setup
-        .build(&definitions)
-        .checked_by_file(&setup, files.iter().copied())
+    checked_by_file(setup.build(&definitions), &setup, files.iter().copied())
 }
 
 #[tokio::test]
@@ -107,7 +108,7 @@ async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_a
     );
     for case in cases {
         assert_eq!(
-            segments.probe_store("a").await.first().copied(),
+            probe_store(&segments, "a", None).await.first().copied(),
             case.want,
             "{}",
             case.name
@@ -276,7 +277,9 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
         store.set_down(true);
         let segments = Arc::new(segments(LOOKUP, &store));
         if case.looked_up {
-            segments.prefetch(&[("beta", "u")]).await;
+            segments
+                .prefetch_traced(&[("beta", "u")], &Trace::off())
+                .await;
         }
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![
@@ -293,7 +296,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
         let (stop, stopped) = watch::channel(false);
         let task = tokio::spawn({
             let waiter = Arc::clone(&waiter);
-            async move { run_holder(registry, waiter.as_ref(), stopped).await }
+            async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
         });
         while waiter.waits() < 1 {
             tokio::task::yield_now().await;
@@ -579,7 +582,9 @@ async fn a_store_that_fails_and_recovers_is_told_once_for_each_change() {
             store.set_down(down);
             for _ in 0..2 {
                 if case.lookups {
-                    segments.prefetch(&[("beta", "u")]).await;
+                    segments
+                        .prefetch_traced(&[("beta", "u")], &Trace::off())
+                        .await;
                 }
                 watched.ten_seconds().await;
             }

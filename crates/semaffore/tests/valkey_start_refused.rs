@@ -1,18 +1,23 @@
-//! The start check through the real wiring (`app::run`, `from_bootstrap`) against a Valkey whose user may not run
+//! The start check through the real wiring (`app::run_with`, `from_bootstrap`) against a Valkey whose user may not run
 //! `MULTI`. Feature `emulator`; the container is started by the test, bounded by `PING` loops, and removed on drop.
 //! Semaphore `connectcheck` and `segBinding.probe`: a connection that writes `startup` is checked by its dial and the
 //! commands are checked after the start; with no `startup` the check is the first of those, and only reports.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::path::Path;
 use std::process::Command as Process;
 use std::time::Duration;
 
 use base64::Engine as _;
 
-use semaffore::app::run;
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::poll::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
@@ -191,7 +196,7 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         told && again
     };
     tokio::select! {
-        ended = Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
+        ended = Box::pin(run_relay(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
         told = told => assert!(told, "{}: {}", case.name, new()),
     }
     let text = new();
@@ -306,7 +311,7 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     std::fs::write(&file, &yaml).unwrap();
     let ended = tokio::time::timeout(
         Duration::from_secs(5),
-        Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))),
+        Box::pin(run_relay(&file, std::sync::Arc::new(|_: &str| None))),
     )
     .await;
     assert!(ended.is_err(), "the relay started and keeps running");

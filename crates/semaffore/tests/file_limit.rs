@@ -3,7 +3,10 @@
 
 #![cfg(test)]
 
-use semaffore::wire::from_bootstrap;
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::source::SourceError;
 

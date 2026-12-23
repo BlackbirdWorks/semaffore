@@ -4,7 +4,7 @@
 //! The state of a connection (is the read denied, when is the next try, has the denial been told) belongs to the
 //! connection, as semaphore keeps it on the provider that every flag set shares: [`ConnStates`] hands one
 //! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of all the
-//! flag sets ([`Segments::watch_pass`]).
+//! flag sets ([`Segments::watch_pass_lines`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use std::time::Duration;
 use semaffore_config::SegmentsDocument;
 
 use super::{
-    Class, DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, PassLine, SdkMeta, Segments,
+    Class, DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, PassLine, PassLines, SdkMeta, Segments,
     SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
@@ -604,43 +604,37 @@ impl Segments {
         unread
     }
 
-    /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]): ONE
-    /// call carrying the declared version keys and the metadata, the state of the connection in one place. Every due
+    /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]).
+    ///
+    /// ONE call carrying the declared version keys and the metadata, the state of the connection in one place. Every due
     /// snapshot segment is refreshed as semaphore `Holder.Refresh` does: its version is read and the set is pulled when
     /// it changed; a segment with no version (none declared, a fixed value, no metadata) is pulled in full. A changed
     /// version drops the cached answers and the held set of a lookup segment (`Resolver.SetVersion`); a followed
     /// version that is gone drops them once (`forgetOn`). A version that cannot be read keeps the one the segment has.
     /// A connection whose metadata read is denied is not read for it until its try is due. Failures are told as
     /// semaphore tells them: a lookup version at every tick, the metadata once for each text, a snapshot once for each
-    /// class. Returns how many segments could not be read.
-    pub async fn watch_pass(&self, connection: &str, due: Due) -> usize {
-        self.watch_pass_traced(connection, due, None).await
-    }
-
-    /// Like [`Segments::watch_pass`], emitting `segments snapshot refresh` and `segments version check` root spans when `tracer` is set.
-    pub async fn watch_pass_traced(
+    /// class. Returns how many segments could not be read. `segments snapshot refresh` and `segments version check`
+    /// root spans are started when `tracer` is set.
+    /// The lines are added to `lines`, for the caller to write once it has read every flag set.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Due, PassLines, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let mut lines = PassLines::default();
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let unread = segments.watch_pass_lines("audiences", Due::ALL, None, &mut lines).await;
+    /// assert_eq!(unread, 0);
+    /// # });
+    /// lines.write("audiences", false);
+    /// ```
+    pub async fn watch_pass_lines(
         &self,
         connection: &str,
         due: Due,
         tracer: Option<&SharedTracer>,
-    ) -> usize {
-        let mut lines = Vec::new();
-        let unread = self
-            .watch_pass_lines(connection, due, tracer, &mut lines)
-            .await;
-        for line in lines {
-            line.write(connection, false);
-        }
-        unread
-    }
-
-    /// [`Segments::watch_pass_traced`] for a caller that writes the lines itself, once it has read every flag set.
-    pub(crate) async fn watch_pass_lines(
-        &self,
-        connection: &str,
-        due: Due,
-        tracer: Option<&SharedTracer>,
-        lines: &mut Vec<PassLine>,
+        lines: &mut PassLines,
     ) -> usize {
         let tick = Tick {
             connection,
@@ -648,7 +642,7 @@ impl Segments {
             versions: true,
             tracer,
         };
-        self.read(tick, lines).await
+        self.read(tick, &mut lines.0).await
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -1078,17 +1072,22 @@ impl Segments {
         unread
     }
 
-    /// Like [`Segments::refresh_held`], starting a `segments hold refresh` root span per connection with due held sets.
-    pub async fn refresh_held_traced(&self, tracer: Option<&SharedTracer>) -> usize {
-        self.refresh_held_by_connection(tracer)
-            .await
-            .into_iter()
-            .map(|(_, failed)| failed)
-            .sum()
-    }
-
-    /// [`Segments::refresh_held_traced`] with the failures of each connection.
-    pub(crate) async fn refresh_held_by_connection(
+    /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
+    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
+    ///
+    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is started per connection with due held
+    /// sets when `tracer` is set.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(segments.refresh_held_by_connection(None).await.is_empty());
+    /// # });
+    /// ```
+    pub async fn refresh_held_by_connection(
         &self,
         tracer: Option<&SharedTracer>,
     ) -> Vec<(String, usize)> {
