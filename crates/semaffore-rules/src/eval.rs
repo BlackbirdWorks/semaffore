@@ -73,6 +73,17 @@ impl Match {
     }
 }
 
+/// What a lookup tells of a question that was put to it, besides the membership.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SegmentReport {
+    /// As [`SegmentLookup::failed`].
+    pub failed: bool,
+    /// As [`SegmentLookup::stale`].
+    pub stale: bool,
+    /// As [`SegmentLookup::unconfigured`].
+    pub unconfigured: bool,
+}
+
 /// Answers the membership terms. `subject` is the value of the attribute the term names, `None` when it is missing.
 pub trait SegmentLookup {
     /// Is the subject a member of the segment?
@@ -99,6 +110,24 @@ pub trait SegmentLookup {
     /// semaphore.
     fn asked(&self, _segment: &str, _subject: Option<&Value>) -> bool {
         true
+    }
+
+    /// [`Self::asked`], [`Self::failed`], [`Self::stale`] and [`Self::unconfigured`] in one call; `None` when the
+    /// question was not asked. A lookup that finds its answer by searching overrides it, so that it searches once.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{NoSegments, SegmentLookup, SegmentReport};
+    ///
+    /// assert_eq!(NoSegments.report("beta", None), Some(SegmentReport::default()));
+    /// ```
+    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
+        self.asked(segment, subject).then(|| SegmentReport {
+            failed: self.failed(segment, subject),
+            stale: self.stale(segment, subject),
+            unconfigured: self.unconfigured(segment, subject),
+        })
     }
 }
 
