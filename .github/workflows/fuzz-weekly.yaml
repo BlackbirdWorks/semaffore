@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - name: List fuzz targets
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
         with:
           lang: rust
       - name: Require at least one fuzz target
@@ -83,7 +83,7 @@ jobs:
           echo "${CARGO_FUZZ_SHA256}  $RUNNER_TEMP/cargo-fuzz.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # after workspace dependency changes, while fuzz/Cargo.lock stays checked in and updated by Dependabot.
       - name: Run fuzz target

@@ -327,6 +327,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
       - name: Audit the workflows
         run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
+      - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          refs=$(grep -rniE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'\'']?BlackbirdWorks/toolkit' .github --include='*.yml' --include='*.yaml' || true)
+          bad=$(printf '%s\n' "$refs" | grep -viE '^$|uses:[[:space:]]*["'\'']?BlackbirdWorks/toolkit(/[^@[:space:]"'\'']*)?@[0-9a-f]{64}["'\'']?([[:space:]]|#|$)' || true)
+          if [[ -n "$bad" ]]; then
+            echo "::error::BlackbirdWorks/toolkit actions must be pinned to a 64-hex SHA-256 commit:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
 
   # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
   bench:
@@ -394,7 +405,7 @@ jobs:
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # unrelated PRs that add dependencies to workspace crates, while fuzz/Cargo.lock stays checked in for Dependabot.
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Run fuzz smoke
         run: CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" toolkit fuzz run --lang rust --seconds 10
       - name: Upload crashing inputs
@@ -483,7 +494,7 @@ jobs:
     permissions: {}
     steps:
       - name: Require every job to have succeeded
-        uses: BlackbirdWorks/toolkit/actions/ci-ok@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/ci-ok@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
         with:
           needs: ${{ toJSON(needs) }}
           summary: "true"

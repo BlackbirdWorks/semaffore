@@ -134,7 +134,7 @@ jobs:
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/release-plan@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/release-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
         with:
           bump: ${{ inputs.bump }}
           dry-run: ${{ inputs.dry_run }}
@@ -193,7 +193,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Create the annotated tag through the API
         env:
           TAG: ${{ needs.plan.outputs.tag }}
@@ -333,7 +333,7 @@ jobs:
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       # the planned version has to reach the binary
       - name: Run the amd64 snapshot image (smoke test)
         env:
@@ -604,13 +604,15 @@ jobs:
         with:
           subject-checksums: dist/checksums.txt
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: List the pushed images
         id: images
         run: |
           # artifacts.json is written by GoReleaser after it published; fails when no image is listed.
           images=$(toolkit release images dist/artifacts.json)
+          [[ -n "$images" ]] || { echo "::error::toolkit release images produced empty output"; exit 1; }
           echo "$images" | jq -r '.[] | "image \(.name)@\(.digest)"'
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
       - name: Find the draft release (its id goes to the later jobs)
         id: draft
@@ -689,7 +691,7 @@ jobs:
       attestations: read # read the attestations (a private repository needs it)
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -827,7 +829,7 @@ jobs:
       packages: write # tag the verified digest, move the image tags
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -911,7 +913,7 @@ jobs:
       packages: write # list and delete the staging package version
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Delete the staging image of this run
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -932,7 +934,7 @@ jobs:
     permissions: {}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@139222f891ab7b27b7cbf2426228e3f0debe7e2ddeb6524e5be281e6eddc3c1c # v0.1.0
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Fail a run that did not publish and did not fail
         env:
           DRY_RUN: ${{ needs.plan.outputs.dry-run }}
