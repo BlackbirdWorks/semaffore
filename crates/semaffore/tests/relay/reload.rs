@@ -1679,11 +1679,13 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     mem.put("segs.yaml", &lookup("served"));
     mem.put("other.yaml", &lookup("refused"));
     let store = Arc::new(MemoryStore::new());
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), store.clone());
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
-        stores: BTreeMap::from([("mem".to_owned(), store.clone() as Arc<dyn Store>)]),
+        stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,

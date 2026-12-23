@@ -3399,9 +3399,8 @@ impl Loader {
     fn tell_served(&mut self, set: &str) {
         for (flag, segment) in std::mem::take(&mut self.made.undefined) {
             let found = (set.to_owned(), flag, segment);
-            if !self.warned_undefined.contains(&found) {
+            if self.warned_undefined.insert(found.clone()) {
                 tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "the rule uses a segment that is not defined: it matches nobody");
-                self.warned_undefined.insert(found);
             }
         }
         let Some((files, rejected, handle)) = self.made.provider.take() else {
@@ -3523,7 +3522,7 @@ impl Loader {
                         // their content stays what was served, also that of the entries listed above
                         let good = self.good.get(&def.name);
                         self.made.content.segments =
-                            good.map(|good| good.segments.clone()).unwrap_or_default();
+                            good.map_or_else(BTreeMap::new, |good| good.segments.clone());
                         return Some(handle);
                     }
                     // a taken-over flag set is not built without the segments that it was served with
