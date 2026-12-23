@@ -301,6 +301,9 @@ impl Flusher {
     /// #     ) -> BoxFuture<'a, Result<(), UsageError>> {
     /// #         Box::pin(async { Ok(()) })
     /// #     }
+    /// #     fn kind(&self) -> &'static str {
+    /// #         "discard"
+    /// #     }
     /// # }
     ///
     /// let settings = FlushSettings {
