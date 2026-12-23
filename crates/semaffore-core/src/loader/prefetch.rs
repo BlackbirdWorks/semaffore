@@ -4,12 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Loader, SetDef, require_yaml};
-use crate::source::{ObjectInfo, SourceError};
+use crate::source::{ObjectInfo, SourceError, Version};
 
 /// The most pages one folder is listed for in a pass (`maxGroupPages`).
 const MAX_PAGES: usize = 2;
 /// The passes a folder stays per key before one listing tries it again (`perKeyRetryPasses`).
 const RETRY_PASSES: u64 = 10;
+/// The passes a key that was missing is not asked for again: the first wait, and each one is `MISS_GROWTH` times the one
+/// before, up to `MAX_MISS_SKIP` (`firstMissSkip`, `missGrowth`, `maxMissSkip`).
+const FIRST_MISS_SKIP: u64 = 2;
+const MISS_GROWTH: u64 = 2;
+const MAX_MISS_SKIP: u64 = 8;
 
 /// A connection and a folder of it.
 type Group = (String, String);
@@ -22,6 +27,54 @@ pub(super) struct Folders {
     per_key: BTreeMap<Group, u64>,
     // a scan the request limit cut
     partial: BTreeMap<Group, Scan>,
+    // the keys that were asked for alone and were missing
+    misses: BTreeMap<Group, Miss>,
+}
+
+/// A flag file or segments file that was missing: not asked for again before the pass `retry_at`, while the flag set
+/// files that name it are the ones that did then.
+#[derive(Debug, Clone)]
+struct Miss {
+    files: BTreeSet<Version>,
+    retry_at: u64,
+    interval: u64,
+}
+
+/// The flag set files that name a key; `None` once the flag set of the bootstrap names it, which has no file that could
+/// change and is always asked.
+type Namers = Option<BTreeSet<Version>>;
+
+impl Folders {
+    /// Ask for the missing files again at the next pass, whatever their wait says.
+    pub(super) fn forget_missing(&mut self) {
+        self.misses.clear();
+    }
+
+    fn backed_off(&self, key: &Group, namers: &Namers) -> bool {
+        self.misses.get(key).is_some_and(|miss| {
+            self.pass < miss.retry_at
+                && namers
+                    .as_ref()
+                    .is_some_and(|files| files.is_subset(&miss.files))
+        })
+    }
+
+    /// The record of a key that was asked for alone in this pass and is missing.
+    fn missed(&self, key: &Group, namers: &Namers) -> Option<Miss> {
+        let files = namers.clone()?;
+        let interval = self
+            .misses
+            .get(key)
+            .filter(|miss| miss.files == files)
+            .map_or(FIRST_MISS_SKIP, |miss| {
+                miss.interval.saturating_mul(MISS_GROWTH).min(MAX_MISS_SKIP)
+            });
+        Some(Miss {
+            files,
+            retry_at: self.pass.saturating_add(interval),
+            interval,
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -50,23 +103,33 @@ impl Loader {
     /// them. A refusal of the limit is counted when a build asks for what was refused.
     pub(super) async fn prefetch(&mut self, defs: &[SetDef], only: Option<usize>) {
         let mut prefixes: Vec<Group> = Vec::new();
-        let mut keys: Vec<Group> = Vec::new();
+        let mut keys: BTreeMap<Group, Namers> = BTreeMap::new();
+        // every key a flag set names, also of the places this pass does not look at: their records stay
+        let mut known: BTreeSet<Group> = BTreeSet::new();
         for def in defs {
-            if def.cached
+            let left = def.cached
                 || only.is_some_and(|place| place != def.place)
-                || super::over_entries(def).is_some()
-            {
-                continue;
-            }
+                || super::over_entries(def).is_some();
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
             for entry in def.entries.iter().chain(segments.into_iter().flatten()) {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);
-                if !self.sources.contains_key(connection) {
+                if let Some(key) = &entry.key {
+                    known.insert((connection.clone(), key.clone()));
+                }
+                if left || !self.sources.contains_key(connection) {
                     continue;
                 }
                 match (&entry.key, &entry.prefix) {
                     (Some(key), _) if require_yaml(key).is_ok() => {
-                        keys.push((connection.clone(), key.clone()));
+                        let namers = keys
+                            .entry((connection.clone(), key.clone()))
+                            .or_insert_with(|| Some(BTreeSet::new()));
+                        match (namers.as_mut(), &def.file) {
+                            (Some(files), Some(_)) => {
+                                files.insert(def.object_version.clone());
+                            }
+                            _ => *namers = None,
+                        }
                     }
                     (None, Some(prefix)) => prefixes.push((connection.clone(), prefix.clone())),
                     _ => {}
@@ -79,16 +142,23 @@ impl Loader {
         }
         let mut named: BTreeSet<Group> = BTreeSet::new();
         let mut wanted: BTreeMap<Group, BTreeSet<String>> = BTreeMap::new();
-        for (connection, key) in keys {
+        self.folders.pass = self.folders.pass.saturating_add(1);
+        for ((connection, key), namers) in &keys {
             let group = (connection.clone(), folder_of(&key).to_owned());
             named.insert(group.clone());
-            if let Some(found) = self.round.covering(&connection, &key) {
-                self.round.keep(&connection, &key, true, &found);
-            } else if self.round.listing(&connection, &key, true).is_none() {
-                wanted.entry(group).or_default().insert(key);
+            if let Some(found) = self.round.covering(connection, key) {
+                self.round.keep(connection, key, true, &found);
+            } else if self
+                .folders
+                .backed_off(&(connection.clone(), key.clone()), namers)
+            {
+                // a key that was missing is not looked for again yet: no request at all
+                self.round.keep(connection, key, true, &[]);
+            } else if self.round.listing(connection, key, true).is_none() {
+                wanted.entry(group).or_default().insert(key.clone());
             }
         }
-        self.folders.pass = self.folders.pass.saturating_add(1);
+        let mut alone_keys: Vec<Group> = Vec::new();
         self.folders
             .per_key
             .retain(|group, _| named.contains(group));
@@ -109,9 +179,44 @@ impl Loader {
             if alone || !lists || self.folders.per_key.contains_key(&group) {
                 for key in &members {
                     self.probe(&group.0, key, true).await;
+                    alone_keys.push((group.0.clone(), key.clone()));
                 }
-            } else if self.list_folder(&group, &members).await {
-                self.folders.per_key.insert(group, pass);
+            } else {
+                let fell_back = self.list_folder(&group, &members).await;
+                if !fell_back.is_empty() {
+                    alone_keys.extend(fell_back.into_iter().map(|key| (group.0.clone(), key)));
+                    self.folders.per_key.insert(group, pass);
+                }
+            }
+        }
+        self.note_misses(&known, &keys, &alone_keys);
+    }
+
+    /// Remember the keys this pass asked for alone and found missing, and forget the ones that are there now or are no
+    /// longer named (`noteMisses`).
+    fn note_misses(
+        &mut self,
+        known: &BTreeSet<Group>,
+        keys: &BTreeMap<Group, Namers>,
+        asked: &[Group],
+    ) {
+        let mut misses = std::mem::take(&mut self.folders.misses);
+        misses.retain(|key, _| {
+            known.contains(key)
+                && self
+                    .round
+                    .listing(&key.0, &key.1, true)
+                    .is_none_or(|found| found.is_empty())
+        });
+        self.folders.misses = misses;
+        for key in asked {
+            let missing = self
+                .round
+                .listing(&key.0, &key.1, true)
+                .is_some_and(|found| found.is_empty());
+            let namers = keys.get(key).filter(|_| missing);
+            if let Some(miss) = namers.and_then(|namers| self.folders.missed(key, namers)) {
+                self.folders.misses.insert(key.clone(), miss);
             }
         }
     }
@@ -130,11 +235,11 @@ impl Loader {
         }
     }
 
-    /// The pages of a folder for the keys wanted in it; whether some of them then had to be asked for alone.
-    async fn list_folder(&mut self, group: &Group, members: &BTreeSet<String>) -> bool {
+    /// The pages of a folder for the keys wanted in it; the ones that then had to be asked for alone.
+    async fn list_folder(&mut self, group: &Group, members: &BTreeSet<String>) -> Vec<String> {
         let (connection, folder) = group;
         let Some(source) = self.sources.get(connection).map(std::sync::Arc::clone) else {
-            return false;
+            return Vec::new();
         };
         // a key that the scan did not look for may be on a page it has passed: such a scan starts again
         let mut scan = self
@@ -183,7 +288,7 @@ impl Loader {
             }
         }
         let found_all = all(&scan.seen);
-        let mut fell_back = false;
+        let mut fell_back = Vec::new();
         for key in members {
             if let Some(info) = scan.seen.get(key) {
                 self.round
@@ -196,7 +301,7 @@ impl Loader {
                     self.round.fail(connection, key, true, error);
                 }
             } else {
-                fell_back = true;
+                fell_back.push(key.clone());
                 self.probe(connection, key, true).await;
             }
         }

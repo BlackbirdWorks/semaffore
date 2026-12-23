@@ -3781,6 +3781,12 @@ impl Loader {
         self.marked_pass(only, &AtomicBool::new(false)).await
     }
 
+    /// The next pass asks for the missing files again, whatever their wait says: a caller asked for it (semaphore
+    /// `clearMisses` of a nudge).
+    pub(crate) fn forget_missing(&mut self) {
+        self.folders.forget_missing();
+    }
+
     /// [`Loader::pass_place`] under a bound: whoever drops it at the bound sets `abandoned` first, for the span.
     pub(crate) async fn marked_pass(
         &mut self,

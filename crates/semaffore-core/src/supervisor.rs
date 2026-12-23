@@ -167,6 +167,9 @@ async fn gated_pass(
     gate: Option<&Refresher>,
 ) -> Option<bool> {
     if let Some(gate) = gate {
+        if gate.is_asked() {
+            lane.forget_missing();
+        }
         gate.begin();
         lane.link_next_pass(gate.take_causes());
     }

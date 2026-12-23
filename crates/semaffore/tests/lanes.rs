@@ -42,6 +42,8 @@ const OTHER_KEY: &str = "bmV3LWtleQ==";
 struct Double {
     files: Mutex<BTreeMap<String, String>>,
     lists: watch::Sender<u64>,
+    /// Listings of anything else: the requests for flag files.
+    file_lists: std::sync::atomic::AtomicU64,
     hang: AtomicBool,
     fail: AtomicBool,
     /// A prefix that can never be listed.
@@ -102,6 +104,7 @@ impl Double {
             list_fails: Mutex::new(None),
             files: Mutex::new(files),
             lists: watch::channel(0).0,
+            file_lists: std::sync::atomic::AtomicU64::new(0),
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
             denied: Mutex::new(None),
@@ -213,6 +216,9 @@ impl Source for Double {
                 if let Some(error) = fails {
                     return Err(error());
                 }
+            }
+            if !prefix.starts_with("set") {
+                self.file_lists.fetch_add(1, Ordering::SeqCst);
             }
             let files = self.files();
             Ok(files
@@ -748,6 +754,27 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
         da.lists() >= 5 && db.lists() >= 2
     })
     .await;
+    rig.stopped().await;
+}
+
+/// Go `nudged` (`clearMisses`): a pass that a caller asked for looks again for a missing file, one of the schedule that
+/// is inside its wait does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_asked_pass_looks_again_for_a_missing_file() {
+    let a = Double::new(SET, ONE);
+    a.files().remove("f.yaml");
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    let asked = || a.file_lists.load(Ordering::SeqCst);
+    rig.passes(1).await;
+    assert_eq!(asked(), 1);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(asked(), 1, "inside the wait");
+    let gate = rig.places.get(0).unwrap().clone();
+    // the pass has a failure or not: only that it ran counts here
+    let ran = tokio::time::timeout(GUARD, gate.refresh()).await;
+    assert!(ran.is_ok(), "the asked pass ended");
+    assert_eq!(asked(), 2, "asked for, so looked for again");
     rig.stopped().await;
 }
 

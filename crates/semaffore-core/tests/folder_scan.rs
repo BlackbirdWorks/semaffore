@@ -610,3 +610,60 @@ async fn a_flag_set_file_over_a_bound_is_refused_without_a_request() {
         }
     }
 }
+
+/// Go `TestSource_Poll_MissingFileBackoff`: a key that the store says is missing is asked for after two passes, then
+/// four, then eight, and at once when its flag set file changes. It is never read.
+#[tokio::test]
+async fn a_missing_file_is_asked_for_less_often_until_its_set_file_changes() {
+    let store = Store::paged(1000);
+    store.set("a", &["elsewhere/a.yaml".to_owned()]);
+    let mut rig = Rig::new(&store, None);
+    let mut heads = Vec::new();
+    let mut gets = Vec::new();
+    for _ in 0..16 {
+        let counts = rig.pass().await;
+        heads.push(counts.1);
+        gets.push(counts.2);
+    }
+    assert_eq!(heads, [1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+    // the flag set file alone, once
+    assert_eq!(gets.iter().sum::<u64>(), 1);
+    store.put(
+        "sets/a.yaml",
+        "# changed\napiKeys: [key-a]\nflags:\n  - {key: elsewhere/a.yaml}\n",
+    );
+    assert_eq!(rig.pass().await.1, 1, "the set file changed");
+    store.put("elsewhere/a.yaml", FLAG);
+    store.put(
+        "sets/a.yaml",
+        "apiKeys: [key-a]\nflags:\n  - {key: elsewhere/a.yaml}\n",
+    );
+    assert_eq!(rig.pass().await, (1, 1, 2), "found again");
+    assert_eq!(rig.flags(), 1);
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_BackoffKeepsTheFolder`: while the flag set waits for its missing
+/// files the folder is not forgotten: they are asked for by key, never paged through again.
+#[tokio::test]
+async fn the_wait_for_a_missing_file_keeps_the_folder_asked_by_key() {
+    let store = Store::paged(1000);
+    let _ = store.flag_files("flags/foreign-", 3000);
+    store.set(
+        "s",
+        &[
+            "flags/missing-1.yaml".to_owned(),
+            "flags/missing-2.yaml".to_owned(),
+        ],
+    );
+    let mut rig = Rig::new(&store, None);
+    assert_eq!(
+        rig.pass().await,
+        (3, 2, 1),
+        "the source, two pages, two keys"
+    );
+    for round in 2..=12 {
+        let (lists, heads, _) = rig.pass().await;
+        assert_eq!(lists, 1, "pass {round}: the source only, never the folder");
+        assert!(heads == 0 || heads == 2, "pass {round}: {heads}");
+    }
+}
