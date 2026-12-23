@@ -16,8 +16,9 @@ const SCENARIOS_DIR = path.join(PROVIDER_TESTS_DIR, 'ofrep-scenarios');
 // RELAY_BIN, else the debug binary of this repository
 const RELAY_BIN = process.env.RELAY_BIN || path.resolve(PROVIDER_TESTS_DIR, '..', 'target', 'debug', 'semaffore');
 
-// the public test key of the scenario files, which hold a placeholder in its place
-const API_KEY = Buffer.from('YXV0aG9yaXplZF90b2tlbg==', 'base64').toString();
+// the scenario files hold this placeholder where their public test key was; a store is served to it as it is, so no key
+// is written to disk
+const API_KEY = '__SCENARIO_API_KEY__';
 // what the relay logs when a listener cannot bind because the port is in use
 const PORT_TAKEN = 'Address already in use';
 const READY_TIMEOUT_MS = 20000;
@@ -54,8 +55,8 @@ function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once('error', reject);
-    // no host: the relay listens on every address, so the port must be free on every one
-    server.listen(0, () => {
+    // a port free on loopback; one that another address holds makes the start fail, which is tried again
+    server.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
       server.close(() => resolve(port));
     });

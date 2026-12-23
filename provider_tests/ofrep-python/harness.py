@@ -1,10 +1,9 @@
 """Helper of the Python OFREP provider suite: the relay (the real binary, a file store), and the readers of the
 language neutral files. Port of semaphore's ofrep-scenarios/py/harness.py; it mirrors ../js/harness.js."""
 
-import base64
+import http.client
 import json
 import os
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -17,9 +16,9 @@ SCENARIOS_DIR = PROVIDER_TESTS_DIR / "ofrep-scenarios"
 # RELAY_BIN, else the debug binary of this repository
 RELAY_BIN = os.environ.get("RELAY_BIN") or str(PROVIDER_TESTS_DIR.parent / "target" / "debug" / "semaffore")
 
-# the public test key of the scenario files, which hold PLACEHOLDER in its place
-API_KEY = base64.b64decode("YXV0aG9yaXplZF90b2tlbg==").decode()
-PLACEHOLDER = "__SCENARIO_API_KEY__"
+# the scenario files hold this placeholder where their public test key was; the committed store is served as it is, so
+# the placeholder is the key and no key is written to disk
+API_KEY = "__SCENARIO_API_KEY__"
 # what the relay logs when a listener cannot bind because the port is in use
 PORT_TAKEN = "Address already in use"
 READY_TIMEOUT_S = 20
@@ -48,16 +47,9 @@ def checked_scenarios():
 
 def _free_port():
     with socket.socket() as sock:
-        # no host: the relay listens on every address, so the port must be free on every one
-        sock.bind(("", 0))
+        # a port free on loopback; one that another address holds makes the start fail, which is tried again
+        sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-
-def _copy_store(directory):
-    """One generation: the fixture store, committed under ../store (the flags of flags.yaml served to API_KEY)."""
-    shutil.copytree(SCENARIOS_DIR / "store", directory)
-    flag_set = directory / "flagsets" / "integration.yaml"
-    flag_set.write_text(flag_set.read_text().replace(PLACEHOLDER, API_KEY))
 
 
 class Relay:
@@ -91,8 +83,8 @@ def _start_once():
     port = _free_port()
     ops_port = _free_port()
     work = tempfile.TemporaryDirectory(prefix="ofrep-relay-")
-    store = Path(work.name) / "store"
-    _copy_store(store)
+    # the fixture store, committed: the flags of flags.yaml served to API_KEY
+    store = SCENARIOS_DIR / "store"
     text = (PROVIDER_TESTS_DIR / "bootstrap.yaml").read_text()
     text = (
         text.replace('address: ":1031"', f'address: ":{port}"')
@@ -124,7 +116,7 @@ def _start_once():
         # (another process may hold the port this one failed to bind), and it is still running
         log_text = relay.log()
         listening = f'"address":":{port}"' in log_text and f'"address":":{ops_port}"' in log_text
-        if listening and _ready(f"http://127.0.0.1:{ops_port}") and process.poll() is None:
+        if listening and _ready(ops_port) and process.poll() is None:
             return relay
         if time.monotonic() > deadline:
             process.kill()
@@ -134,15 +126,15 @@ def _start_once():
         time.sleep(POLL_S)
 
 
-def _ready(url):
-    import urllib.error
-    import urllib.request
-
+def _ready(ops_port):
+    connection = http.client.HTTPConnection("127.0.0.1", ops_port, timeout=2)
     try:
-        with urllib.request.urlopen(f"{url}/readyz", timeout=2) as res:
-            return res.status == 200
-    except (urllib.error.URLError, OSError):
+        connection.request("GET", "/readyz")
+        return connection.getresponse().status == 200
+    except (http.client.HTTPException, OSError):
         return False
+    finally:
+        connection.close()
 
 
 def start_fixture_relay():
