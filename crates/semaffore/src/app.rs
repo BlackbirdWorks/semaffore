@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap_traced, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -27,6 +27,7 @@ use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
@@ -294,8 +295,17 @@ pub async fn run_with(
     let hangup = signal(SignalKind::hangup());
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let parts = from_bootstrap(&bootstrap).await?;
-    let telemetry = Telemetry::start(&bootstrap, &parts.settings.version, variables).await?;
+    // before the wiring: the first dial of a connection starts there, and its span needs the tracer
+    let version = format!("v{VERSION}");
+    let telemetry = Telemetry::start(&bootstrap, &version, variables).await?;
+    let parts = match Box::pin(from_bootstrap_traced(&bootstrap, telemetry.tracer.as_ref())).await {
+        Ok(parts) => parts,
+        Err(error) => {
+            // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
+            telemetry.shutdown(TELEMETRY_BOUND).await;
+            return Err(error.into());
+        }
+    };
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();

@@ -36,7 +36,7 @@ use semaffore_core::segments::{
     Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
+use semaffore_core::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
 use thiserror::Error;
 
 mod connector;
@@ -138,6 +138,8 @@ pub struct GlideOptions {
     pub system_roots: Option<dial::SystemRoots>,
     /// The wait between the tries of the connection that is not made yet; `None` is a timer. A test drives it.
     pub retry_waiter: Option<RetryWaiter>,
+    /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
+    pub dial_tracer: Option<DialTracer>,
 }
 
 impl GlideOptions {
@@ -167,6 +169,22 @@ impl GlideOptions {
 /// ```
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+/// The tracer that the task which dials the connection starts its spans in.
+///
+/// ```
+/// use semaffore_valkey::GlideOptions;
+///
+/// assert!(GlideOptions::default().dial_tracer.is_none());
+/// ```
+#[derive(Clone)]
+pub struct DialTracer(pub SharedTracer);
+
+impl std::fmt::Debug for DialTracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DialTracer")
+    }
+}
 
 impl std::fmt::Debug for RetryWaiter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1043,6 +1061,7 @@ impl ValkeyStore {
             bound: connect_timeout,
             retry: CONNECT_RETRY,
             waiter: options.waiter(),
+            tracer: options.dial_tracer.clone(),
             endpoint: Arc::clone(&endpoint),
             phases: Arc::clone(&phases),
         });

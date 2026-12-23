@@ -5,17 +5,18 @@
 #![cfg(test)]
 
 use std::process::Command as Process;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_config::{Bootstrap, Connection};
+use semaffore_config::{Bootstrap, Connection, ValkeyConnection};
 use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store};
 use semaffore_core::trace::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
-use semaffore_testhelpers::{free_port, wait_until};
-use semaffore_valkey::{GlideOptions, ValkeyStore};
+use semaffore_testhelpers::{ManualWaiter, free_port, wait_until};
+use semaffore_valkey::{DialTracer, GlideOptions, RetryWaiter, ValkeyStore};
 
 // valkey 9.1
 const IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
@@ -222,7 +223,7 @@ async fn connect(server: &Server) -> (ValkeyStore, InMemorySpanExporter, OtelTra
     connect_port(server.port).await
 }
 
-async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
+fn connection(port: u16) -> ValkeyConnection {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
     );
@@ -230,22 +231,106 @@ async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTrac
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    let store = ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+    conn.clone()
+}
+
+fn settings() -> Settings {
+    Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: semaffore_otel::Variables::default(),
+    }
+}
+
+async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
+    let store = ValkeyStore::connect_with("v", &connection(port), &GlideOptions::default())
         .await
         .unwrap();
     let exporter = InMemorySpanExporter::default();
-    let tracer = OtelTracer::with_simple_exporter(
-        &Settings {
-            endpoint: None,
-            service_name: None,
-            sampler: None,
-            skip_paths: Vec::new(),
-            trusted_caller: false,
-            version: "test".to_owned(),
-            ca_pem: None,
-            variables: semaffore_otel::Variables::default(),
-        },
-        exporter.clone(),
-    );
+    let tracer = OtelTracer::with_simple_exporter(&settings(), exporter.clone());
     (store, exporter, tracer)
+}
+
+/// Semaphore's client traces each dial it makes (`valkeyotel` `trackDialing`): a client span `valkey.dial` of the server
+/// address, a root when the dial is background work. The class of a failure stands where semaphore has the error text.
+#[tokio::test]
+async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
+    struct Case {
+        name: &'static str,
+        port: u16,
+        status: opentelemetry::trace::Status,
+        class: Option<&'static str>,
+    }
+    let server = Server::start_as(false).await;
+    let cases = [
+        Case {
+            name: "a store that answers",
+            port: server.port,
+            status: opentelemetry::trace::Status::Ok,
+            class: None,
+        },
+        Case {
+            name: "nothing listens",
+            port: free_port(),
+            status: opentelemetry::trace::Status::error("refused"),
+            class: Some("refused"),
+        },
+    ];
+    for case in cases {
+        let exporter = InMemorySpanExporter::default();
+        let tracer = Arc::new(OtelTracer::with_simple_exporter(
+            &settings(),
+            exporter.clone(),
+        ));
+        let waiter = Arc::new(ManualWaiter::default());
+        let options = GlideOptions {
+            dial_tracer: Some(DialTracer(tracer)),
+            retry_waiter: Some(RetryWaiter(waiter)),
+            ..GlideOptions::default()
+        };
+        let store = ValkeyStore::connect_with("v", &connection(case.port), &options)
+            .await
+            .unwrap();
+        let ended = async || !exporter.get_finished_spans().unwrap().is_empty();
+        assert!(
+            wait_until(Duration::from_millis(20), Duration::from_secs(30), ended).await,
+            "{}",
+            case.name
+        );
+        let spans = exporter.get_finished_spans().unwrap();
+        let dial = &spans[0];
+        assert_eq!(dial.name, "valkey.dial", "{}", case.name);
+        assert_eq!(dial.span_kind, SpanKind::Client, "{}", case.name);
+        assert_eq!(
+            dial.parent_span_id,
+            opentelemetry::trace::SpanId::INVALID,
+            "{}",
+            case.name
+        );
+        assert_eq!(dial.status, case.status, "{}", case.name);
+        let port = case.port.to_string();
+        let mut want = vec![
+            ("semaphore.work", "background"),
+            ("db.system", "valkey"),
+            ("server.address", "127.0.0.1"),
+            ("server.port", port.as_str()),
+        ];
+        want.extend(case.class.map(|class| ("error.type", class)));
+        let got: Vec<(String, String)> = dial
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+            .collect();
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        assert_eq!(got, want, "{}", case.name);
+        drop(store);
+    }
 }

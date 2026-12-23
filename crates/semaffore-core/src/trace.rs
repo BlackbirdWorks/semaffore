@@ -339,6 +339,13 @@ pub trait Tracer: Send + Sync {
     /// under a request (`semaphore.work = background`).
     fn background(&self, component: Component, operation: &str) -> Box<dyn Span>;
 
+    /// Start the root span of a dial the relay makes in the background: kind client, `semaphore.work = background`,
+    /// under no other span (Go `valkeyotel` `valkey.dial`). `None` when this tracer has no such span.
+    fn dial(&self, name: &'static str) -> Option<Box<dyn Span>> {
+        let _ = name;
+        None
+    }
+
     /// Start a background root span with span links to triggering requests (Go `tracing.Background` with `WithLinks`).
     fn background_linked(
         &self,

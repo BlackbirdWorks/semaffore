@@ -21,7 +21,7 @@ use semaffore_core::segments::{
     BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
 };
 use semaffore_core::source::Source;
-use semaffore_core::trace::PassTrace;
+use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::{Settings, StoreWait};
@@ -29,7 +29,7 @@ use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = "0.0.0.0:1031";
@@ -237,8 +237,21 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
 pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
+    Box::pin(from_bootstrap_traced(bootstrap, None)).await
+}
+
+/// [`from_bootstrap`] with the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
+///
+/// # Errors
+///
+/// As [`from_bootstrap`].
+pub async fn from_bootstrap_traced(
+    bootstrap: &Bootstrap,
+    tracer: Option<&SharedTracer>,
+) -> Result<Parts, WireError> {
+    let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
-    let usage = usage_exporter(bootstrap).await?;
+    let usage = usage_exporter(bootstrap, dial_tracer.clone()).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
@@ -267,7 +280,13 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 if bootstrap_reads_flags_from(bootstrap, name) {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
-                let store = valkey_store(name, valkey, call_timeout(bootstrap), &mut gates).await?;
+                let store = valkey_store(
+                    (name, valkey),
+                    call_timeout(bootstrap),
+                    &mut gates,
+                    dial_tracer.clone(),
+                )
+                .await?;
                 if store.read_only_endpoint() {
                     read_only.push(name.clone());
                 }
@@ -482,6 +501,7 @@ fn instance_id() -> String {
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
+    dial_tracer: Option<DialTracer>,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     // one exporter is served, the first by name
     let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
@@ -522,6 +542,7 @@ async fn usage_exporter(
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
     let options = GlideOptions {
         default_io_timeout: Some(EXPORTER_TIMEOUT),
+        dial_tracer,
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with(connection, valkey, &options).await?;
@@ -688,13 +709,17 @@ struct Gates {
 }
 
 async fn valkey_store(
-    name: &str,
-    valkey: &semaffore_config::ValkeyConnection,
+    (name, valkey): (&str, &semaffore_config::ValkeyConnection),
     call_timeout: Duration,
     gates: &mut Gates,
+    dial_tracer: Option<DialTracer>,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
+    let options = GlideOptions {
+        dial_tracer,
+        ..GlideOptions::default()
+    };
     let store = Arc::new(
-        ValkeyStore::connect(name, valkey)
+        Box::pin(ValkeyStore::connect_with(name, valkey, &options))
             .await?
             .with_call_timeout(call_timeout),
     );
