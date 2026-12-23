@@ -24,7 +24,7 @@
 use std::collections::HashSet;
 
 use semaffore_core::segments::{Command, MetaRead, Reply, Store};
-use semaffore_core::source::{FolderPage, Source, SourceError};
+use semaffore_core::source::{ObjectInfo, Source, SourceError};
 
 /// The objects of a source under test, key and body.
 pub const SOURCE_OBJECTS: [(&str, &str); 5] = [
@@ -59,6 +59,19 @@ pub async fn source(source: &dyn Source) {
     }
 }
 
+/// The keys of an answer; a source may say [`SourceError::NotFound`] for an empty one.
+fn keys(found: Result<Vec<ObjectInfo>, SourceError>) -> Result<Vec<String>, SourceError> {
+    match found {
+        Ok(found) => Ok(found.into_iter().map(|o| o.key).collect()),
+        Err(SourceError::NotFound) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn owned(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_owned()).collect()
+}
+
 async fn listings(source: &dyn Source) {
     let cases: [(&str, &str, &[&str]); 4] = [
         (
@@ -90,13 +103,8 @@ async fn listings(source: &dyn Source) {
         ("nothing below the prefix", "none/", &[]),
     ];
     for (name, prefix, want) in cases {
-        let listed = match source.list(prefix).await {
-            Ok(listed) => listed,
-            Err(SourceError::NotFound) => Vec::new(),
-            Err(error) => panic!("list, {name}: {error}"),
-        };
-        let keys: Vec<&str> = listed.iter().map(|o| o.key.as_str()).collect();
-        assert_eq!(keys, want, "list, {name}");
+        let listed = keys(source.list(prefix).await);
+        assert_eq!(listed, Ok(owned(want)), "list, {name}");
     }
 }
 
@@ -107,34 +115,28 @@ async fn heads(source: &dyn Source) {
         ("a missing object", "conf/none.yaml", &[]),
     ];
     for (name, key, want) in cases {
-        let found = match source.head(key).await.0 {
-            Ok(found) => found,
-            Err(SourceError::NotFound) => Vec::new(),
-            Err(error) => panic!("head, {name}: {error}"),
-        };
-        let keys: Vec<&str> = found.iter().map(|o| o.key.as_str()).collect();
-        assert_eq!(keys, want, "head, {name}");
+        let found = keys(source.head(key).await.0);
+        assert_eq!(found, Ok(owned(want)), "head, {name}");
     }
 }
 
 async fn reads(source: &dyn Source) {
     for (key, body) in SOURCE_OBJECTS {
         let read = source.read(key).await;
-        let object = read.unwrap_or_else(|error| panic!("read {key}: {error}"));
         assert_eq!(
-            (object.key.as_str(), object.body.as_slice()),
-            (key, body.as_bytes()),
+            read.as_ref().map(|o| (o.key.as_str(), o.body.as_slice())),
+            Ok((key, body.as_bytes())),
             "read {key}"
         );
+        let stamp = read.ok().map(|o| o.version);
         // the loader reads an object again only when the listed stamp changes
         let listed = source.head(key).await.0.unwrap_or_default();
         let listed: Vec<_> = listed.iter().map(|o| (&o.version, o.size)).collect();
         let size = u64::try_from(body.len()).ok();
         assert!(
             matches!(listed.as_slice(), [(version, told)]
-                if **version == object.version && (told.is_none() || *told == size)),
-            "stamp and size of {key}: listed {listed:?}, read {:?}",
-            object.version
+                if Some(*version) == stamp.as_ref() && (told.is_none() || *told == size)),
+            "stamp and size of {key}: listed {listed:?}, read {stamp:?}"
         );
     }
     assert_eq!(
@@ -147,9 +149,9 @@ async fn reads(source: &dyn Source) {
 async fn folders(source: &dyn Source) {
     let (mut keys, mut token) = (Vec::new(), None::<String>);
     loop {
-        let page: Result<FolderPage, SourceError> =
-            source.list_folder("conf/", token.as_deref()).await;
-        let page = page.unwrap_or_else(|error| panic!("list_folder: {error}"));
+        let page = source.list_folder("conf/", token.as_deref()).await;
+        assert!(page.is_ok(), "list_folder: {page:?}");
+        let page = page.unwrap_or_default();
         keys.extend(page.entries.into_iter().map(|o| o.key));
         token = page.next;
         if token.is_none() {
@@ -219,19 +221,17 @@ async fn versions(store: &dyn Store) {
     let (key, _) = VERSION_KEY;
     // the token is the store's own: it is only compared with what the same store answered before
     let value = store.version(key).await;
-    let value = value.unwrap_or_else(|error| panic!("version: {error}"));
-    assert!(value.is_some(), "version: a key that exists has a token");
-    assert_eq!(
-        store.version(key).await,
-        Ok(value.clone()),
-        "version, again"
+    assert!(
+        matches!(value, Ok(Some(_))),
+        "version: a key that exists has a token, got {value:?}"
     );
+    assert_eq!(store.version(key).await, value, "version, again");
     assert_eq!(store.version(MISSING).await, Ok(None), "version, missing");
     let keys = [key.to_owned(), MISSING.to_owned()];
     let watched = store.watch(&keys, &[MISSING.to_owned()]).await;
     assert_eq!(
         watched.map(|read| (read.versions, read.meta)),
-        Ok((vec![Ok(value), Ok(None)], vec![MetaRead::Absent])),
+        Ok((vec![value.clone(), Ok(None)], vec![MetaRead::Absent])),
         "watch"
     );
 }
