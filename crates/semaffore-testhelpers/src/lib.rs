@@ -709,9 +709,17 @@ pub async fn probe_store(
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{SegmentSetup, Segments, SystemTicker};
+/// use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, SystemTicker};
 ///
-/// let setup = SegmentSetup::new(Arc::new(SystemTicker::start()), 256);
+/// let setup = SegmentSetup {
+///     states: ConnStates::default(),
+///     call: CallBound::default(),
+///     stores: Default::default(),
+///     prefixes: Default::default(),
+///     clock: Arc::new(SystemTicker::start()),
+///     lru: None,
+///     max_id: 0,
+/// };
 /// let segments = semaffore_testhelpers::checked_by_file(setup.build(&[]), &setup, []);
 /// assert!(!segments.needs_probe("a"));
 /// ```
@@ -779,7 +787,7 @@ pub async fn run_relay(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> 
 /// use semaffore_core::ratelimit::Monotonic;
 ///
 /// let limited = semaffore_testhelpers::limited(
-///     semaffore_testhelpers::FailingSource::new(),
+///     semaffore_testhelpers::FailingSource::default(),
 ///     1,
 ///     Monotonic::start(),
 /// );
