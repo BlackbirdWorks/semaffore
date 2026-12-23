@@ -1211,19 +1211,20 @@ impl Segments {
     ) -> Prefetched {
         let mut pairs: Vec<(&str, String)> = Vec::new();
         // many flags name the same term: its attribute is read once
-        let mut seen: Vec<&SegmentTerm> = Vec::new();
+        let mut seen: HashSet<&SegmentTerm> = HashSet::new();
+        // two attributes may name one id: the store is asked about it once
+        let mut asked: HashSet<(&str, String)> = HashSet::new();
         for term in terms {
-            if seen.contains(&term) {
+            if !seen.insert(term) {
                 continue;
             }
-            seen.push(term);
             if !self.defines(&term.name) {
                 continue;
             }
             let Some(id) = subject_of(ctx, &term.path).as_ref().and_then(segment_id) else {
                 continue;
             };
-            if !pairs.iter().any(|(n, i)| *n == term.name && *i == id) {
+            if asked.insert((term.name.as_str(), id.clone())) {
                 pairs.push((term.name.as_str(), id));
             }
         }
@@ -1596,8 +1597,8 @@ impl Segments {
                 SegmentState::NotMember
             });
         }
-        drop(guard);
-        seg.held.store(Arc::new(None));
+        // only the set that was seen: a refresh may have held a fresh one since
+        seg.held.compare_and_swap(&*guard, Arc::new(None));
         None
     }
 
