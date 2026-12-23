@@ -283,6 +283,37 @@ impl Flusher {
 
     /// The settings the flusher was built with: what the `retry` block and the other keys of the exporter entry came
     /// to, so that an operator's values can be checked without a store that fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
+    /// use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
+    /// # use semaffore_core::source::BoxFuture;
+    /// # struct Discard;
+    /// # impl UsageSink for Discard {
+    /// #     fn export<'a>(
+    /// #         &'a self,
+    /// #         _: &'a [UsageRecord],
+    /// #         _: usize,
+    /// #     ) -> BoxFuture<'a, Result<(), UsageError>> {
+    /// #         Box::pin(async { Ok(()) })
+    /// #     }
+    /// # }
+    ///
+    /// let settings = FlushSettings {
+    ///     retry: RetrySettings {
+    ///         max_attempts: 7,
+    ///         ..RetrySettings::default()
+    ///     },
+    ///     ..FlushSettings::default()
+    /// };
+    /// // `Discard` is a `UsageSink` that drops what it is given
+    /// let flusher = Flusher::new("usage", Arc::new(UsageLedger::new()), Arc::new(Discard), settings);
+    /// assert_eq!(flusher.settings(), settings);
+    /// ```
     #[must_use]
     pub const fn settings(&self) -> FlushSettings {
         self.settings
