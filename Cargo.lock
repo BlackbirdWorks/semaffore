@@ -923,6 +923,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3405,13 +3414,13 @@ name = "semaffore-config"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "constant_time_eq",
  "jiff",
  "proptest",
  "semaffore-testhelpers",
  "semaffore-yaml",
  "serde",
  "serde_json",
- "subtle",
  "thiserror 2.0.21",
  "yaml_serde",
 ]
