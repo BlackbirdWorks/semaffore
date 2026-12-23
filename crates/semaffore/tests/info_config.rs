@@ -2,6 +2,7 @@
 //! (`fixtures/info_config`), and the counters behind it.
 
 #![cfg(test)]
+use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -68,7 +69,7 @@ struct Steered {
 impl Source for Steered {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         if self.deny.load(Ordering::SeqCst) {
-            return Box::pin(async { Err(SourceError::Failed("denied".to_owned())) });
+            return Box::pin(async { Err(SourceError::failed(Class::Other, "denied")) });
         }
         self.files.list(prefix)
     }

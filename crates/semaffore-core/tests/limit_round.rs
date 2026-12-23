@@ -1,13 +1,14 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
+use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::ratelimit::{Elapsed, Limited};
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -45,7 +46,7 @@ impl Files {
     fn request(&self) -> Result<(), SourceError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         if self.fail_next.swap(false, Ordering::SeqCst) {
-            return Err(SourceError::Failed("service".to_owned()));
+            return Err(SourceError::failed(Class::Other, "service"));
         }
         Ok(())
     }
@@ -433,7 +434,7 @@ impl Source for Paged {
                 .fetch_add(1, Ordering::SeqCst)
                 .saturating_add(1);
             if page < u64::from(self.pages) {
-                (Err(SourceError::Failed(REFUSED.to_owned())), true)
+                (Err(SourceError::Throttled), true)
             } else {
                 (Ok(Vec::new()), true)
             }

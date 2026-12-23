@@ -13,7 +13,6 @@ use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections,
 };
-use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -68,10 +67,10 @@ impl Source for Mem {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             if self.refuse_list.load(Ordering::SeqCst) {
-                return Err(SourceError::Failed(REFUSED.to_owned()));
+                return Err(SourceError::Throttled);
             }
             if self.fail_prefix.lock().unwrap().as_deref() == Some(prefix) {
-                return Err(SourceError::Failed("service".to_owned()));
+                return Err(SourceError::failed(Class::Other, "service"));
             }
             Ok(self
                 .files
@@ -94,7 +93,7 @@ impl Source for Mem {
             self.gets.fetch_add(1, Ordering::SeqCst);
             let down = self.down.lock().unwrap().contains(key);
             if down {
-                return Err(SourceError::Failed("service".to_owned()));
+                return Err(SourceError::failed(Class::Other, "service"));
             }
             let found = self.files.lock().unwrap().get(key).cloned();
             let (stamp, body) = found.ok_or(SourceError::NotFound)?;

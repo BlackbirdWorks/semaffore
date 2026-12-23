@@ -5,6 +5,7 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
+use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +16,7 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::{Elapsed, Monotonic, REFUSED};
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::Places;
 use semaffore_core::report::IncompleteSource;
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
@@ -156,7 +157,7 @@ impl Double {
             permit.forget();
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(SourceError::Failed("down".to_owned()));
+            return Err(SourceError::failed(Class::Other, "down"));
         }
         Ok(())
     }
@@ -234,7 +235,7 @@ impl Source for Double {
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains(&key)
             {
-                return Err(SourceError::Failed("down".to_owned()));
+                return Err(SourceError::failed(Class::Other, "down"));
             }
             let text = self
                 .files()
@@ -1116,11 +1117,11 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
     let cases = [
         Case {
             name: "the flag file cannot be read",
-            error: || SourceError::Failed("down".to_owned()),
+            error: || SourceError::failed(Class::Other, "down"),
         },
         Case {
             name: "the request limit cuts the pass",
-            error: || SourceError::Failed(REFUSED.to_owned()),
+            error: || SourceError::Throttled,
         },
     ];
     for case in cases {
@@ -1188,7 +1189,7 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
             .read_fails
             .lock()
             .unwrap_or_else(PoisonError::into_inner) =
-            Some(|| SourceError::Failed("down".to_owned()));
+            Some(|| SourceError::failed(Class::Other, "down"));
         let before = rig.status.passes();
         // another spelling of the prefix: a new place that covers the flag set file
         rig.sources.send_replace(vec![SetSource {
@@ -1242,7 +1243,7 @@ fn content_cases() -> [ContentCase; 6] {
         ContentCase {
             name: "the first listing fails",
             entries: KEYS,
-            listing: Some(|| SourceError::Failed("down".to_owned())),
+            listing: Some(|| SourceError::failed(Class::Other, "down")),
             first: (&[], None),
             later: &["p/f.yaml"],
             changed: false,
@@ -1251,7 +1252,7 @@ fn content_cases() -> [ContentCase; 6] {
         ContentCase {
             name: "the request limit refuses the first listing",
             entries: KEYS,
-            listing: Some(|| SourceError::Failed(REFUSED.to_owned())),
+            listing: Some(|| SourceError::Throttled),
             first: (&[], None),
             later: &["p/f.yaml"],
             changed: false,

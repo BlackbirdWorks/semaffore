@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ratelimit::REFUSED;
 use crate::source::{ObjectInfo, SourceError, Version};
 
 /// A round that needs more passes than this is told to the operator, once.
@@ -129,7 +128,8 @@ impl Round {
             SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
-            | SourceError::Failed(_) => return,
+            | SourceError::Throttled
+            | SourceError::Failed { .. } => return,
         };
         self.answers
             .insert((connection.to_owned(), key.to_owned()), found);
@@ -182,12 +182,12 @@ impl Round {
             Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
                 self.paid = true;
             }
-            Err(SourceError::Failed(text)) if text == REFUSED => {
+            Err(SourceError::Throttled) => {
                 self.refused = self.refused.saturating_add(1);
                 self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
             Err(
-                SourceError::Failed(_)
+                SourceError::Failed { .. }
                 | SourceError::BadKey
                 | SourceError::RootUnavailable
                 | SourceError::Denied,
