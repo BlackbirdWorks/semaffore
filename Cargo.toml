@@ -69,8 +69,12 @@ as_conversions = "deny"
 arithmetic_side_effects = "deny"
 
 # Release binaries carry no debug symbols; build and registry paths are remapped by the release build (.goreleaser.yaml).
+# Whole-program optimisation: most of a request is library code (HTTP parsing, routing, runtime). Unwinding stays, the
+# panic catch needs it.
 [profile.release]
 strip = true
+lto = "fat"
+codegen-units = 1
 
 # Pin libyaml-rs to our fork with the O(1)-amortized simple_keys scanner fix (closes #123; upstream yaml/yaml-serde#1).
 # Patching crates-io ensures both semaffore-yaml and yaml_serde share the single fixed libyaml-rs crate.
