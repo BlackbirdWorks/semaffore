@@ -363,6 +363,7 @@ fn a_request_is_in_the_exported_request_duration_metric() {
 }
 
 fn request_duration_over(tls: bool) {
+    let case = if tls { "TLS" } else { "cleartext" };
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
     let (exports, exported) = mpsc::channel();
@@ -402,7 +403,7 @@ fn request_duration_over(tls: bool) {
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
-    assert!(ready(&mut relay, ops), "{}", relay.output());
+    assert!(ready(&mut relay, ops), "{case}: {}", relay.output());
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
     let request = "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
@@ -418,7 +419,7 @@ fn request_duration_over(tls: bool) {
     let code: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
     // the stop flushes the metrics
     relay.signal("TERM");
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert_eq!(relay.code(), Some(0), "{case}: {}", relay.output());
 
     let mut metrics = Vec::new();
     while let Ok(request) = exported.recv_timeout(scaled(BOUND)) {
@@ -431,7 +432,7 @@ fn request_duration_over(tls: bool) {
     }
     assert!(
         holds(&metrics, b"http.server.request.duration"),
-        "no metrics export held the request duration"
+        "{case}: no metrics export held the request duration"
     );
     let want: [(&str, &str); 5] = [
         ("http.request.method", "POST"),
@@ -443,7 +444,7 @@ fn request_duration_over(tls: bool) {
     for (key, value) in want {
         assert!(
             holds(&metrics, &string_attribute(key, value)),
-            "{key}={value} is not in the export"
+            "{case}: {key}={value} is not in the export"
         );
     }
     // `AnyValue { int_value }`, a varint of two bytes for a status
@@ -455,9 +456,12 @@ fn request_duration_over(tls: bool) {
     .concat();
     assert!(
         holds(&metrics, &status),
-        "status {code} is not in the export"
+        "{case}: status {code} is not in the export"
     );
-    assert!(!holds(&metrics, b"error.type"), "Go sets no error.type");
+    assert!(
+        !holds(&metrics, b"error.type"),
+        "{case}: Go sets no error.type"
+    );
     // Go names the server only by a configured name, and the relay configures none
     for absent in [b"server.address".as_slice(), b"server.port"] {
         assert!(!holds(&metrics, absent), "the request names no server");
