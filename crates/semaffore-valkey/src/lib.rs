@@ -1853,7 +1853,8 @@ impl ValkeyStore {
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
         // which client serves the call is known once the connection is made
-        if self.phases.ready().await.is_err() {
+        let made = tokio::time::timeout_at(deadline, self.phases.ready()).await;
+        if !matches!(made, Ok(Ok(()))) {
             return Err(self.not_connected(trace));
         }
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
