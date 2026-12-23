@@ -298,7 +298,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         run: |
-          rustup toolchain install
+          .github/ci-scripts/pgo-step.sh rustup toolchain install
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh train "$RUNNER_TEMP/pgo-instrumented/semaffore-instrumented" "$RUNNER_TEMP/arm64-raw"
       - name: Upload the profile
         id: upload
@@ -331,7 +331,7 @@ jobs:
     needs: [plan, pgo-arm64]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 135
     outputs:
       pgo-failed: ${{ steps.report.outputs.failed }}
     permissions:
@@ -392,8 +392,8 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
-          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-step.sh .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
+          .github/ci-scripts/pgo-step.sh rustup component add llvm-tools-preview
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Upload the optimised arm64 binary for its check
         id: upload
@@ -442,7 +442,7 @@ jobs:
             dist/*.json
           retention-days: 3
           if-no-files-found: error
-      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      # A report only, after everything that ships: it cannot change a binary, and the job limit has room for its 15 minutes.
       - name: Measure plain against PGO (report only)
         id: measure
         continue-on-error: true
@@ -461,7 +461,7 @@ jobs:
     # whatever became of the arm64 profile
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry-run == 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 135
     outputs:
       pgo-failed: ${{ steps.report.outputs.failed }}
     permissions:
@@ -507,7 +507,7 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          rustup component add llvm-tools-preview
+          .github/ci-scripts/pgo-step.sh rustup component add llvm-tools-preview
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" prebuilt "$RUNNER_TEMP/pgo-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Say that plain binaries ship, when the step above did not finish
         if: steps.pgo.outcome != 'success'
@@ -546,7 +546,8 @@ jobs:
             release/THIRD_PARTY_LICENSES.txt
           retention-days: 3
           if-no-files-found: error
-      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      # A report only, after everything that ships: it cannot change a binary, and the job limit has room for its 15
+      # minutes. `release` waits for this job, so it can delay the publish by up to that.
       - name: Measure plain against PGO (report only)
         id: measure
         continue-on-error: true
@@ -595,7 +596,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         run: |
-          rustup toolchain install
+          .github/ci-scripts/pgo-step.sh rustup toolchain install
           dir="$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu"
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh check "$dir/semaffore"
       - name: Say that the plain arm64 binary ships, when the check did not pass
@@ -614,7 +615,8 @@ jobs:
           .github/ci-scripts/pgo-report.sh \
             "download the optimised binary" "$DOWNLOAD" "" \
             "run the training workload against it" "$CHECK" "$CHECK_CAUSE"
-      # A report only, after everything that ships: its own step and time limit, so it can neither change nor lose a binary.
+      # A report only, after the check: it cannot change a binary, and the job limit has room for its 15 minutes.
+      # `release` waits for this job, so it can delay the publish by up to that.
       - name: Measure plain against PGO (report only)
         id: measure
         if: steps.check.outcome == 'success'

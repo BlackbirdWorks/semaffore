@@ -57,10 +57,12 @@ the step log has the rest.
 
 The summaries of `build` (amd64) and `arm64 optimised binary check` (arm64) hold the requests per second, p50 and p99
 of the training workload against the plain and the optimised binary. A step of its own measures them, after everything
-that ships. It reports and gates nothing: when it fails, the summary says "not measured", the job `outcome of the run`
-does not repeat it, and the same binaries ship. A dry run builds and checks the same way and publishes nothing; it
-lists the size and SHA-256 of the optimised binaries. The optimised binary is not bit-for-bit reproducible, because
-each profile run differs a little; signatures, attestations and SBOMs are made of the file that is published.
+that ships. Measuring cannot change a binary, and its 15 minutes are inside the job's time limit. The publish waits
+for both jobs, so measuring can delay it by up to 15 minutes in each. It reports and gates nothing: when it fails, the
+summary says "not measured", the job `outcome of the run` does not repeat it, and the same binaries ship. A dry run
+builds and checks the same way and publishes nothing; it lists the size and SHA-256 of the optimised binaries. The
+optimised binary is not bit-for-bit reproducible, because each profile run differs a little; signatures, attestations
+and SBOMs are made of the file that is published.
 
 To build one yourself (Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 
