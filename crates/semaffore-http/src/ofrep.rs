@@ -1,16 +1,18 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
+use percent_encoding::percent_decode_str;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -19,7 +21,8 @@ use serde_json::{Map, Number, Value};
 use crate::auth::{Refusal, authenticate};
 use crate::configsync;
 use crate::etag;
-use crate::server::AppState;
+use crate::request::utf8_lossy_per_byte;
+use crate::server::{AppState, EVALUATE_BULK};
 use semaffore_core::evaluation;
 use semaffore_core::state::{FlagSetState, Snapshot};
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
@@ -462,19 +465,30 @@ fn flag_set_of(
     authenticate(&state.registry.load(), headers).map_err(refused)
 }
 
+/// The flag key of the path, its escapes decoded, one U+FFFD for each byte that is not UTF-8, as Go writes it.
+fn flag_key_of(path: &str) -> String {
+    let raw = path
+        .strip_prefix(EVALUATE_BULK)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or_default();
+    let bytes: Cow<'_, [u8]> = percent_decode_str(raw).into();
+    utf8_lossy_per_byte(&bytes).into_owned()
+}
+
 /// `POST /ofrep/v1/evaluate/flags/{flagKey}`.
 pub async fn evaluate_one(
     State(state): State<AppState>,
-    Path(flag_key): Path<String>,
     trace: Option<Extension<Trace>>,
     request: Request,
 ) -> Response {
     // the headers are taken out of the request: the `HeaderMap` extractor would copy them
-    let (Parts { headers, .. }, body) = request.into_parts();
+    let (Parts { headers, uri, .. }, body) = request.into_parts();
     let set = match flag_set_of(&state, &headers) {
         Ok(set) => set,
         Err(response) => return response,
     };
+    // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
+    let flag_key = flag_key_of(uri.path());
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
         Ok(context) => context,
         Err(err) => {

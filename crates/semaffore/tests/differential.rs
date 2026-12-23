@@ -787,6 +787,24 @@ fn corpus() -> Vec<Case> {
             .json(r#"{"context":{"targetingKey":"alice"}}"#),
         );
     }
+    // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
+    let bad = format!("{one}a%ff%e2%82");
+    let context = r#"{"context":{"targetingKey":"u1"}}"#;
+    v.extend([
+        case("route/flag-key-not-utf8-no-key", "POST", &bad).json(context),
+        case("route/flag-key-not-utf8-wrong-key", "POST", &bad)
+            .key(&wrong)
+            .json(context),
+        case("route/flag-key-not-utf8", "POST", &bad)
+            .key(&k)
+            .json(context),
+        case("route/flag-key-not-utf8-bad-body", "POST", &bad)
+            .key(&k)
+            .json("{"),
+        case("route/flag-key-not-utf8-no-context", "POST", &bad)
+            .key(&k)
+            .json("{}"),
+    ]);
     for i in 0..50 {
         v.push(ev(
             &format!("rollout/key-{i:02}"),
