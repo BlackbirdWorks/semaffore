@@ -84,6 +84,11 @@ fn a_reload_and_a_publication_never_undo_each_other() {
 // Go `keyindex`: a key longer than every configured one is refused before it is hashed.
 #[test]
 fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set() {
+    struct Case {
+        name: &'static str,
+        presented: String,
+        want: Option<&'static str>,
+    }
     // two keys of different length, decoded so that no secret text is in the source
     const SHORT: &str = "dGVzdA==";
     const LONGEST: &str = "dGVuYW50LWtleS1kaWZm";
@@ -96,11 +101,6 @@ fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set() {
     )]);
     let short = decode_base64(SHORT).unwrap();
     let longest = decode_base64(LONGEST).unwrap();
-    struct Case {
-        name: &'static str,
-        presented: String,
-        want: Option<&'static str>,
-    }
     let cases = [
         Case {
             name: "the shorter key",

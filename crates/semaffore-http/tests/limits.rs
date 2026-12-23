@@ -634,7 +634,7 @@ mod rows {
         loop {
             let mut reply = Vec::new();
             tokio::select! {
-                () = tokio::time::sleep_until(began + next) => {
+                () = tokio::time::sleep_until(began.checked_add(next).expect("in range")) => {
                     reply = frame(PING, 0, 0, &[0; 8]);
                     if ask_after.is_some_and(|after| began.elapsed() >= after) {
                         ask_after = None;
@@ -643,7 +643,7 @@ mod rows {
                         let block = [0x82, 0x86, 0x41, 1, b'x', 0x04, 3, b'/', b'o', b'k'];
                         reply.extend(frame(1, 0x05, 1, &block));
                     }
-                    next += CLIENT_PING;
+                    next = next.saturating_add(CLIENT_PING);
                 }
                 read = client.read(&mut chunk) => match read {
                     Ok(0) | Err(_) => return (asked, goaway),
@@ -651,7 +651,8 @@ mod rows {
                 },
             }
             while let Some(&[a, b, c, kind, flags]) = seen.first_chunk::<5>() {
-                let end = 9 + usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+                let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+                let end = length.saturating_add(9);
                 if seen.len() < end {
                     break;
                 }
