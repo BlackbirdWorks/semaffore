@@ -2546,6 +2546,21 @@ impl Loader {
         );
     }
 
+    /// A flag set file with nothing to read now: the problem is noted and the last good version, if any, stays served.
+    fn hold_set(
+        &mut self,
+        id: &ObjectId,
+        (kind, reason): (ProblemKind, &str),
+        previous: Option<Arc<SetFile>>,
+    ) -> Option<Arc<SetFile>> {
+        let kept = previous.is_some();
+        self.note_set(id, kind, reason.to_owned(), kept);
+        if kept {
+            self.set_read = SetRead::Held;
+        }
+        previous
+    }
+
     async fn set_file(
         &mut self,
         connection: &str,
@@ -2584,28 +2599,12 @@ impl Loader {
             }
             // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Missing,
-                    "the object does not exist".to_owned(),
-                    kept,
-                );
-                if kept {
-                    self.set_read = SetRead::Held;
-                }
-                return previous;
+                let problem = (ProblemKind::Missing, "the object does not exist");
+                return self.hold_set(&id, problem, previous);
             }
             Err(SourceError::Empty) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Empty,
-                    "the object is empty".to_owned(),
-                    kept,
-                );
-                if kept {
-                    self.set_read = SetRead::Held;
-                }
-                return previous;
+                let problem = (ProblemKind::Empty, "the object is empty");
+                return self.hold_set(&id, problem, previous);
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
