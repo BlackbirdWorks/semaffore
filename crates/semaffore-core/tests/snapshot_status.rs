@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -173,7 +174,12 @@ async fn a_snapshot_answers_by_what_the_store_last_said() {
                 let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
                     std::time::Duration::ZERO
                 });
-                assert_eq!(segments.watch_pass("a", Due::ALL).await, 1, "{}", row.name);
+                assert_eq!(
+                    segments.watch_pass_traced("a", Due::ALL, None).await,
+                    1,
+                    "{}",
+                    row.name
+                );
             }
             Setup::Overdue => {
                 let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
@@ -184,7 +190,9 @@ async fn a_snapshot_answers_by_what_the_store_last_said() {
             }
             Setup::NeverLoaded | Setup::FirstLoadFailed | Setup::Loaded | Setup::Missing => {}
         }
-        let got = segments.prefetch(&[("sa", row.id)]).await;
+        let got = segments
+            .prefetch_traced(&[("sa", row.id)], &Trace::off())
+            .await;
         let subject = serde_json::Value::String(row.id.to_owned());
         let have = (
             got.state("sa", Some(&subject)),

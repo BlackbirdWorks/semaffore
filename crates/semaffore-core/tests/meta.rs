@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -33,7 +34,7 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     semaffore_rules::SegmentLookup::state(
         &got,
         name,
@@ -266,7 +267,7 @@ async fn pass(segments: &Segments) -> usize {
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
             segments
-                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
+                .watch_pass_traced(&connection, semaffore_core::segments::Due::ALL, None)
                 .await,
         );
     }

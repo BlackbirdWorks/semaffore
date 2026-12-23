@@ -1123,7 +1123,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
         async move { check.check_now("a", &["a".to_owned()]).await }
     });
     // the pass is asked after the span of the check started
-    let asked = async || places.asked_places().contains(&0);
+    let asked = async || semaffore_testhelpers::asked_places(&places).contains(&0);
     assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), asked).await);
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());

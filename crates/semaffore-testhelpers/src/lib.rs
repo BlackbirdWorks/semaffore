@@ -23,6 +23,27 @@ pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use wait::wait_until;
 
+/// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+/// use semaffore_core::poll::{TimerWaiter, Waiter};
+/// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+/// use semaffore_core::refresh::Places;
+///
+/// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+/// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+/// let places = Places::new(2, Duration::from_secs(1), &clock, &waiter);
+/// assert!(semaffore_testhelpers::asked_places(&places).is_empty());
+/// ```
+#[must_use]
+pub fn asked_places(places: &Places) -> Vec<usize> {
+    (0..64)
+        .filter(|place| places.get(*place).is_some_and(|gate| gate.is_asked()))
+        .collect()
+}
+
 /// One entry for the `connections:` section: a file connection that a flag source can name.
 pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 
@@ -37,6 +58,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::refresh::Places;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };

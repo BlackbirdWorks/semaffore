@@ -1223,13 +1223,6 @@ impl ValkeyStore {
         self.reconnect.as_ref()
     }
 
-    /// Does a read that failed on the network run again, inside the one deadline of the call (semaphore
-    /// `NetworkRetry`: a `retry` block that does not say `attempts: 0`)?
-    #[must_use]
-    pub const fn retries_reads(&self) -> bool {
-        self.read_retry
-    }
-
     /// How many sends the lookup calls made so far: each try of a batch counts, a retry and the plain send after a
     /// refused transaction included.
     #[must_use]
@@ -1322,24 +1315,6 @@ impl ValkeyStore {
         .is_ok_and(|r| r.is_ok());
         self.note(answered);
         answered
-    }
-
-    /// The error a `PING` gets, `None` when it is answered; a `PING` that is not answered in time is a
-    /// [`GlideError::Timeout`]. The text may name the address: it is for the rows that read the real error of the
-    /// client, never for a log.
-    pub async fn ping_error(&self) -> Option<GlideError> {
-        let mut pipeline = pipe();
-        pipeline.cmd("PING");
-        match tokio::time::timeout(
-            self.io_timeout.max(Duration::from_secs(1)),
-            self.run(&pipeline),
-        )
-        .await
-        {
-            Ok(Ok(_)) => None,
-            Ok(Err(err)) => Some(err),
-            Err(_) => Some(GlideError::Timeout("no answer in time".to_owned())),
-        }
     }
 
     /// Wait until the server answers, for at most `limit`.

@@ -15,6 +15,7 @@ use semaffore_core::poll::{Check, Class, Waiter};
 use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
@@ -280,7 +281,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
 }
 
 async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool) {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     let subject = Value::String(id.to_owned());
     (
         got.state(name, Some(&subject)),
@@ -432,7 +433,10 @@ async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     let before = (server.calls("smismember"), server.calls("exists"));
     let tx_before = (server.calls("multi"), server.calls("exec"));
     let got = segments
-        .prefetch(&[("s", "alice"), ("k", "alice"), ("gone", "alice")])
+        .prefetch_traced(
+            &[("s", "alice"), ("k", "alice"), ("gone", "alice")],
+            &Trace::off(),
+        )
         .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
@@ -462,7 +466,9 @@ async fn atomic_false_sends_no_transaction() {
     ]);
     let segments = segments(server.store_with(", atomic: false").await, DEFS);
     let before = (server.calls("multi"), server.calls("exec"));
-    let got = segments.prefetch(&[("s", "alice")]).await;
+    let got = segments
+        .prefetch_traced(&[("s", "alice")], &Trace::off())
+        .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
     let after = (server.calls("multi"), server.calls("exec"));
@@ -669,7 +675,9 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
         store.declare(&ProbePlan::of(&plain));
         assert_eq!(store.probe().await, Check::Passed, "{atomic}");
         let segments = segments(Arc::clone(&store), &defs);
-        let got = segments.prefetch(&names.map(|n| (n, "alice"))).await;
+        let got = segments
+            .prefetch_traced(&names.map(|n| (n, "alice")), &Trace::off())
+            .await;
         let subject = Value::String("alice".to_owned());
         for name in names {
             assert_eq!(
@@ -755,7 +763,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
         )
         .await;
         let segments = segments(store, &defs(unknown));
-        let got = segments.prefetch(&wanted).await;
+        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
         for (segment, id) in &wanted {
             let subject = Value::String((*id).to_owned());
             let want = if unknown.contains(segment) {
@@ -1026,7 +1034,10 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
     let trips = segments.stats().round_trips;
     let got = segments
-        .prefetch(&[("s", "carol"), ("k", "carol"), ("gone", "carol")])
+        .prefetch_traced(
+            &[("s", "carol"), ("k", "carol"), ("gone", "carol")],
+            &Trace::off(),
+        )
         .await;
     let subject = Value::String("carol".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
@@ -1801,7 +1812,10 @@ async fn one_segment_answers_an_error() {
         ]);
         let segments = segments(server.store_with(extra).await, YAML);
         let got = segments
-            .prefetch(&[("s", "alice"), ("w", "alice"), ("w", "zed")])
+            .prefetch_traced(
+                &[("s", "alice"), ("w", "alice"), ("w", "zed")],
+                &Trace::off(),
+            )
             .await;
         let has = |name: &str, id: &str| {
             let subject = Value::String(id.to_owned());
@@ -1837,7 +1851,7 @@ async fn the_key_check_of_a_set_fails() {
     server.cli(&["ACL", "SETUSER", "default", "-exists"]);
     let segments = segments(server.store_with(", atomic: false").await, YAML);
     let got = segments
-        .prefetch(&[("gone", "alice"), ("gone", "zed")])
+        .prefetch_traced(&[("gone", "alice"), ("gone", "zed")], &Trace::off())
         .await;
     for (id, want) in [
         ("alice", (SegmentState::Member, false)),
@@ -2366,10 +2380,7 @@ async fn the_start_check_classes_of_real_errors() {
             .await
             .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
         if got != Check::Failed(want, "") {
-            let raw = store.ping_error().await;
-            bad.push(format!(
-                "{name}: want {want:?}, got {got:?}, raw error {raw:?}"
-            ));
+            bad.push(format!("{name}: want {want:?}, got {got:?}"));
         }
     }
     // the ACL denial of a probe command
@@ -2405,7 +2416,7 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 /// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
 async fn tick(segments: &Segments, at: u64) -> usize {
     let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
-    segments.watch_pass("v", due).await
+    segments.watch_pass_traced("v", due, None).await
 }
 
 thread_local! {
@@ -2585,7 +2596,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
     servers.get(1).unwrap().signal("stop");
     for (atomic, segments) in &stores {
-        let got = segments.prefetch(&wanted).await;
+        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
         for (segment, id) in &wanted {
             let subject = Value::String((*id).to_owned());
             let want = if on_victim.iter().any(|n| n == segment) {
@@ -2657,7 +2668,7 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
     }
     for (atomic, segments) in &stores {
         for round in 0..2 {
-            let got = segments.prefetch(&wanted).await;
+            let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
             for (segment, id) in &wanted {
                 let subject = Value::String((*id).to_owned());
                 assert_eq!(
@@ -2679,9 +2690,9 @@ async fn healthy_stay_answered(
     only_healthy: &[(&str, &str)],
 ) {
     for round in 0..2 {
-        let got = segments.prefetch(all).await;
+        let got = segments.prefetch_traced(all, &Trace::off()).await;
         let asked = Instant::now();
-        let after = segments.prefetch(only_healthy).await;
+        let after = segments.prefetch_traced(only_healthy, &Trace::off()).await;
         let took = asked.elapsed();
         assert!(
             took < Duration::from_secs(1),
@@ -2767,7 +2778,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     }
     servers.get(1).unwrap().signal("pause");
     for (atomic, segments) in &stores {
-        let got = segments.prefetch(&only_healthy).await;
+        let got = segments.prefetch_traced(&only_healthy, &Trace::off()).await;
         for (segment, id) in &only_healthy {
             let subject = Value::String((*id).to_owned());
             assert_eq!(
@@ -2776,7 +2787,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
                 "{atomic}: healthy only: {segment}"
             );
         }
-        let got = segments.prefetch(&all).await;
+        let got = segments.prefetch_traced(&all, &Trace::off()).await;
         for (segment, id) in &all {
             let subject = Value::String((*id).to_owned());
             let want = if hung.iter().any(|n| n == segment) {
@@ -2851,7 +2862,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         .chain(&healthy)
         .map(|n| (n.as_str(), "alice"))
         .collect();
-    let got = segments.prefetch(&all).await;
+    let got = segments.prefetch_traced(&all, &Trace::off()).await;
     for (segment, id) in &all {
         let subject = Value::String((*id).to_owned());
         let want = if *segment == hung {
@@ -3490,6 +3501,69 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
     );
 }
 
+/// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
+/// `attempts: 0`; the count never bounds it. Each row makes its connection, loses the server and counts the sends of
+/// one more read.
+#[tokio::test]
+async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
+    struct Row {
+        name: &'static str,
+        extra: &'static str,
+        retried: bool,
+    }
+    let row = |name, extra, retried| Row {
+        name,
+        extra,
+        retried,
+    };
+    let rows = [
+        row("no retry block", "", false),
+        row("an empty block", ", retry: {}", true),
+        row("attempts 0", ", retry: {attempts: 0}", false),
+        row("attempts 1", ", retry: {attempts: 1}", true),
+        row("attempts 10", ", retry: {attempts: 10}", true),
+        row("a backoff only", ", retry: {backoff: 10ms}", true),
+    ];
+    let server = Server::start("retry-block").await;
+    let mut made = Vec::new();
+    for row in rows {
+        let yaml = format!(
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 500ms, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+            server.address(),
+            row.extra
+        );
+        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+            panic!("{}: no valkey connection", row.name);
+        };
+        let store = Arc::new(
+            ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+                .await
+                .unwrap(),
+        );
+        let segments = segments(Arc::clone(&store), ONE_SET);
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::NotMember, false),
+            "{}",
+            row.name
+        );
+        made.push((row, store, segments));
+    }
+    drop(server);
+    for (row, store, segments) in made {
+        let before = store.lookup_sends();
+        assert_eq!(
+            state(&segments, "s", "bob").await,
+            (SegmentState::Unknown, true),
+            "{}",
+            row.name
+        );
+        let sends = store.lookup_sends().saturating_sub(before);
+        assert_eq!(sends > 1, row.retried, "{}: {sends} sends", row.name);
+    }
+}
+
 /// A primary with every slot and its replica: the relay reads from the primary only, so a replica that accepts and never
 /// answers when the relay connects holds neither the connect nor a lookup (semaphore answers the same).
 #[tokio::test]
@@ -3567,7 +3641,9 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
         store,
         "segments:\n  - {name: seg, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
     );
-    let got = segments.prefetch(&[("seg", "alice")]).await;
+    let got = segments
+        .prefetch_traced(&[("seg", "alice")], &Trace::off())
+        .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("seg", Some(&subject)), SegmentState::Member);
     replica.signal("unpause");

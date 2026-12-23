@@ -10,16 +10,17 @@ use std::task::Poll;
 
 use crate::{capture, decode};
 use jiff::Timestamp;
-use semaffore_core::evaluation::evaluate_one;
+use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::lanes::LaneKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
-    run_after_connections,
+    run_after_connections_refreshable,
 };
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context};
 use semaffore_http::server::{AppState, Settings, router, serve};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -422,7 +423,7 @@ async fn served(registry: &Registry, key: &str, flag: &str) -> Option<i64> {
         attributes: serde_json::Map::new(),
     };
     let clock = FixedClock("2025-06-15T12:00:00Z".parse().unwrap());
-    evaluate_one(&set, flag, &ctx, &clock)
+    evaluate_one_in(&set, flag, &ctx, &clock, &mut Child::default())
         .await
         .and_then(|o| o.value)
         .and_then(|value| value.as_i64())
@@ -1065,7 +1066,7 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
             spread: Spread::new(7),
             stop: stopped,
         };
-        run_after_connections(gate, polling).await
+        run_after_connections_refreshable(gate, polling, None).await
     });
     Wired {
         status: Arc::clone(status),

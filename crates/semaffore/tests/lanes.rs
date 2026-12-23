@@ -746,7 +746,7 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     rig.passes(2).await;
     let gate = rig.places.get(0).unwrap().clone();
     for asked in 1..=3 {
-        tokio::time::timeout(GUARD, gate.refresh())
+        tokio::time::timeout(GUARD, gate.refresh_for(None))
             .await
             .unwrap()
             .unwrap();
@@ -776,7 +776,7 @@ async fn an_asked_pass_looks_again_for_a_missing_file() {
     assert_eq!(asked(), 1, "inside the wait");
     let gate = rig.places.get(0).unwrap().clone();
     // the pass has a failure or not: only that it ran counts here
-    let ran = tokio::time::timeout(GUARD, gate.refresh()).await;
+    let ran = tokio::time::timeout(GUARD, gate.refresh_for(None)).await;
     assert!(ran.is_ok(), "the asked pass ended");
     assert_eq!(asked(), 2, "asked for, so looked for again");
     rig.stopped().await;
@@ -1165,12 +1165,12 @@ async fn a_source_list_followed_around_the_stop() {
         c.hang.store(true, Ordering::SeqCst);
         c.hold_drop.store(true, Ordering::SeqCst);
         let gate = rig.places.get(1).unwrap();
-        let check = tokio::spawn(async move { gate.refresh().await });
+        let check = tokio::spawn(async move { gate.refresh_for(None).await });
         b.parked().await;
         // an asked pass wakes the lane of its place only; a tick of the schedule goes to whichever lane waits. Its
         // answer is not waited for: the blocked thread below may hold the task that would get it
         let gate = rig.places.get(2).unwrap();
-        tokio::spawn(async move { gate.refresh().await });
+        tokio::spawn(async move { gate.refresh_for(None).await });
         c.parked().await;
 
         rig.sources.send_replace(vec![source_of(0)]);

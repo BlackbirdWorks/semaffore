@@ -99,17 +99,6 @@ pub struct PassReport {
     pub failures: usize,
 }
 
-/// A rule that uses a segment which is not defined (see [`Loader::undefined_segments`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UndefinedSegment {
-    /// The flag set that holds the flag.
-    pub flag_set: String,
-    /// The flag key.
-    pub flag: String,
-    /// The segment name the rule uses.
-    pub segment: String,
-}
-
 /// A place that could not be listed: the name of its connection and the reason.
 type ListingFailure = (String, String);
 type ObjectId = (String, String);
@@ -2083,20 +2072,6 @@ impl Loader {
         });
         self.listing_failures
             .push((connection.to_owned(), err.to_string()));
-    }
-
-    /// The rules that use a segment nobody defines: kept, they match nobody (as semaphore, which only warns). One entry
-    /// per (flag set, flag, segment), in order. The same facts are logged once as warnings.
-    #[must_use]
-    pub fn undefined_segments(&self) -> Vec<UndefinedSegment> {
-        self.warned_undefined
-            .iter()
-            .map(|(flag_set, flag, segment)| UndefinedSegment {
-                flag_set: flag_set.clone(),
-                flag: flag.clone(),
-                segment: segment.clone(),
-            })
-            .collect()
     }
 
     /// Leave out a flag whose `spanAttributes` names one of these request headers

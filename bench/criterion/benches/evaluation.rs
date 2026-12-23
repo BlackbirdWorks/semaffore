@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::{Flags, Layout, SegmentsDocument};
-use semaffore_core::evaluation::{evaluate_many, evaluate_one};
+use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
+use semaffore_core::trace::Child;
 use semaffore_eval::{Context, Queries};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use tokio::runtime::Runtime;
@@ -130,15 +131,19 @@ fn benches(c: &mut Criterion) {
         ("single_segment", "in-segment"),
     ] {
         c.bench_function(label, |b| {
-            b.to_async(&runtime)
-                .iter(|| evaluate_one(&set, name, &ctx, &clock));
+            b.to_async(&runtime).iter(|| async {
+                let mut span = Child::default();
+                evaluate_one_in(&set, name, &ctx, &clock, &mut span).await
+            });
         });
     }
     let bulk_set = flag_set(&bulk_yaml());
     let all = BTreeSet::new();
     c.bench_function("bulk_20", |b| {
-        b.to_async(&runtime)
-            .iter(|| evaluate_many(&bulk_set, &all, &ctx, &clock));
+        b.to_async(&runtime).iter(|| async {
+            let mut span = Child::default();
+            evaluate_many_in(&bulk_set, &all, &ctx, &clock, &mut span).await
+        });
     });
 }
 

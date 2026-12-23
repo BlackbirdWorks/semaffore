@@ -441,13 +441,7 @@ pub struct Polling {
 /// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
 /// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
 ///
-/// # Errors
-/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
-pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
-    run_after_connections_refreshable(gate, polling, None).await
-}
-
-/// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
+/// `places` are the checks that clients ask for ([`run_refreshable`]).
 ///
 /// # Errors
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
@@ -604,12 +598,7 @@ pub const HOLD_STEP: Duration = Duration::from_millis(100);
 
 /// Read again the held sets of lookup segments until `stop` turns true.
 ///
-/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
-pub async fn run_holder(registry: Arc<Registry>, waiter: &dyn Waiter, stop: watch::Receiver<bool>) {
-    run_holder_traced(registry, waiter, stop, None).await;
-}
-
-/// Like [`run_holder`], starting a `segments hold refresh` root span per connection with due held sets when `tracer` is set.
+/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
