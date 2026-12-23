@@ -2605,6 +2605,20 @@ impl Loader {
         }
     }
 
+    /// The claims that stand through a read that failed: none, and given up, when the failure drops them.
+    fn claims_kept(
+        &mut self,
+        id: &ObjectId,
+        claimed: Option<Arc<SetFile>>,
+        drops: bool,
+    ) -> Option<Arc<SetFile>> {
+        if drops {
+            self.give_up_claims(id);
+            return None;
+        }
+        claimed
+    }
+
     async fn set_file(
         &mut self,
         spec: &SetSource,
@@ -2668,10 +2682,7 @@ impl Loader {
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`), and so does a refusal of a
                 // file named by its key (`keepNamed`); a refused listed file loses them
                 let refusal_drops = err == SourceError::Denied && spec.key.is_none();
-                if refusal_drops {
-                    self.give_up_claims(&id);
-                }
-                if let Some(claimed) = claimed.filter(|_| !refusal_drops) {
+                if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
                     self.set_read = SetRead::BadKeys;
                     self.note_set(&id, kind, reason, false);
                     return Some(claimed);
