@@ -184,12 +184,13 @@ fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
 /// The 401 answer.
 #[must_use]
 pub fn refused(refusal: Refusal) -> Response {
-    json_body(
-        StatusCode::UNAUTHORIZED,
-        &Message {
-            message: refusal.message(),
-        },
-    )
+    let mut response = Response::new(Body::from(refusal.body()));
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    let headers = response.headers_mut();
+    // the headers of the main port are added to these: one allocation for all of them, not one per regrowth
+    headers.reserve(8);
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    response
 }
 
 /// The 404 answer of a path that is no route.

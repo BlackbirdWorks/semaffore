@@ -40,6 +40,20 @@ impl Refusal {
             Self::Bearer => "authenticating the API key: code=401, message=invalid key",
         }
     }
+
+    /// The whole 401 body, as the JSON encoder of the Go relay writes it (semaphore `refusedKey` and its siblings):
+    /// a constant, so that a refused request serialises nothing.
+    #[must_use]
+    pub const fn body(self) -> &'static str {
+        match self {
+            Self::Missing => "{\"message\":\"missing value in request header\"}\n",
+            Self::Invalid => "{\"message\":\"invalid value in request header\"}\n",
+            Self::Key => "{\"message\":\"Unauthorized\"}\n",
+            Self::Bearer => {
+                "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}\n"
+            }
+        }
+    }
 }
 
 /// The rule every candidate key obeys, applied to the raw header bytes as Go applies it to the raw string: not empty
