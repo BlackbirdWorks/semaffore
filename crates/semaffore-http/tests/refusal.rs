@@ -73,9 +73,9 @@ mod rows {
             lru: None,
             max_id: 0,
         };
-        let document = SegmentsDocument::from_yaml(
+        let document = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
             "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-        )
+        ))
         .expect("segments");
         let flags = Flags::from_yaml(
             "gated:\n  variations: {on: true, off: false}\n  targeting:\n    - name: beta\n      query: 'targetingKey in segment(\"beta\")'\n      variation: on\n  defaultRule: {variation: off}\n",
