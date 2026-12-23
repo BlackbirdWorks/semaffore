@@ -18,8 +18,9 @@ use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
 use futures_util::task::AtomicWaker;
 use hyper::body::{Body, Bytes, Frame, Incoming};
+use hyper::rt::Executor;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -77,8 +78,8 @@ pub struct Limits {
     pub read: Duration,
     /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
     /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of
-    /// `net/http`. HTTP/2: per stream, as the `http2` server of Go, which resets the stream; here it is checked each
-    /// time the body is polled, so a stream stalled on flow control is not reset by it.
+    /// `net/http`. HTTP/2: per stream, as the `http2` server of Go: a stream that has not handed all of its answer
+    /// to the connection by then, for want of a send window too, is reset.
     pub write: Option<Duration>,
     /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
     /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
@@ -611,10 +612,11 @@ async fn connection<S>(
 {
     match entry {
         None => {
+            let builder = builder(served.limits.write);
             let builder = if served.limits.h2c {
-                builder(Builder::new(TokioExecutor::new()))
+                builder
             } else {
-                builder(Builder::new(TokioExecutor::new())).http1_only()
+                builder.http1_only()
             };
             let conn = Conn {
                 stream,
@@ -629,7 +631,7 @@ async fn connection<S>(
                 return;
             };
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
-            let builder = builder(Builder::new(TokioExecutor::new()));
+            let builder = builder(served.limits.write);
             let builder = if h2 {
                 builder.http2_only()
             } else {
@@ -645,8 +647,35 @@ async fn connection<S>(
     }
 }
 
+/// Runs the HTTP/2 streams of a connection, each under the write limit, as the timer `net/http` arms for a stream.
+/// The limit of the response body is not enough: `hyper` does not poll a body while it waits for a send window.
+/// `hyper` gives no other handle on a stream, and dropping its task makes `h2` reset it, with `CANCEL`.
+#[derive(Debug, Clone, Copy)]
+struct Streams {
+    write: Option<Duration>,
+}
+
+impl<F> Executor<F> for Streams
+where
+    F: Future + Send + 'static,
+    F::Output: Send,
+{
+    fn execute(&self, stream: F) {
+        let until = self.write.map(|limit| {
+            let now = tokio::time::Instant::now();
+            now.checked_add(limit).unwrap_or(now)
+        });
+        // the stream is polled first, so one that ends at once arms no timer
+        match until {
+            Some(until) => drop(tokio::spawn(tokio::time::timeout_at(until, stream))),
+            None => drop(tokio::spawn(stream)),
+        }
+    }
+}
+
 /// The explicit bounds of both protocols.
-fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
+fn builder(write: Option<Duration>) -> Builder<Streams> {
+    let mut builder = Builder::new(Streams { write });
     builder
         .http1()
         .timer(TokioTimer::new())
@@ -857,6 +886,11 @@ impl Deadline {
 /// connection, and it fails at the write limit, as `WriteTimeout` of `net/http` covers the whole response.
 struct Sent {
     inner: axum::body::Body,
+    /// HTTP/2 only: the last byte of a data frame, held back to be a frame of its own. `hyper` asks for it at once
+    /// but sends it only once the window covers what is before it, so the stream lives, and can be reset, until the
+    /// whole answer has a window.
+    last: Option<Bytes>,
+    h2: bool,
     enter: Option<Enter>,
     until: Option<Deadline>,
 }
@@ -870,7 +904,12 @@ enum SentError {
 }
 
 impl Sent {
-    fn new(inner: axum::body::Body, enter: Enter, until: Option<tokio::time::Instant>) -> Self {
+    fn new(
+        inner: axum::body::Body,
+        enter: Enter,
+        until: Option<tokio::time::Instant>,
+        h2: bool,
+    ) -> Self {
         let held = if inner.is_end_stream() {
             None
         } else {
@@ -878,6 +917,8 @@ impl Sent {
         };
         Self {
             inner,
+            last: None,
+            h2,
             enter: held,
             until: until.map(Deadline::new),
         }
@@ -897,7 +938,10 @@ impl Body for Sent {
             this.enter = None;
             return Poll::Ready(Some(Err(SentError::Cut)));
         }
-        let polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if let Some(last) = this.last.take() {
+            return Poll::Ready(Some(Ok(Frame::data(last))));
+        }
+        let mut polled = Pin::new(&mut this.inner).poll_frame(cx);
         if polled.is_pending()
             && this
                 .until
@@ -907,15 +951,23 @@ impl Body for Sent {
             this.enter = None;
             return Poll::Ready(Some(Err(SentError::Cut)));
         }
-        if matches!(polled, Poll::Ready(None)) || this.inner.is_end_stream() {
+        // over HTTP/2 the request stays open until `hyper` drops the body: the last frame may still wait for a window
+        if !this.h2 && (matches!(polled, Poll::Ready(None)) || this.inner.is_end_stream()) {
             this.enter = None;
             this.until = None;
+        }
+        if this.h2
+            && let Poll::Ready(Some(Ok(frame))) = &mut polled
+            && let Some(data) = frame.data_mut()
+            && data.len() > 1
+        {
+            this.last = Some(data.split_off(data.len().saturating_sub(1)));
         }
         polled.map(|frame| frame.map(|frame| frame.map_err(SentError::Body)))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.last.is_none() && self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
@@ -1204,7 +1256,7 @@ struct Served {
     no_delay: Option<NoDelay>,
 }
 
-async fn run<I, S>(builder: Builder<TokioExecutor>, conn: Conn<I>, service: S, served: Served)
+async fn run<I, S>(builder: Builder<Streams>, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -1235,10 +1287,11 @@ where
         if let Some(end) = until {
             active.arm_write(end);
         }
+        let h2 = request.version() == Version::HTTP_2;
         async move {
             if too_many_header_values(&request) {
                 drop(request);
-                return Ok(headers_refused().map(|body| Sent::new(body, entered, until)));
+                return Ok(headers_refused().map(|body| Sent::new(body, entered, until, h2)));
             }
             let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
             let mut request = request.map(|body| {
@@ -1269,7 +1322,7 @@ where
                 },
             )
             .await?;
-            Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until)))
+            Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until, h2)))
         }
     });
     let connection = builder.serve_connection(io, hyper_service);

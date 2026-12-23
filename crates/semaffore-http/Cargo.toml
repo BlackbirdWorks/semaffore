@@ -39,6 +39,7 @@ base64.workspace = true
 workspace = true
 
 [dev-dependencies]
+h2 = "0.4"
 proptest.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 tempfile = "3"
