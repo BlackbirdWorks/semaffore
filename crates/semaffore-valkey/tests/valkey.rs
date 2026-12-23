@@ -3692,3 +3692,34 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     assert!(reconnected, "the store never told its reconnect");
     assert_eq!(state(&segments, "s", "alice").await, member);
 }
+
+/// The background reads of a store that goes away say the store is unavailable, never an empty answer: semaphore
+/// keeps what it holds on such an error.
+#[tokio::test]
+async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() {
+    let server = Server::start("reads-away").await;
+    server.cli(&["SET", "ver", "1"]);
+    let proxy = Cut::start(server.port).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        ", timeouts: {connect: 60s, io: 5s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let keys = vec![meta_key_of("a")];
+    let versions = vec!["ver".to_owned()];
+    assert!(store.version("ver").await.unwrap().is_some(), "before");
+    assert_eq!(store.metadata(&keys).await.unwrap().len(), 1, "before");
+
+    proxy.down.send_replace(true);
+    let rows = [
+        ("version", store.version("ver").await.err()),
+        ("metadata", store.metadata(&keys).await.err()),
+        ("watch", store.watch(&versions, &keys).await.err()),
+        ("size", store.size("ver").await.err()),
+    ];
+    for (name, got) in rows {
+        assert_eq!(got, Some(StoreError::Unavailable), "{name}");
+    }
+}
