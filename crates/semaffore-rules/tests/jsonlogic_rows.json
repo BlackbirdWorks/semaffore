@@ -1148,5 +1148,13 @@
 {"name": "var: an index into a made list gives that item alone", "query": "{\"contains_any\":[{\"map\":[{\"map\":[[1,2],{\"merge\":[{\"var\":\"\"},{\"+\":[{\"var\":\"\"},10]}]}]},{\"var\":\"1\"}]},[1,2]]}", "context": {}, "want": false},
 {"name": "var: past the end of a made list takes the default", "query": "{\"contains_all\":[{\"map\":[{\"map\":[[1,2],{\"merge\":[{\"var\":\"\"},{\"+\":[{\"var\":\"\"},10]}]}]},{\"var\":[\"5\",\"none\"]}]},[\"none\"]]}", "context": {}, "want": true},
 {"name": "var: a word as the index of a made list takes the default", "query": "{\"contains_all\":[{\"map\":[{\"map\":[[1,2],{\"merge\":[{\"var\":\"\"},{\"+\":[{\"var\":\"\"},10]}]}]},{\"var\":[\"x\",\"none\"]}]},[\"none\"]]}", "context": {}, "want": true},
-{"name": "var: a fraction as the index of a made list", "query": "{\"contains_all\":[{\"map\":[{\"map\":[[1,2],{\"merge\":[{\"var\":\"\"},{\"+\":[{\"var\":\"\"},10]}]}]},{\"var\":[1.5,\"none\"]}]},[11,12]]}", "context": {}, "want": false}
+{"name": "var: a fraction as the index of a made list", "query": "{\"contains_all\":[{\"map\":[{\"map\":[[1,2],{\"merge\":[{\"var\":\"\"},{\"+\":[{\"var\":\"\"},10]}]}]},{\"var\":[1.5,\"none\"]}]},[11,12]]}", "context": {}, "want": false},
+{"name": "bind: a rule of some that the data around it answers with a scalar fails", "query": "{\"some\":[[2],{\"var\":\"a\"}]}", "context": {"a": "b"}, "want": "error"},
+{"name": "bind: the default of a rule of all that is a scalar fails", "query": "{\"all\":[[2],{\"var\":[\"zz\",5]}]}", "context": {}, "want": "error"},
+{"name": "bind: a rule of none that is answered with a list is that list", "query": "{\"none\":[[2],{\"var\":\"items\"}]}", "context": {"items": [1]}, "want": false},
+{"name": "bind: a list that the data around answers is the subject", "query": "{\"all\":[[1],{\"some\":[{\"var\":\"items\"},{\"==\":[{\"var\":\"\"},true]}]}]}", "context": {"items": [true]}, "want": true},
+{"name": "bind: a scalar that the data around answers is no subject", "query": "{\"all\":[[1],{\"filter\":[{\"var\":\"b\"},1]}]}", "context": {"b": -2.5}, "want": false},
+{"name": "bind: an object that the data around answers is no subject", "query": "{\"all\":[[1],{\"map\":[{\"var\":\"obj\"},2]}]}", "context": {"obj": {"x": 1}}, "want": false},
+{"name": "bind: the rule of a reduce inside a quantifier fails as a scalar", "query": "{\"all\":[[1],{\"reduce\":[[1],{\"var\":\"a\"},1]}]}", "context": {"a": "b"}, "want": "error"},
+{"name": "bind: filter reads the names of its rule before the first element", "query": "{\"filter\":[[],{\"var\":[true]}]}", "context": {}, "want": "error"}
 ]

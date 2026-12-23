@@ -1823,6 +1823,38 @@ fn lookup_var_value<'a>(
 }
 
 impl Expr {
+    /// The value that the data around an array operator gives a variable, which then stands in place of the lookup.
+    /// `None`: not a variable, or one that the data around it does not answer.
+    fn from_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
+        match self {
+            Self::Var {
+                path,
+                default,
+                bindable: true,
+                ..
+            } => bound(env.binders, env, &mut |scope, at| {
+                let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
+                Ok(lookup_in(path, scope, env)?.or(fallback))
+            }),
+            Self::VarDyn(name) => bound(env.binders, env, &mut |scope, at| {
+                let value = name.eval(at)?;
+                lookup_var_value(value, scope, env).map(Some)
+            }),
+            Self::Var {
+                bindable: false, ..
+            }
+            | Self::Lit(_)
+            | Self::List(_)
+            | Self::Fail
+            | Self::Array { .. }
+            | Self::Not { .. }
+            | Self::Logic { .. }
+            | Self::If(_)
+            | Self::Cmp { .. }
+            | Self::Op { .. } => Ok(None),
+        }
+    }
+
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
         match self {
             Self::Lit(value) => Ok(Val::from_json(value)),
@@ -1850,12 +1882,7 @@ impl Expr {
                     .as_ref()
                     .map(|d| d.eval(&env.unbound()))
                     .transpose()?;
-                if *bindable
-                    && let Some(found) = bound(env.binders, env, &mut |scope, at| {
-                        let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
-                        Ok(lookup_in(path, scope, env)?.or(fallback))
-                    })?
-                {
+                if let Some(found) = self.from_around(env)? {
                     return Ok(found);
                 }
                 Ok(lookup_in(path, env.scope, env)?
@@ -1864,10 +1891,7 @@ impl Expr {
             }
             Self::VarDyn(name) => {
                 let value = name.eval(&env.unbound())?;
-                if let Some(found) = bound(env.binders, env, &mut |scope, at| {
-                    let value = name.eval(at)?;
-                    lookup_var_value(value, scope, env).map(Some)
-                })? {
+                if let Some(found) = self.from_around(env)? {
                     return Ok(found);
                 }
                 lookup_var_value(value, env.scope, env)
@@ -1954,6 +1978,11 @@ impl SubjectSrc {
                 Subject::List(list.iter().map(Val::from_json).collect())
             }
             Self::Expr(expr) => {
+                // a variable that the data around an operator answered is a constant to the library: a list is
+                // the subject, anything else is no subject (`extractSubject`)
+                if let Some(found) = expr.from_around(env)? {
+                    return Ok(found.items(env.budget)?.map_or(Subject::Nil, Subject::List));
+                }
                 let value = expr.eval(env)?;
                 match value.items(env.budget)? {
                     Some(items) => Subject::List(items),
@@ -2005,6 +2034,10 @@ fn eval_map_filter<'a>(
         scope: env.scope,
         up: env.binders,
     };
+    // `filter` binds its rule before the first element, so a name that fails there fails on an empty list too
+    if op == ArrOp::Filter {
+        rule.expr.from_around(&env.with(env.scope, Some(&binder)))?;
+    }
     let mut out = Vec::new();
     for item in &items {
         env.budget.touch(rule.cost)?;
@@ -2048,6 +2081,13 @@ fn eval_quantifier<'a>(
         scope: env.scope,
         up: env.binders,
     };
+    // A rule that is one variable which the data around the operator answers with a scalar is that scalar to the
+    // library (`bindVars`), and it cannot apply a scalar as a rule: it panics.
+    if let Some(Val::Bool(_) | Val::Num(_) | Val::Str(_)) =
+        rule.expr.from_around(&env.with(env.scope, Some(&binder)))?
+    {
+        return Err(EvalError::JsonLogic);
+    }
     for item in &items {
         env.budget.touch(rule.cost)?;
         let truth = rule
@@ -2082,12 +2122,17 @@ fn eval_reduce<'a>(
     let Some(items) = elements(subject.eval(env)?)? else {
         return Ok(Val::Num(0.0));
     };
+    // as in a quantifier, a rule that became a scalar in an operator around this one cannot be applied
+    let scalar = matches!(
+        rule.expr.from_around(env)?,
+        Some(Val::Bool(_) | Val::Num(_) | Val::Str(_))
+    );
     for item in &items {
         if matches!(item, Val::Null) {
             continue;
         }
         env.budget.touch(rule.cost)?;
-        if !rule.is_map {
+        if scalar || !rule.is_map {
             return Err(EvalError::JsonLogic);
         }
         let result = rule.expr.eval(&env.with(
