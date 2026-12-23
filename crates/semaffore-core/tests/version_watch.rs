@@ -14,6 +14,7 @@ use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -48,7 +49,7 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
     let built = setup.build(&doc.segments);
     built.follow_meta().await;
     let handle = SegmentsHandle(Arc::new(built));
@@ -97,7 +98,7 @@ fn reads_of(store: &MemoryStore, key: &str) -> usize {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     got.state(name, Some(&serde_json::Value::String(id.to_owned())))
 }
 
@@ -269,7 +270,8 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     let handles: Vec<SegmentsHandle> = [FAST, SLOW]
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc =
+                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -463,7 +465,9 @@ async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
     let stale = |segments: Arc<Segments>| {
         let alice = alice.clone();
         async move {
-            let got = segments.prefetch(&[("s", "alice")]).await;
+            let got = segments
+                .prefetch_traced(&[("s", "alice")], &Trace::off())
+                .await;
             (
                 got.state("s", Some(&alice)),
                 got.answer("s", Some(&alice)).status == SegmentStatus::Stale,

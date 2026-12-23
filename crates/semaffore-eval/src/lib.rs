@@ -14,4 +14,4 @@ pub use engine::{Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleFai
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
 pub use semaffore_rules::SegmentStatus;
-pub use validate::{FindingKind, FlagFinding, validate_flag_file, validate_flags};
+pub use validate::{FindingKind, FlagFinding, validate_flag_file};

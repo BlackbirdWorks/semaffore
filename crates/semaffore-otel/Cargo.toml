@@ -34,9 +34,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-# property tests for OTLP headers, resource attributes, propagators, and /proc/self/stat framing
+# property tests for OTLP headers, resource attributes and propagators
 proptest.workspace = true
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen.workspace = true
 rustls = { workspace = true, default-features = true }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

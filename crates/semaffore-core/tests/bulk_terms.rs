@@ -8,9 +8,10 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::{Flags, Layout, MissingKey, SegmentOnError};
-use semaffore_core::evaluation::evaluate_many;
+use semaffore_core::evaluation::evaluate_many_in;
 use semaffore_core::segments::{LookupSpec, Normalize, Segments, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
+use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -124,7 +125,8 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip() {
             key: case.key.to_owned(),
             ..Context::default()
         };
-        let answers = evaluate_many(&set, case.wanted, &context, &Fixed).await;
+        let answers =
+            evaluate_many_in(&set, case.wanted, &context, &Fixed, &mut Child::default()).await;
         assert_eq!(answers.len(), case.answered, "{}", case.name);
         for (at, (flag, outcome)) in answers.iter().enumerate() {
             let member = case.members_commands > 0 && at % 2 == 0;

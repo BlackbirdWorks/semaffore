@@ -554,23 +554,6 @@ impl Drop for PassSpan {
     }
 }
 
-/// Run `work` inside a background root span when a tracer is set; the span ends with `failed` of the outcome.
-pub async fn traced<T, F>(
-    tracer: Option<&SharedTracer>,
-    component: Component,
-    operation: &str,
-    work: F,
-    failed: impl FnOnce(&T) -> bool,
-) -> T
-where
-    F: Future<Output = T>,
-{
-    let span = BackgroundSpan::start(tracer, component, operation, "");
-    let outcome = work.await;
-    span.finish(failed(&outcome));
-    outcome
-}
-
 /// RAII handle for a background root span.
 ///
 /// Dropping it during a panic unwind records a redacted `exception` event and ends the span with

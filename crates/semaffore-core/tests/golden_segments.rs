@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use semaffore_config::{Flags, Layout, SegmentsDocument};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, default_key};
+use semaffore_core::trace::Trace;
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -48,7 +49,11 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
   - {{name: err-unknown, connection: v, mode: lookup, onError: unknown}}
 "
     );
-    setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 fn text(line: &Value, field: &str) -> String {
@@ -93,7 +98,9 @@ async fn segment_rules_agree_with_semaphore() {
         };
         let terms = queries.segment_terms(flag);
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
-        let fetched = segs.prefetch_terms(&terms, &eval_ctx).await;
+        let fetched = segs
+            .prefetch_terms_traced(&terms, &eval_ctx, &Trace::off())
+            .await;
         let prepared = PreparedFlag::new(flag.clone(), &queries);
         let got = evaluate(
             &prepared,

@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_file::FileSource;
@@ -88,7 +89,7 @@ async fn a_folder_that_can_not_be_listed_does_not_hold_the_round() {
     }
 
     let clock = Clock::default();
-    let source: Arc<dyn Source> = Arc::new(Limited::new(FileSource::new(root), 1, clock.clone()));
+    let source: Arc<dyn Source> = Arc::new(limited(FileSource::new(root), 1, clock.clone()));
     let registry = Arc::new(Registry::new());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),

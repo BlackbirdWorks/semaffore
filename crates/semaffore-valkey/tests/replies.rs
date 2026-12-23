@@ -13,6 +13,7 @@ use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
 use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_core::trace::Trace;
 use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -374,13 +375,17 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
   - {name: flags, connection: v, mode: lookup, layout: keys, onError: unknown}
   - {name: gamma, connection: v, mode: lookup, onError: unknown}
 ";
-    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 type Seen = Vec<((&'static str, &'static str), (SegmentState, bool))>;
 
 async fn ask(segments: &Segments, wanted: &[(&'static str, &'static str)]) -> (Seen, bool) {
-    let got = segments.prefetch(wanted).await;
+    let got = segments.prefetch_traced(wanted, &Trace::off()).await;
     let seen = wanted
         .iter()
         .map(|&(name, id)| {

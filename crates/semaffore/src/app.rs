@@ -13,13 +13,13 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap_traced, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
-    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check_counted,
+    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
     run_holder_traced, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
@@ -221,20 +221,6 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
     (Places::new(count, interval, &clock, &waiter), clock)
 }
 
-/// [`run_with`] with no flag and no variable over the file.
-///
-/// # Errors
-/// As [`run_with`].
-pub async fn run(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
-    Box::pin(run_with(
-        config,
-        &Overrides::default(),
-        &Variables::default(),
-        var,
-    ))
-    .await
-}
-
 /// The registry and the probe facts that the tasks share.
 fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
@@ -296,13 +282,7 @@ async fn wired(
 ) -> Result<(Telemetry, Parts), RunError> {
     let version = format!("v{VERSION}");
     let telemetry = Telemetry::start(bootstrap, &version, variables).await?;
-    match Box::pin(from_bootstrap_traced(
-        bootstrap,
-        var,
-        telemetry.tracer.as_ref(),
-    ))
-    .await
-    {
+    match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
         Ok(parts) => Ok((telemetry, parts)),
         Err(error) => {
             // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
@@ -1040,7 +1020,7 @@ fn spawn_checkers(
                     store: store.as_ref(),
                     bound,
                 };
-                run_check_counted(checked, &TimerWaiter, stopped, &tally).await;
+                run_check(checked, &TimerWaiter, stopped, &tally).await;
             })
         })
         .collect()
@@ -1053,7 +1033,7 @@ fn spawn_checkers(
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
 ///
 /// # Errors
-/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread.
+/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread, and no stop was asked.
 ///
 /// # Examples
 ///
@@ -1091,7 +1071,10 @@ pub async fn start_watchdog(
         }
     };
     tokio::select! {
-        () = read => {}
+        // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
+        // over the read: with both ready, the check below decides, and its row runs it every time
+        biased;
+        _ = signal_rx.changed() => {}
         () = expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
@@ -1104,7 +1087,7 @@ pub async fn start_watchdog(
                 return Err(RunError::StartTimeout);
             }
         }
-        _ = signal_rx.changed() => {}
+        () = read => {}
     }
     std::future::pending().await
 }
