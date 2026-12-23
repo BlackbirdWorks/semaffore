@@ -1299,6 +1299,17 @@ fn record(set: &str, flag: &str, count: i64, last_used: i64) -> UsageRecord {
     }
 }
 
+#[tokio::test]
+async fn the_usage_sink_passes_the_rows_of_the_port() {
+    let server = Server::start("usage-port").await;
+    let sink = usage_sink(server.store().await, Retention::default());
+    conformance::usage_sink(&sink, |flag_set, flag| {
+        let key = format!("semaphore:usage:v1:{{{flag_set}}}:d:2099-12-31");
+        server.cli(&["HGET", &key, flag]).parse().ok()
+    })
+    .await;
+}
+
 /// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
 #[tokio::test]
 async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {

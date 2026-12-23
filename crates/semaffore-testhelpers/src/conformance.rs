@@ -1,8 +1,8 @@
 //! The rows that every implementation of a port must pass.
 //!
 //! An adapter test writes the fixture ([`SOURCE_OBJECTS`], or [`SET`], [`PLAIN_KEY`] and [`VERSION_KEY`]) into its
-//! store with the store's own client, builds the adapter and calls [`source`] or [`store`]. A failed row panics with
-//! its name.
+//! store with the store's own client, builds the adapter and calls [`source`] or [`store`]; a usage sink is given an
+//! empty store and a way to read a count back ([`usage_sink`]). A failed row panics with its name.
 //!
 //! # Examples
 //!
@@ -25,6 +25,7 @@ use std::collections::HashSet;
 
 use semaffore_core::segments::{Command, MetaRead, Reply, Store};
 use semaffore_core::source::{ObjectInfo, Source, SourceError};
+use semaffore_core::usage::{UsageRecord, UsageSink};
 
 /// The objects of a source under test, key and body.
 pub const SOURCE_OBJECTS: [(&str, &str); 5] = [
@@ -44,6 +45,76 @@ pub const PLAIN_KEY: &str = "conformance:key";
 /// A version key and the value to write to it.
 pub const VERSION_KEY: (&str, &str) = ("conformance:version", "7");
 const MISSING: &str = "conformance:missing";
+
+/// The last use of every record that [`usage_sink`] writes: 2099-12-31T23:59:59Z, so no retention removes a count
+/// under a row. A sink that takes a clock is given this time.
+pub const USAGE_AT: i64 = 4_102_444_799;
+
+/// The rows of [`UsageSink`], over an empty store. `read` answers the count the store holds for a flag set and a flag,
+/// none when it holds none.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_testhelpers::{MemoryUsageSink, conformance};
+///
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// let sink = MemoryUsageSink::default();
+/// conformance::usage_sink(&sink, |flag_set, flag| {
+///     let total = sink.totals().get(&(flag_set.to_owned(), flag.to_owned())).copied();
+///     total.and_then(|total| u64::try_from(total).ok())
+/// })
+/// .await;
+/// # });
+/// ```
+///
+/// # Panics
+///
+/// When a row fails.
+pub async fn usage_sink(sink: &dyn UsageSink, read: impl Fn(&str, &str) -> Option<u64>) {
+    let record = |flag_set: &str, flag: &str, count: i64| UsageRecord {
+        flag_set: flag_set.to_owned(),
+        flag: flag.to_owned(),
+        count,
+        last_used: USAGE_AT,
+    };
+    assert!(!sink.kind().is_empty(), "the sink names its kind");
+    assert_eq!(read("conformance-a", "one"), None, "the store is empty");
+    let batches = [
+        vec![
+            record("conformance-a", "one", 2),
+            record("conformance-a", "two", 3),
+        ],
+        vec![record("conformance-a", "one", 5)],
+        vec![record("conformance-b", "one", 7)],
+    ];
+    for batch in &batches {
+        assert_eq!(sink.export(batch, 0).await, Ok(()), "{batch:?}");
+    }
+    for (name, flag_set, flag, want) in [
+        (
+            "counts of two batches add up",
+            "conformance-a",
+            "one",
+            Some(7),
+        ),
+        (
+            "every record of a batch is written",
+            "conformance-a",
+            "two",
+            Some(3),
+        ),
+        ("flag sets are apart", "conformance-b", "one", Some(7)),
+        (
+            "a flag never counted has none",
+            "conformance-b",
+            "two",
+            None,
+        ),
+    ] {
+        assert_eq!(read(flag_set, flag), want, "{name}");
+    }
+}
 
 /// The rows of [`Source`], over [`SOURCE_OBJECTS`].
 ///
