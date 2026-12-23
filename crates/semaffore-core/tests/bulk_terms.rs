@@ -81,32 +81,60 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip() {
     let none = BTreeSet::new();
     let list = BTreeSet::from(["f000".to_owned(), "f001".to_owned()]);
     let long = "x".repeat(600);
-    // (flags wanted, targeting key, flags answered, round trips, members commands)
-    let rows = [
-        (&none, "alice", COUNT, 1, 300_u64),
-        (&list, "alice", 2, 1, 2),
-        // over the id limit: a member of nothing, and nothing is sent
-        (&none, long.as_str(), COUNT, 0, 0),
+    struct Case<'a> {
+        name: &'a str,
+        wanted: &'a BTreeSet<String>,
+        key: &'a str,
+        answered: usize,
+        round_trips: u64,
+        members_commands: u64,
+    }
+    let cases = [
+        Case {
+            name: "whole set",
+            wanted: &none,
+            key: "alice",
+            answered: COUNT,
+            round_trips: 1,
+            members_commands: 300,
+        },
+        Case {
+            name: "flag list",
+            wanted: &list,
+            key: "alice",
+            answered: 2,
+            round_trips: 1,
+            members_commands: 2,
+        },
+        Case {
+            name: "id over the limit is a member of nothing and nothing is sent",
+            wanted: &none,
+            key: &long,
+            answered: COUNT,
+            round_trips: 0,
+            members_commands: 0,
+        },
     ];
-    for (wanted, key, answered, round_trips, commands) in rows {
+    for case in cases {
         let (snapshot, segments) = published();
         let set = snapshot.public().unwrap();
         let context = Context {
-            key: key.to_owned(),
+            key: case.key.to_owned(),
             ..Context::default()
         };
-        let answers = evaluate_many(&set, wanted, &context, &Fixed).await;
-        assert_eq!(answers.len(), answered);
+        let answers = evaluate_many(&set, case.wanted, &context, &Fixed).await;
+        assert_eq!(answers.len(), case.answered, "{}", case.name);
         for (at, (flag, outcome)) in answers.iter().enumerate() {
-            let member = commands > 0 && at % 2 == 0;
+            let member = case.members_commands > 0 && at % 2 == 0;
             let want = if member { "on" } else { "off" };
-            assert_eq!(outcome.variation, want, "{flag}");
+            assert_eq!(outcome.variation, want, "{}: {flag}", case.name);
         }
         let stats = segments.stats();
         assert_eq!(
             (stats.round_trips, stats.members_commands),
-            (round_trips, commands),
-            "{wanted:?}"
+            (case.round_trips, case.members_commands),
+            "{}",
+            case.name
         );
     }
 }

@@ -657,14 +657,19 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::state::{Registry, Snapshot};
+    /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::usage::UsageLedger;
     ///
     /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
     /// let registry = Registry::new();
     /// registry.count_into(Arc::clone(&first));
     /// registry.count_into(Arc::clone(&second));
-    /// registry.store(Snapshot::new(Vec::new()));
+    /// let (name, version) = ("a".to_owned(), "1".to_owned());
+    /// let content = Default::default();
+    /// let set = FlagSetState::new(name, Vec::new(), content, version, Arc::default());
+    /// registry.store(Snapshot::new(vec![set]));
+    /// // the flag set, and the public set made of it
+    /// assert_eq!(first.registrations(), 2);
     /// assert_eq!(second.registrations(), 0);
     /// ```
     pub fn count_into(&self, ledger: Arc<UsageLedger>) {
