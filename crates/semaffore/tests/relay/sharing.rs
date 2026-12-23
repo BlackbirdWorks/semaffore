@@ -310,12 +310,143 @@ async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
         let value = after.flags["f"].variations().and_then(|all| all.get("a"));
         let got = serde_json::json!(value).as_u64().unwrap();
         assert_eq!(got, case.want, "{}", case.name);
-        // the failures told about are forgotten by every publication, as before
+        // every publication tells into the one log of the relay, with its one budget
         assert!(
-            !Arc::ptr_eq(&before.failures, &after.failures),
+            Arc::ptr_eq(&before.failures, &after.failures),
             "{}",
             case.name
         );
     }
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
+    // semaphore `relaycore` builds one `flagdef.Service`, so one `failureBudget`, for the whole relay
+    let files = [
+        ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
+        ("flagsets/two.yaml", set_file(KEY_TWO, "a.yaml")),
+        ("flagsets/open.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        ("a.yaml", flag_file("1")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    let log = rig.registry.rule_failure_log();
+    for (name, value) in [("first load", None), ("after a change", Some("11"))] {
+        if let Some(value) = value {
+            std::fs::write(rig.dir.path().join("a.yaml"), flag_file(value)).unwrap();
+            rig.loader.pass().await;
+        }
+        let public = rig.registry.load().public().unwrap();
+        for set in [set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO), public] {
+            assert!(Arc::ptr_eq(&set.failures, &log), "{name}: {}", set.name);
+        }
+    }
+    rig.stop().await;
+}
+
+/// Write `name` again with a modification time of its own, so its stamp changes also when its bytes do not.
+fn write_again(rig: &Rig, name: &str, text: &str, seconds: u64) {
+    let path = rig.dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    let stamp = std::time::SystemTime::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(seconds))
+        .unwrap();
+    file.set_modified(stamp).unwrap();
+}
+
+#[tokio::test]
+async fn content_that_a_flag_file_already_holds_is_not_parsed_again() {
+    // semaphore `flagruntime` `refCache`: one parse for a checksum while an object refers to it
+    // (`TestBuilder_Build`, `TestFailedParsesAreReleasedWhateverTheFormat`)
+    struct Case {
+        name: &'static str,
+        write: (&'static str, String),
+        /// The parses the pass after the write makes and the parse results held after it.
+        want: (usize, usize),
+    }
+    let broken = "f: [unterminated".to_owned();
+    let cases = [
+        Case {
+            name: "the same bytes written again",
+            write: ("a.yaml", flag_file("1")),
+            want: (0, 1),
+        },
+        Case {
+            name: "another object takes new content",
+            write: ("b.yaml", flag_file("2")),
+            want: (1, 2),
+        },
+        Case {
+            name: "an object takes the content another one holds",
+            write: ("b.yaml", flag_file("1")),
+            want: (0, 1),
+        },
+        Case {
+            name: "content that cannot be read",
+            write: ("a.yaml", broken.clone()),
+            want: (1, 2),
+        },
+        Case {
+            name: "the broken bytes written again",
+            write: ("a.yaml", broken.clone()),
+            want: (0, 2),
+        },
+        Case {
+            name: "the broken bytes in another object",
+            write: ("b.yaml", broken.clone()),
+            want: (0, 2),
+        },
+        Case {
+            name: "one of the broken objects is fixed",
+            write: ("a.yaml", flag_file("1")),
+            want: (0, 2),
+        },
+        Case {
+            name: "the last broken object is fixed, the broken parse is dropped",
+            write: ("b.yaml", flag_file("1")),
+            want: (0, 1),
+        },
+    ];
+    let files = [
+        ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
+        ("flagsets/two.yaml", set_file(KEY_TWO, "b.yaml")),
+        ("a.yaml", flag_file("1")),
+        ("b.yaml", flag_file("1")),
+    ];
+    let mut rig = Rig::start(&files, "").await;
+    // two set files and, for the two flag files of one content, one parse
+    assert_eq!(rig.loader.stats().documents_parsed, 3, "first load");
+    assert_eq!(rig.loader.stats().flag_parses_held, 1, "first load");
+    assert!(Arc::ptr_eq(
+        &set_of(&rig, KEY_ONE).flags,
+        &set_of(&rig, KEY_TWO).flags
+    ));
+    for (seconds, case) in (1_000..).zip(cases) {
+        let before = rig.loader.stats().documents_parsed;
+        write_again(&rig, case.write.0, &case.write.1, seconds);
+        rig.loader.pass().await;
+        let stats = rig.loader.stats();
+        let got = (stats.documents_parsed - before, stats.flag_parses_held);
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
+    // semaphore keys a parse by format and checksum
+    let files = [
+        ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
+        ("flagsets/two.yaml", set_file(KEY_TWO, "b.json")),
+        ("a.yaml", flag_file("1")),
+        ("b.json", flag_file("1")),
+    ];
+    let rig = Rig::start(&files, "").await;
+    assert_eq!(set_of(&rig, KEY_ONE).flags.len(), 1);
+    assert!(
+        rig.registry.load().resolve(&decode(KEY_TWO)).is_none(),
+        "refused for its name, also with its content held"
+    );
     rig.stop().await;
 }
