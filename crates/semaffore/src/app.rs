@@ -1073,7 +1073,9 @@ async fn start_watchdog(
             gate_done.await;
         } => {
             // semaphore `Consumer.noteTimeout`: the one line of the bound
+            // the bound in force, so that an operator sees which value ended the start
             tracing::error!(
+                startTimeout = ?deadline,
                 "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
             );
             Err(RunError::StartTimeout)

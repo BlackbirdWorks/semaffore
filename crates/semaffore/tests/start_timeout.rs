@@ -1,48 +1,156 @@
 //! `startTimeout` with a flag source that never answers: the start fails at the bound with one error line, as
-//! semaphore's does.
+//! semaphore's does. The line names the bound that was in force, so a configured value that is ignored shows.
 
 #![cfg(test)]
 
+use std::fmt::Debug;
+use std::fs::File;
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use semaffore::app::{RunError, run_with};
+use semaffore_config::Overrides;
+use semaffore_otel::Variables;
+use semaffore_testhelpers::wait_until;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
 
 /// The made-up credentials of the S3 connection, base64 as `fromEnvB64` reads them.
 const ACCESS_KEY: &str = "dGVzdC1hY2Nlc3M=";
 const SECRET_KEY: &str = "dGVzdC1zZWNyZXQ=";
 const LINE: &str =
     "flag data: the start timeout is over and a flag source was never read: the relay is not ready";
+/// Not the default of one minute, and no round number that another bound of the start has.
+const BOUND: Duration = Duration::from_millis(1200);
+const CONFIGURED: &str = "1200ms";
+const FIELD: &str = r#""startTimeout":"1.2s""#;
 
-#[test]
-fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
-    // bound and never accepted: the kernel takes the connection and nothing ever answers
-    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = silent.local_addr().unwrap().port();
-    let api = semaffore_testhelpers::free_port();
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("bootstrap.yaml");
-    std::fs::write(
-        &config,
-        format!(
-            "version: 2\nstartTimeout: 1s\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n"
-        ),
-    )
-    .unwrap();
+/// A bootstrap file whose one flag source is an S3 endpoint that takes the connection and never answers: the listener
+/// is bound and never accepted.
+struct Silent {
+    _endpoint: TcpListener,
+    dir: tempfile::TempDir,
+}
+
+impl Silent {
+    fn new(api: &str) -> Self {
+        let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let silent = Self {
+            _endpoint: endpoint,
+            dir,
+        };
+        std::fs::write(
+            silent.config(),
+            format!(
+                "version: 2\nstartTimeout: {CONFIGURED}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
+            ),
+        )
+        .unwrap();
+        silent
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("bootstrap.yaml")
+    }
+}
+
+/// The process: exit code, the one line and the value on it.
+#[tokio::test]
+async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
+    let silent = Silent::new(&format!("127.0.0.1:{}", semaffore_testhelpers::free_port()));
+    let log = silent.dir.path().join("relay.log");
+    let out = File::create(&log).unwrap();
     let started = Instant::now();
-    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .env("SEMAPHORE_CONFIG", &config)
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env("SEMAPHORE_CONFIG", silent.config())
         .env("AK", ACCESS_KEY)
         .env("SK", SECRET_KEY)
         .stdin(Stdio::null())
-        .output()
+        .stderr(out.try_clone().unwrap())
+        .stdout(out)
+        .spawn()
         .unwrap();
+    // a far ceiling, not an assertion of speed: a start that never ends must fail here and leave no process
+    let mut status = None;
+    let ended = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(120),
+        async || {
+            status = relay.try_wait().unwrap();
+            status.is_some()
+        },
+    )
+    .await;
     let waited = started.elapsed();
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    if !ended {
+        relay.kill().unwrap();
+        relay.wait().unwrap();
+    }
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(status.and_then(|status| status.code()), Some(1), "{text}");
+    assert!(waited >= BOUND, "{waited:?} {text}");
+    let lines: Vec<&str> = text.lines().filter(|line| line.contains(LINE)).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains(FIELD), "{text}");
+}
+
+/// The `startTimeout` value of each line of the bound, with the time at which it was logged.
+#[derive(Clone, Default)]
+struct BoundLines(Arc<Mutex<Vec<(tokio::time::Instant, String)>>>);
+
+impl<S: Subscriber> Layer<S> for BoundLines {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        event.record(&mut self.clone());
+    }
+}
+
+impl Visit for BoundLines {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "startTimeout" {
+            let line = (tokio::time::Instant::now(), format!("{value:?}"));
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
+/// In process on the paused clock of tokio, where the time that passes is the time of the timers: the line of the bound
+/// is logged at the configured value, neither before it nor at the default, however slow the machine is.
+#[tokio::test(start_paused = true)]
+async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
+    let lines = BoundLines::default();
+    // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let silent = Silent::new(&format!("127.0.0.1:{}", semaffore_testhelpers::free_port()));
+    let started = tokio::time::Instant::now();
+    let result = Box::pin(run_with(
+        &silent.config(),
+        &Overrides::default(),
+        &Variables::default(),
+        Arc::new(|name: &str| match name {
+            "AK" => Some(ACCESS_KEY.to_owned()),
+            "SK" => Some(SECRET_KEY.to_owned()),
+            _ => None,
+        }),
+    ))
+    .await;
+    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
+    let lines = lines.0.lock().unwrap().clone();
+    let [(at, value)] = lines.as_slice() else {
+        panic!("one line of the bound: {lines:?}");
+    };
+    assert_eq!(value, "1.2s");
+    let after = at.duration_since(started);
+    // the timers of tokio have a step of one millisecond
+    assert!(
+        (BOUND..=BOUND + Duration::from_millis(5)).contains(&after),
+        "{after:?}"
     );
-    assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(waited >= Duration::from_secs(1), "{waited:?} {text}");
-    assert_eq!(text.matches(LINE).count(), 1, "{text}");
 }
