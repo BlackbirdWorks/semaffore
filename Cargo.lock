@@ -3337,6 +3337,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "reqwest",
+ "rustix 1.1.6",
  "semaffore-core",
  "semaffore-eval",
  "serde",
