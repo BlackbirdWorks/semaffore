@@ -5,7 +5,6 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
-use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,7 +22,7 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, wait_until};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -163,7 +162,7 @@ impl Double {
             permit.forget();
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(SourceError::failed(Class::Other, "down"));
+            return Err(SourceError::failed("down"));
         }
         Ok(())
     }
@@ -253,7 +252,7 @@ impl Source for Double {
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains(&key)
             {
-                return Err(SourceError::failed(Class::Other, "down"));
+                return Err(SourceError::failed("down"));
             }
             let text = self
                 .files()
@@ -518,7 +517,12 @@ async fn a_panic_in_a_place_is_a_failed_pass_and_the_lane_goes_on() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.passes(1).await;
+    // a tick releases whichever lane waits: one released while the panic still unwinds goes to the healthy lane, so
+    // both lanes must be in their wait before the first
+    let both_wait = wait_until(Duration::from_millis(1), GUARD, async || {
+        rig.schedule.waits() >= 2
+    });
+    assert!(both_wait.await, "both lanes wait for their next tick");
     a.panics.store(false, Ordering::SeqCst);
     let registry = Arc::clone(&rig.registry);
     rig.tick_until("the place that panicked is read at its next tick", || {
@@ -1037,6 +1041,56 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
     }
 }
 
+/// Semaphore `Readiness.state`: a source that cannot be listed after it was read is `degraded` also when no flag set
+/// is served. A flag set whose own flag prefix is denied is not a source that could not be listed: with nothing else
+/// served that is `empty` there too.
+#[tokio::test]
+async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
+    struct Case {
+        name: &'static str,
+        /// The flag set file the source holds, none for an empty source.
+        set: Option<&'static str>,
+        /// The prefix denied once the source was read.
+        denied: &'static str,
+        want: Readiness,
+    }
+    let cases = [
+        Case {
+            name: "the listing of the flag set files is denied",
+            set: None,
+            denied: "sets/",
+            want: Readiness::Ready("degraded"),
+        },
+        Case {
+            name: "the listing of a flag set's own prefix is denied",
+            set: Some("name: x\nflags:\n  - prefix: bad/\n"),
+            denied: "bad/",
+            want: Readiness::Ready("empty"),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        double.files().clear();
+        if let Some(set) = case.set {
+            double.put("sets/x.yaml", set);
+            *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        }
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("empty"),
+            "{}: before",
+            case.name
+        );
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        assert_eq!(rig.status.readiness(), case.want, "{}: /readyz", case.name);
+        rig.stopped().await;
+    }
+}
+
 /// A cache directory in memory: the names of the last save. Its drop tells that the writer ended.
 struct Saved {
     names: watch::Sender<Vec<String>>,
@@ -1156,7 +1210,7 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
     let cases = [
         Case {
             name: "the flag file cannot be read",
-            error: || SourceError::failed(Class::Other, "down"),
+            error: || SourceError::failed("down"),
         },
         Case {
             name: "the request limit cuts the pass",
@@ -1227,8 +1281,7 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
         *double
             .read_fails
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) =
-            Some(|| SourceError::failed(Class::Other, "down"));
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
         let before = rig.status.passes();
         // another spelling of the prefix: a new place that covers the flag set file
         rig.sources.send_replace(vec![SetSource {
@@ -1282,7 +1335,7 @@ fn content_cases() -> [ContentCase; 6] {
         ContentCase {
             name: "the first listing fails",
             entries: KEYS,
-            listing: Some(|| SourceError::failed(Class::Other, "down")),
+            listing: Some(|| SourceError::failed("down")),
             first: (&[], None),
             later: &["p/f.yaml"],
             changed: false,

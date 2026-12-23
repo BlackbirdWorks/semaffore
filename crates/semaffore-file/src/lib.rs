@@ -5,7 +5,6 @@ mod cache;
 
 pub use cache::StateDir;
 
-use semaffore_core::poll::Class;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,8 +81,7 @@ fn failure(err: &std::io::Error) -> SourceError {
         {
             SourceError::Denied
         }
-        kind @ ErrorKind::TimedOut => SourceError::failed(Class::Timeout, kind.to_string()),
-        kind => SourceError::failed(Class::Other, kind.to_string()),
+        kind => SourceError::failed(kind.to_string()),
     }
 }
 
@@ -270,7 +268,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, SourceError> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|_| SourceError::failed(Class::Other, "interrupted"))?
+        .map_err(|_| SourceError::failed("interrupted"))?
 }
 
 impl Source for FileSource {

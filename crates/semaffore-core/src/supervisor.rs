@@ -167,10 +167,11 @@ async fn gated_pass(
     gate: Option<&Refresher>,
 ) -> Option<bool> {
     if let Some(gate) = gate {
-        if gate.begin() {
+        let (asked, causes) = gate.begin_linked();
+        if asked {
             lane.forget_missing();
         }
-        lane.link_next_pass(gate.take_causes());
+        lane.link_next_pass(causes);
     }
     let failed = match bounded_pass(lane, tools).await {
         Ended::Done(report) => {

@@ -1,7 +1,6 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
-use semaffore_core::poll::Class;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,7 +56,7 @@ impl Files {
     fn request(&self) -> Result<(), SourceError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         if self.fail_next.swap(false, Ordering::SeqCst) {
-            return Err(SourceError::failed(Class::Other, "service"));
+            return Err(SourceError::failed("service"));
         }
         Ok(())
     }
@@ -694,7 +693,7 @@ fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not() {
         },
         Case {
             name: "the store failed",
-            error: SourceError::failed(Class::Other, "down"),
+            error: SourceError::failed("down"),
             want: true,
         },
     ];

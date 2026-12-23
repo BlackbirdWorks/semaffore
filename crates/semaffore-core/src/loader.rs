@@ -39,7 +39,6 @@ use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache,
 use crate::lanes::{
     self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
 };
-use crate::poll::Class;
 use crate::refresh::PlaceMap;
 use crate::report::{
     ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
@@ -2314,7 +2313,7 @@ impl Loader {
         let source = self
             .sources
             .get(connection)
-            .ok_or_else(|| SourceError::failed(Class::Other, "unknown connection"))?;
+            .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
         let (outcome, paged) = if exact {
             source.head(prefix).await

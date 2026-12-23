@@ -7,7 +7,6 @@ use std::sync::Arc;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_config::{Bootstrap, Connection, Sampler};
-use semaffore_core::poll::Class;
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::trace::{Component, PassTrace, SharedTracer, SpanEnd};
 use semaffore_otel::{OtelTracer, Settings, Variables};
@@ -203,7 +202,7 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
         list,
     };
     let denied = || SourceError::Denied;
-    let failed = || SourceError::failed(Class::Other, "service");
+    let failed = || SourceError::failed("service");
     let cases = [
         case("access denied", 403, "AccessDenied", denied(), denied()),
         case(
@@ -219,7 +218,7 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
             404,
             "NoSuchKey",
             SourceError::NotFound,
-            SourceError::failed(Class::Other, "bucket not found"),
+            SourceError::failed("bucket not found"),
         ),
         case("an expired token", 400, "ExpiredToken", failed(), failed()),
         case(

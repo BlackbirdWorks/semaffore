@@ -49,8 +49,8 @@ pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{
-    Layout, MissingKey, Mode, OnError as SegmentOnError, SegmentDefinition, SegmentLru,
-    SegmentVersion, SegmentsDocument,
+    Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
+    SegmentsDocument,
 };
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
