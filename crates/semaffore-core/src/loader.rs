@@ -1551,6 +1551,8 @@ impl Loader {
                 objects: Vec::new(),
                 files: Vec::new(),
                 unkept: None,
+                unreadable: false,
+                refused: false,
             };
             match &key {
                 LaneKey::Default(_) => {
@@ -4706,10 +4708,10 @@ impl Loader {
                 continue;
             }
             fresh_sets.insert(def.name.clone());
-            if self.served_without_reading(def, &mut entries).await {
-                continue;
+            if !self.served_without_reading(def, &mut entries).await {
+                Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
             }
-            Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
+            mark_standing(def, &mut entries);
         }
         self.end_round();
         self.attach_objects(&mut entries);
@@ -4774,6 +4776,14 @@ impl Loader {
     }
 }
 
+/// What the gather is to know of the definition of the entry that `def` just pushed, if it pushed one.
+fn mark_standing(def: &SetDef, entries: &mut [LaneEntry]) {
+    if let Some(entry) = entries.last_mut().filter(|entry| entry.name == def.name) {
+        entry.unreadable = def.standing == Standing::Unreadable;
+        entry.refused = def.standing == Standing::BadKeys;
+    }
+}
+
 fn tokens_of(entries: &[LaneEntry]) -> BTreeSet<u64> {
     let unkept = entries.iter().filter_map(|entry| entry.unkept.as_ref());
     unkept.map(|unkept| unkept.token).collect()
@@ -4804,7 +4814,7 @@ fn undefined_in(
 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
 /// must not come back with a restart.
-fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> FlagSetState {
+pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> FlagSetState {
     let mut state = held.clone();
     state.api_keys = keys.to_vec();
     if let Some(record) = &mut state.record
@@ -4827,6 +4837,8 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
         objects: Vec::new(),
         files: Vec::new(),
         unkept: None,
+        unreadable: false,
+        refused: false,
     });
 }
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are

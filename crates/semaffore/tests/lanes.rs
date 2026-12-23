@@ -2675,6 +2675,9 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     rig.stopped().await;
 }
 
+/// A third API key, in base64.
+const THIRD_KEY: &str = "dGhpcmQta2V5";
+
 impl Rig {
     /// Tick until the pass of the place of `double` is inside its listing, and hold it there.
     async fn hold_pass(&self, double: &Double) {
@@ -2832,4 +2835,68 @@ async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
     assert_eq!(rig.serves("z"), None, "the invalid file yields");
     assert_eq!(rig.serves("v"), Some(1), "to the readable one");
     rig.stopped().await;
+}
+
+/// A release during a pass that ends with only a fallback, or with nothing to serve, keeps the released build served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        /// What changes while the pass is held.
+        changes: Vec<(&'static str, String)>,
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "new API keys and a flag file that is not valid",
+            served: true,
+            changes: vec![
+                (
+                    "sets/x.yaml",
+                    format!("{}##\n", with_key("z", THIRD_KEY, "f.yaml")),
+                ),
+                ("f.yaml", "{".to_owned()),
+            ],
+            want: 2,
+        },
+        Case {
+            name: "never served, its flag set file is not valid now",
+            served: false,
+            changes: vec![("sets/x.yaml", "{".to_owned())],
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let z = with_key("z", OTHER_KEY, "f.yaml");
+        let doubles = [winner_of_z(), Double::new(&z, ONE)];
+        let winner = with_key("z", SERVED_KEY, "w.yaml");
+        if case.served {
+            doubles[0].files().remove("sets/x.yaml");
+        } else {
+            doubles[1].files().remove("sets/x.yaml");
+        }
+        let rig = Rig::start(&doubles);
+        rig.passes(2).await;
+        if case.served {
+            doubles[0].put("sets/x.yaml", &winner);
+            rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+                .await;
+            doubles[1].put("f.yaml", TWO);
+        } else {
+            doubles[1].put("sets/x.yaml", &z);
+        }
+        rig.all_read().await;
+        rig.hold_pass(&doubles[1]).await;
+        for (key, text) in &case.changes {
+            doubles[1].put(key, text);
+        }
+        doubles[0].files().remove("sets/x.yaml");
+        rig.tick_until("the winner is gone", || rig.serves("z") == Some(case.want))
+            .await;
+        rig.end_pass(&doubles[1]).await;
+        assert_eq!(rig.serves("z"), Some(case.want), "{}", case.name);
+        rig.stopped().await;
+    }
 }

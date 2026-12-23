@@ -15,7 +15,8 @@ use tokio::sync::Notify;
 use crate::cache::set_id;
 use crate::loader::FileCopy;
 use crate::loader::{
-    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, sum_unknown, tell_unknown,
+    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, rekeyed, sum_unknown,
+    tell_unknown,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport, ServedObject};
@@ -44,6 +45,10 @@ pub struct LaneEntry {
     pub files: Vec<FileCopy>,
     /// Set while the lane has not kept the build that `state` shows: it is kept once a merge serves it.
     pub unkept: Option<Unkept>,
+    /// The flag set file is not readable now, also when nothing is served for it (`yields` is of a served state).
+    pub unreadable: bool,
+    /// The API keys of the definition are not valid: nothing is served for it, held content included.
+    pub refused: bool,
 }
 
 /// A build that no merge has served yet.
@@ -69,6 +74,8 @@ impl LaneEntry {
             objects: Vec::new(),
             files: Vec::new(),
             unkept: None,
+            unreadable: false,
+            refused: false,
         }
     }
 
@@ -429,20 +436,36 @@ impl Gather {
             let Some(served) = before.entries.iter().find(|held| held.name == *name) else {
                 continue;
             };
-            // another file or other keys are another claim. A new build of this pass goes back too: it was made
-            // without what is served now, which a file that it could not read stands in with; the next pass builds
-            // from that
-            let Some(entry) = out.entries.iter_mut().find(|entry| {
-                entry.name == *name
-                    && entry.file == served.file
-                    && keys_of(entry) == keys_of(served)
-            }) else {
+            // another file is another claim
+            let Some(entry) = out
+                .entries
+                .iter_mut()
+                .find(|entry| entry.name == *name && entry.file == served.file && !entry.refused)
+            else {
                 continue;
             };
-            // the content goes back, not the turn: what the pass found of the flag set file stands
-            let yields = entry.yields;
+            // a file that cannot be read and was never served in the eyes of the lane says nothing of keys
+            let unsaid = entry.unreadable && entry.state.is_none() && entry.claim.is_empty();
+            let keys = if unsaid {
+                keys_of(served)
+            } else {
+                keys_of(entry)
+            }
+            .to_vec();
+            // a new build of this pass under the same keys goes back too: it was made without what is served now,
+            // which a file that it could not read stands in with; the next pass builds from that
+            if keys != keys_of(served) && entry.unkept.is_some() {
+                continue;
+            }
+            let yields = entry.yields || entry.unreadable;
+            let unreadable = entry.unreadable;
             entry.clone_from(served);
+            // the content goes back, under the keys and in the turn that the pass found
             entry.yields = yields;
+            entry.unreadable = unreadable;
+            if let Some(state) = &mut entry.state {
+                *state = rekeyed(state, &keys);
+            }
             match before.modified.get(name) {
                 Some(date) => out.modified.insert(name.clone(), *date),
                 None => out.modified.remove(name),
