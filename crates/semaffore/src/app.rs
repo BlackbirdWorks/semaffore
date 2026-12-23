@@ -409,6 +409,7 @@ pub async fn run_with(
         Arc::clone(&status),
         signals.signalled.clone(),
         parts.start_timeout,
+        &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
     let both = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone());
@@ -1046,35 +1047,60 @@ fn spawn_checkers(
 /// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
 /// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
-async fn start_watchdog(
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+///
+/// use semaffore::app::start_watchdog;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::state::Status;
+///
+/// let (_stop, signal) = tokio::sync::watch::channel(false);
+/// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);
+/// drop(watchdog);
+/// ```
+pub async fn start_watchdog(
     status: Arc<Status>,
     mut signal_rx: watch::Receiver<bool>,
     deadline: Duration,
+    waiter: &dyn Waiter,
 ) -> Result<(), RunError> {
+    // subscribed before the first look, so no pass is missed
+    let mut passes = status.subscribe();
     let read = async {
         while !status.flag_sources_read() {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            if passes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
         }
     };
-    let gate_done = async {
+    let expired = async {
+        waiter.wait(deadline).await;
         while status.is_waiting() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            waiter.wait(Duration::from_millis(20)).await;
         }
     };
     tokio::select! {
-        () = read => std::future::pending::<Result<(), RunError>>().await,
-        () = async {
-            tokio::time::sleep(deadline).await;
-            gate_done.await;
-        } => {
-            // semaphore `Consumer.noteTimeout`: the one line of the bound
-            tracing::error!(
-                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
-            );
-            Err(RunError::StartTimeout)
+        () = read => {}
+        () = expired => {
+            // a source read just as the deadline fell made the start
+            if !status.flag_sources_read() {
+                // semaphore `Consumer.noteTimeout`: the one line of the bound
+                tracing::error!(
+                    "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+                );
+                return Err(RunError::StartTimeout);
+            }
         }
-        _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
+        _ = signal_rx.changed() => {}
     }
+    std::future::pending().await
 }
 
 /// Bind a listener; the error names the role and the address.
