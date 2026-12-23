@@ -12,7 +12,7 @@ use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
 use semaffore_core::trace::Child;
 use semaffore_eval::{Context, Queries};
-use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;
 
 const FLAGS: &str = "
@@ -66,9 +66,9 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         lru: None,
         max_id: 0,
     };
-    let document = must(SegmentsDocument::from_yaml(
+    let document = must(SegmentsDocument::from_yaml(&segments_file(
         "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-    ));
+    )));
     let flags = must(Flags::from_yaml(flags_yaml)).0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags

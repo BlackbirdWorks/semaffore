@@ -198,16 +198,6 @@ impl SegmentsDocument {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self
-            .api_version
-            .as_deref()
-            .is_some_and(|v| v != API_VERSION)
-        {
-            return Err(ConfigError::invalid("apiVersion", "unsupported apiVersion"));
-        }
-        if self.kind.as_deref().is_some_and(|k| k != "Segments") {
-            return Err(ConfigError::invalid("kind", "kind must be Segments"));
-        }
         let mut seen = BTreeSet::new();
         for (index, seg) in self.segments.iter().enumerate() {
             let path = format!("segments[{index}]");
@@ -244,8 +234,8 @@ impl SegmentsDocument {
     }
 }
 
-/// A file names its kind and version (`flagspec.UnmarshalSegments`); only a document built in memory may leave them
-/// empty (`ValidateSegments`). The text as written counts, so a `!!binary` header is refused.
+/// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
+/// header is refused.
 fn require_header([api_version, kind]: &Header) -> Result<(), ConfigError> {
     if kind.as_deref() != Some("Segments") {
         return Err(ConfigError::invalid("kind", "kind must be Segments"));
