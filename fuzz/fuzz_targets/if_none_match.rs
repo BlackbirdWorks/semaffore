@@ -45,7 +45,13 @@ fn app() -> &'static MainService<Router> {
     static APP: OnceLock<MainService<Router>> = OnceLock::new();
     APP.get_or_init(|| {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![FlagSetState::new("open".to_owned(), Vec::new(), (BTreeMap::new(), Queries::default()), "v".to_owned(), Arc::new(AtomicU64::new(0)))]));
+        registry.store(Snapshot::new(vec![FlagSetState::new(
+            "open".to_owned(),
+            Vec::new(),
+            (BTreeMap::new(), Queries::default()),
+            "v".to_owned(),
+            Arc::new(AtomicU64::new(0)),
+        )]));
         let state = AppState {
             registry,
             status: Arc::new(Status::new()),
