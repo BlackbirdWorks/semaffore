@@ -847,9 +847,11 @@ impl Segments {
     /// Has a store that these segments need no outcome of its first dial yet?
     #[must_use]
     pub fn awaiting_first_dial(&self) -> bool {
-        self.plans()
-            .keys()
-            .any(|connection| self.stores.get(*connection).is_some_and(|s| s.dialing()))
+        self.plans().keys().any(|connection| {
+            self.stores
+                .get(*connection)
+                .is_some_and(|s| s.dial_state() == DialState::Connecting)
+        })
     }
 
     /// Give a connection its store.

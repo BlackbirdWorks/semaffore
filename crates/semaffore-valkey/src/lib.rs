@@ -2250,10 +2250,6 @@ impl Store for ValkeyStore {
         }
     }
 
-    fn dialing(&self) -> bool {
-        self.phases.now() == connector::Phase::Dialing
-    }
-
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
     }

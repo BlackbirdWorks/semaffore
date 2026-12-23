@@ -11,7 +11,7 @@ use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+    Command, DialState, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
@@ -406,8 +406,12 @@ struct Undialled {
 }
 
 impl Store for Undialled {
-    fn dialing(&self) -> bool {
-        self.dialing.load(Ordering::SeqCst)
+    fn dial_state(&self) -> DialState {
+        if self.dialing.load(Ordering::SeqCst) {
+            DialState::Connecting
+        } else {
+            DialState::Connected
+        }
     }
 
     fn round_trip<'a>(
