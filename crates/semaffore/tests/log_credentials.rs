@@ -321,7 +321,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     std::fs::write(
         &config,
         format!(
-            "version: 2\nconnections:\n  flagstore: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: assumeRole, roleArn: \"{}\", externalId: {{fromFile: {}}}}}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: flagstore, prefix: flagsets/}}]\nobservability:\n  logging: {{level: debug}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
+            "version: 2\nconnections:\n  flagstore: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: assumeRole, roleArn: \"{}\", externalId: {{fromFile: {}}}, stsEndpoint: \"http://{address}\"}}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: flagstore, prefix: flagsets/}}]\nobservability:\n  logging: {{level: debug}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             decode(ROLE_ARN),
             external_id.path().display(),
         ),
@@ -329,7 +329,6 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
         .env("SEMAPHORE_CONFIG", &config)
-        .env("AWS_ENDPOINT_URL_STS", format!("http://{address}"))
         .env("AWS_ACCESS_KEY_ID", decode(KEY_ID))
         .env("AWS_SECRET_ACCESS_KEY", decode(SECRET))
         .env("AWS_EC2_METADATA_DISABLED", "true")
