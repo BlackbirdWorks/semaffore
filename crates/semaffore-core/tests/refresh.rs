@@ -534,6 +534,24 @@ impl Gate {
     }
 }
 
+// a check that runs when the relay stops is ended and waited for: its request is answered, and nothing is left
+#[tokio::test]
+async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
+    let gate = gate(Duration::ZERO);
+    let waiting = gate.ask("a");
+    while !gate.places.asked_places().contains(&0) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gate.check.running(), 1);
+    gate.check.stop().await;
+    assert_eq!(gate.check.running(), 0);
+    assert!(!waiting.await.unwrap());
+    // one asked for after the stop ends at once
+    assert!(!gate.ask("b").await.unwrap());
+    gate.check.stop().await;
+    assert_eq!(gate.check.running(), 0);
+}
+
 // The merged public flag set has one slot (Go `""`) whatever flag sets it merges: a check after its members changed
 // still waits for the rest of the interval of the check before.
 #[tokio::test]
