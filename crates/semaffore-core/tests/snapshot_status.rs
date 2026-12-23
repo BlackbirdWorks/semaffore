@@ -27,6 +27,7 @@ fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let yaml = format!(
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"

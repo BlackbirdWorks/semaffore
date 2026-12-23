@@ -102,6 +102,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
         };
         let yaml = format!(
             "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {}, lru: {{hold: false}}}}\n",
@@ -196,6 +197,7 @@ async fn a_timeout_of_any_command_is_the_timeout_of_the_call() {
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
         };
         let yaml = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}}\n  - {name: t, connection: a, mode: lookup, lru: {hold: false}}\n";
         let segments = setup.build(

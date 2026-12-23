@@ -120,6 +120,8 @@ pub struct SegmentSetup {
     pub lru: Option<LruSettings>,
     /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
     pub max_id: usize,
+    /// How every segment normalises ids (`segments.resolver.default.normalize`); a definition has no setting of its own.
+    pub normalize: Normalize,
     /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
     pub states: super::ConnStates,
     /// The bound of one lookup call.
@@ -155,6 +157,7 @@ impl Segments {
     ///     clock: Arc::new(SystemTicker::start()),
     ///     lru: None,
     ///     max_id: 0,
+    ///     normalize: semaffore_core::segments::Normalize::None,
     /// };
     /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
     /// let file = Arc::new(SegmentsDocument::from_yaml(body).unwrap());
@@ -263,7 +266,7 @@ impl SegmentSetup {
                         key,
                         missing,
                         on_error,
-                        normalize: Normalize::None,
+                        normalize: self.normalize,
                         version,
                         meta_key,
                         interval,
@@ -304,7 +307,7 @@ impl SegmentSetup {
                         key,
                         missing,
                         on_error,
-                        normalize: Normalize::None,
+                        normalize: self.normalize,
                         ttl,
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },

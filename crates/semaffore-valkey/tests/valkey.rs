@@ -287,6 +287,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     setup.build(
         &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
@@ -3752,6 +3753,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
     let segments = setup.build(

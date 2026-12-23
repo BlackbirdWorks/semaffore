@@ -832,8 +832,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Settled {
     /// The held set or the cache knew the answer: a hit.
     Cached(SegmentState),
-    /// The id is over the limit: it can never be stored, so it is not a member and nothing is asked or cached.
-    TooLong,
+    /// The id is over the limit, or has nothing left once normalised: it can never be stored, so it is not a member
+    /// and nothing is asked or cached.
+    Unsent,
 }
 
 /// A miss that goes to the store.
@@ -1450,8 +1451,8 @@ impl Segments {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         out.answers.insert(name, raw, healthy(state));
                     }
-                    // an id over the limit is answered, not looked up and not cached: neither a hit nor a miss
-                    Ok(Settled::TooLong) => {
+                    // answered, not looked up and not cached: neither a hit nor a miss
+                    Ok(Settled::Unsent) => {
                         out.answers
                             .insert(name, raw, healthy(SegmentState::NotMember));
                     }
@@ -1558,9 +1559,14 @@ impl Segments {
         let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
             return healthy(SegmentState::NotMember);
         };
+        // Go `normalized.Answer`: under trim-lower an id with no key, the empty id too, is not asked of the set
+        if snap.spec.normalize == Normalize::TrimLower && id.is_empty() {
+            return healthy(SegmentState::NotMember);
+        }
         let held = snap.members.load();
         let state = match &**held {
-            Some(set) if set.contains(&id) => SegmentState::Member,
+            // the writer's form, or the form a set loaded by hand holds
+            Some(set) if set.contains(&id) || set.contains(raw) => SegmentState::Member,
             Some(_) => SegmentState::NotMember,
             None => SegmentState::Unknown,
         };
@@ -1591,8 +1597,12 @@ impl Segments {
         now: Duration,
     ) -> Result<Settled, Miss<'w>> {
         let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
-            return Ok(Settled::TooLong); // never sent
+            return Ok(Settled::Unsent); // over the limit
         };
+        // Go `segState.normalize`: an id that trims to nothing names no member, so the store is not asked for ""
+        if id.is_empty() && !raw.is_empty() {
+            return Ok(Settled::Unsent);
+        }
         if let Some(state) = Self::held_answer(seg, &id, now) {
             bump(&self.stats.hits, 1);
             return Ok(Settled::Cached(state));

@@ -108,6 +108,7 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
                 serde_json::from_value::<LruSettings>(settings).unwrap()
             }),
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)),
         };

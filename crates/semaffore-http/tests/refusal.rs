@@ -80,6 +80,7 @@ mod rows {
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
         };
         let document = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
             "segments:\n  - {name: beta, connection: v, mode: lookup}\n",

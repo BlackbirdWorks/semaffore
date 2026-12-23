@@ -25,6 +25,7 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
     (setup.build(&doc.segments), clock)

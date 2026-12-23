@@ -312,6 +312,7 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             clock: Arc::<ManualTicker>::clone(&clock),
             lru: None,
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
@@ -350,6 +351,7 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
@@ -451,6 +453,7 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
         clock,
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),

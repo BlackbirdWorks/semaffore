@@ -885,6 +885,7 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::default(),
     };

@@ -86,6 +86,7 @@ fn gated() -> (Arc<Gated>, Segments) {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
@@ -238,6 +239,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
@@ -287,6 +289,7 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };

@@ -77,6 +77,7 @@ fn app(beta: Beta) -> MainService<Router> {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let document = must(SegmentsDocument::from_yaml(&segments_file(match beta {
         Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",

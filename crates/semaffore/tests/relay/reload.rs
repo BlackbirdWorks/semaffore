@@ -1369,6 +1369,7 @@ fn segments_rig(mem: &Arc<Mem>) -> Rig {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     rig
 }
@@ -1940,6 +1941,7 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     let told = || {
         let plans = store.declared_plans();
@@ -1993,6 +1995,7 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     (rig.registry, rig.status) = (registry, status);
     rig.loader.pass().await;
@@ -2459,6 +2462,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     let wired = wire(loader, &registry, &status, false).serve().await;
     wired.passes(1).await;
@@ -2533,6 +2537,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     for _ in 0..3 {
         rig.loader.pass().await;
@@ -2566,6 +2571,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     rig.loader.pass().await;
     let value_text = String::from_utf8(
@@ -2729,6 +2735,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     (rig, store)
 }
