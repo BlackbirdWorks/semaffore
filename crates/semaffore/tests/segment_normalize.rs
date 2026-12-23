@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::{Bootstrap, SegmentsDocument};
 use semaffore_core::segments::{Command, Normalize, Segments, Store, normalize_id};
 use semaffore_core::trace::Trace;
 use semaffore_rules::{SegmentLookup, SegmentState};
@@ -21,7 +20,7 @@ async fn segments(resolver: &str, store: &Arc<MemoryStore>) -> Segments {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\n  one: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: src/}}\n{resolver}"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let mut setup = from_bootstrap(&bootstrap, &|_| None)
         .await
         .unwrap()
@@ -30,9 +29,11 @@ async fn segments(resolver: &str, store: &Arc<MemoryStore>) -> Segments {
     setup.stores.insert("v".to_owned(), store);
     let definitions = "segments:\n  - {name: looked, connection: v, mode: lookup, lru: {enabled: false}}\n  - {name: held, connection: v, mode: snapshot}\n";
     setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(definitions))
-            .unwrap()
-            .segments,
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
+            definitions,
+        ))
+        .unwrap()
+        .segments,
     )
 }
 

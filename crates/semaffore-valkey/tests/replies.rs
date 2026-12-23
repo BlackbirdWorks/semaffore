@@ -997,10 +997,11 @@ async fn a_scanned_member_is_never_rewritten_and_must_be_a_string() {
         row("a list", &[b"*0\r\n"], 1, [Unknown, Unknown]),
     ];
     let definitions = "segments:\n  - {name: held, connection: v, mode: snapshot, missingKey: unknown, onError: unknown, version: {value: \"1\"}}\n";
-    let definitions =
-        SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(definitions))
-            .unwrap()
-            .segments;
+    let definitions = semaffore_testhelpers::segments_document(
+        &semaffore_testhelpers::segments_file(definitions),
+    )
+    .unwrap()
+    .segments;
     for row in rows {
         let fake = Fake::start().await;
         fake.set(Script {
