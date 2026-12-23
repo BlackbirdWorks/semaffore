@@ -1475,16 +1475,10 @@ const REFUSED_WITH_OTHER_SEGMENTS: &str =
 /// The provider of a build that is not served never stands in: a segment rule keeps the answer of the served files.
 #[tokio::test]
 async fn a_build_that_is_not_served_does_not_replace_the_segment_provider() {
-    const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {name: d, variation: a}\n";
-    let segments = |member: &str| {
-        format!(
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    members: [{member}]\n"
-        )
-    };
     let mem = segments_bucket();
     mem.put("f.yaml", RULED);
-    mem.put("segs.yaml", &segments("user"));
-    mem.put("other.yaml", &segments("someone-else"));
+    mem.put("segs.yaml", &members("user"));
+    mem.put("other.yaml", &members("someone-else"));
     let mut rig = segments_rig(&mem);
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(2), "first load");
@@ -1513,6 +1507,202 @@ async fn a_build_that_is_not_served_does_not_replace_the_listing_of_an_entry() {
     let edit = format!("{ENTRY_SET}b/\n");
     refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
     assert_eq!(value(&rig, "f").await, Some(1), "the listing fails");
+}
+
+/// Semaphore keeps the last good content of a file only when what holds it is served (`Consumer.variantOf` sets
+/// `pending`, `assignClaims` promotes it): the content that only a refused build read never stands in.
+#[tokio::test]
+async fn the_content_that_a_refused_build_read_never_stands_in() {
+    #[derive(Clone, Copy)]
+    enum Fault {
+        ReadFails,
+        Invalid,
+        Deleted,
+    }
+    struct Case {
+        name: &'static str,
+        fault: Fault,
+    }
+    let cases = [
+        Case {
+            name: "the read fails",
+            fault: Fault::ReadFails,
+        },
+        Case {
+            name: "the file is invalid",
+            fault: Fault::Invalid,
+        },
+        Case {
+            name: "the file is deleted",
+            fault: Fault::Deleted,
+        },
+    ];
+    for case in cases {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", BOTH);
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("g.yaml", &named("g", 1));
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: first load", case.name);
+
+        mem.put(
+            "sets/s.yaml",
+            &format!("{BOTH}segments:\n  - key: gone.yaml\n"),
+        );
+        mem.put("f.yaml", &flag_file(2));
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: refused", case.name);
+
+        mem.put("sets/s.yaml", BOTH);
+        mem.put("f.yaml", &flag_file(1));
+        match case.fault {
+            Fault::ReadFails => {
+                mem.down.lock().unwrap().insert("f.yaml".to_owned());
+            }
+            Fault::Invalid => mem.put("f.yaml", BROKEN),
+            Fault::Deleted => mem.delete("f.yaml"),
+        }
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: reverted", case.name);
+    }
+}
+
+/// As above for a segments file.
+#[tokio::test]
+async fn the_segments_that_a_refused_build_read_never_stand_in() {
+    let mem = segments_bucket();
+    mem.put("f.yaml", RULED);
+    mem.put("segs.yaml", &members("user"));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "first load");
+
+    mem.put("sets/s.yaml", &SEGMENTS_SET.replace("f.yaml", "gone.yaml"));
+    mem.put("segs.yaml", &members("someone-else"));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "refused");
+
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("segs.yaml", &members("user"));
+    mem.down.lock().unwrap().insert("segs.yaml".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "the read fails");
+}
+
+/// Nothing of a refused build stands in for a flag set that was never served (the Go relay serves nothing there).
+#[tokio::test]
+async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    mem.put(
+        "sets/s.yaml",
+        &format!("{SET}segments:\n  - key: gone.yaml\n"),
+    );
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, None, "refused");
+    mem.put("sets/s.yaml", SET);
+    mem.put("f.yaml", &flag_file(1));
+    mem.down.lock().unwrap().insert("f.yaml".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, None, "the flag file cannot be read");
+
+    let mem = segments_bucket();
+    mem.put("f.yaml", RULED);
+    mem.put("other.yaml", &members("user"));
+    let mut rig = segments_rig(&mem);
+    refuse_then_revert_while_listing_fails(
+        &mem,
+        &mut rig,
+        REFUSED_WITH_OTHER_SEGMENTS,
+        SEGMENTS_SET,
+        "segs.yaml",
+    )
+    .await;
+    assert_eq!(
+        value(&rig, "f").await,
+        Some(1),
+        "no segment of the refused build"
+    );
+}
+
+/// The Go relay builds only what it serves: a refused build says nothing of its rules and definitions.
+#[tokio::test]
+async fn a_refused_build_warns_of_no_rule_and_no_definition() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("f.yaml", RULED);
+    mem.put(
+        "segs.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: gamma\n    connection: nowhere\n",
+    );
+    mem.put(
+        "sets/s.yaml",
+        &format!("{SEGMENTS_SET}  - key: gone.yaml\n"),
+    );
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    let told = || {
+        (
+            sink.count("the rule uses a segment that is not defined"),
+            sink.count("dynamic segment definitions rejected"),
+        )
+    };
+    assert_eq!(told(), (0, 0), "refused");
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    rig.loader.pass().await;
+    assert_eq!(told(), (1, 1), "served");
+    mem.put("f.yaml", RULED);
+    rig.loader.pass().await;
+    assert_eq!(told(), (1, 1), "built again");
+}
+
+const BOTH: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+
+const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {name: d, variation: a}\n";
+
+fn members(member: &str) -> String {
+    format!(
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    members: [{member}]\n"
+    )
+}
+
+/// The stores are told the commands of what is served: a refused build does not replace them.
+#[tokio::test]
+async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
+    let lookup = |key: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: mem, key: {key}}}\n"
+        )
+    };
+    let mem = segments_bucket();
+    mem.put("segs.yaml", &lookup("served"));
+    mem.put("other.yaml", &lookup("refused"));
+    let store = Arc::new(MemoryStore::new());
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::from([("mem".to_owned(), store.clone() as Arc<dyn Store>)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    let told = || {
+        let plans = store.declared_plans();
+        let sets = plans.iter().flat_map(|plan| &plan.sets);
+        sets.map(|(key, _)| key.clone()).collect::<Vec<_>>()
+    };
+    rig.loader.pass().await;
+    let served = told();
+    assert_eq!(served.len(), 1, "first load: {served:?}");
+    mem.put("sets/s.yaml", REFUSED_WITH_OTHER_SEGMENTS);
+    rig.loader.pass().await;
+    assert_eq!(told(), served, "refused");
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    rig.loader.pass().await;
+    assert_eq!(told(), served, "reverted");
 }
 
 /// The listing of an entry that a served set file no longer has is not held.

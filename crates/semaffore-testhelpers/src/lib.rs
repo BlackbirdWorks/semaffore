@@ -66,6 +66,7 @@ pub struct MemoryStore {
     commands: Mutex<Vec<Command>>,
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
+    declared: Mutex<Vec<ProbePlan>>,
     has_check: AtomicBool,
     meta_denied: AtomicBool,
     hangs: AtomicBool,
@@ -93,6 +94,12 @@ impl MemoryStore {
     #[must_use]
     pub fn init_plans(&self) -> Vec<ProbePlan> {
         lock(&self.init_plans).clone()
+    }
+
+    /// Every plan the store was told ([`Store::declare`]), in order.
+    #[must_use]
+    pub fn declared_plans(&self) -> Vec<ProbePlan> {
+        lock(&self.declared).clone()
     }
 
     /// Puts a set with its members.
@@ -180,6 +187,10 @@ impl MemoryStore {
 }
 
 impl Store for MemoryStore {
+    fn declare(&self, plan: &ProbePlan) {
+        lock(&self.declared).push(plan.clone());
+    }
+
     fn kind(&self) -> &'static str {
         "valkey"
     }
