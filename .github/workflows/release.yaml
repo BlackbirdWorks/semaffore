@@ -2,7 +2,7 @@ name: Release
 
 # A release is cut by running this workflow by hand (workflow_dispatch) on main and choosing a bump (major, minor or
 # patch). The plan job reads the highest stable vMAJOR.MINOR.PATCH tag, computes the next version
-# (.github/ci-scripts/release-plan.sh, tested by test-release-scripts.sh; no stable tag yet: v0.1.0), `build` compiles,
+# (`BlackbirdWorks/toolkit/actions/release-plan`; no stable tag yet: v0.1.0), `build` compiles,
 # then the run creates the tag `vX.Y.Z` on the commit it built and publishes. The version reaches the binary at build
 # time (SEMAFFORE_VERSION is the tag without the `v`; `semaffore --version` and the version header of the server
 # report it); `Cargo.toml` keeps a placeholder version and the workflow never commits. `main` is protected, so this
@@ -30,7 +30,7 @@ name: Release
 #   - a final check (job `verify`): the archives match checksums.txt, the signature of the checksums, the attestation of
 #     every archive and of every image digest, the image index lists exactly linux/amd64 and linux/arm64, and the image
 #     of each platform (by digest) and the binary of each archive print the version of the tag (arm64 under QEMU;
-#     .github/ci-scripts/verify-image.sh, verify-archives.sh, check-version.sh): the run fails when any is missing or wrong.
+#     `toolkit docker verify-image`, `toolkit docker verify-archives`, `toolkit release check-version`): the run fails when any is missing or wrong.
 #   - the order of `publish`: the version tag of the image, then the moving tags (vX.Y, vX, latest), and the GitHub
 #     Release is made public LAST, so a public release never points at image tags that do not exist yet.
 # Trust split: `build` compiles the third-party code with `contents: read` only and uploads the binaries; `release`
@@ -46,7 +46,7 @@ name: Release
 # `images`, `release` or a cancel stopped the run before `publish` ran, the failed run deletes its own staging image (job `cleanup-staging`, which never deletes
 # a package version that carries a version tag), so a failed run is repeated by a new run, not by re-running its jobs.
 # Only when `publish` failed (the version tag is set by then), re-running the failed job finishes the release.
-# The tag is annotated and created through the REST API (git/tags, then git/refs; .github/ci-scripts/create-tag.sh) as
+# The tag is annotated and created through the REST API (git/tags, then git/refs; `toolkit release create-tag`) as
 # github-actions[bot] with the workflow token; it carries no signature, so GitHub does not show it as verified. A
 # `git push` of the tag is refused for the workflow token ("refusing to allow a GitHub App to create or update workflow
 # .github/workflows/release.yaml without workflows permission"). If the API refuses it too, the job fails with the
@@ -134,12 +134,14 @@ jobs:
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          INPUT_BUMP: ${{ inputs.bump }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-        run: .github/ci-scripts/release-plan.sh
+        uses: BlackbirdWorks/toolkit/actions/release-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        with:
+          bump: ${{ inputs.bump }}
+          dry-run: ${{ inputs.dry_run }}
+          allowed-bumps: "patch,minor,major"
+          allow-major-v2: "true"
+          resume-existing: "true"
+          require-on-main: "true"
       - name: Refuse a version whose release is already public
         if: steps.plan.outputs.dry-run == 'false'
         env:
@@ -190,6 +192,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Create the annotated tag through the API
         env:
           TAG: ${{ needs.plan.outputs.tag }}
@@ -203,7 +207,7 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
             echo "::error::tag $TAG already exists"; exit 1
           fi
-          .github/ci-scripts/create-tag.sh
+          toolkit release create-tag
 
   # The arm64 profile takes two jobs: a profile is gathered by running the binary, so the training needs an arm64
   # runner, but the instrumented binary has to be built on the same architecture as the optimised one (x86_64), or the
@@ -328,17 +332,19 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       # the planned version has to reach the binary
       - name: Run the amd64 snapshot image (smoke test)
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | .github/ci-scripts/snapshot-image.sh amd64)
+          image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | toolkit release snapshot-image --repo ghcr.io/blackbirdworks/semaffore --prefix staging- --arch amd64)
           docker image inspect "$image" > /dev/null || { echo "::error::$image is not in the local daemon"; exit 1; }
           out=$(docker run --rm --pull=never --platform linux/amd64 "$image" --version)
           echo "$out"
-          [[ "$out" == "semaffore $VERSION" ]] || { echo "::error::--version prints '$out', want 'semaffore $VERSION'"; exit 1; }
+          toolkit release check-version --expected "$VERSION" --actual "$out" --prefix semaffore
       - name: Download the arm64 profile
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -597,13 +603,16 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: List the pushed images
         id: images
         run: |
           # artifacts.json is written by GoReleaser after it published; fails when no image is listed.
-          images=$(.github/ci-scripts/release-images.sh dist/artifacts.json)
-          echo "images=$images" >> "$GITHUB_OUTPUT"
+          images=$(toolkit release images dist/artifacts.json)
+          [[ -n "$images" ]] || { echo "::error::toolkit release images produced empty output"; exit 1; }
           echo "$images" | jq -r '.[] | "image \(.name)@\(.digest)"'
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
       - name: Find the draft release (its id goes to the later jobs)
         id: draft
@@ -681,16 +690,8 @@ jobs:
       packages: read # the images may still be private on the first release
       attestations: read # read the attestations (a private repository needs it)
     steps:
-      - name: Checkout repository (the check scripts of .github/ci-scripts)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -782,7 +783,7 @@ jobs:
           # By digest (never by a tag a later run could move): the index must list exactly linux/amd64 and linux/arm64,
           # and each platform is run with --version (arm64 under QEMU).
           while IFS= read -r ref; do
-            .github/ci-scripts/verify-image.sh "$ref" "$VERSION"
+            toolkit docker verify-image "$ref" "$VERSION"
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
       - name: Run the binary of every archive and compare its version with the tag
         env:
@@ -792,16 +793,16 @@ jobs:
           set -euo pipefail
           # The archives downloaded and verified above. Each binary runs inside the verified image of its platform.
           ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
-          .github/ci-scripts/verify-archives.sh "$RUNNER_TEMP/release-files" "$ref" "$VERSION"
+          toolkit docker verify-archives "$RUNNER_TEMP/release-files" "$ref" "$VERSION"
 
   # Gives the verified digest its version tag, then the moving tags (vX.Y, vX, latest), and only then makes the GitHub
   # Release public: a public release never points at tags that do not exist yet. Until here the image only had its
   # staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is red: the release stays
   # a draft, no version tag exists, `latest`, `vX` and `vX.Y` stay where they were. No cargo and no build script here.
   # Every step can be repeated (re-run the failed job): tags are set again to the same digest (imagetools create of the
-  # same digest is a no-op), image-tags.sh counts the run's own version tag as existing, and PATCHing a release that is
-  # already public with draft=false changes nothing. The staging image stays while `publish` failed (cleanup-staging
-  # does not run then), so a re-run still finds it.
+  # same digest is a no-op), `toolkit release image-tags` counts the run's own version tag as existing, and PATCHing a
+  # release that is already public with draft=false changes nothing. The staging image stays while `publish` failed
+  # (cleanup-staging does not run then), so a re-run still finds it.
   #
   # Which job runs (dry = plan.outputs.dry-run; s=success, f=failure, k=skipped, c=cancelled; "not s" = f, k or c):
   #   release  images  verify | verify runs | publish runs | cleanup-staging runs
@@ -827,16 +828,8 @@ jobs:
       contents: write # publish the draft release
       packages: write # tag the verified digest, move the image tags
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -857,10 +850,10 @@ jobs:
           image=$(jq -r '.[0].name' <<< "$IMAGES")
           package="${image##*/}"
           # The tags that exist in the registry now. The staging tag of this run was pushed by `release`, so the listing
-          # must contain it; image-tags.sh fails closed otherwise (an empty or wrong answer is not "first release").
+          # must contain it; `toolkit release image-tags` fails closed otherwise (an empty or wrong answer is not "first release").
           gh api --paginate "/orgs/$OWNER/packages/container/$package/versions" \
             --jq '.[].metadata.container.tags[]' < /dev/null > "$RUNNER_TEMP/existing-tags"
-          .github/ci-scripts/image-tags.sh "$TAG" "staging-${TAG#v}-$RUN_ID" < "$RUNNER_TEMP/existing-tags" > "$RUNNER_TEMP/image-tags"
+          toolkit release image-tags "$TAG" --required-tag "staging-${TAG#v}-$RUN_ID" < "$RUNNER_TEMP/existing-tags" > "$RUNNER_TEMP/image-tags"
           echo "tags to set:"; cat "$RUNNER_TEMP/image-tags"
           if grep -qx latest "$RUNNER_TEMP/image-tags"; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
       - name: Give the verified digest its version tag
@@ -917,19 +910,10 @@ jobs:
     timeout-minutes: 10
     environment: release # deployment branch rule: main only (the job holds a write token)
     permissions:
-      contents: read # the checkout of the scripts
       packages: write # list and delete the staging package version
     steps:
-      - name: Checkout repository (the scripts of .github/ci-scripts)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Assert the checkout is the planned commit
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Delete the staging image of this run
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -937,8 +921,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           PACKAGE: semaffore
           GH_TOKEN: ${{ github.token }}
-        run: |
-          STAGING="staging-${VERSION}-${RUN_ID}" .github/ci-scripts/cleanup-staging.sh
+        run: STAGING="staging-${VERSION}-${RUN_ID}" toolkit release cleanup-staging
 
   # The last word of the run: fails a real release that neither published nor failed (for example a job skipped by a
   # condition), so a green run always means the release is public (or a dry run built everything).
@@ -948,14 +931,10 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read # the checkout of the script
+    permissions: {}
     steps:
-      - name: Checkout repository (the script of .github/ci-scripts)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }} # the dispatch commit; no assertion here: the plan may have failed
-          persist-credentials: false
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Fail a run that did not publish and did not fail
         env:
           DRY_RUN: ${{ needs.plan.outputs.dry-run }}
@@ -968,4 +947,4 @@ jobs:
           R_VERIFY: ${{ needs.verify.result }}
           R_PUBLISH: ${{ needs.publish.result }}
           R_CLEANUP: ${{ needs.cleanup-staging.result }}
-        run: .github/ci-scripts/release-outcome.sh
+        run: toolkit release outcome
