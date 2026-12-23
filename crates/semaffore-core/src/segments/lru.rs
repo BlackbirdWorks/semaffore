@@ -1,10 +1,10 @@
 //! A bounded cache of answers with a time to live, least recently used out first.
 
-use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use lru::LruCache;
 use semaffore_rules::SegmentState;
 
 use super::lock;
@@ -97,7 +97,6 @@ impl ShardedLru {
 struct Entry {
     state: SegmentState,
     expires: Duration,
-    tick: u64,
 }
 
 /// The cache of one lookup segment. Time is a monotonic offset given by the caller (an injected clock).
@@ -116,10 +115,9 @@ struct Entry {
 /// ```
 #[derive(Debug)]
 pub struct Lru {
-    entries: HashMap<String, Entry>,
-    order: BTreeMap<u64, String>,
+    /// Unbounded so that entries are allocated as they are used; [`Self::put`] holds the bound.
+    entries: LruCache<String, Entry>,
     capacity: usize,
-    tick: u64,
 }
 
 impl Lru {
@@ -127,10 +125,8 @@ impl Lru {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-            order: BTreeMap::new(),
+            entries: LruCache::unbounded(),
             capacity,
-            tick: 0,
         }
     }
 
@@ -138,17 +134,9 @@ impl Lru {
     pub fn get(&mut self, id: &str, now: Duration) -> Option<SegmentState> {
         let entry = self.entries.get_mut(id)?;
         if entry.expires <= now {
-            let tick = entry.tick;
-            self.entries.remove(id);
-            self.order.remove(&tick);
+            self.entries.pop(id);
             return None;
         }
-        // the place in the order moves with its string, so a hit allocates nothing
-        let held = self.order.remove(&entry.tick);
-        self.tick = self.tick.saturating_add(1);
-        entry.tick = self.tick;
-        self.order
-            .insert(self.tick, held.unwrap_or_else(|| id.to_owned()));
         Some(entry.state)
     }
 
@@ -157,31 +145,25 @@ impl Lru {
         if self.capacity == 0 {
             return;
         }
-        if let Some(old) = self.entries.remove(id) {
-            self.order.remove(&old.tick);
+        let entry = Entry {
+            state,
+            expires: now.saturating_add(ttl),
+        };
+        if let Some(held) = self.entries.get_mut(id) {
+            *held = entry;
+            return;
         }
         while self.entries.len() >= self.capacity {
-            let Some((_, oldest)) = self.order.pop_first() else {
+            if self.entries.pop_lru().is_none() {
                 break;
-            };
-            self.entries.remove(&oldest);
+            }
         }
-        self.tick = self.tick.saturating_add(1);
-        self.order.insert(self.tick, id.to_owned());
-        self.entries.insert(
-            id.to_owned(),
-            Entry {
-                state,
-                expires: now.saturating_add(ttl),
-                tick: self.tick,
-            },
-        );
+        self.entries.put(id.to_owned(), entry);
     }
 
     /// Forget every entry.
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.order.clear();
     }
 
     /// Entries held now.

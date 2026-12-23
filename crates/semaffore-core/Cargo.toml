@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+lru.workspace = true
 arc-swap = "1"
 base64.workspace = true
 dashmap = "6"
