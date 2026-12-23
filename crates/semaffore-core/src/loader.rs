@@ -754,7 +754,8 @@ fn identified(
 
 #[derive(Debug, Clone)]
 struct CachedSetFile {
-    version: Version,
+    /// The listed version that this answers for; none after its claims were given up, so that it is read again.
+    version: Option<Version>,
     file: Option<Arc<SetFile>>,
     refused: Option<Version>,
     /// The checksum of the last good content.
@@ -1053,6 +1054,32 @@ struct Lacks {
     /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
     /// set holds nothing.
     unlisted: bool,
+    /// The flag prefixes that could not be listed. With one that no listing stands in for, the build would be another
+    /// set, so a set that holds something keeps it.
+    prefixes: PrefixMiss,
+}
+
+/// How bad the worst listing of a flag prefix went.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PrefixMiss {
+    #[default]
+    None,
+    /// The files that the last listing of it named stand in.
+    StoodIn,
+    /// No file stands in: it was never listed, or its last listing named none. semaphore keeps no listing and keeps the
+    /// last good version for any prefix it cannot list (`resolvePrefix`, `failPrefix`), so an empty one is not told
+    /// apart.
+    Bare,
+}
+
+impl PrefixMiss {
+    const fn of(prefix: Option<&String>, held: &[ObjectInfo]) -> Self {
+        match (prefix, held.is_empty()) {
+            (None, _) => Self::None,
+            (Some(_), false) => Self::StoodIn,
+            (Some(_), true) => Self::Bare,
+        }
+    }
 }
 
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
@@ -2019,7 +2046,7 @@ impl Loader {
         self.set_files.insert(
             id,
             CachedSetFile {
-                version: listed.clone(),
+                version: Some(listed.clone()),
                 file,
                 claims_only,
                 refused: Some(refused),
@@ -2574,12 +2601,37 @@ impl Loader {
         (kind, reason): (ProblemKind, &str),
         previous: Option<Arc<SetFile>>,
     ) -> Option<Arc<SetFile>> {
+        self.give_up_claims(id);
         let kept = previous.is_some();
         self.note_set(id, kind, reason.to_owned(), kept);
         if kept {
             self.set_read = SetRead::Held;
         }
         previous
+    }
+
+    /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
+    /// a later read with no answer does not bring them back. The refused version is read again if it is listed again.
+    fn give_up_claims(&mut self, id: &ObjectId) {
+        if let Some(cached) = self.set_files.get_mut(id)
+            && cached.claims_only.take().is_some()
+        {
+            cached.version = None;
+        }
+    }
+
+    /// The claims that stand through a read that failed: none, and given up, when the failure drops them.
+    fn claims_kept(
+        &mut self,
+        id: &ObjectId,
+        claimed: Option<Arc<SetFile>>,
+        drops: bool,
+    ) -> Option<Arc<SetFile>> {
+        if drops {
+            self.give_up_claims(id);
+            return None;
+        }
+        claimed
     }
 
     async fn set_file(
@@ -2594,7 +2646,7 @@ impl Loader {
         if let Some(cached) = self
             .set_files
             .get(&id)
-            .filter(|c| c.version == info.version)
+            .filter(|c| c.version.as_ref() == Some(&info.version))
         {
             if let Some(claimed) = cached.claims_only.clone() {
                 self.set_read = SetRead::BadKeys;
@@ -2642,6 +2694,14 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
+                // semaphore: a read with no answer keeps the claims (`Reason.Transient`), and so does a refusal of a
+                // file named by its key (`keepNamed`); a refused listed file loses them
+                let refusal_drops = err == SourceError::Denied && spec.key.is_none();
+                if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
+                    self.set_read = SetRead::BadKeys;
+                    self.note_set(&id, kind, reason, false);
+                    return Some(claimed);
+                }
                 self.note_set(&id, kind, reason, kept);
                 self.set_read = SetRead::StoreFailed { held: kept };
                 return previous;
@@ -2663,7 +2723,7 @@ impl Loader {
                 self.set_files.insert(
                     id,
                     CachedSetFile {
-                        version: object.version,
+                        version: Some(object.version),
                         file: Some(Arc::clone(&file)),
                         claims_only: None,
                         refused: None,
@@ -3200,7 +3260,7 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
-        let mut prefix_unlisted = false;
+        let mut prefixes = PrefixMiss::None;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -3232,7 +3292,7 @@ impl Loader {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
                     self.build_partial = true;
-                    prefix_unlisted |= entry.prefix.is_some();
+                    prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
                     (held, false)
                 }
             };
@@ -3264,8 +3324,8 @@ impl Loader {
         self.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        let nothing_held = prefix_unlisted && self.held_of(def).is_none();
-        self.lacks.unlisted = !all_listed && (parts.is_empty() || nothing_held);
+        self.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
+        self.lacks.prefixes = prefixes;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3772,7 +3832,8 @@ impl Loader {
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments || self.lacks.flag_file || none_fresh || unlisted
+        let bare = self.lacks.prefixes == PrefixMiss::Bare;
+        self.lacks.segments || self.lacks.flag_file || bare || none_fresh || unlisted
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
