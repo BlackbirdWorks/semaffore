@@ -429,10 +429,11 @@ impl Gather {
             let Some(served) = before.entries.iter().find(|held| held.name == *name) else {
                 continue;
             };
-            // a new build is newer, and another file or other keys are another claim
+            // another file or other keys are another claim. A new build of this pass goes back too: it was made
+            // without what is served now, which a file that it could not read stands in with; the next pass builds
+            // from that
             let Some(entry) = out.entries.iter_mut().find(|entry| {
                 entry.name == *name
-                    && entry.unkept.is_none()
                     && entry.file == served.file
                     && keys_of(entry) == keys_of(served)
             }) else {
@@ -649,7 +650,8 @@ impl Gather {
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
-        let notices = std::mem::take(&mut slots.notices);
+        let mut notices = std::mem::take(&mut slots.notices);
+        notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         *slots = Slots {
             order,
             outs,

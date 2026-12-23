@@ -1256,7 +1256,6 @@ impl std::fmt::Debug for Loader {
     }
 }
 
-/// Names one segments file at one version: a provider is used again while the keys of its files are these.
 /// A build that was made and is not kept yet: a flag set is what it built only once a merge serves it.
 struct Pending {
     name: String,
@@ -1273,6 +1272,7 @@ struct Pending {
     partial: bool,
 }
 
+/// Names one segments file at one version: a provider is used again while the keys of its files are these.
 fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
     format!("{connection}\n{key}:{}", version.as_str())
 }
@@ -4203,8 +4203,15 @@ impl Loader {
         }
         let live = &self.live;
         self.pending.retain(|token, _| live.contains(token));
-        let published = self.published.iter_mut().flat_map(|out| &mut out.entries);
-        for entry in published {
+        if let Some(mut out) = self.published.take() {
+            self.forget_committed(&mut out);
+            self.published = Some(out);
+        }
+    }
+
+    /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
+    pub(crate) fn forget_committed(&self, out: &mut LaneOut) {
+        for entry in &mut out.entries {
             entry
                 .unkept
                 .take_if(|unkept| !self.pending.contains_key(&unkept.token));
@@ -4372,13 +4379,37 @@ impl Loader {
 
     /// The flag set keeps what it served; one that never served claims its keys.
     fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
-        if let Some(held) = self.held_of(def) {
+        if let Some(entry) = self.last_read(def) {
+            entries.push(entry);
+        } else if let Some(held) = self.held_of(def) {
             let held = rekeyed(held, &def.api_keys);
             self.served.insert(def.name.clone(), held.clone());
             serve_state(def, held, entries);
         } else {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
         }
+    }
+
+    /// The build of `def` that was published last and that no merge serves: the last full read of a set that loses a
+    /// claim, which is what is served should the claim be released (semaphore: the source keeps the last version it
+    /// read in full).
+    fn last_read(&mut self, def: &SetDef) -> Option<LaneEntry> {
+        if def.standing == Standing::BadKeys {
+            return None;
+        }
+        let published = self.published.as_ref()?.entries.iter();
+        let mut entry = published
+            .filter(|entry| entry.name == def.name && entry.file == def.file)
+            .find(|entry| entry.unkept.is_some())?
+            .clone();
+        let pending = self.pending.get(&entry.unkept.as_ref()?.token)?;
+        if pending.place != def.place {
+            return None;
+        }
+        entry.state = Some(rekeyed(&pending.state, &def.api_keys));
+        entry.yields = def.standing == Standing::Unreadable;
+        self.touched.extend(pending.touched.iter().cloned());
+        Some(entry)
     }
 
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that

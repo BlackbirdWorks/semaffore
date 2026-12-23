@@ -134,7 +134,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         return true;
     }
     tools.failed_sent = true;
-    let out = tools.last.clone().map_or_else(
+    let mut out = tools.last.clone().map_or_else(
         || LaneOut {
             entries: Vec::new(),
             modified: BTreeMap::new(),
@@ -152,6 +152,8 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             ..last
         },
     );
+    // what was kept since it was delivered is what the place served, not a build that waits for a merge
+    lane.forget_committed(&mut out);
     send_out(key, out, tools).await.is_some()
 }
 
