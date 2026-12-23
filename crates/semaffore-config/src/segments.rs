@@ -49,7 +49,7 @@ pub enum MissingKey {
 /// What a lookup that could not be answered becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum OnError {
+pub enum SegmentOnError {
     /// Not a member (default).
     NotMember,
     /// Unknown.
@@ -121,7 +121,7 @@ pub struct SegmentDefinition {
     pub missing_key: Option<MissingKey>,
     /// Lookup failure meaning.
     #[serde(default, deserialize_with = "unless_empty_word")]
-    pub on_error: Option<OnError>,
+    pub on_error: Option<SegmentOnError>,
     /// Version.
     pub version: Option<SegmentVersion>,
     /// Cache.
