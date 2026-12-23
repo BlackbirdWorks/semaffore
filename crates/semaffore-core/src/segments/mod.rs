@@ -1389,13 +1389,18 @@ impl Segments {
             out.answers.extend(got.answers);
         }
         let mut left = Vec::new();
-        for (miss, mut waiting) in joined {
+        for (mut miss, mut waiting) in joined {
             let told = waiting
                 .wait_for(Option::is_some)
                 .await
                 .ok()
                 .and_then(|told| *told);
-            let (Some(told), Some(seg)) = (told, self.lookups.get(&miss.segment)) else {
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            let Some(told) = told else {
+                // asked again as of now: a version that changed meanwhile has its own call, which this one joins
+                miss.epoch = seg.epoch.load(Ordering::Acquire);
                 left.push(miss);
                 continue;
             };
@@ -1596,11 +1601,14 @@ impl Segments {
         {
             tally.failed = true;
         }
-        let errors = match &reply {
-            Ok(replies) => replies.iter().find_map(|reply| reply.as_ref().err()),
-            Err(error) => Some(error),
-        };
-        if let Some(error) = errors {
+        // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
+        // (semaphore `LookupError`: the most severe class)
+        let errors = reply
+            .iter()
+            .flatten()
+            .filter_map(|reply| reply.as_ref().err())
+            .chain(reply.as_ref().err());
+        for error in errors {
             tally.note_class(error.class());
             // a lookup that waited its bound for the first dial ran over it, as a call does
             tally.timed_out |= error.class() == poll::Class::Timeout;

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
 use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
-use semaffore_core::state::{Collisions, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{Collisions, IgnoredReloads, SegmentsHandle, Snapshot, Status};
 use serde::Serialize;
 
 /// The object, ready to serialize.
@@ -478,10 +478,11 @@ fn flag_set(
 }
 
 /// The latest round: a rejected one, an ignored one, or the last that applied.
-fn last_round(report: &LoadReport, ignored: Option<Timestamp>, rejected: Option<&Round>) -> Round {
-    match (rejected, ignored) {
-        (Some(rejection), ignored) if rejection.at > ignored => rejection.clone(),
-        (_, Some(at)) if report.tally.last_applied.is_none_or(|applied| at > applied) => Round {
+fn last_round(report: &LoadReport, ignored: IgnoredReloads, rejected: Option<&Round>) -> Round {
+    match (rejected, ignored.last) {
+        (Some(rejection), at) if rejection.at > at => rejection.clone(),
+        // by order of events, not of stamps: the clock may move back
+        (_, Some(at)) if ignored.generation >= report.tally.generation => Round {
             at: Some(at),
             outcome: "ignored",
             code: "unchanged",
@@ -570,7 +571,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
             last_successful_reload: tally.last_applied,
             age_seconds: age,
         },
-        last_reload: last_round(&report, ignored.last, last_rejected.as_ref()),
+        last_reload: last_round(&report, ignored, last_rejected.as_ref()),
         last_applied: round(&report),
         last_rejected,
         flag_sets: report

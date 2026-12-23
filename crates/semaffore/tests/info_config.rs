@@ -724,3 +724,21 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
     }
     relay.stop().await;
 }
+
+/// `lastReload` is the latest event, not the latest stamp: a clock that moved back between a reload that changed
+/// nothing and a change that was applied does not bring the older one back.
+#[tokio::test(flavor = "multi_thread")]
+async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
+    let relay = Relay::start(Setup {
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    // later than every stamp of the clock of the loader
+    let late = Timestamp::from_second(4_000_000_000).unwrap();
+    relay.status.count_ignored_reload(late);
+    write(relay.dir.path(), "f.yaml", FLAG_B);
+    relay.pass().await;
+    assert_eq!(relay.config().await["lastReload"]["outcome"], "applied");
+}

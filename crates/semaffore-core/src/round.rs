@@ -179,19 +179,23 @@ impl Round {
     /// other failure ends the round.
     pub fn note<T>(&mut self, connection: &str, key: &str, outcome: &Result<T, SourceError>) {
         match outcome {
-            Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
+            // a refusal of the store is its answer about that object (semaphore: not retryable)
+            Ok(_)
+            | Err(
+                SourceError::NotFound
+                | SourceError::Empty
+                | SourceError::TooLarge
+                | SourceError::Denied,
+            ) => {
                 self.paid = true;
             }
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
                 self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
-            Err(
-                SourceError::Failed(_)
-                | SourceError::BadKey
-                | SourceError::RootUnavailable
-                | SourceError::Denied,
-            ) => self.hard = true,
+            Err(SourceError::Failed(_) | SourceError::BadKey | SourceError::RootUnavailable) => {
+                self.hard = true;
+            }
         }
     }
 

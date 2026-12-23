@@ -621,6 +621,9 @@ pub struct IgnoredReloads {
     pub count: u64,
     /// When the last one ended.
     pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
 }
 
 /// How the cache directory is doing.
@@ -735,9 +738,11 @@ impl Status {
 
     /// Count a reload that changed nothing, ended at `now`.
     pub fn count_ignored_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
         self.ignored_reloads.rcu(|before| IgnoredReloads {
             count: before.count.saturating_add(1),
             last: Some(now),
+            generation,
         });
     }
 
