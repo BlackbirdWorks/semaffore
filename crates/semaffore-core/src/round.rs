@@ -179,19 +179,23 @@ impl Round {
     /// other failure ends the round.
     pub fn note<T>(&mut self, connection: &str, key: &str, outcome: &Result<T, SourceError>) {
         match outcome {
-            Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
+            // a refusal of the store is its answer about that object (semaphore: not retryable)
+            Ok(_)
+            | Err(
+                SourceError::NotFound
+                | SourceError::Empty
+                | SourceError::TooLarge
+                | SourceError::Denied,
+            ) => {
                 self.paid = true;
             }
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
                 self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
-            Err(
-                SourceError::Failed(_)
-                | SourceError::BadKey
-                | SourceError::RootUnavailable
-                | SourceError::Denied,
-            ) => self.hard = true,
+            Err(SourceError::Failed(_) | SourceError::BadKey | SourceError::RootUnavailable) => {
+                self.hard = true;
+            }
         }
     }
 
@@ -222,6 +226,21 @@ impl Round {
     #[must_use]
     pub const fn hard(&self) -> bool {
         self.hard
+    }
+
+    /// Whether a listing of this pass failed for another reason than the limit: a refusal of the store ends no round
+    /// (it is not [`Round::hard`]), and the flag source is degraded all the same.
+    #[must_use]
+    pub fn listing_failed(&self) -> bool {
+        self.failed
+            .values()
+            .any(|error| !matches!(error, SourceError::Failed(text) if text == REFUSED))
+    }
+
+    /// Take back the refusals counted since there were `count`: the caller only looked, and whoever reads what was
+    /// refused asks again and counts it.
+    pub(crate) const fn uncount(&mut self, count: usize) {
+        self.refused = count;
     }
 
     /// The pass ends. Some when the round is now long and was not told yet.

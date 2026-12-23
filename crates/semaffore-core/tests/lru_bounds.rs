@@ -102,9 +102,9 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
             stores: BTreeMap::from([("c".to_owned(), store)]),
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
-            lru: case.bootstrap.and_then(|(entries, shards)| {
+            lru: case.bootstrap.map(|(entries, shards)| {
                 let settings = serde_json::json!({"maxEntries": entries, "shards": shards});
-                serde_json::from_value::<LruSettings>(settings).ok()
+                serde_json::from_value::<LruSettings>(settings).unwrap()
             }),
             max_id: 0,
             states: ConnStates::default(),

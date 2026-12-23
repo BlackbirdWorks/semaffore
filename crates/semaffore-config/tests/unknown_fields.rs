@@ -83,3 +83,17 @@ fn a_merge_key_of_a_segments_file_brings_its_unknown_keys() {
     assert_eq!(got.count(), 1);
     assert_eq!(got.paths(), ["segments[0].qq"]);
 }
+
+/// The mark in front of a later line is read as `yaml.v3` reads it, and one inside a value stays the mark it was.
+#[test]
+fn a_byte_order_mark_inside_a_value_of_a_segments_file_is_kept() {
+    let yaml = concat!(
+        "apiVersion: semaphore/v1\nkind: Segments\n",
+        "\u{feff}unused: ignored\n",
+        "segments: [{name: a, members: [\"x\n\u{feff}y\"]}]\n",
+    );
+    let (got, unknown) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
+    let members: Vec<_> = got.segments.iter().map(|s| s.members.clone()).collect();
+    assert_eq!(members, [Some(vec!["x \u{feff}y".to_owned()])]);
+    assert_eq!(unknown.paths(), ["\u{feff}unused"]);
+}

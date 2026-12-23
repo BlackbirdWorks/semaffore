@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{
@@ -27,6 +27,7 @@ struct Gated {
     armed: AtomicBool,
     entered: Notify,
     release: Notify,
+    calls: AtomicUsize,
 }
 
 impl Gated {
@@ -44,6 +45,7 @@ impl Store for Gated {
         commands: &'a [Command],
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let answer = self.inner.round_trip(commands).await;
             self.hold().await;
             answer
@@ -96,6 +98,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         armed: AtomicBool::new(false),
         entered: Notify::new(),
         release: Notify::new(),
+        calls: AtomicUsize::new(0),
     });
     let shared: Arc<dyn Store> = gated.clone();
     let setup = SegmentSetup {
@@ -181,4 +184,37 @@ async fn a_definition_of_an_undefined_connection_is_not_served() {
     let yaml = "segments: [{name: s, connection: nope, mode: lookup, onError: member}]";
     let (segments, _, _) = rig(yaml);
     assert_eq!(ask(&segments, "bob").await, NotMember);
+}
+
+/// An evaluation whose leader went away asks again as of now: it joins the call that started after the version change
+/// and does not take its place with a third one.
+#[tokio::test]
+async fn a_retry_after_a_version_change_joins_the_newer_call() {
+    let (segments, store, gated) = rig(LOOKUP);
+    assert_eq!(pass(&segments).await, 0);
+    let spawn = || {
+        let segments = Arc::clone(&segments);
+        tokio::spawn(async move { ask(&segments, "bob").await })
+    };
+    gated.armed.store(true, Ordering::SeqCst);
+    let leader = spawn();
+    gated.entered.notified().await;
+    let waiter = spawn();
+    // the runtime has one thread: the yield lets the waiter join the call and park
+    tokio::task::yield_now().await;
+    store.put_set(SET, &["alice", "bob"]);
+    store.put_meta(META, announced(2));
+    assert_eq!(pass(&segments).await, 0);
+    gated.armed.store(true, Ordering::SeqCst);
+    let newer = spawn();
+    gated.entered.notified().await;
+    leader.abort();
+    assert!(leader.await.is_err_and(|ended| ended.is_cancelled()));
+    tokio::task::yield_now().await;
+    gated.release.notify_one();
+    assert_eq!(
+        (newer.await.unwrap(), waiter.await.unwrap()),
+        (Member, Member)
+    );
+    assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
 }
