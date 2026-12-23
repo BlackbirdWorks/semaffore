@@ -693,6 +693,10 @@ struct Gated {
 }
 
 impl UsageSink for Gated {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         records: &'a [UsageRecord],
