@@ -39,6 +39,13 @@ fn docker(args: &[&str]) -> String {
 
 use semaffore_testhelpers::{free_port, scaled, wait_until};
 
+/// One answer of one flag, counted as a published flag set counts it.
+fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
 /// A Valkey container, removed on drop. Host networking with a chosen port, so a cluster can announce 127.0.0.1.
 struct Server {
     id: String,
@@ -1463,7 +1470,7 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
         (4_102_443_000, 4),
     ] {
         for _ in 0..uses {
-            ledger.count("s", "a", at);
+            count(&ledger, "s", "a", at);
         }
         flusher.flush(&NoWait).await;
         assert_eq!(server.cli(&["KEYS", "semaphore:usage:*"]), "", "refused");
