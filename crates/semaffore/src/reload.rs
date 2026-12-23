@@ -6,7 +6,7 @@
 use semaffore_core::secret::Lookup;
 use std::path::Path;
 
-use semaffore_config::{Bootstrap, ConfigError, Connection, FlagSets, IgnoredKey, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
 use semaffore_core::loader::SetSource;
 
 use crate::app::RunError;
@@ -71,12 +71,10 @@ pub async fn read_again(
         },
     };
     for name in connections_named(&next) {
-        let cannot_serve = match running.connections.get(name) {
-            None => true,
-            // no source was built for it at the start
-            Some(Connection::Valkey(_)) => flag_source(&next, name),
-            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) => false,
-        };
+        // no source was built at the start for a kind that serves no flags
+        let cannot_serve = running.connections.get(name).is_none_or(|running| {
+            running.serves().is_some_and(|serves| !serves.flags) && flag_source(&next, name)
+        });
         if cannot_serve {
             return Err(RunError::Config(ConfigError::Invalid {
                 path: "flagSets.sources".to_owned(),

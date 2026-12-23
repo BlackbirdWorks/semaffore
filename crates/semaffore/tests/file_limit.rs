@@ -5,7 +5,6 @@
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::Bootstrap;
-use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::source::SourceError;
 
 const CALLS: usize = 40;
@@ -29,7 +28,7 @@ async fn refused(extra: &str) -> usize {
         match source.list("flagsets/").await {
             Ok(_) => {}
             // any other failure is a broken listing, not the limit
-            Err(SourceError::Failed(text)) if text == REFUSED => {
+            Err(SourceError::Throttled) => {
                 refused = usize::saturating_add(refused, 1);
             }
             Err(other) => panic!("the listing failed for another reason: {other}"),
