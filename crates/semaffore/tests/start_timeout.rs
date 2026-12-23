@@ -7,7 +7,6 @@ use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-
 /// The made-up credentials of the S3 connection, base64 as `fromEnvB64` reads them.
 const ACCESS_KEY: &str = "dGVzdC1hY2Nlc3M=";
 const SECRET_KEY: &str = "dGVzdC1zZWNyZXQ=";
