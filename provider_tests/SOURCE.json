@@ -1,0 +1,15 @@
+{
+  "repository": "BlackbirdWorks/semaphore",
+  "commit": "dd4b8a865489fa2a206b481a64b67d30e84333c4",
+  "rewritten": "every occurrence of the public test API key is __SCENARIO_API_KEY__",
+  "files": {
+    "bootstrap.yaml": "4919545d3eb73a70b7333b1653a540477a5d076806df7762420b2e20f84cda6b",
+    "ofrep-scenarios/README.md": "cd61f706a30f62d266227b1d652298bdf08b1ddd0285fc10c49c0b0e6777875f",
+    "ofrep-scenarios/flags.yaml": "9afa916fe847a48649772fd8236604acc07c92e0018d65a6df2961263823ce0d",
+    "ofrep-scenarios/provider-answers.json": "c9e65b688ad710bf344c783194730a22a680f428714be3d3ee0033c2c2bc2782",
+    "ofrep-scenarios/scenarios.json": "ea595a94d313ede043e2babc47cd158a4b4c3912a7af41e2506c229b9eae4a03",
+    "ofrep-scenarios/sequences.json": "5f9b072243a7f8515c8c2e3c1e141b4800afcb9d29f43e40a949d9a4d45c3e06",
+    "ofrep-scenarios/store/flags/integration.yaml": "9afa916fe847a48649772fd8236604acc07c92e0018d65a6df2961263823ce0d",
+    "ofrep-scenarios/store/flagsets/integration.yaml": "5b8cc067a2ff91469ce5869fb9e7a3d38969bdf0a107a2afd79901abd698310a"
+  }
+}
