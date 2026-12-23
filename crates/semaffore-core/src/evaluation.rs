@@ -166,10 +166,11 @@ pub async fn evaluate_many_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Vec<(&'a str, Outcome<'a>)> {
+    // a list is walked itself, not the whole flag set; both are ordered by key
     let chosen = || {
-        set.flags
-            .iter()
-            .filter(|(key, _)| wanted.is_empty() || wanted.contains(*key))
+        let all = wanted.is_empty().then(|| set.flags.iter());
+        let listed = wanted.iter().filter_map(|key| set.flags.get_key_value(key));
+        all.into_iter().flatten().chain(listed)
     };
     let keys = chosen().map(|(key, _)| key.as_str());
     let batches = Batches::gather(set, keys, ctx, span).await;
