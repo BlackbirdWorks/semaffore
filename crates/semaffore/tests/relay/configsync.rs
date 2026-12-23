@@ -342,13 +342,13 @@ async fn a_check_that_does_not_end_in_time_is_answered_with_what_is_held() {
         loop {
             tokio::select! {
                 answer = &mut asked => break answer,
-                () = tokio::task::yield_now(), if relay.bound.waits() == 0 => {}
-                () = async { relay.bound.tick(); std::future::pending::<()>().await }, if relay.bound.waits() > 0 => {}
+                () = tokio::task::yield_now(), if relay.bound.waits() < 2 => {}
+                () = async { relay.bound.tick(); std::future::pending::<()>().await }, if relay.bound.waits() >= 2 => {}
             }
         }
     };
     assert_eq!((status, value), (200, Some(1)), "the old config, no error");
-    assert_eq!(relay.bound.waits(), 1);
+    assert_eq!(relay.bound.waits(), 2, "the request and its check");
     relay.finish().await;
 }
 
