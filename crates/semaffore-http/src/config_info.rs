@@ -339,7 +339,8 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             age_seconds: age,
         },
         last_reload: match ignored.last {
-            Some(at) if tally.last_applied.is_none_or(|applied| at > applied) => Round {
+            // by order of events, not of stamps: the clock may move back
+            Some(at) if ignored.generation >= tally.generation => Round {
                 at: Some(at),
                 outcome: "ignored",
                 code: "unchanged",
