@@ -31,7 +31,7 @@ use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
-pub const DEFAULT_ADDRESS: &str = "0.0.0.0:1031";
+pub const DEFAULT_ADDRESS: &str = semaffore_config::DEFAULT_API_ADDRESS;
 /// Default bound of the start (semaphore: `startTimeout` is `1m`).
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(60);
 
