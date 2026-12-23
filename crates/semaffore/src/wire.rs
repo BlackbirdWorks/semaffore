@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, Listener,
-    Protocol, Role, Secret, Startup, Tls,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
+    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
@@ -14,14 +14,18 @@ use semaffore_core::flush::{
     FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
 };
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{Awaited, PollSettings};
+use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
-use semaffore_core::segments::{ConnStates, SegmentSetup, Store, SystemTicker};
+use semaffore_core::segments::{
+    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
+};
 use semaffore_core::source::Source;
+use semaffore_core::trace::PassTrace;
 use semaffore_core::usage::UsageLedger;
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::server::Settings;
+use semaffore_http::server::{Settings, StoreWait};
+use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -97,8 +101,14 @@ pub struct Parts {
     pub request_limits: Vec<RequestLimit>,
     /// The sources by connection name.
     pub sources: BTreeMap<String, Arc<dyn Source>>,
+    /// The trace of the running flag source pass: the sources start their spans under it.
+    pub pass_trace: PassTrace,
     /// The poll schedule.
     pub poll: PollSettings,
+    /// `flagSets.maxObjects`; none when unset.
+    pub max_objects: Option<usize>,
+    /// `observability.tracing.spanAttributes.refusedHeaders`.
+    pub refused_span_headers: Vec<String>,
     /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
     pub config_sync_interval: Duration,
     /// The settings of the server.
@@ -183,6 +193,27 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
     })
 }
 
+/// The source of a `file` connection, behind its request limit when it has one.
+fn file_source(
+    name: &str,
+    file: &FileConnection,
+    limits: &mut Vec<RequestLimit>,
+) -> Result<Arc<dyn Source>, WireError> {
+    let path = file
+        .path
+        .clone()
+        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
+    let source = FileSource::new(path);
+    Ok(match request_limit(name, file.max_requests_per_second) {
+        Some(limit) => {
+            let limited = Limited::behind(source, Arc::clone(&limit.limit));
+            limits.push(limit);
+            Arc::new(limited)
+        }
+        None => Arc::new(source),
+    })
+}
+
 /// Look at the root of every `file` connection, as the start of the relay does.
 ///
 /// # Errors
@@ -214,27 +245,16 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     let mut limits: Vec<RequestLimit> = Vec::new();
+    let pass_trace = PassTrace::default();
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
-                let path = file
-                    .path
-                    .clone()
-                    .ok_or_else(|| WireError::NoPath(name.clone()))?;
-                let source = FileSource::new(path);
-                match request_limit(name, file.max_requests_per_second) {
-                    Some(limit) => {
-                        let limited = Limited::behind(source, Arc::clone(&limit.limit));
-                        sources.insert(name.clone(), Arc::new(limited));
-                        limits.push(limit);
-                    }
-                    None => {
-                        sources.insert(name.clone(), Arc::new(source));
-                    }
-                }
+                sources.insert(name.clone(), file_source(name, file, &mut limits)?);
             }
             Connection::S3(s3) => {
-                let mut source = S3Source::connect(name, s3).await?;
+                let mut source = S3Source::connect(name, s3)
+                    .await?
+                    .with_pass_trace(pass_trace.clone());
                 // the limit counts every page of a listing and every read of the connection
                 if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
                     source = source.with_limit(Arc::clone(&limit.limit));
@@ -247,7 +267,7 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
                 if bootstrap_reads_flags_from(bootstrap, name) {
                     return Err(WireError::SourceNotBuilt(name.clone()));
                 }
-                let store = valkey_store(name, valkey, &mut gates).await?;
+                let store = valkey_store(name, valkey, call_timeout(bootstrap), &mut gates).await?;
                 if store.read_only_endpoint() {
                     read_only.push(name.clone());
                 }
@@ -280,7 +300,14 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
         cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
         request_limits: limits,
         sources,
+        pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        refused_span_headers: span_entries(bootstrap).refused_headers,
+        max_objects: bootstrap
+            .flag_sets
+            .as_ref()
+            .and_then(|sets| sets.max_objects)
+            .and_then(|max| usize::try_from(max).ok()),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,
@@ -372,8 +399,44 @@ fn settings_of(
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
         context_enrichment: enrichment_of(&bootstrap.evaluation)?,
         usage,
+        span_entries: Arc::new(span_entries(bootstrap)),
+        store_wait: Arc::new(store_wait(bootstrap)),
         ..defaults
     })
+}
+
+/// `segments.waitForStores` (default true), bounded by the start bound.
+fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
+    let off = bootstrap
+        .segments
+        .as_ref()
+        .is_some_and(|segments| segments.wait_for_stores == Some(false));
+    if off {
+        return StoreWait::off();
+    }
+    StoreWait::new(
+        bootstrap
+            .start_timeout
+            .map_or(DEFAULT_START_TIMEOUT, semaffore_config::Duration::get),
+        Arc::new(Monotonic::start()),
+    )
+}
+
+/// `observability.tracing.spanAttributes`, empty when unset.
+fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+    let lists = bootstrap
+        .observability
+        .tracing
+        .as_ref()
+        .and_then(|tracing| tracing.span_attributes.as_ref());
+    let Some(lists) = lists else {
+        return SpanEntries::default();
+    };
+    SpanEntries {
+        request_headers: lists.request_headers.clone(),
+        flag_metadata: lists.flag_metadata.clone(),
+        refused_headers: lists.refused_headers.clone(),
+    }
 }
 
 /// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
@@ -576,6 +639,8 @@ fn segment_setup(
 ) -> SegmentSetup {
     SegmentSetup {
         states: ConnStates::default(),
+        call: CallBound::new(Some(call_timeout(bootstrap)), Arc::new(TimerWaiter))
+            .with_breaker(breaker_tuning(bootstrap)),
         stores,
         prefixes,
         clock: Arc::new(SystemTicker::start()),
@@ -589,6 +654,32 @@ fn segment_setup(
     }
 }
 
+/// `segments.resolver.callTimeout`, or its default.
+fn call_timeout(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.call_timeout)
+        .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
+}
+
+/// The breaker of `segments.resolver.default`; `None` with `noBreaker`.
+fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
+    let tuning = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default);
+    if tuning.is_some_and(|t| t.no_breaker) {
+        return None;
+    }
+    Some(BreakerTuning::new(
+        tuning.and_then(|t| t.breaker_failures),
+        tuning
+            .and_then(|t| t.breaker_cooldown)
+            .map(semaffore_config::Duration::get),
+    ))
+}
+
 /// The stores that have a start-up check, by what the connection's `startup` asks of the start.
 #[derive(Default)]
 struct Gates {
@@ -599,9 +690,14 @@ struct Gates {
 async fn valkey_store(
     name: &str,
     valkey: &semaffore_config::ValkeyConnection,
+    call_timeout: Duration,
     gates: &mut Gates,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
-    let store = Arc::new(ValkeyStore::connect(name, valkey).await?);
+    let store = Arc::new(
+        ValkeyStore::connect(name, valkey)
+            .await?
+            .with_call_timeout(call_timeout),
+    );
     if valkey.startup == Some(Startup::Wait) {
         let awaited: Arc<dyn Awaited> = store.clone();
         gates.waits.push((name.to_owned(), awaited));

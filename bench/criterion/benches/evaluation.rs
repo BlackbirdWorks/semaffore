@@ -57,6 +57,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
     memory.put_set(&default_key("", "beta", Layout::Set), &members);
     let store: Arc<dyn Store> = Arc::new(memory);
     let setup = SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),

@@ -47,6 +47,7 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: stores
             .iter()
             .map(|(name, store)| ((*name).to_owned(), Arc::clone(store)))
@@ -284,6 +285,7 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     });
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), slow)]),
         prefixes: BTreeMap::new(),
         clock: clock.clone(),
@@ -331,6 +333,7 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(&store))]),
         prefixes: BTreeMap::new(),
         clock: clock.clone(),

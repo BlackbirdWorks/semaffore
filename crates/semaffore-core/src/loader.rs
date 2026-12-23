@@ -16,8 +16,9 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 mod offload;
+mod prefetch;
 
-use crate::trace::{self, Component, SharedTracer};
+use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, require_yaml, valid_name,
+    UnknownKeys, check_span_header, require_yaml, valid_name,
 };
 use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -112,7 +113,8 @@ type ObjectId = (String, String);
 type ParseOf = (ObjectId, Version);
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, String>)>;
-type FlagsParsed = (Flags, UnknownKeys, Queries);
+/// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
+type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
 type EntryIdentity = (String, Option<String>, Option<String>);
 
@@ -279,6 +281,9 @@ const fn flagspec_code(kind: &FindingKind) -> Option<&'static str> {
         | FindingKind::ProgressiveEndVariationUnknown(_)
         | FindingKind::ProgressiveInitialVariationUnknown(_)
         | FindingKind::DuplicatedRuleName(_)
+        | FindingKind::SpanHeader(_)
+        | FindingKind::SpanMetadataKey
+        | FindingKind::StepSpanAttributes
         | FindingKind::IncompleteMergedRollout => None,
     }
 }
@@ -346,17 +351,38 @@ fn shared_flags(flags: Flags) -> FlagMap {
         .collect()
 }
 
-fn parse_flags(object: Object, key: &str) -> (Object, Result<FlagsParsed, String>) {
+fn parse_flags(
+    object: Object,
+    key: &str,
+    refused: &[String],
+) -> (Object, Result<FlagsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-        .and_then(|text| Flags::from_yaml_noting(text).map_err(|e| redact(&e)))
-        .and_then(|(flags, unknown)| {
-            check_flags(&flags)?;
-            let queries = Queries::for_flags(flags.0.values());
-            Ok((flags, unknown, queries))
-        });
+        .and_then(|()| read_flags(&object.body, refused));
     (object, parsed)
+}
+
+/// The flags of a flag file, as the source gave it or as the cache directory kept it.
+fn read_flags(body: &[u8], refused: &[String]) -> Result<FlagsParsed, String> {
+    crate::text::document(body)
+        .ok_or_else(|| NOT_UTF8.to_owned())
+        .and_then(|text| Flags::from_yaml_noting(&text).map_err(|e| redact(&e)))
+        .and_then(|(mut flags, unknown)| {
+            check_flags(&flags)?;
+            // semaphore refuses these in its engine, not in the file check: the flag is left out, the rest is served
+            let written = flags.0.len();
+            flags.0.retain(|_, flag| {
+                flag.span_attributes.as_ref().is_none_or(|lists| {
+                    lists
+                        .request_headers
+                        .iter()
+                        .all(|name| check_span_header(name, refused).is_ok())
+                })
+            });
+            let queries = Queries::for_flags(flags.0.values());
+            let rejected = written.saturating_sub(flags.0.len());
+            Ok((flags, unknown, queries, rejected))
+        })
 }
 
 type SegmentsParsed = (SegmentsDocument, UnknownKeys);
@@ -364,8 +390,8 @@ type SegmentsParsed = (SegmentsDocument, UnknownKeys);
 fn parse_segments(object: Object, key: &str) -> (Object, Result<SegmentsParsed, String>) {
     let parsed = require_yaml(key)
         .map_err(|e| redact(&e))
-        .and_then(|()| std::str::from_utf8(&object.body).map_err(|_| NOT_UTF8.to_owned()))
-        .and_then(|text| SegmentsDocument::from_yaml_noting(text).map_err(|e| redact(&e)));
+        .and_then(|()| crate::text::document(&object.body).ok_or_else(|| NOT_UTF8.to_owned()))
+        .and_then(|text| SegmentsDocument::from_yaml_noting(&text).map_err(|e| redact(&e)));
     (object, parsed)
 }
 
@@ -638,8 +664,14 @@ pub struct FileCopy {
 #[derive(Debug, Clone)]
 enum Copied {
     Flags(CachedFlags),
-    /// The version the document was read at, and its bytes for the cache directory (none without one).
-    Segments(Version, Arc<SegmentsDocument>, Option<DatedBody>),
+    /// The version the document was read at, its bytes for the cache directory (none without one), and the checksum
+    /// that `/info` lists it with (the document is not read again while the version stays).
+    Segments(
+        Version,
+        Arc<SegmentsDocument>,
+        Option<DatedBody>,
+        Option<ContentDigest>,
+    ),
 }
 
 #[derive(Debug, Clone)]
@@ -652,6 +684,8 @@ struct CachedFlags {
     /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
     good: bool,
     flags: Arc<FlagMap>,
+    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
+    rejected: usize,
     queries: Arc<Queries>,
     refused: Option<Version>,
     /// The bytes and date of the good content, for the cache directory (empty without one).
@@ -689,6 +723,21 @@ struct SetDef {
     place: usize,
     /// Restored from the cache directory: the state it restored is served while the place cannot give the file.
     cached: bool,
+}
+
+/// Why semaphore refuses the flag set file for the number of its entries; the `flags` block of the bootstrap is no flag
+/// set file.
+fn over_entries(def: &SetDef) -> Option<String> {
+    def.file.as_ref()?;
+    let all = || def.entries.iter().chain(&def.segment_entries);
+    if all().count() > MAX_SET_ENTRIES {
+        return Some(format!(
+            "the file lists more than {MAX_SET_ENTRIES} flag files and segments files"
+        ));
+    }
+    let prefixes = all().filter(|e| e.key.is_none() && e.prefix.is_some());
+    (prefixes.count() > MAX_PREFIX_ENTRIES)
+        .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"))
 }
 
 /// What a flag set file is now, for what its definition may serve and claim.
@@ -770,9 +819,32 @@ struct Lacks {
     unlisted: bool,
 }
 
+/// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
+const MAX_PREFIX_KEYS: usize = 1000;
+/// The flag files and segments files one flag set file may list, and its `prefix` entries (semaphore `MaxEntries`,
+/// `MaxPrefixEntries`).
+const MAX_SET_ENTRIES: usize = 1000;
+const MAX_PREFIX_ENTRIES: usize = 16;
+
+/// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
+const DEFAULT_MAX_OBJECTS: usize = 20_000;
+
+/// semaphore `place`: the prefix or the key of a source, with no query string or fragment (a key that is a path of a
+/// URL could carry a signed query).
+fn span_place(spec: &SetSource) -> String {
+    let text = [spec.prefix.as_deref(), spec.key.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<String>();
+    text.split(['?', '#']).next().unwrap_or_default().to_owned()
+}
+
 /// Loads flag sets and publishes them.
 pub struct Loader {
     cfg: LoaderConfig,
+    // the most flag set files a pass takes from one place
+    max_objects: usize,
+    refused_span_headers: Arc<[String]>,
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -795,6 +867,8 @@ pub struct Loader {
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
     segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    // the checksum and size of the content of each of them, for `/info`
+    segment_digests: HashMap<ObjectId, ContentDigest>,
     // what a lane published after its last good listing
     published: Option<LaneOut>,
     // the cache directory, until the run takes it
@@ -802,6 +876,8 @@ pub struct Loader {
     // whether what is served is recorded for the cache directory
     recording: bool,
     build_records: Vec<ObjectRecord>,
+    // the flags the files of the flag set being built left out
+    build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, SetDef>,
@@ -833,6 +909,7 @@ pub struct Loader {
     refusals: HashMap<ObjectId, String>,
     // what a pass that the request limit cut keeps for the next one
     round: Round,
+    folders: prefetch::Folders,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<String>,
@@ -940,11 +1017,15 @@ impl Loader {
             flags_parsing: Offload::new(),
             segments_parsing: Offload::new(),
             segment_setup: None,
+            max_objects: DEFAULT_MAX_OBJECTS,
+            refused_span_headers: Arc::from([]),
             segment_files: HashMap::new(),
+            segment_digests: HashMap::new(),
             published: None,
             cache: None,
             recording: false,
             build_records: Vec::new(),
+            build_rejected: 0,
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
@@ -966,6 +1047,7 @@ impl Loader {
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             round: Round::default(),
+            folders: prefetch::Folders::default(),
             incomplete: false,
             listing_failures: Vec::new(),
             unlisted: Vec::new(),
@@ -1047,6 +1129,8 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.max_objects = self.max_objects;
+        lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
         lane.clock.clone_from(&self.clock);
         lane.segment_setup.clone_from(&self.segment_setup);
         lane.lane = Some(LaneLink::new(key, place));
@@ -1233,11 +1317,12 @@ impl Loader {
                 &id.0,
                 &id.1,
                 digest,
-                cached.flags.len(),
+                (cached.flags.len(), cached.rejected),
             ))
         });
+        let segments = self.segment_objects(&rebuilt.segment_ids);
         self.served_objects
-            .insert(record.name.clone(), files.collect());
+            .insert(record.name.clone(), files.chain(segments).collect());
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
         self.served_files.insert(record.name.clone(), ids.collect());
         self.served.insert(record.name.clone(), state);
@@ -1365,12 +1450,13 @@ impl Loader {
         let mut segment_keys: Vec<String> = Vec::new();
         let mut segment_ids: BTreeSet<ObjectId> = BTreeSet::new();
         let mut flag_files = Vec::new();
+        let mut rejected = 0_usize;
         let mut segment_files = Vec::new();
         for object in &record.objects {
-            let text = std::str::from_utf8(&object.body).ok()?;
             let id = (object.connection.clone(), object.key.clone());
             if object.segments {
-                let (doc, _) = SegmentsDocument::from_yaml_noting(text).ok()?;
+                let text = crate::text::document(&object.body)?;
+                let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
                 definitions.extend(doc.segments.iter().cloned());
                 segment_keys.push(format!("{}:restored", object.key));
                 segment_ids.insert(id.clone());
@@ -1381,9 +1467,10 @@ impl Loader {
                 ));
                 continue;
             }
-            let (flags, unknown) = Flags::from_yaml_noting(text).ok()?;
-            check_flags(&flags).ok()?;
-            let queries = Arc::new(Queries::for_flags(flags.0.values()));
+            let (flags, unknown, queries, left_out) =
+                read_flags(&object.body, &self.refused_span_headers).ok()?;
+            rejected = rejected.saturating_add(left_out);
+            let queries = Arc::new(queries);
             let flags = Arc::new(shared_flags(flags));
             let digest = ContentDigest::of(&object.body);
             let parse = self.registry.parses().keep(
@@ -1392,6 +1479,7 @@ impl Loader {
                     flags: Arc::clone(&flags),
                     queries: Arc::clone(&queries),
                     unknown,
+                    rejected: left_out,
                 }),
             );
             let version = Version::new("restored");
@@ -1402,6 +1490,7 @@ impl Loader {
                     content: version,
                     good: true,
                     flags: Arc::clone(&flags),
+                    rejected: left_out,
                     queries: Arc::clone(&queries),
                     refused: None,
                     body: Arc::clone(&object.body),
@@ -1447,6 +1536,7 @@ impl Loader {
         )
         .with_segments(Arc::new(terms), segments);
         state.record = Some(Arc::clone(record));
+        state.rejected = rejected;
         Some(Rebuilt {
             state,
             flag_files,
@@ -1463,6 +1553,8 @@ impl Loader {
         }
         for (id, body, doc) in &rebuilt.segment_files {
             self.segment_bodies.insert(id.clone(), body.clone());
+            self.segment_digests
+                .insert(id.clone(), ContentDigest::of(&body.0));
             self.segment_files
                 .insert(id.clone(), (Version::new("restored"), Arc::clone(doc)));
         }
@@ -1717,6 +1809,56 @@ impl Loader {
             .collect()
     }
 
+    /// Leave out a flag whose `spanAttributes` names one of these request headers
+    /// (`observability.tracing.spanAttributes.refusedHeaders`).
+    #[must_use]
+    pub fn with_refused_span_headers(mut self, names: &[String]) -> Self {
+        self.refused_span_headers = names.into();
+        self
+    }
+
+    /// Take at most `max` flag set files from one place (`flagSets.maxObjects`); none keeps semaphore's default.
+    #[must_use]
+    pub fn with_max_objects(mut self, max: Option<usize>) -> Self {
+        self.max_objects = max.unwrap_or(DEFAULT_MAX_OBJECTS);
+        self
+    }
+
+    /// semaphore `listFactor`: a place of flag set files holds at most twice as many keys as flag set files.
+    const fn max_keys(&self) -> usize {
+        self.max_objects.saturating_mul(2)
+    }
+
+    /// semaphore `discover`: a place with more flag set files than the bound, or more than twice that many keys, is not
+    /// listed: its flag sets stay as they are.
+    fn over_budget(&mut self, index: usize, files: usize, keys: usize) -> bool {
+        let prefix = self.cfg.set_sources.get(index).and_then(|spec| {
+            let prefix = spec.prefix.as_deref()?;
+            Some(format!("{}/{prefix}", spec.connection))
+        });
+        let max_keys = self.max_keys();
+        let Some(source) = prefix.filter(|_| files > self.max_objects || keys > max_keys) else {
+            return false;
+        };
+        self.listing = Listing::Failed;
+        self.incomplete = true;
+        self.unlisted.push(IncompleteSource {
+            source,
+            // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
+            code: if keys > max_keys {
+                "unresolved"
+            } else {
+                "over-budget"
+            },
+        });
+        self.listing_failures.push(if keys > max_keys {
+            format!("more than {max_keys} keys under the prefix")
+        } else {
+            format!("{files} flag set files, the limit is {}", self.max_objects)
+        });
+        true
+    }
+
     /// Start a background root span for each pass (`flagsource poll`).
     #[must_use]
     pub fn with_tracer(mut self, tracer: SharedTracer) -> Self {
@@ -1862,6 +2004,8 @@ impl Loader {
                         (object.body.as_slice().into(), modified_of(info)),
                     );
                 }
+                self.segment_digests
+                    .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
                     .insert(id, (object.version.clone(), Arc::clone(&doc)));
                 self.build_fresh = self.build_fresh.saturating_add(1);
@@ -1904,21 +2048,73 @@ impl Loader {
         if let Some(found) = self.round.listing(connection, prefix, exact) {
             return Ok(found);
         }
+        if let Some(error) = self.round.failure(connection, prefix, exact) {
+            // asked for in this pass already: the same answer, with no request
+            let outcome = Err(error);
+            self.round.note(connection, prefix, &outcome);
+            return outcome;
+        }
+        if let Some(found) = self.over_bound(connection, prefix, exact) {
+            return Ok(found);
+        }
+        let outcome = self.ask(connection, prefix, exact).await;
+        self.round.note(connection, prefix, &outcome);
+        outcome
+    }
+
+    /// The most keys a listing of `prefix` is read for.
+    fn bound_of(&self, connection: &str, prefix: &str) -> usize {
+        // a place of flag set files is read no further than its key bound
+        let place =
+            self.cfg.set_sources.iter().any(|spec| {
+                spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
+            });
+        // and a prefix of a flag set file no further than its own
+        if place {
+            self.max_keys()
+        } else {
+            MAX_PREFIX_KEYS
+        }
+    }
+
+    /// What the round knows of a prefix over its bound: it is not asked again.
+    fn over_bound(&self, connection: &str, prefix: &str, exact: bool) -> Option<Vec<ObjectInfo>> {
+        if exact {
+            return None;
+        }
+        self.round
+            .over(connection, prefix, self.bound_of(connection, prefix))
+    }
+
+    /// One listing of the source, kept in the round.
+    async fn ask(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        exact: bool,
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
         let source = self
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
+        let bound = self.bound_of(connection, prefix);
         let (outcome, paged) = if exact {
             source.head(prefix).await
         } else {
-            source.list_paged(prefix).await
+            source.list_bounded(prefix, bound).await
         };
         if paged {
             self.round.paid_part();
         }
-        self.round.note(&outcome);
-        if let Ok(found) = &outcome {
-            self.round.keep(connection, prefix, exact, found);
+        match &outcome {
+            // a listing that was stopped is not the listing of the prefix
+            Ok(found) if found.len() > bound => {
+                if !exact {
+                    self.round.keep_over(connection, prefix, bound, found);
+                }
+            }
+            Ok(found) => self.round.keep(connection, prefix, exact, found),
+            Err(error) => self.round.fail(connection, prefix, exact, error),
         }
         outcome
     }
@@ -1929,15 +2125,27 @@ impl Loader {
         key: Option<&str>,
         prefix: Option<&str>,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
-        match (key, prefix) {
-            (Some(key), _) => self.list(connection, key, true).await,
-            (None, Some(prefix)) => {
-                let mut found = self.list(connection, prefix, false).await?;
-                found.retain(|o| is_listed(&o.key));
-                Ok(found)
-            }
-            (None, None) => Ok(Vec::new()),
+        let listed = self.list_counted(connection, key, prefix).await;
+        listed.map(|(objects, _)| objects)
+    }
+
+    /// The objects of [`Loader::list_entry`] and how many keys the listing held, the ones no pass reads included.
+    async fn list_counted(
+        &mut self,
+        connection: &str,
+        key: Option<&str>,
+        prefix: Option<&str>,
+    ) -> Result<(Vec<ObjectInfo>, usize), SourceError> {
+        let mut found = match (key, prefix) {
+            (Some(key), _) => self.list(connection, key, true).await?,
+            (None, Some(prefix)) => self.list(connection, prefix, false).await?,
+            (None, None) => Vec::new(),
+        };
+        let keys = found.len();
+        if key.is_none() {
+            found.retain(|o| is_listed(&o.key));
         }
+        Ok((found, keys))
     }
 
     /// One object through the request budget of the round.
@@ -1952,7 +2160,7 @@ impl Loader {
             return Some(Err(known));
         }
         let outcome = fetch(source.as_ref(), info, limit).await;
-        self.round.note(&outcome);
+        self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
         }
@@ -2224,6 +2432,7 @@ impl Loader {
                         content: content.clone(),
                         good: true,
                         flags: Arc::clone(&flags),
+                        rejected: parsed.rejected,
                         queries: Arc::clone(&queries),
                         refused: None,
                         body,
@@ -2268,16 +2477,18 @@ impl Loader {
         }
         let parse_of = (id.clone(), object.version.clone());
         let key = id.1.clone();
+        let refused = Arc::clone(&self.refused_span_headers);
         let (object, parsed) = self
             .flags_parsing
-            .run(parse_of, move || parse_flags(object, &key))
+            .run(parse_of, move || parse_flags(object, &key, &refused))
             .await;
-        let parse = parsed.map(|(flags, unknown, queries)| {
+        let parse = parsed.map(|(flags, unknown, queries, rejected)| {
             self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(queries.parses());
             Parsed {
                 flags: Arc::new(shared_flags(flags)),
                 queries: Arc::new(queries),
                 unknown,
+                rejected,
             }
         });
         let parse = if yaml {
@@ -2309,6 +2520,7 @@ impl Loader {
                     content: listed.clone(),
                     good: false,
                     flags: Arc::new(BTreeMap::new()),
+                    rejected: 0,
                     queries: Arc::new(Queries::default()),
                     refused: Some(read),
                     body: Arc::default(),
@@ -2409,14 +2621,17 @@ impl Loader {
             }
             let before = *failures;
             match self
-                .list_entry(
+                .list_counted(
                     &spec.connection,
                     spec.key.as_deref(),
                     spec.prefix.as_deref(),
                 )
                 .await
             {
-                Ok(objects) => {
+                Ok((objects, keys)) if self.over_budget(index, objects.len(), keys) => {
+                    *failures = failures.saturating_add(1);
+                }
+                Ok((objects, _)) => {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
@@ -2440,8 +2655,8 @@ impl Loader {
                                 segment_entries: file.segments.clone(),
                                 object_version: info.version.clone(),
                                 modified: modified_of(info),
-                                label: label(&(spec.connection.clone(), info.key.clone())),
-                                file: Some((spec.connection.clone(), info.key.clone())),
+                                label: label(&read),
+                                file: Some(read.clone()),
                                 standing: Standing::from(self.set_read),
                                 place: index,
                                 cached: false,
@@ -2475,9 +2690,7 @@ impl Loader {
             if let Some(slot) = self.place_failures.get_mut(index) {
                 *slot = failures.saturating_sub(before);
             }
-            if let Some(found) = self.listed.get(&index) {
-                defs.extend(found.iter().cloned());
-            }
+            defs.extend(self.listed.get(&index).into_iter().flatten().cloned());
         }
         defs
     }
@@ -2542,6 +2755,8 @@ impl Loader {
     fn begin_build(&mut self, def: &SetDef) {
         self.build_modified = def.modified;
         self.build_records.clear();
+        // a pass abandoned at its bound leaves what it had counted
+        self.build_rejected = 0;
         let Some(copies) = self.taken_of(def) else {
             return;
         };
@@ -2573,10 +2788,13 @@ impl Loader {
                         }
                     }
                 },
-                Copied::Segments(version, doc, body) => {
+                Copied::Segments(version, doc, body, digest) => {
                     self.segment_files
                         .entry(id.clone())
                         .or_insert((version, doc));
+                    if let Some(digest) = digest {
+                        self.segment_digests.entry(id.clone()).or_insert(digest);
+                    }
                     if let Some(body) = body {
                         self.segment_bodies.entry(id).or_insert(body);
                     }
@@ -2695,8 +2913,66 @@ impl Loader {
         state
     }
 
+    /// Does the flag set file list more than it may (semaphore `resolveAll`), or does a prefix of it hold more keys
+    /// than it may? Either is told as a problem of the flag set file.
+    async fn note_over_bounds(&mut self, def: &SetDef) -> bool {
+        let Some(reason) = over_entries(def) else {
+            return self.note_over_cap(def).await;
+        };
+        let problem = Problem {
+            kind: ProblemKind::Invalid,
+            reason,
+            child: false,
+            kept: self.served.contains_key(&def.name),
+            flag_set: Some(def.name.clone()),
+            owner: Some(def.label.clone()),
+        };
+        self.note(def.label.clone(), problem);
+        true
+    }
+
+    /// Is there a prefix in the flag set file with more keys than it may hold (semaphore `resolvePrefix`)? It is told
+    /// as a problem of the flag set file. A listing that fails is judged where the entry is read.
+    async fn note_over_cap(&mut self, def: &SetDef) -> bool {
+        let owner = &Owner {
+            set_label: &def.label,
+            set_name: &def.name,
+        };
+        let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
+        let flags = def.entries.iter().map(|entry| ("flags", entry));
+        let segments = segments.into_iter().flatten().map(|e| ("segments", e));
+        for (kind, entry) in flags.chain(segments) {
+            let (None, Some(prefix)) = (&entry.key, &entry.prefix) else {
+                continue;
+            };
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            if !self.sources.contains_key(connection) {
+                continue;
+            }
+            let refused = self.round.refused();
+            let listed = self.list_counted(connection, None, Some(prefix)).await;
+            // a refused listing is counted once, by the build that asks for it again
+            self.round.uncount(refused);
+            if listed.is_ok_and(|(_, keys)| keys > MAX_PREFIX_KEYS) {
+                let id = (connection.clone(), prefix.clone());
+                let problem = Problem {
+                    kind: ProblemKind::Invalid,
+                    reason: format!("{kind}: a prefix holds more than {MAX_PREFIX_KEYS} keys"),
+                    child: false,
+                    kept: self.served.contains_key(&def.name),
+                    flag_set: Some(owner.set_name.to_owned()),
+                    owner: Some(owner.set_label.to_owned()),
+                };
+                self.note(child_label(owner, kind, &id), problem);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Give the state that was just built what it was built from, when there is a cache directory.
     fn record_set(&mut self, def: &SetDef, state: &mut FlagSetState) {
+        state.rejected = std::mem::take(&mut self.build_rejected);
         if !self.recording {
             return;
         }
@@ -2713,6 +2989,8 @@ impl Loader {
 
     fn record_flags(&mut self, connection: &str, key: &str) {
         let id = (connection.to_owned(), key.to_owned());
+        let left_out = self.flag_files.get(&id).map_or(0, |cached| cached.rejected);
+        self.build_rejected = self.build_rejected.saturating_add(left_out);
         if self.recording
             && let Some(cached) = self.flag_files.get(&id)
         {
@@ -3146,7 +3424,12 @@ impl Loader {
         // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
         // `serving`; only a source that could not be read or listed is `degraded`
         // the lane of the `flags` block has no source: semaphore never calls it degraded
-        let degraded = !self.cfg.set_sources.is_empty() && failures > self.refusal_failures;
+        // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
+        // refused read
+        let limit_only =
+            self.round.refused() > 0 && !self.round.hard() && !self.round.listing_failed();
+        let degraded = !self.cfg.set_sources.is_empty()
+            && (self.listing == Listing::Failed || failures > self.refusal_failures && !limit_only);
         (unread, degraded)
     }
 
@@ -3156,7 +3439,7 @@ impl Loader {
         self.status.pass_done(
             unread,
             degraded,
-            sets == 0 && self.listing != Listing::Failed && self.round.refused() == 0,
+            sets == 0 && self.listing != Listing::Failed,
         );
     }
 
@@ -3232,6 +3515,7 @@ impl Loader {
         );
         self.flag_files.retain(|id, _| touched.contains(id));
         self.segment_files.retain(|id, _| touched.contains(id));
+        self.segment_digests.retain(|id, _| touched.contains(id));
         self.segment_bodies.retain(|id, _| touched.contains(id));
         self.unknown_fields.retain(|id, _| touched.contains(id));
         self.segment_refused.retain(|id, _| touched.contains(id));
@@ -3286,18 +3570,62 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
-        let tracer = self.tracer.clone();
-        trace::traced(
-            tracer.as_ref(),
+        let mut span = BackgroundSpan::start(
+            self.tracer.as_ref(),
             Component::FlagSource,
             "poll",
-            Box::pin(self.pass_once(only)),
-            |report: &PassReport| report.failures > 0,
-        )
-        .await
+            "incomplete",
+        );
+        let report = Box::pin(self.pass_once(only)).await;
+        if span.is_recording() {
+            self.describe_pass(&mut span, only, report.failures > 0);
+        }
+        span.finish(report.failures > 0);
+        report
     }
 
-    /// The files of a build of `def` that touched `touched`: its flag files and its flag set file.
+    /// What semaphore puts on the span of a pass (`lane.endPass`): the configured places it looked at, how many it
+    /// could not list and the result.
+    fn describe_pass(&self, span: &mut BackgroundSpan, only: Option<usize>, failed: bool) {
+        let looked = self
+            .cfg
+            .set_sources
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| only.is_none_or(|place| place == *index));
+        let mut connections: Vec<String> = Vec::new();
+        let mut prefixes: Vec<String> = Vec::new();
+        for (_, spec) in looked {
+            if !connections.contains(&spec.connection) {
+                connections.push(spec.connection.clone());
+            }
+            prefixes.push(span_place(spec));
+        }
+        let result = if failed { "incomplete" } else { "ok" };
+        span.set("semaphore.flagsource.connections", Attr::Strs(connections));
+        span.set("semaphore.flagsource.prefixes", Attr::Strs(prefixes));
+        span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+        let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
+        span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
+    }
+
+    /// The segments files of `ids`, as `/info` lists them.
+    fn segment_objects<'a>(
+        &'a self,
+        ids: impl IntoIterator<Item = &'a ObjectId>,
+    ) -> impl Iterator<Item = ServedObject> {
+        ids.into_iter().filter_map(|id| {
+            let (_, doc) = self.segment_files.get(id)?;
+            let digest = self.segment_digests.get(id)?;
+            Some(ServedObject::segments(
+                (&id.0, &id.1),
+                digest,
+                doc.segments.len(),
+            ))
+        })
+    }
+
+    /// The files of a build of `def` that touched `touched`: its flag files, its flag set file and its segments files.
     fn built_objects(&self, def: &SetDef, touched: &BTreeSet<ObjectId>) -> Vec<ServedObject> {
         let flags = touched.iter().filter_map(|id| {
             let cached = self.flag_files.get(id)?;
@@ -3306,14 +3634,15 @@ impl Loader {
                 &id.0,
                 &id.1,
                 digest,
-                cached.flags.len(),
+                (cached.flags.len(), cached.rejected),
             ))
         });
         let set = def.file.as_ref().and_then(|id| {
             let digest = self.set_files.get(id)?.digest.as_ref()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
-        flags.chain(set).collect()
+        let segments = self.segment_objects(self.segment_ids.get(&def.name).into_iter().flatten());
+        flags.chain(set).chain(segments).collect()
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
@@ -3328,14 +3657,7 @@ impl Loader {
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
-            if let Some(held) = self.held_of(def) {
-                let held = rekeyed(held, &def.api_keys);
-                self.served.insert(def.name.clone(), held.clone());
-                serve_state(def, held, entries);
-            } else {
-                entries
-                    .push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
-            }
+            self.keep_held(def, entries);
             return;
         }
         let unusable = self.judge_whole(def, had_problem);
@@ -3372,6 +3694,38 @@ impl Loader {
         }
     }
 
+    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
+    /// and nothing of it is read (semaphore `fileWants`).
+    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
+        if def.cached {
+            self.serve_cached(def, entries);
+        } else if self.note_over_bounds(def).await {
+            self.touch_held(&def.name);
+            self.keep_held(def, entries);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The files of a flag set that is not read stay: their last good content stands in when it is read again.
+    fn touch_held(&mut self, set: &str) {
+        let served = self.served_files.get(set).into_iter().flatten();
+        let listed = self.segment_ids.get(set).into_iter().flatten();
+        self.touched.extend(served.chain(listed).cloned());
+    }
+
+    /// The flag set keeps what it served; one that never served claims its keys.
+    fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
+        if let Some(held) = self.held_of(def) {
+            let held = rekeyed(held, &def.api_keys);
+            self.served.insert(def.name.clone(), held.clone());
+            serve_state(def, held, entries);
+        } else {
+            entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
+        }
+    }
+
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
     /// takes it over reads a file that differs from it.
     fn copies_of(&self, set: &str) -> Vec<FileCopy> {
@@ -3392,9 +3746,10 @@ impl Loader {
         let segments = ids.iter().filter_map(|&id| {
             let (version, doc) = self.segment_files.get(id)?;
             let body = self.segment_bodies.get(id).cloned();
+            let digest = self.segment_digests.get(id).cloned();
             Some(FileCopy {
                 id: id.clone(),
-                content: Copied::Segments(version.clone(), Arc::clone(doc), body),
+                content: Copied::Segments(version.clone(), Arc::clone(doc), body, digest),
                 unknown: self.unknown_fields.get(id).cloned(),
             })
         });
@@ -3562,6 +3917,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        Box::pin(self.prefetch(&defs, only)).await;
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets = self.note_live(&defs);
@@ -3585,8 +3941,7 @@ impl Loader {
                 continue;
             }
             fresh_sets.insert(def.name.clone());
-            if def.cached {
-                self.serve_cached(def, &mut entries);
+            if self.served_without_reading(def, &mut entries).await {
                 continue;
             }
             Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
@@ -3680,9 +4035,9 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.
 fn read_set_file(body: &[u8], key: &str) -> (Result<SetFile, String>, Option<Arc<SetFile>>) {
-    let decoded = std::str::from_utf8(body)
-        .map_err(|_| NOT_UTF8.to_owned())
-        .and_then(|text| SetFile::from_yaml(text).map_err(|e| redact(&e)));
+    let decoded = crate::text::document(body)
+        .ok_or_else(|| NOT_UTF8.to_owned())
+        .and_then(|text| SetFile::from_yaml(&text).map_err(|e| redact(&e)));
     let file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),

@@ -14,7 +14,7 @@ mod wait;
 
 pub use body::read_json;
 pub use delay_proxy::DelayProxy;
-pub use logs::{LogCapture, capture_logs};
+pub use logs::{LogCapture, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
 pub use signal::signal_target;
@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, ProbePlan, Reply, Store, StoreError, Ticker, WatchRead,
 };
@@ -328,6 +329,12 @@ impl ManualTicker {
 impl Ticker for ManualTicker {
     fn elapsed(&self) -> Duration {
         Duration::from_millis(self.0.load(Ordering::SeqCst))
+    }
+}
+
+impl Elapsed for ManualTicker {
+    fn elapsed(&self) -> Duration {
+        Ticker::elapsed(self)
     }
 }
 

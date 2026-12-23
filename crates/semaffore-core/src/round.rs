@@ -4,7 +4,7 @@
 //! pass ended is used by the next one with no request, and the files it read are held by the caches of the loader, so
 //! a round of R requests ends in ceil(R / limit) passes. A listing that was not ended resumes inside its source.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ratelimit::REFUSED;
 use crate::source::{ObjectInfo, SourceError, Version};
@@ -23,12 +23,20 @@ enum Unusable {
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
 #[derive(Debug, Default)]
 pub struct Round {
-    // the flag of the key tells the listing of one object from that of a prefix with the same text
-    lists: BTreeMap<(String, String, bool), Vec<ObjectInfo>>,
+    // the listings of one object and those of a prefix apart, also for the same text: a key is looked for under the
+    // prefixes without a walk over every object asked for
+    objects: BTreeMap<(String, String), Vec<ObjectInfo>>,
+    prefixes: BTreeMap<(String, String), Vec<ObjectInfo>>,
+    // the listings that were stopped at their bound: no listing of the prefix, but the answer for that bound
+    over: BTreeMap<(String, String, usize), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
+    // the listings that failed in this pass
+    failed: BTreeMap<(String, String, bool), SourceError>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
     refused: usize,
+    // what the refused requests of this pass asked for: one flag file that many flag sets name is one request to make
+    wanted: BTreeSet<(String, String)>,
     paid: bool,
     hard: bool,
     passes: u32,
@@ -40,7 +48,7 @@ pub struct Round {
 pub struct Long {
     /// Passes of the round that made a request.
     pub passes: u32,
-    /// Requests the last pass was refused: at least this many are still to make.
+    /// Objects and listings the last pass was refused: at least this many are still to make.
     pub to_make: usize,
 }
 
@@ -52,6 +60,8 @@ impl Round {
         }
         self.scope = scope;
         self.refused = 0;
+        self.wanted.clear();
+        self.failed.clear();
         self.paid = false;
         self.hard = false;
     }
@@ -59,9 +69,42 @@ impl Round {
     /// The listing of `prefix` that the round already has; `exact` for the one object of that key.
     #[must_use]
     pub fn listing(&self, connection: &str, prefix: &str, exact: bool) -> Option<Vec<ObjectInfo>> {
-        self.lists
+        let lists = if exact { &self.objects } else { &self.prefixes };
+        lists
+            .get(&(connection.to_owned(), prefix.to_owned()))
+            .cloned()
+    }
+
+    /// The entry of `key` when a listing of a prefix of the round covers it: empty when that listing does not hold it.
+    #[must_use]
+    pub fn covering(&self, connection: &str, key: &str) -> Option<Vec<ObjectInfo>> {
+        self.prefixes
+            .iter()
+            .filter(|((from, prefix), _)| from == connection && key.starts_with(prefix.as_str()))
+            .map(|(_, found)| {
+                found
+                    .iter()
+                    .filter(|o| o.key == key)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .max_by_key(Vec::len)
+    }
+
+    /// How this listing failed in this pass.
+    #[must_use]
+    pub fn failure(&self, connection: &str, prefix: &str, exact: bool) -> Option<SourceError> {
+        self.failed
             .get(&(connection.to_owned(), prefix.to_owned(), exact))
             .cloned()
+    }
+
+    /// Keep how a listing failed until the pass ends.
+    pub fn fail(&mut self, connection: &str, prefix: &str, exact: bool, error: &SourceError) {
+        self.failed.insert(
+            (connection.to_owned(), prefix.to_owned(), exact),
+            error.clone(),
+        );
     }
 
     /// The answer the round already has for an object that gave no content.
@@ -99,37 +142,74 @@ impl Round {
 
     /// Keep a listing that ended.
     pub fn keep(&mut self, connection: &str, prefix: &str, exact: bool, found: &[ObjectInfo]) {
-        self.lists.insert(
-            (connection.to_owned(), prefix.to_owned(), exact),
-            found.to_vec(),
-        );
+        let lists = if exact {
+            &mut self.objects
+        } else {
+            &mut self.prefixes
+        };
+        lists.insert((connection.to_owned(), prefix.to_owned()), found.to_vec());
+    }
+
+    /// The start of a listing of `prefix` that holds more than `bound` keys, when the round was told so.
+    #[must_use]
+    pub fn over(&self, connection: &str, prefix: &str, bound: usize) -> Option<Vec<ObjectInfo>> {
+        self.over
+            .get(&(connection.to_owned(), prefix.to_owned(), bound))
+            .cloned()
+    }
+
+    /// Keep that a listing holds more than `bound` keys: one key more than the bound tells it.
+    pub fn keep_over(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        bound: usize,
+        found: &[ObjectInfo],
+    ) {
+        let start = found
+            .iter()
+            .take(bound.saturating_add(1))
+            .cloned()
+            .collect();
+        self.over
+            .insert((connection.to_owned(), prefix.to_owned(), bound), start);
     }
 
     /// The outcome of one request: an answer of the store is progress, a refusal of the limit cuts the pass, any
     /// other failure ends the round.
-    pub fn note<T>(&mut self, outcome: &Result<T, SourceError>) {
+    pub fn note<T>(&mut self, connection: &str, key: &str, outcome: &Result<T, SourceError>) {
         match outcome {
-            Ok(_) | Err(SourceError::NotFound | SourceError::Empty | SourceError::TooLarge) => {
+            // a refusal of the store is its answer about that object (semaphore: not retryable)
+            Ok(_)
+            | Err(
+                SourceError::NotFound
+                | SourceError::Empty
+                | SourceError::TooLarge
+                | SourceError::Denied,
+            ) => {
                 self.paid = true;
             }
             Err(SourceError::Failed(text)) if text == REFUSED => {
                 self.refused = self.refused.saturating_add(1);
+                self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
-            Err(
-                SourceError::Failed(_)
-                | SourceError::BadKey
-                | SourceError::RootUnavailable
-                | SourceError::Denied,
-            ) => self.hard = true,
+            Err(SourceError::Failed(_) | SourceError::BadKey | SourceError::RootUnavailable) => {
+                self.hard = true;
+            }
         }
     }
 
     /// The object was read at `version`: a kept listing that says another one must not have it read again.
     pub fn read_at(&mut self, connection: &str, key: &str, version: &Version) {
-        for ((from, ..), found) in &mut self.lists {
-            if from != connection {
-                continue;
-            }
+        let object = self
+            .objects
+            .get_mut(&(connection.to_owned(), key.to_owned()));
+        let under = self
+            .prefixes
+            .iter_mut()
+            .filter(|((from, _), _)| from == connection)
+            .map(|(_, found)| found);
+        for found in object.into_iter().chain(under) {
             for info in found.iter_mut().filter(|info| info.key == key) {
                 info.version = version.clone();
             }
@@ -140,6 +220,27 @@ impl Round {
     #[must_use]
     pub const fn refused(&self) -> usize {
         self.refused
+    }
+
+    /// Whether a request of this pass failed for another reason than the limit.
+    #[must_use]
+    pub const fn hard(&self) -> bool {
+        self.hard
+    }
+
+    /// Whether a listing of this pass failed for another reason than the limit: a refusal of the store ends no round
+    /// (it is not [`Round::hard`]), and the flag source is degraded all the same.
+    #[must_use]
+    pub fn listing_failed(&self) -> bool {
+        self.failed
+            .values()
+            .any(|error| !matches!(error, SourceError::Failed(text) if text == REFUSED))
+    }
+
+    /// Take back the refusals counted since there were `count`: the caller only looked, and whoever reads what was
+    /// refused asks again and counts it.
+    pub(crate) const fn uncount(&mut self, count: usize) {
+        self.refused = count;
     }
 
     /// The pass ends. Some when the round is now long and was not told yet.
@@ -158,12 +259,14 @@ impl Round {
         self.warned = true;
         Some(Long {
             passes: self.passes,
-            to_make: self.refused,
+            to_make: self.wanted.len(),
         })
     }
 
     fn clear(&mut self) {
-        self.lists.clear();
+        self.objects.clear();
+        self.prefixes.clear();
+        self.over.clear();
         self.answers.clear();
         self.passes = 0;
         self.warned = false;

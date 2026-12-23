@@ -70,6 +70,7 @@ impl Store for Hangs {
 
 fn setup(stores: &[(&str, Arc<dyn Store>)], states: ConnStates) -> SegmentSetup {
     SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states,
         stores: stores
             .iter()

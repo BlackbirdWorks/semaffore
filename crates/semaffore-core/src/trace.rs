@@ -4,8 +4,9 @@
 //! attributes) and the server span of the `huma-middleware` tracing package. The adapter crate `semaffore-otel`
 //! implements [`Tracer`]; with no tracer configured nobody holds a [`Tracer`] and nothing here is called.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The part of the relay that does background work (`semaphore.component`, Go `tracing.Component*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +153,8 @@ pub enum Attr {
     Bool(bool),
     /// A list of texts.
     Strs(Vec<String>),
+    /// A number with a fraction, as its bits (so that the value stays `Eq`).
+    Float(u64),
 }
 
 /// One open span. Dropping it ends the span; [`Span::finish`] ends it with an outcome.
@@ -170,6 +173,11 @@ pub trait Span: Send {
 
     /// Set an attribute.
     fn set(&mut self, key: &'static str, value: Attr);
+
+    /// Set an attribute whose name the operator chose (a header or metadata key of `spanAttributes`).
+    fn set_named(&mut self, key: &str, value: Attr) {
+        let _ = (key, value);
+    }
 
     /// Set the status to error with this description (a fixed text: no key, id or credential).
     fn fail(&mut self, description: &str);
@@ -201,7 +209,8 @@ pub trait Parent: Send + Sync {
 
 /// The handle that a call path carries to start child spans.
 ///
-/// It is passed explicitly: no thread-local, no `tracing` span. With tracing off it holds nothing, and [`Trace::child`]
+/// It is passed explicitly: no thread-local, no `tracing` span ([`PassTrace`] hands the one of a flag source pass to
+/// the sources, whose port takes none). With tracing off it holds nothing, and [`Trace::child`]
 /// creates and allocates nothing.
 #[derive(Clone, Default)]
 pub struct Trace(Option<Arc<dyn Parent>>);
@@ -278,6 +287,13 @@ impl Child {
         }
     }
 
+    /// Set an attribute whose name the operator chose.
+    pub fn set_named(&mut self, key: &str, value: Attr) {
+        if let Some(span) = self.0.as_mut() {
+            span.set_named(key, value);
+        }
+    }
+
     /// Set an attribute whose value is built only when the span records.
     pub fn set_with(&mut self, key: &'static str, value: impl FnOnce() -> Attr) {
         if let Some(span) = self.0.as_mut().filter(|span| span.is_recording()) {
@@ -337,6 +353,159 @@ pub trait Tracer: Send + Sync {
 
 /// A tracer shared by the parts that start spans.
 pub type SharedTracer = Arc<dyn Tracer>;
+
+/// The trace of the flag source pass that is running, for the source adapters.
+///
+/// The source port carries no [`Trace`] (Go passes `ctx`), so the calls of a store read it from here to be children of
+/// `flagsource poll`.
+///
+/// Passes of different places run at the same time, each in its own task, so the value is kept by task: a call reads
+/// the pass of the task that makes it. Outside a pass it is [`Trace::off`].
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::trace::PassTrace;
+///
+/// assert!(!PassTrace::default().current().is_on());
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct PassTrace(Arc<Mutex<HashMap<Option<tokio::task::Id>, Trace>>>);
+
+impl PassTrace {
+    /// The handle that starts children of the pass of this task.
+    #[must_use]
+    pub fn current(&self) -> Trace {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&tokio::task::try_id())
+            .cloned()
+            .unwrap_or_else(Trace::off)
+    }
+
+    /// `tracer` for the loader whose passes this value follows: the same spans, and the flag source root span is the
+    /// one of [`PassTrace::current`] while it is open.
+    #[must_use]
+    pub fn follow(&self, tracer: SharedTracer) -> SharedTracer {
+        Arc::new(Following {
+            tracer,
+            pass: self.clone(),
+        })
+    }
+}
+
+struct Following {
+    tracer: SharedTracer,
+    pass: PassTrace,
+}
+
+impl Following {
+    fn hold(&self, component: Component, span: Box<dyn Span>) -> Box<dyn Span> {
+        match component {
+            Component::FlagSource => {
+                let task = tokio::task::try_id();
+                self.pass
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(task, span.trace());
+                Box::new(PassSpan {
+                    span,
+                    task,
+                    pass: self.pass.clone(),
+                })
+            }
+            Component::Exporter | Component::Segments => span,
+        }
+    }
+}
+
+impl Tracer for Following {
+    fn trusted_caller(&self) -> bool {
+        self.tracer.trusted_caller()
+    }
+
+    fn skips(&self, path: &str) -> bool {
+        self.tracer.skips(path)
+    }
+
+    fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
+        self.tracer.server(start)
+    }
+
+    fn background(&self, component: Component, operation: &str) -> Box<dyn Span> {
+        self.hold(component, self.tracer.background(component, operation))
+    }
+
+    fn background_linked(
+        &self,
+        component: Component,
+        operation: &str,
+        links: &[SpanLink],
+    ) -> Box<dyn Span> {
+        let span = self.tracer.background_linked(component, operation, links);
+        self.hold(component, span)
+    }
+}
+
+/// The root span of a pass: ending or dropping it clears the [`PassTrace`].
+struct PassSpan {
+    span: Box<dyn Span>,
+    task: Option<tokio::task::Id>,
+    pass: PassTrace,
+}
+
+impl PassSpan {
+    fn clear(&self) {
+        self.pass
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.task);
+    }
+}
+
+impl Span for PassSpan {
+    fn finish(&mut self, end: SpanEnd) {
+        self.clear();
+        self.span.finish(end);
+    }
+
+    fn trace(&self) -> Trace {
+        self.span.trace()
+    }
+
+    fn is_recording(&self) -> bool {
+        self.span.is_recording()
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        self.span.set(key, value);
+    }
+
+    fn fail(&mut self, description: &str) {
+        self.span.fail(description);
+    }
+
+    fn ok(&mut self) {
+        self.span.ok();
+    }
+
+    fn link(&self) -> Option<SpanLink> {
+        self.span.link()
+    }
+
+    fn record_exception(&mut self, exception_type: &str, message: &str) {
+        self.span.record_exception(exception_type, message);
+    }
+}
+
+impl Drop for PassSpan {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 /// Run `work` inside a background root span when a tracer is set; the span ends with `failed` of the outcome.
 pub async fn traced<T, F>(

@@ -15,5 +15,6 @@ pub mod ofrep;
 pub mod otel_info;
 pub mod request;
 pub mod server;
+pub mod spanattr;
 pub mod tls;
 pub mod traced;

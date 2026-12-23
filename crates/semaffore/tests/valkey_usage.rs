@@ -17,7 +17,7 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs, wait_until};
+use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs, install_logs, wait_until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -67,6 +67,8 @@ struct Server {
 
 impl Server {
     async fn start(tag: &str, replica_of: Option<u16>) -> Self {
+        // ahead of the logger of the Valkey client, which would take the place of the capture
+        install_logs();
         let port = free_port();
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-us-{}-{n}-{tag}", std::process::id());

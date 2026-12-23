@@ -45,6 +45,26 @@ fn tracing_keys_table() {
             Some("observability.tracing.skipPaths[1]"),
         ),
         ("    spanAttributes: {requestHeaders: [x-tenant]}\n", None),
+        (
+            "    spanAttributes: {requestHeaders: [x-a, Cookie]}\n",
+            Some("observability.tracing.spanAttributes.requestHeaders[1]"),
+        ),
+        (
+            "    spanAttributes: {requestHeaders: [\"x-*\"]}\n",
+            Some("observability.tracing.spanAttributes.requestHeaders[0]"),
+        ),
+        (
+            "    spanAttributes: {requestHeaders: [X-Internal], refusedHeaders: [x-internal]}\n",
+            Some("observability.tracing.spanAttributes.requestHeaders[0]"),
+        ),
+        (
+            "    spanAttributes: {refusedHeaders: [\"a b\"]}\n",
+            Some("observability.tracing.spanAttributes.refusedHeaders[0]"),
+        ),
+        (
+            "    spanAttributes: {flagMetadata: [team, \"\"]}\n",
+            Some("observability.tracing.spanAttributes.flagMetadata[1]"),
+        ),
         ("    sampler: jaeger_remote\n", Some("yaml")),
     ];
     for (document, refused) in rows {

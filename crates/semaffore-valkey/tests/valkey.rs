@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::poll::{Check, Class, Waiter};
-use semaffore_core::segments::{ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
+use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{capture_logs, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -159,9 +159,8 @@ impl Server {
         server_args: &[&str],
         docker_args: &[&str],
     ) -> Result<Self, String> {
-        // the one subscriber of the binary is installed before any store logs, so no callsite is cached as disabled
-        static LOGS: std::sync::Once = std::sync::Once::new();
-        LOGS.call_once(|| drop(capture_logs()));
+        // the one subscriber of the binary is installed before any store, ahead of the logger of the Valkey client
+        install_logs();
         let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
         let port_text = port.to_string();
@@ -258,6 +257,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
@@ -2723,7 +2723,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         let segments_store = Arc::clone(&store);
         let segments = segments(store, &defs);
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
-        // node that hangs while the client connects holds the whole connect (see the cold row below)
+        // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
             segments_store.wait_up(Duration::from_secs(30)).await,
             "{atomic}: the cluster did not connect"
@@ -2761,6 +2761,70 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     }
     for (atomic, segments) in &stores {
         healthy_stay_answered(atomic, segments, &all, &only_healthy).await;
+    }
+    servers.get(1).unwrap().signal("unpause");
+}
+
+/// A node that hangs already when the connection is first made holds neither the connect beyond the connect timeout nor
+/// the lookups of the healthy nodes (semaphore's library connects each node when it is first used).
+#[tokio::test]
+async fn a_node_hung_at_the_first_connect_holds_only_itself() {
+    let (servers, nodes) = cluster("cold").await;
+    let (low, high) = slots_served(servers.first().unwrap(), servers.get(1).unwrap().port);
+    let on_victim = |name: &str| {
+        let slot = slot_of(&default_key("", name, semaffore_config::Layout::Set));
+        (low..=high).contains(&slot)
+    };
+    let hung = (0..1000)
+        .map(|n| format!("n{n}"))
+        .find(|n| on_victim(n))
+        .unwrap();
+    let healthy: Vec<String> = (0..)
+        .map(|n| format!("n{n}"))
+        .filter(|n| !on_victim(n))
+        .take(4)
+        .collect();
+    let first = servers.first().unwrap();
+    let mut defs = String::from("segments:\n");
+    for name in std::iter::once(&hung).chain(&healthy) {
+        let key = default_key("", name, semaffore_config::Layout::Set);
+        assert_eq!(first.cli(&["-c", "SADD", &key, "alice"]), "1", "{name}");
+        writeln!(
+            defs,
+            "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
+        )
+        .unwrap();
+    }
+    servers.get(1).unwrap().signal("pause");
+    // the hung node is a seed too, but not the first
+    let store = connect_timed(
+        &nodes,
+        "2s",
+        ", timeouts: {io: 30s, connect: 2s}",
+        &GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        store.wait_up(Duration::from_secs(20)).await,
+        "the hung node held the connect"
+    );
+    let segments = segments(store, &defs);
+    let all: Vec<(&str, &str)> = std::iter::once(&hung)
+        .chain(&healthy)
+        .map(|n| (n.as_str(), "alice"))
+        .collect();
+    let got = segments.prefetch(&all).await;
+    for (segment, id) in &all {
+        let subject = Value::String((*id).to_owned());
+        let want = if *segment == hung {
+            SegmentState::Unknown
+        } else {
+            SegmentState::Member
+        };
+        assert_eq!(got.state(segment, Some(&subject)), want, "{segment}");
     }
     servers.get(1).unwrap().signal("unpause");
 }
@@ -3347,6 +3411,11 @@ async fn a_slow_tls_handshake_does_not_take_the_budget_of_the_client() {
         dir.path().join("ca.crt").display()
     );
     let store = connect_timed(&[proxy.address()], "20s", &extra, &GlideOptions::default()).await;
+    // the dial takes three handshakes, longer than the bound of one lookup call (`segments.resolver.callTimeout`)
+    assert!(
+        store.wait_up(Duration::from_secs(30)).await,
+        "the slow handshake did not leave the client its connect timeout"
+    );
     let segments = segments(store, ONE_SET);
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -3376,4 +3445,102 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
         "{} sends after the loss",
         store.lookup_sends().saturating_sub(before)
     );
+}
+
+/// A TCP proxy to `target` that can be cut: it then ends every connection and closes each new one at once.
+struct Cut {
+    port: u16,
+    down: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Cut {
+    async fn start(target: u16) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let down = tokio::sync::watch::Sender::new(false);
+        let task = tokio::spawn({
+            let down = down.clone();
+            async move {
+                while let Ok((mut client, _)) = listener.accept().await {
+                    let mut down = down.subscribe();
+                    tokio::spawn(async move {
+                        let relay = async {
+                            if let Ok(mut server) =
+                                tokio::net::TcpStream::connect(("127.0.0.1", target)).await
+                            {
+                                let _ =
+                                    tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                            }
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = down.wait_for(|down| *down) => {}
+                            () = relay => {}
+                        }
+                    });
+                }
+            }
+        });
+        Self { port, down, task }
+    }
+}
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// semaphore `TestResolver_Contains_AReconnectLetsTheOpenBreakerProbeAtOnce`: the store is down, five lookups open
+/// the breaker, the store comes back: the first lookup after the reconnect asks it, long before the cool-down ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
+    let server = Server::start("reconnect-breaker").await;
+    server.cli(&[
+        "SADD",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "alice",
+    ]);
+    let proxy = Cut::start(server.port).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        ", timeouts: {connect: 60s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let dynamic: Arc<dyn Store> = store.clone();
+    let cooldown = Duration::from_secs(3600);
+    let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::new(
+            None,
+            Arc::new(semaffore_core::poll::TimerWaiter),
+        )
+        .with_breaker(Some(BreakerTuning::new(Some(5), Some(cooldown)))),
+        stores: BTreeMap::from([("v".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+    };
+    let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
+    let segments = setup.build(&SegmentsDocument::from_yaml(defs).unwrap().segments);
+    let member = (SegmentState::Member, false);
+    assert_eq!(state(&segments, "s", "alice").await, member);
+
+    proxy.down.send_replace(true);
+    for call in 0..5 {
+        assert!(state(&segments, "s", "alice").await.1, "call {call}");
+    }
+    proxy.down.send_replace(false);
+    let reconnected = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(30),
+        async || store.reconnects() > 0,
+    )
+    .await;
+    assert!(reconnected, "the store never told its reconnect");
+    assert_eq!(state(&segments, "s", "alice").await, member);
 }

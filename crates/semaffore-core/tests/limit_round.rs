@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_testhelpers::{LogCapture, capture_logs};
 
 const SETS: usize = 60;
@@ -31,6 +32,7 @@ struct Files {
     objects: Mutex<BTreeMap<String, (u32, String)>>,
     requests: AtomicU64,
     fail_next: AtomicBool,
+    bounds: Mutex<Vec<usize>>,
 }
 
 #[cfg(test)]
@@ -54,6 +56,15 @@ struct Shared(Arc<Files>);
 
 #[cfg(test)]
 impl Source for Shared {
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.0.bounds.lock().unwrap().push(max_keys);
+        self.list_paged(prefix)
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
@@ -94,6 +105,7 @@ struct Rig {
     clock: Arc<AtomicU64>,
     loader: Loader,
     registry: Arc<Registry>,
+    status: Arc<Status>,
 }
 
 #[cfg(test)]
@@ -130,17 +142,14 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
     };
     let shared: Arc<dyn Source> = Arc::new(source);
     let sources = BTreeMap::from([("flags".to_owned(), shared)]);
-    let loader = Loader::new(
-        config,
-        sources,
-        Arc::clone(&registry),
-        Arc::new(Status::new()),
-    );
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status));
     Rig {
         files,
         clock,
         loader,
         registry,
+        status,
     }
 }
 
@@ -486,4 +495,264 @@ async fn the_pages_of_a_listing_count_as_paid_passes() {
         }
         assert_eq!(long_rounds(&log), case.want, "{}", case.name);
     }
+}
+
+/// The readiness after each pass, as `/readyz` says it, without the repeats.
+#[cfg(test)]
+async fn readiness_until_served(rig: &mut Rig, sets: usize, seen: &mut Vec<Readiness>) {
+    for _ in 0..100 {
+        let (served, _) = rig.pass().await;
+        let now = rig.status.readiness();
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        if served == sets {
+            return;
+        }
+    }
+}
+
+/// semaphore `Readiness.state`: a pass that only the request limit cut never says `degraded`.
+#[tokio::test]
+async fn a_round_under_the_request_limit_is_never_degraded() {
+    struct Case {
+        name: &'static str,
+        limit: u32,
+        // the first round, then a round that reads every flag set file again
+        want: (Vec<Readiness>, Vec<Readiness>),
+    }
+    let unread = Readiness::NotReady("flag-source-unread");
+    let empty = Readiness::Ready("empty");
+    let serving = Readiness::Ready("serving");
+    let cases = [
+        Case {
+            name: "the limit is spent by the listing: no flag set file is read yet",
+            limit: 1,
+            want: (vec![unread, empty, serving], vec![serving]),
+        },
+        Case {
+            name: "one flag set file is read by the first pass",
+            limit: 2,
+            want: (vec![empty, serving], vec![serving]),
+        },
+        Case {
+            name: "four flag set files are read by the first pass, not yet their flag file",
+            limit: 5,
+            want: (vec![empty, serving], vec![serving]),
+        },
+        Case {
+            name: "one pass reads everything",
+            limit: 100,
+            want: (vec![serving], vec![serving]),
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(case.limit, 8);
+        let mut first = Vec::new();
+        readiness_until_served(&mut rig, 8, &mut first).await;
+        for i in 0..8 {
+            rig.files.put(
+                &format!("flagsets/s{i:02}.yaml"),
+                &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags:\n  - key: f.yaml\n# v2\n"),
+            );
+        }
+        let mut later = Vec::new();
+        for _ in 0..30 {
+            rig.pass().await;
+            let now = rig.status.readiness();
+            if later.last() != Some(&now) {
+                later.push(now);
+            }
+        }
+        assert_eq!((first, later), case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn the_warning_of_a_long_round_says_the_place_the_limit_and_what_is_left() {
+    let log = capture_logs();
+    let mut rig = rig_of(5, 18);
+    while rig.pass().await.0 != 18 {}
+    let text = log.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("a round of reads needs many polls"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let fields = lines[0]
+        .split_once("needs many polls ")
+        .map(|(_, rest)| rest);
+    assert_eq!(
+        fields,
+        Some(
+            "source=flags/flagsets/ kind=\"object store\" connection=flags limit=5 passes=4 requests_still_to_make=1"
+        ),
+        "{text}"
+    );
+    assert!(!lines[0].contains("set-"), "{text}");
+}
+
+/// A place is refused for too many flag set files or for too many keys (semaphore `discover`): the warning names the
+/// limit that was passed.
+#[tokio::test]
+async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
+    struct Case {
+        name: &'static str,
+        sets: usize,
+        others: usize,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "too many flag set files",
+            sets: 11,
+            others: 0,
+            want: "11 flag set files, the limit is 10",
+        },
+        Case {
+            name: "too many keys",
+            sets: 3,
+            others: 25,
+            want: "more than 20 keys under the prefix",
+        },
+        // the listing stops at the key bound, so the keys are what is told (semaphore `ErrTooManyKeys`)
+        Case {
+            name: "too many of both",
+            sets: 11,
+            others: 25,
+            want: "more than 20 keys under the prefix",
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let files = Arc::new(Files::default());
+        for i in 0..case.sets {
+            files.put(&format!("flagsets/s{i:02}.yaml"), "flags: []\n");
+        }
+        for i in 0..case.others {
+            files.put(&format!("flagsets/other{i:02}.txt"), "x");
+        }
+        let config = LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![SetSource {
+                connection: "flags".to_owned(),
+                prefix: Some("flagsets/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        };
+        let source: Arc<dyn Source> = Arc::new(Shared(files.clone()));
+        let mut loader = Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::new(Registry::new()),
+            Arc::new(Status::new()),
+        )
+        .with_max_objects(Some(10));
+        loader.pass().await;
+        assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
+        assert_eq!(
+            log.lines_with(case.want),
+            1,
+            "{}: {}",
+            case.name,
+            log.text()
+        );
+    }
+}
+
+/// Go (`lane.note`): an object the store refuses is an answer about that object, so it does not end the round; a store
+/// that failed does.
+#[test]
+fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not() {
+    struct Case {
+        name: &'static str,
+        error: SourceError,
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "the store refuses it",
+            error: SourceError::Denied,
+            want: false,
+        },
+        Case {
+            name: "the store failed",
+            error: SourceError::Failed("down".to_owned()),
+            want: true,
+        },
+    ];
+    for case in cases {
+        let mut round = Round::default();
+        round.note::<()>("c", "dir/", &Err(case.error));
+        assert_eq!(round.hard(), case.want, "{}", case.name);
+    }
+}
+
+/// Files whose `denied/` prefix the store refuses to list.
+struct Refusing(Shared);
+
+#[cfg(test)]
+impl Source for Refusing {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        if prefix == "denied/" {
+            return Box::pin(async { Err(SourceError::Denied) });
+        }
+        self.0.list(prefix)
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        self.0.read(key)
+    }
+}
+
+/// The failures and the readiness of the first pass over flag sets `s00`, `s01`, ... with these `flags` lists.
+#[cfg(test)]
+async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
+    let files = Arc::new(Files::default());
+    files.put("f.yaml", FLAGS);
+    files.put("g.yaml", &FLAGS.replace("f1", "g1"));
+    for (i, entry) in entries.iter().enumerate() {
+        files.put(
+            &format!("flagsets/s{i:02}.yaml"),
+            &format!("name: s{i:02}\napiKeys: [set-{i:02}]\nflags: {entry}\n"),
+        );
+    }
+    let clock = Arc::new(AtomicU64::new(0));
+    let source = Limited::new(Refusing(Shared(files)), limit, TestClock(clock));
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: Some("flagsets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(source);
+    let status = Arc::new(Status::new());
+    let mut loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::clone(&status),
+    );
+    (loader.pass().await.failures, status.readiness())
+}
+
+/// A prefix that the request limit refused is one refusal, so it does not take the invalid file of the same pass off
+/// the failures.
+#[tokio::test]
+async fn a_refused_prefix_beside_an_invalid_file_leaves_the_pass_failed() {
+    let (failures, _) = first_pass_of(3, &["[", "[{prefix: big/}]"]).await;
+    assert_eq!(failures, 1);
+}
+
+/// semaphore `Readiness.state`: a listing that the store refused says `degraded`, also when the limit cut the pass.
+#[tokio::test]
+async fn a_denied_listing_is_degraded_beside_a_read_that_the_limit_refused() {
+    // `s00` is served, so the answer is not `empty`; the limit refuses the read of `g.yaml`
+    let entries = ["[{key: f.yaml}]", "[{prefix: denied/}]", "[{key: g.yaml}]"];
+    let (_, readiness) = first_pass_of(8, &entries).await;
+    assert_eq!(readiness, Readiness::Ready("degraded"));
 }

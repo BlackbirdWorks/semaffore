@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
-    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentOnError as OnError,
-    SegmentsDocument,
+    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru,
+    SegmentOnError as OnError, SegmentsDocument,
 };
 
+use crate::poll::{TimerWaiter, Waiter};
+
+use super::lru::DEFAULT_SHARDS;
 use super::{
-    DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
-    Store, StoreCheck, Ticker, default_key, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec,
+    SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -20,6 +23,71 @@ const DEFAULT_TTL: Duration = Duration::from_secs(30);
 const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 /// Default entries of a lookup cache.
 const DEFAULT_ENTRIES: usize = 10_000;
+
+/// Default bound of one lookup call (semaphore `resolver.DefaultCallTimeout`).
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long after the bound a call is dropped. A store that knows the bound ends by itself at it and keeps the replies
+/// it has; the drop is only for one that does not.
+const BACKSTOP_MARGIN: Duration = Duration::from_millis(100);
+
+/// The bounds of the lookup calls to a store.
+///
+/// The breaker, and the time of one call (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
+/// still applies, so a call ends at the smaller of the two, as in semaphore. The store is given the same smaller value
+/// as its own deadline, so that one silent node does not cost the replies of the others.
+#[derive(Clone)]
+pub struct CallBound {
+    limit: Duration,
+    waiter: Arc<dyn Waiter>,
+    breaker: Option<BreakerTuning>,
+}
+
+impl CallBound {
+    /// The configured bound, or semaphore's default of 2 s; `waiter` says when it has passed.
+    #[must_use]
+    pub fn new(limit: Option<Duration>, waiter: Arc<dyn Waiter>) -> Self {
+        Self {
+            limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
+            waiter,
+            breaker: Some(BreakerTuning::default()),
+        }
+    }
+
+    /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`noBreaker`).
+    #[must_use]
+    pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
+        self.breaker = breaker;
+        self
+    }
+
+    pub(super) const fn breaker(&self) -> Option<BreakerTuning> {
+        self.breaker
+    }
+
+    /// What `call` answers, or `None` when the bound and its margin passed first; the call is then dropped.
+    pub(super) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            out = call => Some(out),
+            () = self.waiter.wait(self.limit.saturating_add(BACKSTOP_MARGIN)) => None,
+        }
+    }
+}
+
+impl Default for CallBound {
+    fn default() -> Self {
+        Self::new(None, Arc::new(TimerWaiter))
+    }
+}
+
+impl std::fmt::Debug for CallBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallBound")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A monotonic clock that starts when it is made.
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +122,8 @@ pub struct SegmentSetup {
     pub max_id: usize,
     /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
     pub states: super::ConnStates,
+    /// The bound of one lookup call.
+    pub call: CallBound,
 }
 
 impl std::fmt::Debug for SegmentSetup {
@@ -97,6 +167,7 @@ impl SegmentSetup {
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
         let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
         segments.set_states(self.states.clone());
+        segments.set_call_bound(self.call.clone());
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
@@ -176,6 +247,7 @@ impl SegmentSetup {
                     .or_else(|| base.and_then(|l| l.max_entries))
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(DEFAULT_ENTRIES);
+                let shards = shard_count(own, base);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
                 // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
@@ -197,6 +269,7 @@ impl SegmentSetup {
                         ttl,
                         negative_ttl,
                         max_entries: if enabled { entries } else { 0 },
+                        shards,
                         hold,
                         meta_key,
                         version_key: def
@@ -210,4 +283,12 @@ impl SegmentSetup {
             }
         }
     }
+}
+
+/// `lru.shards` of the definition, then of the bootstrap file, then semaphore's default.
+fn shard_count(own: Option<SegmentLru>, base: Option<LruSettings>) -> usize {
+    own.and_then(|l| l.shards)
+        .or_else(|| base.and_then(|l| l.shards))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(DEFAULT_SHARDS)
 }

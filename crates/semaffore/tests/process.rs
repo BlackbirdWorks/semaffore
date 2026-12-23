@@ -618,7 +618,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     let site = Site::new(port, "");
     let config = site.config();
     let first = format!(
-        "{}segments: {{waitForStores: true}}\n",
+        "{}observability: {{metrics: {{}}}}\n",
         site.bootstrap(port, "")
     );
     site.write(&first);
@@ -635,7 +635,7 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
     site.write(&format!("{first}notifiers: {{}}\n"));
     relay.signal("HUP");
     assert!(
-        relay.has_logged("notifiers,segments.waitForStores"),
+        relay.has_logged("notifiers,observability.metrics"),
         "{}",
         relay.output()
     );
@@ -1471,4 +1471,182 @@ fn a_missing_root_keeps_the_flag_sets_and_stops_the_next_start() {
     let mut relay = Relay::start(site.dir.path(), &[], &env);
     assert_eq!(relay.code(), Some(1), "{}", relay.output());
     assert_eq!(saved(), 2, "the copy after the failed start");
+}
+
+/// The `config` object of `GET /info` on the ops port `ops`.
+fn info_config(ops: u16) -> serde_json::Value {
+    let answer = body(ops, "/info");
+    let json = answer.split_once("\r\n\r\n").map_or("", |(_, json)| json);
+    serde_json::from_str::<serde_json::Value>(json).unwrap()["config"].clone()
+}
+
+#[test]
+fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
+    struct Case {
+        name: &'static str,
+        hangup: bool,
+        reloads: serde_json::Value,
+        outcome: &'static str,
+        code: &'static str,
+    }
+    let (port, ops) = (free_port(), free_port());
+    let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+    let site = Site::new(port, &listener);
+    let root = site.dir.path();
+    for (file, text) in [
+        (
+            "flagsets/s.yaml",
+            "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+        ),
+        (
+            "f.yaml",
+            "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n    - {query: 'targetingKey in segment(\"gone\")', variation: b}\n  defaultRule: {variation: a}\n",
+        ),
+        (
+            "segs.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
+        ),
+    ] {
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let config = site.config();
+    let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+
+    let cases = [
+        Case {
+            name: "after the start",
+            hangup: false,
+            reloads: serde_json::json!({"applied": 1, "ignored": 1, "rejected": 0}),
+            outcome: "applied",
+            code: "applied",
+        },
+        Case {
+            name: "after a SIGHUP of the same file",
+            hangup: true,
+            reloads: serde_json::json!({"applied": 1, "ignored": 2, "rejected": 0}),
+            outcome: "ignored",
+            code: "unchanged",
+        },
+    ];
+    for case in cases {
+        if case.hangup {
+            relay.signal("HUP");
+            assert!(
+                relay.has_logged("nothing that needs a restart changed"),
+                "{}",
+                case.name
+            );
+        }
+        let got = info_config(ops);
+        let segments = serde_json::json!(
+            {"static": 1, "dynamic": 0, "unresolved": 1, "unresolvedNames": ["gone"]}
+        );
+        assert_eq!(got["flagSets"][0]["segments"], segments, "{}", case.name);
+        let kinds: Vec<_> = got["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|object| (object["kind"].clone(), object["flags"].clone()))
+            .collect();
+        let want = [("segments", 1), ("flags", 1), ("flagSets", 1)]
+            .map(|(kind, count)| (kind.into(), count.into()));
+        assert_eq!(kinds, want, "{}", case.name);
+        assert_eq!(got["reloads"], case.reloads, "{}", case.name);
+        assert_eq!(got["lastReload"]["outcome"], case.outcome, "{}", case.name);
+        assert_eq!(got["lastReload"]["code"], case.code, "{}", case.name);
+    }
+}
+
+#[test]
+fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
+    struct Case {
+        name: &'static str,
+        max_objects: usize,
+        // the line of the listing over the bound, waited for first: before it a 503 is only the start
+        told: Option<&'static str>,
+        readyz: u16,
+    }
+    let cases = [
+        Case {
+            name: "the bound below the flag set files",
+            max_objects: 1,
+            told: Some("2 flag set files, the limit is 1"),
+            readyz: 503,
+        },
+        Case {
+            name: "the bound at the flag set files",
+            max_objects: 2,
+            told: None,
+            readyz: 200,
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let root = site.dir.path();
+        std::fs::write(root.join("flagsets").join("t.yaml"), SET).unwrap();
+        let bound = format!("jitter: 0\n  maxObjects: {}", case.max_objects);
+        site.write(&site.bootstrap(port, "").replace("jitter: 0", &bound));
+        let config = site.config();
+        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+        if let Some(told) = case.told {
+            assert!(relay.has_logged(told), "{}: {}", case.name, relay.output());
+        }
+        let mut got = None;
+        until(|| {
+            got = status(port, "/readyz");
+            got == Some(case.readyz)
+        });
+        assert_eq!(got, Some(case.readyz), "{}: {}", case.name, relay.output());
+        assert!(relay.child.try_wait().unwrap().is_none(), "{}", case.name);
+    }
+}
+
+/// A flag set with no flag file to serve is not served by the running relay, however good its segments file is
+/// (semaphore answers 401 for its key and `empty`).
+#[test]
+fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
+    struct Case {
+        name: &'static str,
+        flags: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "does not parse",
+            flags: "f: [",
+        },
+        Case {
+            name: "does not pass the flag check",
+            flags: "f: {variations: {a: 1}}\n",
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let root = site.dir.path();
+        for (file, text) in [
+            (
+                "flagsets/s.yaml",
+                "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            ),
+            ("f.yaml", case.flags),
+            (
+                "segs.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n",
+            ),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let config = site.config();
+        let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let state = body(port, "/readyz");
+        assert!(
+            state.contains("\"empty\""),
+            "{}: {state} {}",
+            case.name,
+            relay.output()
+        );
+    }
 }

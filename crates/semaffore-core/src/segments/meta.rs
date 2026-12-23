@@ -864,6 +864,8 @@ impl Segments {
                         .map(|error| match error {
                             StoreError::WrongType => Class::Set,
                             StoreError::Unavailable
+                            | StoreError::Unreached(_)
+                            | StoreError::Timeout
                             | StoreError::ReadOnly
                             | StoreError::Protocol => Class::Read,
                         })
@@ -1101,11 +1103,11 @@ impl Segments {
                 }
                 let epoch = seg.epoch.load(Ordering::Acquire);
                 let read = self.read_whole(seg).await;
-                let mut cache = lock(&seg.cache);
+                let mut due = lock(&seg.hold_due);
                 if seg.epoch.load(Ordering::Acquire) != epoch {
                     continue;
                 }
-                *lock(&seg.hold_due) = Some(step_now.saturating_add(seg.hold_period()));
+                *due = Some(step_now.saturating_add(seg.hold_period()));
                 match read {
                     Err(_) => {
                         conn_failed = conn_failed.saturating_add(1);
@@ -1118,14 +1120,14 @@ impl Segments {
                     }
                     Ok(None) => seg.held.store(Arc::new(None)),
                     Ok(Some(members)) => {
-                        cache.clear();
+                        seg.cache.clear();
                         seg.held.store(Arc::new(Some(HeldSet {
                             members,
                             read_at: step_now,
                         })));
                     }
                 }
-                drop(cache);
+                drop(due);
             }
             span.finish(conn_failed > 0);
             if conn_failed > 0 {

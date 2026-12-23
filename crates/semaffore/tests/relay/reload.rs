@@ -40,11 +40,15 @@ struct Mem {
 
 impl Mem {
     fn put(&self, key: &str, body: &str) {
+        self.put_bytes(key, body.as_bytes().to_vec());
+    }
+
+    fn put_bytes(&self, key: &str, body: Vec<u8>) {
         let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
         self.files
             .lock()
             .unwrap()
-            .insert(key.to_owned(), (stamp, body.as_bytes().to_vec()));
+            .insert(key.to_owned(), (stamp, body));
     }
 
     fn put_all(&self, files: &[(String, String)]) {
@@ -1266,6 +1270,7 @@ const STATIC_SEGMENTS: &str =
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
@@ -1508,6 +1513,10 @@ async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
             name: "a flag file that does not parse",
             input: "f: [",
         },
+        Case {
+            name: "a flag file that does not pass the flag check",
+            input: "f: {variations: {a: 1}}\n",
+        },
     ];
     for Case { name, input } in cases {
         let sink = capture();
@@ -1697,6 +1706,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     stores.insert("mem".to_owned(), store.clone());
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1770,6 +1780,7 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     stores.insert("mem".to_owned(), store);
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1802,6 +1813,7 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
@@ -1964,6 +1976,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
     let mut rig = rig_over(mem);
     let shared: Arc<dyn Store> = store.clone();
     rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::from([("c".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
@@ -2202,5 +2215,167 @@ async fn a_refusal_is_still_reported_after_a_dropped_pass() {
             sink.count("is valid again"),
         );
         assert_eq!(told, (before, 0, 0), "{name}: {}", sink.text());
+    }
+}
+
+/// `yaml.v3` reads a document in UTF-16 behind its byte order mark, so the relay does too, for each of the three kinds of
+/// document. Without the mark, cut in a unit, or with a second mark it is refused (each row run on semaphore).
+#[tokio::test]
+async fn documents_in_utf_16_are_read_as_semaphore_reads_them() {
+    #[derive(Clone, Copy)]
+    enum Form {
+        Little,
+        Big,
+        NoMark,
+        CutInAUnit,
+        TwoMarks,
+    }
+    struct Case {
+        name: &'static str,
+        object: &'static str,
+        form: Form,
+        want: bool,
+    }
+    let encoded = |form: Form, text: &str| -> Vec<u8> {
+        let marked = match form {
+            Form::Little | Form::Big | Form::CutInAUnit => format!("\u{feff}{text}"),
+            Form::NoMark => text.to_owned(),
+            Form::TwoMarks => format!("\u{feff}\u{feff}{text}"),
+        };
+        let mut bytes: Vec<u8> = marked
+            .encode_utf16()
+            .flat_map(|unit| match form {
+                Form::Big => unit.to_be_bytes(),
+                Form::Little | Form::NoMark | Form::CutInAUnit | Form::TwoMarks => {
+                    unit.to_le_bytes()
+                }
+            })
+            .collect();
+        if matches!(form, Form::CutInAUnit) {
+            bytes.push(b'x');
+        }
+        bytes
+    };
+    let case = |name, object, form, want| Case {
+        name,
+        object,
+        form,
+        want,
+    };
+    let cases = [
+        case("segments, little endian", "segs.yaml", Form::Little, true),
+        case("segments, big endian", "segs.yaml", Form::Big, true),
+        case("flag file", "f.yaml", Form::Little, true),
+        case("flag set file", "sets/s.yaml", Form::Big, true),
+        case("no byte order mark", "segs.yaml", Form::NoMark, false),
+        case("cut in a unit", "segs.yaml", Form::CutInAUnit, false),
+        case("two byte order marks", "segs.yaml", Form::TwoMarks, false),
+    ];
+    let flags = flag_file(1);
+    for Case {
+        name,
+        object,
+        form,
+        want,
+    } in cases
+    {
+        let mem = Arc::new(Mem::default());
+        for (key, text) in [
+            ("sets/s.yaml", SEGMENTS_SET),
+            ("f.yaml", flags.as_str()),
+            ("segs.yaml", STATIC_SEGMENTS),
+        ] {
+            if key == object {
+                mem.put_bytes(key, encoded(form, text));
+            } else {
+                mem.put(key, text);
+            }
+        }
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(
+            rig.registry.load().resolve(KEY).is_some(),
+            want,
+            "{name}: served"
+        );
+        assert_eq!(defines_beta(&rig), want, "{name}: segment");
+    }
+}
+
+/// The `spanAttributes` block of a flag (`InternalFlag.IsValid`): a bad one refuses the flag file, as a scheduled step
+/// that has one does; a header the operator refuses leaves out that flag only (each row run on semaphore).
+#[tokio::test]
+async fn the_span_attributes_block_of_a_flag_is_checked_as_semaphore_checks_it() {
+    struct Case {
+        name: &'static str,
+        block: &'static str,
+        want: (Option<i64>, Option<i64>),
+    }
+    let case = |name, block, want| Case { name, block, want };
+    let both = (Some(1), Some(2));
+    let none = (None, None);
+    let cases = [
+        case(
+            "allowed names",
+            "  spanAttributes: {requestHeaders: [x-tenant], flagMetadata: [owner]}\n",
+            both,
+        ),
+        case("an empty block", "  spanAttributes: {}\n", both),
+        case(
+            "a credential header",
+            "  spanAttributes: {requestHeaders: [Cookie]}\n",
+            none,
+        ),
+        case(
+            "a wildcard",
+            "  spanAttributes: {requestHeaders: ['x-*']}\n",
+            none,
+        ),
+        case(
+            "an empty header name",
+            "  spanAttributes: {requestHeaders: ['']}\n",
+            none,
+        ),
+        case(
+            "an empty metadata key",
+            "  spanAttributes: {flagMetadata: ['']}\n",
+            none,
+        ),
+        case(
+            "a header the operator refuses",
+            "  spanAttributes: {requestHeaders: [X-Internal]}\n",
+            (None, Some(2)),
+        ),
+        case(
+            "a step with a null block",
+            "  scheduledRollout: [{date: 2020-01-01T00:00:00Z, spanAttributes: null}]\n",
+            both,
+        ),
+        case(
+            "a step with a block",
+            "  scheduledRollout: [{date: 2020-01-01T00:00:00Z, spanAttributes: {}}]\n",
+            none,
+        ),
+    ];
+    for Case { name, block, want } in cases {
+        let mem = Arc::new(Mem::default());
+        mem.put(
+            "sets/s.yaml",
+            "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n",
+        );
+        mem.put(
+            "f.yaml",
+            &format!(
+                "{}{block}g:\n  variations: {{a: 2}}\n  defaultRule: {{variation: a}}\n",
+                flag_file(1)
+            ),
+        );
+        let mut rig = rig_over(&mem);
+        rig.loader = rig
+            .loader
+            .with_refused_span_headers(&["x-internal".to_owned()]);
+        rig.loader.pass().await;
+        let got = (value(&rig, "f").await, value(&rig, "g").await);
+        assert_eq!(got, want, "{name}");
     }
 }

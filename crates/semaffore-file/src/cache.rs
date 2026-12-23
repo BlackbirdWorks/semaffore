@@ -504,7 +504,7 @@ fn records(document: &Document, bodies: &BTreeMap<&str, Arc<[u8]>>) -> Option<Ve
         if object.kind != "flagSets" {
             continue;
         }
-        let parsed = FlagSetDocument::from_yaml(std::str::from_utf8(body).ok()?).ok()?;
+        let parsed = FlagSetDocument::from_yaml(&semaffore_core::text::document(body)?).ok()?;
         let [set] = parsed.flag_sets.as_slice() else {
             continue;
         };

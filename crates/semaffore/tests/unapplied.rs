@@ -5,7 +5,7 @@
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, ConfigError};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{capture_logs, install_logs};
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const VALKEY: &str = "  v: {type: valkey, addresses: [\"127.0.0.1:1\"]";
@@ -33,7 +33,10 @@ fn paths(bootstrap: &Bootstrap) -> Vec<String> {
     bootstrap.ignored.iter().map(ToString::to_string).collect()
 }
 
+/// The Valkey client installs a logger of its own with its first client when the binary has none yet, and the
+/// capture of the row that reads the log then never sees a line. So every row that wires installs the capture first.
 async fn check(cases: Vec<Case>) {
+    install_logs();
     for case in cases {
         let bootstrap =
             Bootstrap::from_yaml(&case.input).unwrap_or_else(|err| panic!("{}: {err}", case.name));
@@ -50,8 +53,8 @@ async fn keys_that_ask_for_nothing_are_not_named() {
         case("evaluation keys are applied", "evaluation: {environment: prod, contextEnrichment: {a: 1}}\n", &[]),
         valkey(
             "the values that ask for nothing",
-            "pipelining: auto, blockingPipeline: 0, maxRequestsPerSecond: 5, retry: {backoff: 1s}",
-            "segments: {waitForStores: false, resolver: {default: {noBreaker: true}}}\n",
+            "pipelining: auto, blockingPipeline: 0, maxRequestsPerSecond: 0, retry: {backoff: 1s}",
+            "segments: {resolver: {default: {noBreaker: true}}}\n",
             &[],
         ),
         case(
@@ -73,12 +76,13 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     check(vec![
         valkey(
             "valkey client options",
-            "pipelining: always, blockingPipeline: 2, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
+            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
             "",
             &[
                 "connections.v.pipelining",
                 "connections.v.blockingPipeline",
                 "connections.v.flagFiles",
+                "connections.v.maxRequestsPerSecond",
                 "connections.v.client.clientName",
                 "connections.v.client.pipelining",
             ],
@@ -99,8 +103,8 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case("notifiers", "notifiers: {a: {kind: slack}}\n", &["notifiers"]),
         case(
             "flag set options",
-            "flagSets: {maxObjects: 5, eventAccelerator: {connection: q}, sources: [{connection: fs, prefix: s/}]}\n",
-            &["flagSets.eventAccelerator", "flagSets.maxObjects"],
+            "flagSets: {eventAccelerator: {connection: q}, sources: [{connection: fs, prefix: s/}]}\n",
+            &["flagSets.eventAccelerator"],
         ),
         case(
             "server endpoints",
@@ -117,20 +121,12 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case(
             "observability",
             "observability: {metrics: {perFlagLabels: true}, tracing: {spanAttributes: {requestHeaders: [a]}}}\n",
-            &["observability.tracing.spanAttributes", "observability.metrics"],
+            &["observability.metrics"],
         ),
         case(
             "segments",
             "segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breakerFailures: 2, breakerCooldown: 1s}}}\n",
-            &[
-                "segments.waitForStores",
-                "segments.lru.shards",
-                "segments.resolver.maxOverdue",
-                "segments.resolver.callTimeout",
-                "segments.resolver.shutdownGrace",
-                "segments.resolver.default.breakerFailures",
-                "segments.resolver.default.breakerCooldown",
-            ],
+            &[],
         ),
         valkey(
             "exporters",

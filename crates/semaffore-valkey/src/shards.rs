@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use futures::future::BoxFuture;
+use futures::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
 use semaffore_core::poll::{Class, Waiter};
 use tokio::sync::watch;
@@ -314,6 +315,36 @@ impl Shards {
         self.loading.store(false, Ordering::Release);
     }
 
+    /// Makes the table from the first seed that says the slots, all seeds asked at once, each within `bound`; false
+    /// when none does.
+    pub(super) async fn seed(&self, link: &Link, bound: Duration) -> bool {
+        let mut asked: FuturesUnordered<_> = link
+            .addresses
+            .iter()
+            .map(|seed| async move {
+                // a refusal is told at once: the client would try for the whole bound
+                let probe = dial::Dial::of(std::slice::from_ref(seed), None, link.connect_timeout)?;
+                if matches!(probe.class().await, Some(Class::Refused | Class::Dns)) {
+                    return None;
+                }
+                let client = connect_now(link, seed, bound).await?;
+                tokio::time::timeout(bound, slots(&client))
+                    .await
+                    .ok()?
+                    .ok()
+                    .filter(|found| !found.is_empty())
+            })
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if let Some(ranges) = answer {
+                let shards = self.shards(link, None, &ranges, bound).await;
+                self.table.store(Some(Arc::new(Table { ranges, shards })));
+                return true;
+            }
+        }
+        false
+    }
+
     async fn read(
         previous: Option<&Table>,
         cluster: &Client,
@@ -363,21 +394,31 @@ impl Shards {
     }
 }
 
-/// The client of one node, the address trusted as given. A node that cannot be reached now gets a client that connects
-/// with its first request.
-async fn connect(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
-    let one = Link {
+fn one_node(link: &Link, node: &Address) -> Link {
+    Link {
         addresses: vec![node.clone()],
         read_only_endpoint: true,
         db: 0,
         ..link.clone()
-    };
-    if let Ok(Ok(client)) =
-        tokio::time::timeout(bound, Box::pin(one.clone().standalone(false))).await
-    {
-        return Some(Client::Standalone(client));
     }
-    Box::pin(one.standalone(true))
+}
+
+/// The connected client of one node, `None` when it is not made within `bound`.
+async fn connect_now(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
+    tokio::time::timeout(bound, Box::pin(one_node(link, node).standalone(false)))
+        .await
+        .ok()?
+        .ok()
+        .map(Client::Standalone)
+}
+
+/// The client of one node, the address trusted as given. A node that cannot be reached now gets a client that connects
+/// with its first request.
+async fn connect(link: &Link, node: &Address, bound: Duration) -> Option<Client> {
+    if let Some(client) = connect_now(link, node, bound).await {
+        return Some(client);
+    }
+    Box::pin(one_node(link, node).standalone(true))
         .await
         .ok()
         .map(Client::Standalone)

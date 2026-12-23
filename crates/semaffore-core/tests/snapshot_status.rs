@@ -18,6 +18,7 @@ fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
 fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(store))]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

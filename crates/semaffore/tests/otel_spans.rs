@@ -1,5 +1,6 @@
 //! The server span and the background root span, read from an in-memory exporter behind the tracing port.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Router;
@@ -9,6 +10,8 @@ use axum::routing::{any, post};
 use base64::Engine;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
+use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
@@ -687,6 +690,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     let shared_store: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: clock.clone(),
@@ -757,6 +761,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
     let hung: Arc<dyn Store> = Arc::new(HangingSegmentStore);
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), hung)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -802,6 +807,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     let shared_store: Arc<dyn Store> = store.clone();
     let setup = SegmentSetup {
         states: ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -828,4 +834,86 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     let spans = exporter.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 1);
     assert_segment_span(&spans[0], "segments version check", false);
+}
+
+/// A segment store whose lookups never answer.
+struct SilentStore;
+
+#[cfg(test)]
+impl semaffore_core::segments::Store for SilentStore {
+    fn round_trip<'a>(
+        &'a self,
+        _commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn members<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn size<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        _keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A timer whose every wait is over at once.
+struct Elapsed;
+
+#[cfg(test)]
+impl semaffore_core::poll::Waiter for Elapsed {
+    fn wait(&self, _delay: std::time::Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
+    use semaffore_config::SegmentsDocument;
+    use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
+    use semaffore_testhelpers::ManualTicker;
+
+    let (_app, exporter, tracer) = app(false, &[]);
+    let tracer: SharedTracer = tracer;
+    let store: Arc<dyn Store> = Arc::new(SilentStore);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::new(None, Arc::new(Elapsed)),
+        stores: std::collections::BTreeMap::from([("audiences".to_owned(), store)]),
+        prefixes: std::collections::BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    let document = SegmentsDocument::from_yaml(
+        "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
+    )
+    .unwrap();
+    let segments = setup.build(&document.segments);
+    let mut request = tracer.background(Component::Segments, "test");
+    let _ = segments
+        .prefetch_traced(&[("s", "u")], &request.trace())
+        .await;
+    request.finish(SpanEnd::default());
+    let spans = exporter.get_finished_spans().unwrap();
+    let span = spans.iter().find(|s| s.name == "segmentLookups").unwrap();
+    assert_eq!(
+        attr(span, "semaphore.segment.result").as_deref(),
+        Some("timeout")
+    );
+    assert_eq!(span.status, Status::error("timeout"));
 }

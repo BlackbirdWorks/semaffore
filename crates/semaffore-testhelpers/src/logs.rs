@@ -3,7 +3,11 @@
 //! One `tracing` subscriber is installed for the whole test binary, once; each event is written to the sink of the
 //! thread that made it. A subscriber scoped to a thread (`set_default`) leaves the callsites of every other thread
 //! without one, and a callsite that another test reached first can be cached as disabled while the scoped subscriber
-//! is made, so a row then sees no event at all. With the one global subscriber a callsite is never disabled, and the
+//! is made, so a row then sees no event at all.
+//!
+//! The one subscriber has to be the first of the binary. The Valkey client installs a logger of its own with its first
+//! client when there is none, for good, and every capture after that stays empty. So in a binary that captures, every
+//! row that can build such a client calls [`install_logs`] (or [`capture_logs`]) before it does. The
 //! sink of a thread holds only what that thread (the one thread of a `#[tokio::test]`) told.
 
 use std::cell::RefCell;
@@ -66,11 +70,8 @@ impl MakeWriter<'_> for ToSink {
     }
 }
 
-/// Start capturing the events of the calling thread into a new sink.
-///
-/// The rows run on the one thread of `#[tokio::test]`, so spawned tasks are seen. The sink replaces the one of an earlier call on this thread.
-#[must_use]
-pub fn capture_logs() -> LogCapture {
+/// Install the subscriber of the captures, once for the binary, and leave the sink of the calling thread as it is.
+pub fn install_logs() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
@@ -81,6 +82,14 @@ pub fn capture_logs() -> LogCapture {
         // another subscriber already set in this binary only makes the rows below fail loudly, never silently
         drop(tracing::subscriber::set_global_default(subscriber));
     });
+}
+
+/// Start capturing the events of the calling thread into a new sink.
+///
+/// The rows run on the one thread of `#[tokio::test]`, so spawned tasks are seen. The sink replaces the one of an earlier call on this thread.
+#[must_use]
+pub fn capture_logs() -> LogCapture {
+    install_logs();
     let sink = LogCapture::default();
     SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
     sink

@@ -12,6 +12,7 @@ pub mod rules;
 mod scalar;
 mod segments;
 mod setfile;
+mod spanattr;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
@@ -49,6 +50,7 @@ pub use segments::{
     SegmentVersion, SegmentsDocument,
 };
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
+pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///

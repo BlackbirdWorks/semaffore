@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
+use jiff::Timestamp;
 use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
@@ -39,6 +40,8 @@ pub struct FlagSetState {
     pub api_keys: Vec<ApiKey>,
     /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
     pub flags: Arc<FlagMap>,
+    /// The flags of its files that are not served: they ask for a header the operator refuses.
+    pub rejected: usize,
     /// The parsed queries of the flags, made at load: a request never parses.
     pub queries: Arc<Queries>,
     /// Version of the content: changes when any object of the flag set changes.
@@ -111,6 +114,7 @@ impl FlagSetState {
             name,
             api_keys,
             flags,
+            rejected: 0,
             queries,
             version,
             terms: Arc::default(),
@@ -252,6 +256,7 @@ impl Snapshot {
             name: PUBLIC_NAME.to_owned(),
             api_keys: Vec::new(),
             flags: Arc::clone(&set.flags),
+            rejected: set.rejected,
             queries: Arc::clone(&set.queries),
             version: set.version.clone(),
             terms: Arc::clone(&set.terms),
@@ -290,6 +295,7 @@ impl Snapshot {
             api_keys: Vec::new(),
             // a collect fills the map nodes that the inserts left half empty
             flags: Arc::new(flags.into_iter().collect()),
+            rejected: sets.iter().map(|set| set.rejected).sum(),
             queries: Arc::new(queries),
             version,
             terms: Arc::new(terms),
@@ -390,6 +396,8 @@ pub(crate) struct Parsed {
     pub(crate) flags: Arc<FlagMap>,
     pub(crate) queries: Arc<Queries>,
     pub(crate) unknown: UnknownKeys,
+    // the flags that the operator refuses, left out of `flags`
+    pub(crate) rejected: usize,
 }
 
 /// The parses of flag files by the checksum of their bytes, those that some object still refers to (semaphore
@@ -590,6 +598,19 @@ pub struct Status {
     save_errors: AtomicU64,
     save_failed: AtomicBool,
     pending_restart: ArcSwap<Vec<&'static str>>,
+    ignored_reloads: ArcSwap<IgnoredReloads>,
+}
+
+/// The reloads of the bootstrap file that changed nothing that is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
 }
 
 /// How the cache directory is doing.
@@ -624,6 +645,7 @@ impl Default for Status {
             save_errors: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
             pending_restart: ArcSwap::default(),
+            ignored_reloads: ArcSwap::default(),
         }
     }
 }
@@ -661,6 +683,22 @@ impl Status {
     #[must_use]
     pub fn request_limits(&self) -> &[RequestLimit] {
         self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The reloads that changed nothing.
+    #[must_use]
+    pub fn ignored_reloads(&self) -> IgnoredReloads {
+        **self.ignored_reloads.load()
+    }
+
+    /// Count a reload that changed nothing, ended at `now`.
+    pub fn count_ignored_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
+        self.ignored_reloads.rcu(|before| IgnoredReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+            generation,
+        });
     }
 
     /// The bootstrap settings that changed and wait for a restart (names, never values).
@@ -768,6 +806,8 @@ impl Status {
             Readiness::Ready("empty")
         } else if self.degraded.load(Ordering::Acquire)
             || self.collisions.load().disabled_admin_keys > 0
+            // a flag set that does not serve a flag of its files
+            || self.report.load().sets.iter().any(|set| set.rejected > 0)
         {
             Readiness::Ready("degraded")
         } else {

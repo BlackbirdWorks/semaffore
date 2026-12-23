@@ -291,17 +291,30 @@ fn error_code(outcome: &Outcome) -> &'static str {
     outcome.error_code.map_or("GENERAL", ErrorCode::as_str)
 }
 
+/// The one flag a request asks for.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    set: Option<&'a FlagSetState>,
+    flag_key: &'a str,
+    headers: &'a HeaderMap,
+    ctx: &'a Context,
+}
+
 /// Go `flagEvaluation`: the evaluation under its span, a child of the server span.
 async fn evaluate_in_span(
-    set: Option<&FlagSetState>,
-    flag_key: &str,
-    ctx: &Context,
+    asked: Asked<'_>,
     state: &AppState,
     trace: Option<Extension<Trace>>,
 ) -> Option<Outcome> {
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("flagEvaluation", SpanKind::Internal);
+    let Asked {
+        set,
+        flag_key,
+        headers,
+        ctx,
+    } = asked;
     let outcome = match set {
         Some(set) => {
             evaluation::evaluate_one_in(set, flag_key, ctx, &*state.clock, &mut span).await
@@ -310,6 +323,19 @@ async fn evaluate_in_span(
     };
     if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
         describe_evaluation(&mut span, flag_key, outcome);
+        state.settings.span_entries.record_flag(
+            &mut span,
+            headers,
+            set.and_then(|set| set.flags.get(flag_key))
+                .map(AsRef::as_ref),
+            &outcome.metadata,
+        );
+    } else {
+        // a failed evaluation has the request headers of the bootstrap alone
+        state
+            .settings
+            .span_entries
+            .record_request(&mut span, headers);
     }
     outcome
 }
@@ -400,7 +426,13 @@ pub async fn evaluate_one(
     strip_date(state.settings.allow_context_date_time, &mut context);
     let ctx = eval_context(context, &state.settings.context_enrichment);
     let details_text = format!("Error while evaluating the flag: {flag_key}");
-    let outcome = evaluate_in_span(set.as_deref(), &flag_key, &ctx, &state, trace).await;
+    let asked = Asked {
+        set: set.as_deref(),
+        flag_key: &flag_key,
+        headers: &headers,
+        ctx: &ctx,
+    };
+    let outcome = evaluate_in_span(asked, &state, trace).await;
     let Some(outcome) = outcome else {
         // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
@@ -531,6 +563,10 @@ pub async fn evaluate_bulk(
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("AllFlagsState", SpanKind::Internal);
+    state
+        .settings
+        .span_entries
+        .record_request(&mut span, &headers);
     let outcomes = match &set {
         Some(set) => {
             evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await

@@ -1,0 +1,98 @@
+//! Lookups of one `(segment, id)` that are in the store's hands: an evaluation that wants the same one waits for that
+//! call and starts none (semaphore `resolver/inflight.go`).
+
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
+use semaffore_rules::SegmentState;
+use tokio::sync::watch;
+
+use crate::poll;
+
+/// What the call of a flight told of one lookup, before the segment's `onError`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Told {
+    pub(super) state: SegmentState,
+    pub(super) failed: bool,
+    pub(super) timed_out: bool,
+    pub(super) class: Option<poll::Class>,
+}
+
+impl Told {
+    /// A healthy answer.
+    pub(super) const fn answered(state: SegmentState) -> Self {
+        Self {
+            state,
+            failed: false,
+            timed_out: false,
+            class: None,
+        }
+    }
+}
+
+pub(super) type Waiting = watch::Receiver<Option<Told>>;
+
+/// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
+/// progress.
+#[derive(Debug, Default)]
+pub(super) struct Flights(DashMap<String, (u64, Waiting)>);
+
+/// The part of the evaluation that makes the call. Dropped with nothing published (its request went away), the
+/// waiters see the channel close and one of them makes the call.
+pub(super) struct Lead {
+    flights: Arc<Flights>,
+    id: String,
+    tx: watch::Sender<Option<Told>>,
+}
+
+/// What an evaluation does about a lookup the cache could not answer.
+pub(super) enum Part {
+    Lead(Lead),
+    Wait(Waiting),
+}
+
+impl Flights {
+    /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
+    /// is older than the change.
+    pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {
+        let (tx, rx) = watch::channel(None);
+        match self.0.entry(id.to_owned()) {
+            Entry::Occupied(flight) if flight.get().0 == epoch => {
+                return Part::Wait(flight.get().1.clone());
+            }
+            Entry::Occupied(mut flight) => {
+                flight.insert((epoch, rx));
+            }
+            Entry::Vacant(free) => {
+                free.insert((epoch, rx));
+            }
+        }
+        Part::Lead(Lead {
+            flights: Arc::clone(self),
+            id: id.to_owned(),
+            tx,
+        })
+    }
+}
+
+impl Lead {
+    fn leave(&self) {
+        let own = self.tx.subscribe();
+        self.flights
+            .0
+            .remove_if(&self.id, |_, (_, waiting)| waiting.same_channel(&own));
+    }
+
+    /// Give the answer to every waiter and close the flight to new ones.
+    pub(super) fn publish(&self, told: Told) {
+        self.leave();
+        self.tx.send_replace(Some(told));
+    }
+}
+
+impl Drop for Lead {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}

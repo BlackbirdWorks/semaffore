@@ -13,6 +13,7 @@ use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
+use crate::spanattr::{check_header_name, check_span_header};
 use crate::{ANY_KEYS, ENRICHMENT};
 
 /// The only schema version of the bootstrap file.
@@ -560,9 +561,8 @@ pub struct SegmentResolver {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Segments {
-    /// Wait for the stores at start.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub wait_for_stores: bool,
+    /// Whether `/readyz` waits for the first dial of each segment store in use (default true).
+    pub wait_for_stores: Option<bool>,
     /// Cache defaults.
     pub lru: Option<LruSettings>,
     /// Resolver.
@@ -869,7 +869,43 @@ impl Tracing {
                 reason,
             ));
         }
+        if let Some(attributes) = &self.span_attributes {
+            attributes.validate()?;
+        }
         Ok(())
+    }
+}
+
+impl SpanAttributes {
+    // Go `spanAttributesRule`: a refused name is a header name, an entry can go on a span; every bad entry is told.
+    fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |list: &str, index: usize, reason: String| {
+            ConfigError::invalid(
+                format!("observability.tracing.spanAttributes.{list}[{index}]"),
+                reason,
+            )
+        };
+        let mut errs = Vec::new();
+        for (index, name) in self.refused_headers.iter().enumerate() {
+            if let Err(err) = check_header_name(name) {
+                errs.push(invalid("refusedHeaders", index, err.to_string()));
+            }
+        }
+        for (index, name) in self.request_headers.iter().enumerate() {
+            if let Err(err) = check_span_header(name, &self.refused_headers) {
+                errs.push(invalid("requestHeaders", index, err.to_string()));
+            }
+        }
+        for (index, key) in self.flag_metadata.iter().enumerate() {
+            if key.is_empty() {
+                errs.push(invalid(
+                    "flagMetadata",
+                    index,
+                    "empty metadata key".to_owned(),
+                ));
+            }
+        }
+        ConfigError::collect(errs)
     }
 }
 
@@ -1427,7 +1463,10 @@ impl Bootstrap {
         if let Some(tracing) = &self.observability.tracing
             && let Err(err) = tracing.validate()
         {
-            errs.push(err);
+            match err {
+                ConfigError::Many(many) => errs.extend(many),
+                one => errs.push(one),
+            }
         }
         if let Err(err) = self.refuse_unserved_server_keys() {
             errs.push(err);

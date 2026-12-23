@@ -20,7 +20,7 @@ pub mod usage;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -36,7 +36,7 @@ use semaffore_core::segments::{
     Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Child, Trace};
+use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 use thiserror::Error;
 
 mod connector;
@@ -329,12 +329,43 @@ pub struct ValkeyStore {
     reconnect: Option<glide::BackoffStrategy>,
     lookup_timeout: Duration,
     io_timeout: Duration,
+    /// The bound of one reconnect (`timeouts.connect`).
+    connect_timeout: Duration,
+    /// What the reconnect after a lost connection keeps.
+    revival: Arc<Revival>,
+    /// The task of the last reconnect; ended with the store.
+    revive: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Waits between the tries of a reconnect.
+    waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
     target: semaffore_core::poll::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
     sends: AtomicU64,
+}
+
+/// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
+/// `reviveAfterFailures`).
+const REVIVE_AFTER_FAILURES: u32 = 2;
+/// The wait between two tries of a reconnect, and after one before the next may start (semaphore `reviveGap`).
+const REVIVE_GAP: Duration = Duration::from_millis(250);
+
+/// The state of the reconnect of a connection (semaphore `reconnectState`).
+#[derive(Debug, Default)]
+struct Revival {
+    streak: AtomicU32,
+    running: AtomicBool,
+    succeeded: AtomicU64,
+}
+
+/// The claim on the one reconnect that runs: given back when its task ends, however it ends.
+struct Reviving(Arc<Revival>);
+
+impl Drop for Reviving {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Release);
+    }
 }
 
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
@@ -384,12 +415,67 @@ impl Endpoint {
     }
 }
 
+/// The client span of a call that may be given up: dropped before the call ended (the lookup bound of the core, a
+/// client that left), it is an error as a call that timed out is (valkey-go records the context's end).
+struct ClientCall {
+    span: Child,
+    ended: bool,
+}
+
+impl ClientCall {
+    const fn new(span: Child) -> Self {
+        Self { span, ended: false }
+    }
+
+    fn failed(&mut self, exception: &str, description: &str) {
+        self.ended = true;
+        self.span.record_exception(exception, description);
+        self.span.fail(description);
+    }
+}
+
+impl Drop for ClientCall {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed(TIMED_OUT, "the call timed out");
+        }
+    }
+}
+
+/// [`ValkeyStore::failed_class`], also for the task that dials.
+async fn class_of(dial: Option<&dial::Dial>, err: &GlideError) -> Class {
+    match classify_check(err) {
+        // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
+        Class::Timeout => match dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
+            None => Class::Timeout,
+        },
+        // a connect failure of a cause the client words in no known way: the dial names it if it can, else it
+        // stays `other` (never `timeout`: nothing says a deadline passed)
+        Class::Other if names_address(err) => match dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Other),
+            None => Class::Other,
+        },
+        class @ (Class::Refused
+        | Class::Dns
+        | Class::Tls
+        | Class::Auth
+        | Class::Permission
+        | Class::Other
+        | Class::NotUsed) => class,
+    }
+}
+
+/// The exception types of the Go client: a deadline, and any other failure.
+const TIMED_OUT: &str = "context.deadlineExceededError";
+const FAILED: &str = "valkey.Error";
+
 impl ValkeyStore {
     /// Ends the task that dials the connection and waits for it, so the shutdown owns it. A task that already made
     /// the connection has ended; one still dialling is cancelled.
     async fn close(&self) {
         // the reload first, so that no shard is made after the shards are closed
-        for owned in [&self.late, &self.reload] {
+        for owned in [&self.late, &self.reload, &self.revive] {
             let task = owned
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -421,13 +507,14 @@ impl Drop for ValkeyStore {
         if let Some(task) = reload {
             task.abort();
         }
-        let late = self
-            .late
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = late {
-            task.abort();
+        for owned in [&mut self.late, &mut self.revive] {
+            let task = owned
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                task.abort();
+            }
         }
     }
 }
@@ -437,6 +524,14 @@ impl std::fmt::Debug for ValkeyStore {
         f.debug_struct("ValkeyStore")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+/// Did the store give no answer (semaphore `connectionFailed`)?
+const fn unanswered(error: &StoreError) -> bool {
+    match error {
+        StoreError::Unavailable | StoreError::Timeout | StoreError::Unreached(_) => true,
+        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
     }
 }
 
@@ -577,6 +672,9 @@ impl Failure {
     fn of(err: &GlideError) -> Self {
         if is_malformed(err) {
             Self::Malformed
+        } else if matches!(err, GlideError::Timeout(_)) {
+            // the client's own timeout is the lookup timeout too
+            Self::Batch(StoreError::Timeout)
         } else {
             Self::Batch(classify(err))
         }
@@ -835,6 +933,14 @@ impl Link {
 }
 
 impl ValkeyStore {
+    /// The bound of one lookup call (`segments.resolver.callTimeout`). The one deadline of a lookup is the smaller of
+    /// it and `lookupTimeout`, so each node group ends here and the replies of the others are kept.
+    #[must_use]
+    pub fn with_call_timeout(mut self, limit: Duration) -> Self {
+        self.lookup_timeout = self.lookup_timeout.min(limit);
+        self
+    }
+
     /// Make the store of a connection with the default deployment (standalone, primary reads). The connection is made lazily: a store that is down never fails this call.
     ///
     /// # Errors
@@ -1007,6 +1113,10 @@ impl ValkeyStore {
             reconnect,
             lookup_timeout,
             io_timeout,
+            connect_timeout,
+            revival: Arc::default(),
+            revive: Mutex::new(None),
+            waiter: options.waiter(),
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
@@ -1340,23 +1450,7 @@ impl ValkeyStore {
     /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
     /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
     async fn failed_class(&self, err: &GlideError) -> Class {
-        match classify_check(err) {
-            // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
-            Class::Timeout => self.unreached().await,
-            // a connect failure of a cause the client words in no known way: the dial names it if it can, else it
-            // stays `other` (never `timeout`: nothing says a deadline passed)
-            Class::Other if names_address(err) => match &self.dial {
-                Some(dial) => dial.class().await.unwrap_or(Class::Other),
-                None => Class::Other,
-            },
-            class @ (Class::Refused
-            | Class::Dns
-            | Class::Tls
-            | Class::Auth
-            | Class::Permission
-            | Class::Other
-            | Class::NotUsed) => class,
-        }
+        class_of(self.dial.as_ref(), err).await
     }
 
     /// A try that was not answered: why the connection cannot be made, else a timeout.
@@ -1688,46 +1782,49 @@ impl ValkeyStore {
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
-        let mut span = client_span(trace, Some("valkey"), transaction, commands);
+        let mut call = ClientCall::new(client_span(trace, Some("valkey"), transaction, commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
         let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await;
         match first {
             Ok(Ok(values)) => {
-                Self::settle(&mut span, &values);
+                call.ended = true;
+                Self::settle(&mut call.span, &values);
                 Ok(values)
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
             Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
-                span.fail("the transaction commands are not allowed");
-                drop(span);
+                call.failed(FAILED, "the transaction commands are not allowed");
+                drop(call);
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
-                let mut plain = client_span(trace, Some("valkey"), false, commands);
+                let mut plain =
+                    ClientCall::new(client_span(trace, Some("valkey"), false, commands));
                 self.sends.fetch_add(1, Ordering::Relaxed);
                 match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await
                 {
                     Ok(Ok(values)) => {
-                        Self::settle(&mut plain, &values);
+                        plain.ended = true;
+                        Self::settle(&mut plain.span, &values);
                         Ok(values)
                     }
                     Ok(Err(err)) => {
-                        plain.fail("the call failed");
+                        plain.failed(FAILED, "the call failed");
                         Err(Failure::of(&err))
                     }
                     Err(_) => {
-                        plain.fail("the call timed out");
-                        Err(Failure::Batch(StoreError::Unavailable))
+                        plain.failed(TIMED_OUT, "the call timed out");
+                        Err(Failure::Batch(StoreError::Timeout))
                     }
                 }
             }
             Ok(Err(err)) => {
-                span.fail("the call failed");
+                call.failed(FAILED, "the call failed");
                 Err(Failure::of(&err))
             }
             Err(_) => {
-                span.fail("the call timed out");
-                Err(Failure::Batch(StoreError::Unavailable))
+                call.failed(TIMED_OUT, "the call timed out");
+                Err(Failure::Batch(StoreError::Timeout))
             }
         }
     }
@@ -1746,7 +1843,8 @@ impl ValkeyStore {
         let deadline = call.deadline;
         let slot = commands.first().map(|c| slot_of(key_of(c)));
         let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
-        let mut last = Failure::Batch(StoreError::Unavailable);
+        // returned only when no attempt fit before the deadline
+        let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
         while tokio::time::Instant::now() < deadline {
             match self.once(commands, plain, call, node.as_deref()).await {
@@ -1754,11 +1852,14 @@ impl ValkeyStore {
                     self.note(true);
                     return Ok(values);
                 }
-                Err(Failure::Batch(StoreError::Unavailable)) => {
+                Err(Failure::Batch(
+                    err
+                    @ (StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout),
+                )) => {
                     self.note(false);
                     // a primary that does not answer may have been replaced
                     self.endpoint.shards.doubt();
-                    last = Failure::Batch(StoreError::Unavailable);
+                    last = Failure::Batch(err);
                 }
                 Err(
                     err @ (Failure::Malformed
@@ -1795,8 +1896,11 @@ impl ValkeyStore {
         let now = tokio::time::Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
-        // which client serves the call is known once the connection is made; a failure to make it is told by the send
-        let _ = self.phases.ready().await;
+        // which client serves the call is known once the connection is made
+        let made = tokio::time::timeout_at(deadline, self.phases.ready()).await;
+        if !matches!(made, Ok(Ok(()))) {
+            return Err(self.not_connected(trace));
+        }
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
@@ -1822,6 +1926,19 @@ impl ValkeyStore {
         );
         answers.extend(rest);
         merge_groups(commands.len(), answers)
+    }
+
+    /// The failure of a lookup that found no connection, with the client span a call of a made connection has
+    /// (semaphore `traceUnreached`): one for each call, named after the kind, with the class and nothing of the
+    /// address, the user or the password.
+    fn not_connected(&self, trace: &Trace) -> StoreError {
+        self.note(false);
+        let class = self.phases.class();
+        let mut span = trace.child("valkey lookup", SpanKind::Client);
+        span.set("db.system.name", Attr::Str("valkey".to_owned()));
+        span.set("error.type", Attr::Str(class.word().to_owned()));
+        span.fail(class.word());
+        StoreError::Unreached(class)
     }
 
     /// One batch of a cluster call, with the places of its commands.
@@ -1891,8 +2008,68 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
-        let values = self.values(commands, trace).await?;
-        decode_replies(commands, values)
+        let values = self.values(commands, trace).await;
+        self.revive_after(commands, &values);
+        decode_replies(commands, values?)
+    }
+
+    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
+    /// did not answer, one task sends the commands of the last one until the store answers or the connect timeout
+    /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
+    /// of it when the open breakers let no lookup through.
+    fn revive_after(
+        &self,
+        commands: &[Command],
+        values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
+    ) {
+        let lost = match values {
+            Ok(replies) => replies
+                .iter()
+                .any(|reply| reply.as_ref().is_err_and(unanswered)),
+            Err(err) if unanswered(err) => true,
+            Err(_) => return,
+        };
+        if !lost {
+            self.revival.streak.store(0, Ordering::Relaxed);
+            return;
+        }
+        let streak = self.revival.streak.fetch_add(1, Ordering::Relaxed);
+        if streak.saturating_add(1) < REVIVE_AFTER_FAILURES
+            || self.phases.now() != connector::Phase::Up
+            || self.revival.running.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let claim = Reviving(Arc::clone(&self.revival));
+        let pipeline = Self::batch(&commands.iter().collect::<Vec<_>>(), false);
+        let endpoint = Arc::clone(&self.endpoint);
+        let waiter = Arc::clone(&self.waiter);
+        let (name, bound) = (self.name.clone(), self.connect_timeout);
+        let task = tokio::spawn(async move {
+            tracing::info!(connection = %name, "segment store: opening the lost connection again");
+            let answered = tokio::time::timeout(bound, async {
+                loop {
+                    let client = endpoint.client.load_full();
+                    match Self::run_on(&client, &pipeline, false).await {
+                        Err(err) if unanswered(&classify(&err)) => waiter.wait(REVIVE_GAP).await,
+                        Ok(_) | Err(_) => return,
+                    }
+                }
+            })
+            .await
+            .is_ok();
+            if answered {
+                claim.0.succeeded.fetch_add(1, Ordering::Release);
+                tracing::info!(connection = %name, "segment store: the connection is open again");
+            } else {
+                tracing::info!(connection = %name, "segment store: the connection could not be opened again");
+            }
+            waiter.wait(REVIVE_GAP).await;
+        });
+        *self
+            .revive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
@@ -1975,8 +2152,16 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 }
 
 impl Store for ValkeyStore {
+    fn dialing(&self) -> bool {
+        self.phases.now() == connector::Phase::Dialing
+    }
+
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
+    }
+
+    fn reconnects(&self) -> u64 {
+        self.revival.succeeded.load(Ordering::Acquire)
     }
 
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {

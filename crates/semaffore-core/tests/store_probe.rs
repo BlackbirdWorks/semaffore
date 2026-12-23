@@ -29,6 +29,7 @@ fn setup(states: &ConnStates, store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = store.clone();
     SegmentSetup {
         states: states.clone(),
+        call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),

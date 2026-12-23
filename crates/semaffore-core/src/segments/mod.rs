@@ -5,7 +5,9 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+mod breaker;
 mod build;
+mod flight;
 mod lru;
 mod meta;
 mod probe;
@@ -17,16 +19,22 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
-pub use build::{SegmentSetup, SystemTicker};
+use flight::{Flights, Lead, Part, Told};
+use lru::ShardedLru;
+
+pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
+pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
 
+use crate::poll;
 use crate::trace::{Attr, Child, SpanKind, Trace};
 
 /// The key prefix of a segment that names no key.
@@ -125,6 +133,8 @@ pub struct LookupSpec {
     pub negative_ttl: Duration,
     /// Entries of the cache (semaphore default 10000); 0 turns the cache off.
     pub max_entries: usize,
+    /// Locks of the cache (`lru.shards`, semaphore default 16), never more than `max_entries` nor 4096.
+    pub shards: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
     /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
@@ -258,15 +268,45 @@ fn bump(counter: &AtomicU64, by: usize) {
 
 struct LookupSegment {
     spec: LookupSpec,
-    cache: Mutex<Lru>,
+    cache: ShardedLru,
     held: ArcSwap<Option<HeldSet>>,
+    /// Also keeps a version change and the holder's apply apart; the request path never takes it.
     hold_due: Mutex<Option<Duration>>,
     /// The version token that was last applied from the metadata; `None` while the segment is not followed.
     followed: Mutex<Option<String>>,
     /// The generation of the cached answers: a change of version starts a new one (semaphore `segState.epoch`). It is
-    /// bumped and written under the lock of `cache`, so an answer that was asked in an older generation is told to its
+    /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
+    /// `None` with `noBreaker`.
+    breaker: Option<Breaker>,
+    /// The reconnects of the store when the breaker last looked while open.
+    recovered: AtomicU64,
+    flights: Arc<Flights>,
+}
+
+/// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
+/// probe is free again.
+struct Permit<'a> {
+    name: &'a str,
+    breaker: Option<&'a Breaker>,
+    /// `None`: refused.
+    generation: Option<u64>,
+    clock: &'a dyn Ticker,
+}
+
+impl Permit<'_> {
+    fn record(&mut self, outcome: Outcome) {
+        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
+            breaker.record(generation, outcome, self.clock.elapsed());
+        }
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        self.record(Outcome::Neutral);
+    }
 }
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
@@ -349,6 +389,8 @@ pub struct Segments {
     watch: Mutex<HashMap<String, meta::Watch>>,
     /// The state of each connection, shared with every other flag set that uses it.
     states: ConnStates,
+    /// The bound of one lookup call.
+    call: CallBound,
     /// The checks of the segments files read here, one for each file and connection (`checked_by_file`); empty for
     /// segments that no file made, which check each connection for themselves.
     checks: Vec<StoreCheck>,
@@ -479,10 +521,16 @@ pub struct Tally {
     pub misses: u64,
     /// Calls made to the store.
     pub store_calls: u64,
+    /// Lookups that waited for the call of another evaluation.
+    pub coalesced: u64,
     /// Lookups left without an answer.
     pub unanswered: u64,
     /// Whether a call to the store failed as a whole.
     pub failed: bool,
+    /// Whether a call to the store ran over its bound.
+    pub timed_out: bool,
+    /// The class of the failure of the lookups; `None` when none failed.
+    pub error_class: Option<poll::Class>,
 }
 
 impl Tally {
@@ -491,8 +539,21 @@ impl Tally {
         self.hits = self.hits.saturating_add(other.hits);
         self.misses = self.misses.saturating_add(other.misses);
         self.store_calls = self.store_calls.saturating_add(other.store_calls);
+        self.coalesced = self.coalesced.saturating_add(other.coalesced);
         self.unanswered = self.unanswered.saturating_add(other.unanswered);
         self.failed |= other.failed;
+        self.timed_out |= other.timed_out;
+        if let Some(class) = other.error_class {
+            self.note_class(class);
+        }
+    }
+
+    // the first class stands, except that a cause that is told apart replaces `Other`, as semaphore classifies the
+    // joined errors of a batch
+    const fn note_class(&mut self, class: poll::Class) {
+        if matches!(self.error_class, None | Some(poll::Class::Other)) {
+            self.error_class = Some(class);
+        }
     }
 }
 
@@ -596,10 +657,11 @@ fn resolve(on_error: OnError, state: SegmentState) -> SegmentState {
     }
 }
 
-/// The misses of one connection, to be asked in one round trip.
+/// The misses of one connection that its breakers let through, to be asked in one round trip.
 struct Fetch<'a> {
     connection: &'a str,
-    misses: &'a [Miss],
+    misses: Vec<Miss>,
+    permits: Vec<Permit<'a>>,
     now: Duration,
     trace: &'a Trace,
 }
@@ -625,6 +687,8 @@ struct Miss {
     id: String,
     /// The generation of the segment when the miss was found.
     epoch: u64,
+    /// Set on the miss that this evaluation asks the store about.
+    lead: Option<Lead>,
 }
 
 /// Where the replies of the commands go.
@@ -650,6 +714,7 @@ impl Segments {
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),
+            call: CallBound::default(),
             checks: Vec::new(),
             probes: Mutex::new(HashMap::new()),
             max_id: if max_id == 0 {
@@ -669,6 +734,19 @@ impl Segments {
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
     pub fn set_states(&mut self, states: ConnStates) {
         self.states = states;
+    }
+
+    /// Set the bound of one lookup call (semaphore `segments.resolver.callTimeout`).
+    pub fn set_call_bound(&mut self, call: CallBound) {
+        self.call = call;
+    }
+
+    /// Has a store that these segments need no outcome of its first dial yet?
+    #[must_use]
+    pub fn awaiting_first_dial(&self) -> bool {
+        self.plans()
+            .keys()
+            .any(|connection| self.stores.get(*connection).is_some_and(|s| s.dialing()))
     }
 
     /// Give a connection its store.
@@ -861,6 +939,18 @@ impl Segments {
         self.rejected.insert(name.to_owned(), connection.to_owned());
     }
 
+    /// How many segments are static, dynamic (the rejected ones included) and rejected.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let rejected = self.rejected.len();
+        let served = self.lookups.len().saturating_add(self.snapshots.len());
+        (
+            self.statics.len(),
+            served.saturating_add(rejected),
+            rejected,
+        )
+    }
+
     /// The rejected definitions: segment name and connection.
     pub fn rejected(&self) -> impl Iterator<Item = (&str, &str)> {
         self.rejected
@@ -870,10 +960,14 @@ impl Segments {
 
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
-        let cache = Mutex::new(Lru::new(spec.max_entries));
+        let cache = ShardedLru::new(spec.max_entries, spec.shards);
         self.lookups.insert(
             name.to_owned(),
             LookupSegment {
+                breaker: self.call.breaker().map(Breaker::new),
+                recovered: AtomicU64::new(0),
+                // a segment with no cache still coalesces its lookups
+                flights: Arc::default(),
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
@@ -1015,12 +1109,12 @@ impl Segments {
         // a changed version (or a followed one that is gone) means a changed set: the answers are read again
         *followed = token;
         drop(followed);
-        let mut cache = lock(&seg.cache);
+        let mut due = lock(&seg.hold_due);
         seg.epoch.fetch_add(1, Ordering::AcqRel);
-        cache.clear();
+        seg.cache.clear();
         seg.held.store(Arc::new(None));
-        *lock(&seg.hold_due) = None;
-        drop(cache);
+        *due = None;
+        drop(due);
     }
 
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
@@ -1096,7 +1190,10 @@ impl Segments {
     // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
     // the text of an error.
     fn describe(&self, span: &mut Child, tally: &Tally, lookups: usize) {
-        let result = if tally.failed {
+        let result = if tally.timed_out {
+            span.fail("timeout");
+            "timeout"
+        } else if tally.failed {
             span.fail("segment lookups failed");
             "failed"
         } else if tally.unanswered > 0 {
@@ -1117,7 +1214,7 @@ impl Segments {
 
     async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         let mut out = Prefetched::default();
-        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+        let mut misses = Vec::new();
         let now = self.clock.elapsed();
         for &(name, raw) in wanted {
             let key = (name.to_owned(), raw.to_owned());
@@ -1150,24 +1247,13 @@ impl Segments {
                         out.answers
                             .insert(key, Answer::healthy(SegmentState::NotMember));
                     }
-                    Err(miss) => {
-                        out.tally.misses = out.tally.misses.saturating_add(1);
-                        by_connection
-                            .entry(seg.spec.connection.as_str())
-                            .or_default()
-                            .push(miss);
-                    }
+                    Err(miss) => misses.push(miss),
                 }
             }
         }
-        for (connection, misses) in by_connection {
-            let lookup = Fetch {
-                connection,
-                misses: &misses,
-                now,
-                trace,
-            };
-            self.fetch(lookup, &mut out).await;
+        // a second round only for the lookups whose caller went away with their call
+        while !misses.is_empty() {
+            misses = self.round(misses, now, &mut out, trace).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -1176,6 +1262,91 @@ impl Segments {
                 .count(),
         );
         out
+    }
+
+    /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
+    /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
+    /// lookups that nobody answered.
+    async fn round(
+        &self,
+        misses: Vec<Miss>,
+        now: Duration,
+        out: &mut Prefetched,
+        trace: &Trace,
+    ) -> Vec<Miss> {
+        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+        let mut joined = Vec::new();
+        for mut miss in misses {
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            match seg.flights.enlist(&miss.id, miss.epoch) {
+                Part::Wait(waiting) => joined.push((miss, waiting)),
+                Part::Lead(lead) => {
+                    // a call that ended between the first look and this one has filled the cache
+                    let cached = seg.cache.get(&miss.id, now);
+                    if let Some(state) = cached {
+                        out.tally.hits = out.tally.hits.saturating_add(1);
+                        lead.publish(Told::answered(state));
+                        out.answers
+                            .insert((miss.segment, miss.raw), Answer::healthy(state));
+                        continue;
+                    }
+                    out.tally.misses = out.tally.misses.saturating_add(1);
+                    miss.lead = Some(lead);
+                    by_connection
+                        .entry(seg.spec.connection.as_str())
+                        .or_default()
+                        .push(miss);
+                }
+            }
+        }
+        let mut calls = Vec::new();
+        for (connection, misses) in by_connection {
+            let (misses, permits) = self.admit(misses, now, out);
+            calls.push(self.fetch(Fetch {
+                connection,
+                misses,
+                permits,
+                now,
+                trace,
+            }));
+        }
+        for got in join_all(calls).await {
+            out.tally.add(got.tally);
+            out.answers.extend(got.answers);
+        }
+        let mut left = Vec::new();
+        for (mut miss, mut waiting) in joined {
+            let told = waiting
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|told| *told);
+            let Some(seg) = self.lookups.get(&miss.segment) else {
+                continue;
+            };
+            let Some(told) = told else {
+                // asked again as of now: a version that changed meanwhile has its own call, which this one joins
+                miss.epoch = seg.epoch.load(Ordering::Acquire);
+                left.push(miss);
+                continue;
+            };
+            out.tally.coalesced = out.tally.coalesced.saturating_add(1);
+            out.tally.failed |= told.failed;
+            out.tally.timed_out |= told.timed_out;
+            if let Some(class) = told.class {
+                out.tally.note_class(class);
+            }
+            out.answers.insert(
+                (miss.segment, miss.raw),
+                Answer {
+                    failed: told.failed,
+                    ..Answer::healthy(resolve(seg.spec.on_error, told.state))
+                },
+            );
+        }
+        left
     }
 
     fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> Answer {
@@ -1217,7 +1388,7 @@ impl Segments {
             bump(&self.stats.hits, 1);
             return Ok(Settled::Cached(state));
         }
-        let hit = lock(&seg.cache).get(&id, now);
+        let hit = seg.cache.get(&id, now);
         if let Some(state) = hit {
             bump(&self.stats.hits, 1);
             return Ok(Settled::Cached(state));
@@ -1228,6 +1399,7 @@ impl Segments {
             raw: raw.to_owned(),
             id,
             epoch: seg.epoch.load(Ordering::Acquire),
+            lead: None,
         })
     }
 
@@ -1270,14 +1442,14 @@ impl Segments {
             }
             let epoch = seg.epoch.load(Ordering::Acquire);
             let read = self.read_whole(seg).await;
-            // checked and applied under the lock of the cache, where `follow` starts a new generation: a version
+            // checked and applied under the lock of `hold_due`, where `follow` starts a new generation: a version
             // change while the set was read means what was read is older than the change; it is dropped and the set
             // is read again at the next step (`follow` cleared the due time)
-            let mut cache = lock(&seg.cache);
+            let mut due = lock(&seg.hold_due);
             if seg.epoch.load(Ordering::Acquire) != epoch {
                 continue;
             }
-            *lock(&seg.hold_due) = Some(now.saturating_add(seg.hold_period()));
+            *due = Some(now.saturating_add(seg.hold_period()));
             match read {
                 Err(_) => {
                     failed = failed.saturating_add(1);
@@ -1290,14 +1462,14 @@ impl Segments {
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
-                    cache.clear();
+                    seg.cache.clear();
                     seg.held.store(Arc::new(Some(HeldSet {
                         members,
                         read_at: now,
                     })));
                 }
             }
-            drop(cache);
+            drop(due);
         }
         failed
     }
@@ -1324,36 +1496,70 @@ impl Segments {
         Ok((set.len() <= seg.spec.max_entries).then_some(set))
     }
 
+    /// The one round trip of a connection, within the bound of a call; `None` when the store gave no reply.
+    async fn ask(
+        &self,
+        connection: &str,
+        commands: &[Command],
+        tally: &mut Tally,
+        trace: &Trace,
+    ) -> Option<Vec<Result<Reply, StoreError>>> {
+        let store = self.stores.get(connection)?;
+        if commands.is_empty() {
+            return None;
+        }
+        bump(&self.stats.round_trips, 1);
+        tally.store_calls = tally.store_calls.saturating_add(1);
+        // a call over the bound is a store that did not answer: the segments follow their `onError`
+        let reply = self
+            .call
+            .run(store.round_trip_traced(commands, trace))
+            .await
+            .unwrap_or_else(|| {
+                tally.timed_out = true;
+                Err(StoreError::Timeout)
+            });
+        self.states
+            .of(connection)
+            .observe_call(connection, ended(&reply));
+        // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
+        if reply
+            .as_ref()
+            .map_or(true, |replies| replies.iter().any(Result::is_err))
+        {
+            tally.failed = true;
+        }
+        // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
+        // (semaphore `LookupError`: the most severe class)
+        let errors = reply
+            .iter()
+            .flatten()
+            .filter_map(|reply| reply.as_ref().err())
+            .chain(reply.as_ref().err());
+        for error in errors {
+            tally.note_class(error.class());
+            // a lookup that waited its bound for the first dial ran over it, as a call does
+            tally.timed_out |= error.class() == poll::Class::Timeout;
+        }
+        reply.ok()
+    }
+
     async fn fetch(
         &self,
         Fetch {
             connection,
             misses,
+            mut permits,
             now,
             trace,
         }: Fetch<'_>,
-        out: &mut Prefetched,
-    ) {
+    ) -> Prefetched {
+        let mut out = Prefetched::default();
+        let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
-        let replies = match self.stores.get(connection) {
-            Some(store) if !commands.is_empty() => {
-                bump(&self.stats.round_trips, 1);
-                out.tally.store_calls = out.tally.store_calls.saturating_add(1);
-                let reply = store.round_trip_traced(&commands, trace).await;
-                self.states
-                    .of(connection)
-                    .observe_call(connection, ended(&reply));
-                // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
-                if reply
-                    .as_ref()
-                    .map_or(true, |replies| replies.iter().any(Result::is_err))
-                {
-                    out.tally.failed = true;
-                }
-                reply.ok()
-            }
-            _ => None,
-        };
+        let mut call = Tally::default();
+        let replies = self.ask(connection, &commands, &mut call, trace).await;
+        out.tally.add(call);
         let mut states = vec![SegmentState::Unknown; misses.len()];
         let mut cacheable = vec![false; misses.len()];
         let mut absent = vec![false; misses.len()];
@@ -1404,6 +1610,11 @@ impl Segments {
                 }
             }
         }
+        let call_failed = !commands.is_empty()
+            && replies
+                .as_ref()
+                .is_none_or(|replies| replies.iter().any(Result::is_err));
+        Self::record_call(&mut permits, misses, &states, call_failed);
         for (at, miss) in misses.iter().enumerate() {
             let Some(seg) = self.lookups.get(&miss.segment) else {
                 continue;
@@ -1415,14 +1626,23 @@ impl Segments {
                 } else {
                     seg.spec.negative_ttl
                 };
-                let mut cache = lock(&seg.cache);
                 // a version change since the lookup began: the answer is for this evaluation only
-                if seg.epoch.load(Ordering::Acquire) == miss.epoch {
-                    cache.put(&miss.id, state, now, ttl);
-                }
+                seg.cache.put_if(&miss.id, state, (now, ttl), || {
+                    seg.epoch.load(Ordering::Acquire) == miss.epoch
+                });
             }
-            let failed =
-                state == SegmentState::Unknown && !absent.get(at).copied().unwrap_or(false);
+            // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
+            let failed = state == SegmentState::Unknown
+                && (call_failed || !absent.get(at).copied().unwrap_or(false));
+            // after the cache has it, so a lookup that finds no flight finds the answer
+            if let Some(lead) = &miss.lead {
+                lead.publish(Told {
+                    state,
+                    failed,
+                    timed_out: failed && call.timed_out,
+                    class: call.error_class.filter(|_| failed),
+                });
+            }
             out.answers.insert(
                 (miss.segment.clone(), miss.raw.clone()),
                 Answer {
@@ -1432,6 +1652,107 @@ impl Segments {
                     unconfigured: false,
                 },
             );
+        }
+        out
+    }
+
+    /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last
+    /// looked while open (semaphore `reviveBreaker`).
+    fn revive(&self, seg: &LookupSegment) {
+        let Some(breaker) = &seg.breaker else {
+            return;
+        };
+        if breaker.state() != BreakerState::Open {
+            return;
+        }
+        let Some(store) = self.stores.get(&seg.spec.connection) else {
+            return;
+        };
+        let done = store.reconnects();
+        if seg.recovered.swap(done, Ordering::Relaxed) != done {
+            breaker.revive();
+        }
+    }
+
+    /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
+    /// `onError` and are not sent.
+    fn admit<'a>(
+        &'a self,
+        misses: Vec<Miss>,
+        now: Duration,
+        out: &mut Prefetched,
+    ) -> (Vec<Miss>, Vec<Permit<'a>>) {
+        let mut permits: Vec<Permit<'a>> = Vec::new();
+        let mut admitted = Vec::with_capacity(misses.len());
+        for miss in misses {
+            let Some((name, seg)) = self.lookups.get_key_value(&miss.segment) else {
+                continue;
+            };
+            if !permits.iter().any(|permit| permit.name == name) {
+                let breaker = seg.breaker.as_ref();
+                self.revive(seg);
+                permits.push(Permit {
+                    name,
+                    breaker,
+                    generation: breaker.and_then(|b| b.allow(now)),
+                    clock: self.clock.as_ref(),
+                });
+            }
+            let allowed = permits.iter().any(|permit| {
+                permit.name == name && (permit.breaker.is_none() || permit.generation.is_some())
+            });
+            if allowed {
+                admitted.push(miss);
+                continue;
+            }
+            // not a miss that goes to the store (semaphore counts it as short circuited)
+            out.tally.misses = out.tally.misses.saturating_sub(1);
+            out.tally.failed = true;
+            out.tally.note_class(poll::Class::Other);
+            if let Some(lead) = &miss.lead {
+                lead.publish(Told {
+                    failed: true,
+                    class: Some(poll::Class::Other),
+                    ..Told::answered(SegmentState::Unknown)
+                });
+            }
+            out.answers.insert(
+                (miss.segment, miss.raw),
+                Answer {
+                    failed: true,
+                    ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
+                },
+            );
+        }
+        (admitted, permits)
+    }
+
+    /// Tell each breaker how the call went for its segment (semaphore `Resolver.settle`).
+    fn record_call(
+        permits: &mut [Permit<'_>],
+        misses: &[Miss],
+        states: &[SegmentState],
+        call_failed: bool,
+    ) {
+        for permit in permits {
+            let (mut total, mut unknown) = (0_usize, 0_usize);
+            for (miss, state) in misses.iter().zip(states) {
+                if miss.segment == permit.name {
+                    total = total.saturating_add(1);
+                    if *state == SegmentState::Unknown {
+                        unknown = unknown.saturating_add(1);
+                    }
+                }
+            }
+            permit.record(if unknown == 0 {
+                Outcome::Success
+            } else if call_failed {
+                Outcome::Failure
+            } else if unknown == total {
+                Outcome::Neutral
+            } else {
+                Outcome::Success
+            });
         }
     }
 

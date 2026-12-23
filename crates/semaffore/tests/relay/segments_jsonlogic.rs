@@ -47,6 +47,7 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
     stores.insert("mem".to_owned(), store.clone());
     prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores,
         prefixes: BTreeMap::default(),

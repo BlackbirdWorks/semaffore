@@ -3176,6 +3176,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
+ "dashmap",
  "futures-util",
  "jiff",
  "semaffore-config",
@@ -3308,8 +3309,11 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-sdk-s3",
+ "opentelemetry 0.33.1",
+ "opentelemetry_sdk 0.33.1",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-otel",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

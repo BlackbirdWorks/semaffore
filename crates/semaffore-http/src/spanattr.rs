@@ -1,0 +1,116 @@
+//! What the operator chose to put on the evaluation spans (Go `pkgs/spanattr`, `helper/span.go`).
+//!
+//! Request headers and flag metadata keys: the lists of the bootstrap, and for one flag the ones that the flag adds.
+
+use std::collections::HashSet;
+
+use axum::http::HeaderMap;
+use semaffore_config::{Flag, check_span_header};
+use semaffore_core::trace::{Attr, Child};
+use serde_json::{Map, Value};
+
+/// The longest value of a span attribute: a longer one is cut on a character boundary.
+const MAX_VALUE_BYTES: usize = 256;
+/// The most values of one header that a span gets.
+const MAX_HEADER_VALUES: usize = 8;
+
+/// The entries of `observability.tracing.spanAttributes`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpanEntries {
+    /// Headers of every evaluation span.
+    pub request_headers: Vec<String>,
+    /// Flag metadata keys of the span of a single evaluation.
+    pub flag_metadata: Vec<String>,
+    /// Headers that neither the bootstrap nor a flag may ask for.
+    pub refused_headers: Vec<String>,
+}
+
+fn capped(value: &str) -> String {
+    let mut end = value.len().min(MAX_VALUE_BYTES);
+    while !value.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    value.get(..end).unwrap_or_default().to_owned()
+}
+
+fn scalar(value: &Value) -> Option<Attr> {
+    match value {
+        Value::String(text) => Some(Attr::Str(capped(text))),
+        Value::Bool(flag) => Some(Attr::Bool(*flag)),
+        Value::Number(number) => Some(match number.as_i64() {
+            Some(whole) => Attr::Int(whole),
+            None if number.is_u64() => Attr::Str(number.to_string()),
+            None => Attr::Float(number.as_f64()?.to_bits()),
+        }),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+impl SpanEntries {
+    fn record_headers<'a>(
+        &self,
+        span: &mut Child,
+        headers: &HeaderMap,
+        names: impl Iterator<Item = &'a String>,
+    ) {
+        let mut seen = HashSet::new();
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            if check_span_header(&lower, &self.refused_headers).is_err()
+                || !seen.insert(lower.clone())
+            {
+                continue;
+            }
+            let values: Vec<String> = headers
+                .get_all(&lower)
+                .iter()
+                .take(MAX_HEADER_VALUES)
+                .map(|value| capped(&String::from_utf8_lossy(value.as_bytes())))
+                .collect();
+            if !values.is_empty() {
+                span.set_named(&format!("http.request.header.{lower}"), Attr::Strs(values));
+            }
+        }
+    }
+
+    /// The span of a request that answers many flags, or none: the headers of the bootstrap (Go `SpanRequestHeaders`).
+    pub(crate) fn record_request(&self, span: &mut Child, headers: &HeaderMap) {
+        if span.is_on() {
+            self.record_headers(span, headers, self.request_headers.iter());
+        }
+    }
+
+    /// The span of one evaluation: the entries of the bootstrap and of the flag (Go `SpanFlagAttributes`).
+    pub(crate) fn record_flag(
+        &self,
+        span: &mut Child,
+        headers: &HeaderMap,
+        flag: Option<&Flag>,
+        metadata: &Map<String, Value>,
+    ) {
+        if !span.is_on() {
+            return;
+        }
+        let own = flag.and_then(|flag| flag.span_attributes.as_ref());
+        self.record_headers(
+            span,
+            headers,
+            self.request_headers
+                .iter()
+                .chain(own.iter().flat_map(|own| own.request_headers.iter())),
+        );
+        let mut seen = HashSet::new();
+        for key in self
+            .flag_metadata
+            .iter()
+            .chain(own.iter().flat_map(|own| own.flag_metadata.iter()))
+        {
+            if key.is_empty() || !seen.insert(key.as_str()) {
+                continue;
+            }
+            if let Some(value) = metadata.get(key).and_then(scalar) {
+                span.set_named(&format!("flagEvaluation.metadata.{key}"), value);
+            }
+        }
+    }
+}

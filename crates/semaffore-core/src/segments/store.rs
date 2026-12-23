@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
+use crate::poll::Class;
 use crate::source::BoxFuture;
 
 /// One command of a lookup round trip.
@@ -103,6 +104,13 @@ pub enum StoreError {
     /// The store could not be reached or timed out.
     #[error("the segment store is unavailable")]
     Unavailable,
+    /// No connection to the store is made (semaphore `ErrNotConnected`): the class says why, never the text of the
+    /// error.
+    #[error("the segment store is not connected")]
+    Unreached(Class),
+    /// The call ran into its bound before the store answered (semaphore `ErrTimeout`).
+    #[error("the segment store did not answer in time")]
+    Timeout,
     /// A write was refused by a read-only replica (a Global Datastore secondary): never retried.
     #[error("the segment store is read-only")]
     ReadOnly,
@@ -113,6 +121,19 @@ pub enum StoreError {
     /// [`StoreError::Protocol`] does.
     #[error("the segment store sent a malformed reply")]
     WrongType,
+}
+
+impl StoreError {
+    /// The class told on the span of the evaluation (semaphore `connectcheck.ClassOf` of a lookup error): a call of a
+    /// made connection keeps no cause, so only a passed bound is told apart.
+    #[must_use]
+    pub const fn class(&self) -> Class {
+        match self {
+            Self::Timeout => Class::Timeout,
+            Self::Unreached(class) => *class,
+            Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
+        }
+    }
 }
 
 /// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one
@@ -178,6 +199,17 @@ pub trait Store: Send + Sync {
     /// once: the first read of the metadata of the connection then starts from the denial, as `Init` leaves a provider.
     fn take_meta_denial(&self) -> bool {
         false
+    }
+
+    /// Has the first dial of the store no outcome yet (semaphore `FirstDialPending`)?
+    fn dialing(&self) -> bool {
+        false
+    }
+
+    /// How many times the store has opened a lost connection again (semaphore `Reconnects().Succeeded`): an open
+    /// circuit breaker that sees a new count probes at once. A store that does not tell keeps it at zero.
+    fn reconnects(&self) -> u64 {
+        0
     }
 
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.

@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use yaml_serde::Value;
 
-use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining, SegmentResolver};
+use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining};
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,7 +100,6 @@ const UNREAD_PATHS: &[&str] = &[
     "server.collector",
     "server.inProcessEvaluation",
     "server.ops.pprof.enabled",
-    "observability.tracing.spanAttributes",
 ];
 
 /// The exporter kinds of semaphore that this relay has no adapter for.
@@ -149,6 +148,11 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 note(valkey.pipelining == Some(Pipelining::Always), "pipelining");
                 note(given(valkey.blocking_pipeline), "blockingPipeline");
                 note(!valkey.flag_files.is_empty(), "flagFiles");
+                // limits the flag source reads of the connection, and no flag source reads through valkey here
+                note(
+                    given(valkey.max_requests_per_second),
+                    "maxRequestsPerSecond",
+                );
                 (&valkey.client, &[])
             }
         };
@@ -210,22 +214,6 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             out.push(IgnoredKey::Setting(path));
         }
     };
-    note(
-        file.flag_sets
-            .as_ref()
-            .is_some_and(|s| given(s.max_objects)),
-        "flagSets.maxObjects",
-    );
-    if let Some(segments) = &file.segments {
-        note(segments.wait_for_stores, "segments.waitForStores");
-        note(
-            segments.lru.is_some_and(|lru| given(lru.shards)),
-            "segments.lru.shards",
-        );
-        if let Some(resolver) = &segments.resolver {
-            self::resolver(resolver, &mut note);
-        }
-    }
     // semaphore serves its metrics unless the block turns them off
     note(
         file.observability
@@ -233,26 +221,4 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             .is_some_and(|m| m.enabled != Some(false)),
         "observability.metrics",
     );
-}
-
-fn resolver(resolver: &SegmentResolver, note: &mut impl FnMut(bool, &'static str)) {
-    note(given(resolver.max_overdue), "segments.resolver.maxOverdue");
-    note(
-        resolver.call_timeout.is_some(),
-        "segments.resolver.callTimeout",
-    );
-    note(
-        resolver.shutdown_grace.is_some(),
-        "segments.resolver.shutdownGrace",
-    );
-    if let Some(tuning) = &resolver.default {
-        note(
-            given(tuning.breaker_failures),
-            "segments.resolver.default.breakerFailures",
-        );
-        note(
-            tuning.breaker_cooldown.is_some(),
-            "segments.resolver.default.breakerCooldown",
-        );
-    }
 }

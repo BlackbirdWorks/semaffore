@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::topology::{self, Topology};
-use crate::{Client, Endpoint, GlideError, Link, is_no_primary};
+use crate::{Client, Endpoint, GlideError, Link, ReadFrom, is_no_primary};
 
 /// Where the first dial of the connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub(super) struct Phases {
     wait: Duration,
     /// Why the last dial failed, for the class of a request that is refused (semaphore `check.lastDial`).
     last: arc_swap::ArcSwapOption<GlideError>,
+    /// The class of that failure, for the lookups that are refused (semaphore `unreachedClass`).
+    class: arc_swap::ArcSwapOption<Class>,
 }
 
 impl Phases {
@@ -54,6 +56,7 @@ impl Phases {
             began: OnceLock::new(),
             wait,
             last: arc_swap::ArcSwapOption::empty(),
+            class: arc_swap::ArcSwapOption::empty(),
         }
     }
 
@@ -63,6 +66,19 @@ impl Phases {
             || GlideError::Timeout("not connected".to_owned()),
             |e| (*e).clone(),
         )
+    }
+
+    /// Why a lookup finds no connection: the class of the last failed dial, a timeout while none is known.
+    pub(super) fn class(&self) -> Class {
+        self.class
+            .load()
+            .as_deref()
+            .copied()
+            .unwrap_or(Class::Timeout)
+    }
+
+    fn classed(&self, class: Option<Class>) {
+        self.class.store(class.map(Arc::new));
     }
 
     fn fail(&self, err: GlideError) {
@@ -154,10 +170,17 @@ impl Dial {
     /// One dial: the quick look at the address, then the client. The look has the connect timeout of its own, so a
     /// slow handshake that the look passed leaves the client its whole connect timeout (a cluster: GLIDE connects the
     /// seed nodes, then the nodes of the topology, each within the connect timeout, so three).
-    async fn attempt(&self) -> Result<Result<Client, GlideError>, tokio::time::error::Elapsed> {
+    /// `told` is set when the look has classed the failure. The class of the last failed dial stays until this one has
+    /// its own.
+    async fn attempt(
+        &self,
+        told: &mut bool,
+    ) -> Result<Result<Client, GlideError>, tokio::time::error::Elapsed> {
         if let Some(probe) = &self.probe
-            && matches!(probe.class().await, Some(Class::Refused | Class::Dns))
+            && let Some(class @ (Class::Refused | Class::Dns)) = probe.class().await
         {
+            self.phases.classed(Some(class));
+            *told = true;
             return Ok(Err(GlideError::Timeout("connection refused".to_owned())));
         }
         // the question for the slots and, on a cluster, the seeds and then the nodes of the topology: each within the
@@ -184,9 +207,39 @@ impl Dial {
         .unwrap_or(false)
     }
 
+    /// A cluster whose client was not made: the slots are asked from the first seed that answers, and each primary
+    /// gets its own client, each connect within the connect timeout (semaphore's library connects a node when it is
+    /// first used). The cluster client, which serves only what no primary's client does, then connects when used.
+    async fn node_by_node(&self) -> bool {
+        if self.topology == Topology::Single
+            || !matches!(self.link.read_from, ReadFrom::Primary)
+            || self.link.db != 0
+        {
+            return false;
+        }
+        let Ok(client) = self.link.clone().cluster(true).await else {
+            return false;
+        };
+        if !self.endpoint.shards.seed(&self.link, self.bound).await {
+            return false;
+        }
+        self.endpoint
+            .client
+            .store(Arc::new(Client::Cluster(client)));
+        true
+    }
+
+    /// The class of a failed dial that the quick look did not tell, set after the failure is published: the look may
+    /// take a connect timeout.
+    async fn class_the_failure(&self, err: &GlideError) {
+        let class = crate::class_of(self.probe.as_ref(), err).await;
+        self.phases.classed(Some(class));
+    }
+
     /// One try and, after a failure, the wait for the next; true when the connection is made.
     async fn step(&self) -> bool {
-        let made = self.attempt().await;
+        let mut told = false;
+        let made = self.attempt(&mut told).await;
         let err = match made {
             Ok(Ok(client)) => {
                 // before the connection is told to be made, so that the first lookup finds the node clients
@@ -212,7 +265,15 @@ impl Dial {
             Ok(Err(err)) => err,
             Err(_) => GlideError::Timeout("the dial did not end in time".to_owned()),
         };
-        self.phases.fail(err);
+        // the cluster client connects every node or none: a node that hangs must not keep the others out
+        if self.node_by_node().await {
+            self.phases.set(Phase::Up);
+            return true;
+        }
+        self.phases.fail(err.clone());
+        if !told {
+            self.class_the_failure(&err).await;
+        }
         self.waiter.wait(self.retry).await;
         false
     }
@@ -228,6 +289,7 @@ impl Dial {
                     tracing::error!(connection = %self.name, "the valkey dial panicked: the connection is dialled again");
                     self.phases
                         .fail(GlideError::Timeout("the dial panicked".to_owned()));
+                    self.phases.classed(None);
                     // the retry delay holds after a panic too; a waiter that panics as well gets a plain sleep, so no
                     // path redials without a pause
                     if AssertUnwindSafe(async { self.waiter.wait(self.retry).await })

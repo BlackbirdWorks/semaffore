@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Ready, ready};
 use std::panic::resume_unwind;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -14,7 +14,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use http_body_util::BodyExt;
 use semaffore_core::state::{Registry, Status};
+use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
 use semaffore_http::server::{AppState, MainService, Settings, ops_service};
+use semaffore_http::traced::Traced;
 use semaffore_testhelpers::FixedClock;
 use tower::{Service, ServiceExt, service_fn};
 
@@ -162,5 +164,90 @@ async fn a_panic_on_the_ops_port_is_a_500_and_the_port_keeps_serving() {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, "fine");
         }
+    }
+}
+
+/// The exception events of the server spans.
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<(String, String)>>>);
+
+struct Recorded(Events);
+
+#[cfg(test)]
+impl Span for Recorded {
+    fn finish(&mut self, _end: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, _key: &'static str, _value: Attr) {}
+
+    fn fail(&mut self, _description: &str) {}
+
+    fn ok(&mut self) {}
+
+    fn record_exception(&mut self, exception_type: &str, message: &str) {
+        self.0
+            .0
+            .lock()
+            .unwrap()
+            .push((exception_type.to_owned(), message.to_owned()));
+    }
+}
+
+#[cfg(test)]
+impl Tracer for Events {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _start: &ServerStart<'_>) -> Box<dyn Span> {
+        Box::new(Recorded(self.clone()))
+    }
+
+    fn background(&self, _component: Component, _operation: &str) -> Box<dyn Span> {
+        Box::new(Recorded(self.clone()))
+    }
+}
+
+#[tokio::test]
+async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text() {
+    struct Case {
+        name: &'static str,
+        panics: bool,
+        want: Vec<(String, String)>,
+    }
+    let cases = [
+        Case {
+            name: "a handler that panics",
+            panics: true,
+            want: vec![(
+                "panic".to_owned(),
+                "panic recovered in a request handler".to_owned(),
+            )],
+        },
+        Case {
+            name: "a handler that answers",
+            panics: false,
+            want: Vec::new(),
+        },
+    ];
+    for case in cases {
+        let events = Events::default();
+        let panics = case.panics;
+        let inner = service_fn(move |_request: Request| async move {
+            if panics {
+                resume_unwind(Box::new("panic text with a marker"));
+            }
+            Ok::<Response, Infallible>(Response::new(Body::empty()))
+        });
+        let mut service = Traced::new(MainService::new(inner, &state()), Arc::new(events.clone()));
+        answer(&mut service, "marker").await;
+        assert_eq!(*events.0.lock().unwrap(), case.want, "{}", case.name);
     }
 }

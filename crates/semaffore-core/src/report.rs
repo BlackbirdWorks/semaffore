@@ -16,7 +16,13 @@
 //! assert_eq!(*status.report(), LoadReport::default());
 //! status.publish_report(LoadReport {
 //!     tally: Tally { passes: 1, generation: 1, ..Tally::default() },
-//!     sets: vec![SetReport { name: "shop".to_owned(), flags: 1, api_keys: 0 }],
+//!     sets: vec![SetReport {
+//!         name: "shop".to_owned(),
+//!         flags: 1,
+//!         rejected: 0,
+//!         api_keys: 0,
+//!         segments: None,
+//!     }],
 //!     place: PlaceReport {
 //!         objects: vec![ServedObject {
 //!             name: "f-0123".to_owned(),
@@ -26,6 +32,7 @@
 //!             checksum: "4567".to_owned(),
 //!             size: 12,
 //!             flags: 1,
+//!             rejected: 0,
 //!         }],
 //!         invalid: vec![InvalidFile {
 //!             file: "control/flagsets/new.yaml".to_owned(),
@@ -69,7 +76,7 @@ use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
 use crate::ratelimit::Limit;
-use crate::state::Snapshot;
+use crate::state::{FlagSetState, Snapshot};
 
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]
@@ -89,6 +96,8 @@ pub enum ObjectKind {
     Flags,
     /// A flag set file.
     FlagSets,
+    /// A segments file.
+    Segments,
 }
 
 impl ObjectKind {
@@ -98,6 +107,7 @@ impl ObjectKind {
         match self {
             Self::Flags => "flags",
             Self::FlagSets => "flagSets",
+            Self::Segments => "segments",
         }
     }
 }
@@ -119,13 +129,41 @@ pub struct ServedObject {
     pub size: u64,
     /// The flags the content holds (the flag sets, for a flag set file).
     pub flags: usize,
+    /// The flags of the content that are not served.
+    pub rejected: usize,
 }
 
 impl ServedObject {
     /// The flag file `key` of `connection` (semaphore `objectName`).
     #[must_use]
-    pub(crate) fn flags(connection: &str, key: &str, digest: &ContentDigest, flags: usize) -> Self {
-        let kind = ObjectKind::Flags;
+    pub(crate) fn flags(
+        connection: &str,
+        key: &str,
+        digest: &ContentDigest,
+        (flags, rejected): (usize, usize),
+    ) -> Self {
+        Self {
+            rejected,
+            ..Self::named(ObjectKind::Flags, (connection, key), digest, flags)
+        }
+    }
+
+    /// The segments file `key` of `connection`; its count is the segments it defines.
+    #[must_use]
+    pub(crate) fn segments(
+        (connection, key): (&str, &str),
+        digest: &ContentDigest,
+        segments: usize,
+    ) -> Self {
+        Self::named(ObjectKind::Segments, (connection, key), digest, segments)
+    }
+
+    fn named(
+        kind: ObjectKind,
+        (connection, key): (&str, &str),
+        digest: &ContentDigest,
+        flags: usize,
+    ) -> Self {
         let place = sha256_hex(format!("{}\0{connection}\0{key}", kind.word()).as_bytes());
         let name = format!("f-{}-{}", short(&place, 12), short(&digest.checksum, 8));
         Self {
@@ -136,6 +174,7 @@ impl ServedObject {
             checksum: digest.checksum.clone(),
             size: digest.size,
             flags,
+            rejected: 0,
         }
     }
 
@@ -152,6 +191,7 @@ impl ServedObject {
             checksum: digest.checksum.clone(),
             size: digest.size,
             flags: 1,
+            rejected: 0,
         }
     }
 }
@@ -215,8 +255,46 @@ pub struct SetReport {
     pub name: String,
     /// The flags served.
     pub flags: usize,
+    /// The flags of its files that are not served (semaphore `rejected`).
+    pub rejected: usize,
     /// How many API keys it has.
     pub api_keys: usize,
+    /// Its segments, none for a flag set without segments whose rules name none.
+    pub segments: Option<SegmentCounts>,
+}
+
+/// The segments of one flag set, counted (semaphore `SegmentCounts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SegmentCounts {
+    /// Segments with their members in the document.
+    pub fixed: usize,
+    /// Segments with their members in a store, the rejected ones included.
+    pub dynamic: usize,
+    /// The dynamic definitions that the connections cannot serve.
+    pub rejected: usize,
+    /// The segment names that rules use and no segments file of the flag set defines, sorted.
+    pub unresolved: Vec<String>,
+}
+
+fn segment_counts(set: &FlagSetState) -> Option<SegmentCounts> {
+    let handle = set.segments.as_ref();
+    let unresolved: BTreeSet<&str> = set
+        .terms
+        .values()
+        .flatten()
+        .map(|term| term.name.as_str())
+        .filter(|name| !handle.is_some_and(|handle| handle.0.defines(name)))
+        .collect();
+    if handle.is_none() && unresolved.is_empty() {
+        return None;
+    }
+    let (fixed, dynamic, rejected) = handle.map_or((0, 0, 0), |handle| handle.0.counts());
+    Some(SegmentCounts {
+        fixed,
+        dynamic,
+        rejected,
+        unresolved: unresolved.into_iter().map(str::to_owned).collect(),
+    })
 }
 
 /// The counters of the passes and of the published generations.
@@ -301,7 +379,9 @@ impl Counter {
             .map(|set| SetReport {
                 name: set.name.clone(),
                 flags: set.flags.len(),
+                rejected: set.rejected,
                 api_keys: set.api_keys.len(),
+                segments: segment_counts(set),
             })
             .collect();
         let mut content = String::new();

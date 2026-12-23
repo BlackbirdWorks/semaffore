@@ -1,16 +1,22 @@
 //! The span tree of an evaluation, read from an in-memory exporter: server span, evaluation span, segment lookups,
 //! the store call, and the privacy scan of everything that was exported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_core::segments::{
+    Command, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+};
+use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
-use semaffore_http::server::router;
+use semaffore_http::server::{AppState, Settings as ServerSettings, StoreWait, router};
+use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -76,6 +82,7 @@ async fn run(
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
     stores.insert("mem".to_owned(), store.clone());
     prepared.loader = prepared.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
         stores,
         prefixes: BTreeMap::default(),
         clock: Arc::new(ManualTicker::default()),
@@ -269,4 +276,258 @@ async fn bulk_evaluation_tree_and_tracing_off() {
     ))
     .await;
     assert_eq!(off.spans.len(), 0);
+}
+
+const TAGGED: &str = "
+tagged:
+  variations: {a: A}
+  defaultRule: {name: default, variation: a}
+  metadata: {team: core, weight: 2, ratio: 0.5, live: true, list: [a]}
+  spanAttributes:
+    requestHeaders: [x-own, X-Internal]
+    flagMetadata: [weight, ratio, live, list, absent, team]
+";
+
+/// The `http.request.header.*` and `flagEvaluation.metadata.*` attributes of one span, sorted.
+fn chosen(span: &SpanData) -> Vec<(String, String)> {
+    let mut found: Vec<_> = span
+        .attributes
+        .iter()
+        .filter(|kv| {
+            let key = kv.key.as_str();
+            key.starts_with("http.request.header.") || key.starts_with("flagEvaluation.metadata.")
+        })
+        .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+        .collect();
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn span_attributes_of_the_bootstrap_and_the_flag() {
+    struct Case {
+        name: &'static str,
+        path: &'static str,
+        span: &'static str,
+        want: &'static [(&'static str, &'static str)],
+    }
+    let cases = [
+        Case {
+            name: "one flag: bootstrap and flag, each once, refused names left out",
+            path: "/ofrep/v1/evaluate/flags/tagged",
+            span: "flagEvaluation",
+            want: &[
+                ("flagEvaluation.metadata.live", "true"),
+                ("flagEvaluation.metadata.ratio", "0.5"),
+                ("flagEvaluation.metadata.team", "core"),
+                ("flagEvaluation.metadata.weight", "2"),
+                ("http.request.header.x-own", "[\"mine\"]"),
+                ("http.request.header.x-tenant", "[\"acme\",\"other\"]"),
+            ],
+        },
+        Case {
+            name: "a flag that is not there: the headers of the bootstrap",
+            path: "/ofrep/v1/evaluate/flags/none",
+            span: "flagEvaluation",
+            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
+        },
+        Case {
+            name: "all flags: the headers of the bootstrap",
+            path: "/ofrep/v1/evaluate/flags",
+            span: "AllFlagsState",
+            want: &[("http.request.header.x-tenant", "[\"acme\",\"other\"]")],
+        },
+    ];
+    for case in cases {
+        let files = [
+            (
+                "flagsets/s.yaml",
+                "name: s\napiKeys: [KEY]\nflags:\n  - key: flags.yaml\n"
+                    .replace("KEY", &decode(TENANT)),
+            ),
+            ("flags.yaml", TAGGED.to_owned()),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        prepared.loader.pass().await;
+        prepared.state.settings = Arc::new(ServerSettings {
+            span_entries: Arc::new(SpanEntries {
+                request_headers: vec!["X-Tenant".to_owned(), "cookie".to_owned()],
+                flag_metadata: vec!["team".to_owned()],
+                refused_headers: vec!["x-internal".to_owned()],
+            }),
+            ..ServerSettings::default()
+        });
+        let exporter = InMemorySpanExporter::default();
+        let otel = Arc::new(OtelTracer::with_simple_exporter(
+            &Settings {
+                endpoint: None,
+                service_name: None,
+                sampler: None,
+                skip_paths: Vec::new(),
+                trusted_caller: false,
+                version: "test".to_owned(),
+                ca_pem: None,
+                variables: semaffore_otel::Variables::default(),
+            },
+            exporter.clone(),
+        ));
+        let shared: SharedTracer = otel.clone();
+        let app = Traced::new(router(prepared.state.clone()), shared);
+        let request = Request::builder()
+            .method("POST")
+            .uri(case.path)
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .header("x-tenant", "acme")
+            .header("x-tenant", "other")
+            .header("x-own", "mine")
+            .header("x-internal", "hidden")
+            .header("cookie", "hidden")
+            .body(Body::from(context().to_string()))
+            .unwrap();
+        app.oneshot(request).await.unwrap();
+        let spans = exporter.get_finished_spans().unwrap();
+        drop(otel);
+        let span = spans.iter().find(|span| span.name == case.span).unwrap();
+        let want: Vec<(String, String)> = case
+            .want
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        assert_eq!(chosen(span), want, "{}", case.name);
+    }
+}
+
+/// A store whose first dial has no outcome while `dialing` is set.
+struct Undialled {
+    inner: MemoryStore,
+    dialing: AtomicBool,
+}
+
+impl Store for Undialled {
+    fn dialing(&self) -> bool {
+        self.dialing.load(Ordering::SeqCst)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.inner.round_trip(commands)
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        self.inner.members(key)
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        self.inner.size(key)
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        self.inner.metadata(keys)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+async fn readyz(state: &AppState) -> (u16, String) {
+    let request = Request::builder()
+        .uri("/readyz")
+        .header("host", "relay.local")
+        .body(Body::empty())
+        .unwrap();
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
+    struct Case {
+        name: &'static str,
+        wait: fn(Arc<ManualTicker>) -> StoreWait,
+        /// Time that passes on the injected clock after the wait began.
+        passed: Duration,
+        want: u16,
+    }
+    let cases = [
+        Case {
+            name: "waited for",
+            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
+            passed: Duration::from_secs(3599),
+            want: 503,
+        },
+        Case {
+            name: "waitForStores: false",
+            wait: |_| StoreWait::off(),
+            passed: Duration::ZERO,
+            want: 200,
+        },
+        Case {
+            name: "the start bound has passed",
+            wait: |clock| StoreWait::new(Duration::from_secs(3600), clock),
+            passed: Duration::from_secs(3600),
+            want: 200,
+        },
+    ];
+    for case in cases {
+        let store = Arc::new(Undialled {
+            inner: MemoryStore::new(),
+            dialing: AtomicBool::new(true),
+        });
+        let files = [
+            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", SEGMENTS.to_owned()),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
+        stores.insert("mem".to_owned(), store.clone());
+        prepared.loader = prepared.loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            stores,
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            states: semaffore_core::segments::ConnStates::default(),
+            max_id: 0,
+        });
+        prepared.loader.pass().await;
+        let clock = Arc::new(ManualTicker::default());
+        prepared.state.settings = Arc::new(ServerSettings {
+            store_wait: Arc::new((case.wait)(clock.clone())),
+            ..ServerSettings::default()
+        });
+        clock.advance(case.passed);
+        let (status, body) = readyz(&prepared.state).await;
+        assert_eq!(status, case.want, "{}: {body}", case.name);
+        assert_eq!(
+            body.contains("waiting-for-segment-stores"),
+            case.want == 503,
+            "{}: {body}",
+            case.name
+        );
+        store.dialing.store(false, Ordering::SeqCst);
+        assert_eq!(
+            readyz(&prepared.state).await.0,
+            200,
+            "{}: dialled",
+            case.name
+        );
+        store.dialing.store(true, Ordering::SeqCst);
+        assert_eq!(readyz(&prepared.state).await.0, 200, "{}: stays", case.name);
+    }
 }
