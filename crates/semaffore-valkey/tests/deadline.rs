@@ -310,7 +310,7 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         retry_waiter: Some(RetryWaiter(waiter.clone())),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with("v", conn, &options)
+    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
         .await
         .unwrap();
     let commands = [Command::Members {
