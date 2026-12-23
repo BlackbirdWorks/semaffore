@@ -22,7 +22,7 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, wait_until};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, scaled, wait_until};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -79,7 +79,7 @@ impl Drop for HeldDrop<'_> {
             .let_go
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(GUARD);
+            .recv_timeout(scaled(GUARD));
     }
 }
 
@@ -127,7 +127,7 @@ impl Double {
 
     async fn listed(&self, count: u64) {
         let mut seen = self.lists.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -146,7 +146,7 @@ impl Double {
                 .let_go
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(GUARD);
+                .recv_timeout(scaled(GUARD));
         }
         if self.hang.load(Ordering::SeqCst) {
             let _held = self
@@ -169,7 +169,7 @@ impl Double {
 
     async fn dropping(&self) {
         let mut seen = self.dropping.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the hung listing was never dropped");
@@ -177,7 +177,7 @@ impl Double {
 
     async fn parked(&self) {
         let mut seen = self.parked.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the listing never blocked its thread");
@@ -390,7 +390,7 @@ impl Rig {
 
     async fn passes(&self, count: u64) {
         let mut seen = self.status.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -443,7 +443,7 @@ impl Rig {
 
     async fn stopped(self) {
         self.stop.send_replace(true);
-        let joined = tokio::time::timeout(GUARD, self.task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
             "every lane is joined at the stop"
@@ -746,7 +746,7 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     rig.passes(2).await;
     let gate = rig.places.get(0).unwrap().clone();
     for asked in 1..=3 {
-        tokio::time::timeout(GUARD, gate.refresh())
+        tokio::time::timeout(scaled(GUARD), gate.refresh())
             .await
             .unwrap()
             .unwrap();
@@ -776,7 +776,7 @@ async fn an_asked_pass_looks_again_for_a_missing_file() {
     assert_eq!(asked(), 1, "inside the wait");
     let gate = rig.places.get(0).unwrap().clone();
     // the pass has a failure or not: only that it ran counts here
-    let ran = tokio::time::timeout(GUARD, gate.refresh()).await;
+    let ran = tokio::time::timeout(scaled(GUARD), gate.refresh()).await;
     assert!(ran.is_ok(), "the asked pass ended");
     assert_eq!(asked(), 2, "asked for, so looked for again");
     rig.stopped().await;
@@ -826,7 +826,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     // ticks are not lost: the waits of the stop (the bound, then the second bound) take them whenever they ask
-    let returned = tokio::time::timeout(GUARD, async {
+    let returned = tokio::time::timeout(scaled(GUARD), async {
         while !rig.task.is_finished() {
             rig.bound.tick();
             tokio::task::yield_now().await;
@@ -851,7 +851,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     a.let_go();
-    let joined = tokio::time::timeout(GUARD, rig.task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
 }
 
@@ -929,7 +929,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             })
             .collect();
         rig.sources.send_replace(next);
-        let reached = tokio::time::timeout(GUARD, async {
+        let reached = tokio::time::timeout(scaled(GUARD), async {
             while (rig.serves("x"), rig.serves("y")) != case.want
                 || (rig.count.started(), rig.count.live()) != case.lanes
             {
@@ -1157,9 +1157,10 @@ async fn a_source_list_followed_around_the_stop() {
         let doubles = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
         let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
         rig.passes(3).await;
-        let saved = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n.len() == 3))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
+        let saved =
+            tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n.len() == 3))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
         assert!(saved, "{}: the first save", case.name);
         b.hang.store(true, Ordering::SeqCst);
         c.hang.store(true, Ordering::SeqCst);
@@ -1175,7 +1176,7 @@ async fn a_source_list_followed_around_the_stop() {
 
         rig.sources.send_replace(vec![source_of(0)]);
         c.dropping().await;
-        let answer = tokio::time::timeout(GUARD, check).await;
+        let answer = tokio::time::timeout(scaled(GUARD), check).await;
         assert!(
             matches!(answer, Ok(Ok(Ok(())))),
             "{}: {answer:?}",
@@ -1189,9 +1190,10 @@ async fn a_source_list_followed_around_the_stop() {
             c.let_go();
         } else {
             c.let_go();
-            let followed = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n == &["a"]))
-                .await
-                .is_ok_and(|waited| waited.is_ok());
+            let followed =
+                tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n == &["a"]))
+                    .await
+                    .is_ok_and(|waited| waited.is_ok());
             assert!(followed, "{}: the removal is saved", case.name);
         }
         rig.stopped().await;

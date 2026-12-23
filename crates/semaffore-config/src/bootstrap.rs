@@ -150,6 +150,8 @@ pub struct Credentials {
     pub external_id: Option<Secret>,
     /// Token file of a web identity.
     pub token_file: Option<String>,
+    /// The token service of `assumeRole` and `webIdentity`, in place of the one of the region.
+    pub sts_endpoint: Option<String>,
     /// Static access key id.
     pub access_key_id: Option<Secret>,
     /// Static secret access key.

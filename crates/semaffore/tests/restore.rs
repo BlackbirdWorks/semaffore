@@ -16,7 +16,7 @@ use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_file::StateDir;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -242,7 +242,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         .any(|down| [ROOT, PANICS, "one/", "two/"].contains(down))
         || files.apart.load(Ordering::Relaxed);
     let looked = tokio::time::timeout(
-        GUARD,
+        scaled(GUARD),
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),
     )
     .await
@@ -250,7 +250,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     assert!(looked, "not every place was looked at");
     // a save that is to fail has failed before the stop, so that only a later one can write
     let mut failing = cache.1.subscribe();
-    let failed = tokio::time::timeout(GUARD, failing.wait_for(|left| *left == 0))
+    let failed = tokio::time::timeout(scaled(GUARD), failing.wait_for(|left| *left == 0))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(failed, "nothing was saved");
@@ -261,7 +261,7 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
         .collect();
     served.sort();
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
     let mut saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     saved.sort();
@@ -476,13 +476,13 @@ async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
             None,
         ));
         let mut failing = cache.1.subscribe();
-        let failed = tokio::time::timeout(GUARD, failing.wait_for(|left| *left == 0))
+        let failed = tokio::time::timeout(scaled(GUARD), failing.wait_for(|left| *left == 0))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(failed, "{}: nothing was saved", case.name);
 
         (case.stop)(stop);
-        let joined = tokio::time::timeout(GUARD, task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
         let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
         assert_eq!(saved, ["a"], "{}", case.name);
@@ -578,7 +578,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
             waiter.tick();
         }
         passes = passes.saturating_add(2);
-        let looked = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= passes))
+        let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= passes))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(looked, "{}: no pass", step.name);
@@ -592,7 +592,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
         assert_eq!(status.readiness(), step.readiness, "{}", step.name);
     }
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
 
@@ -1237,7 +1237,7 @@ async fn info_lists_the_files_of_what_is_served() {
                 waiter.tick();
                 waiter.tick();
             }
-            let looked = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= passes))
+            let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= passes))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(looked, "{}: no pass", case.name);
@@ -1253,7 +1253,7 @@ async fn info_lists_the_files_of_what_is_served() {
         assert_eq!(listed.first(), listed.get(1), "{}", case.name);
         assert_eq!(listed.first().map(Vec::len), Some(2), "{}", case.name);
         stop.send_replace(true);
-        let joined = tokio::time::timeout(GUARD, task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
             "{}: the loop is joined",
@@ -1338,7 +1338,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
             None,
             None,
         ));
-        let stuck = tokio::time::timeout(GUARD, async {
+        let stuck = tokio::time::timeout(scaled(GUARD), async {
             while files.store.set_reads() == reads {
                 tokio::task::yield_now().await;
             }
@@ -1347,7 +1347,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
         assert!(stuck.is_ok(), "{}: the restore reads the store", case.name);
         if !case.stop_first {
             bound.tick();
-            let served = tokio::time::timeout(GUARD, async {
+            let served = tokio::time::timeout(scaled(GUARD), async {
                 while registry.load().sets().count() == 0 {
                     tokio::task::yield_now().await;
                 }
@@ -1356,7 +1356,7 @@ async fn a_restore_does_not_wait_for_a_silent_segment_store() {
             assert!(served.is_ok(), "{}: the restored set is served", case.name);
         }
         stop.send_replace(true);
-        let joined = tokio::time::timeout(GUARD, task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: the run ends", case.name);
         let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
         assert_eq!(saved, ["a"], "{}: the copy is kept", case.name);
@@ -1397,12 +1397,12 @@ async fn a_refused_cache_directory_is_not_shown_as_in_use() {
         None,
     ));
     let want = u64::try_from(places).unwrap_or_default();
-    let looked = tokio::time::timeout(GUARD, status.subscribe().wait_for(|n| *n >= want))
+    let looked = tokio::time::timeout(scaled(GUARD), status.subscribe().wait_for(|n| *n >= want))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(looked, "no pass");
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let state = status.cache_state();
     assert_eq!((state.enabled, state.save_errors), (false, 0));
@@ -1538,7 +1538,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         // after a restore that panics nothing is saved
         if !case.restore {
             let mut tried = saves.subscribe();
-            let first = tokio::time::timeout(GUARD, tried.wait_for(|saves| *saves >= 1))
+            let first = tokio::time::timeout(scaled(GUARD), tried.wait_for(|saves| *saves >= 1))
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(first, "{}: no save was tried", case.name);
@@ -1547,7 +1547,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
             "one/c.yaml".to_owned(),
             "apiKeys: [set-c]\nflags:\n  - key: f.yaml\n".to_owned(),
         );
-        let served = tokio::time::timeout(GUARD, async {
+        let served = tokio::time::timeout(scaled(GUARD), async {
             while registry.load().sets().count() < 2 {
                 schedule.tick();
                 tokio::task::yield_now().await;
@@ -1556,7 +1556,7 @@ async fn a_copy_that_panics_does_not_end_the_lanes() {
         .await;
         assert!(served.is_ok(), "{}: the lanes go on", case.name);
         stop.send_replace(true);
-        let joined = tokio::time::timeout(GUARD, task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
         assert!(matches!(joined, Ok(Ok(()))), "{}: joined", case.name);
         assert_eq!(*saves.borrow() == 0, case.restore, "{}: saves", case.name);
         let failed = status.cache_state().save_errors > 0;
@@ -1604,12 +1604,12 @@ async fn a_restore_that_panics_leaves_the_copy_as_it_is() {
         None,
         None,
     ));
-    let looked = tokio::time::timeout(GUARD, status.subscribe().wait_for(|n| *n >= 2))
+    let looked = tokio::time::timeout(scaled(GUARD), status.subscribe().wait_for(|n| *n >= 2))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(looked, "no pass");
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the run ends");
     let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
     assert_eq!(saved, ["a", "b"]);
@@ -1657,7 +1657,7 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
     };
     let mut seen = status.subscribe();
     let mut passed = async |count: u64| {
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "pass {count} did not end");
@@ -1681,7 +1681,7 @@ async fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() 
     }
     assert_eq!(served(), ["a:1", "c:2"], "listed again");
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
 
@@ -1774,7 +1774,7 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     ));
     let mut seen = status.subscribe();
     let looked = tokio::time::timeout(
-        GUARD,
+        scaled(GUARD),
         seen.wait_for(|passes| *passes >= places && status.flag_sources_read()),
     )
     .await
@@ -1791,13 +1791,13 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     for _ in 0..places.saturating_mul(2) {
         let next = status.passes().saturating_add(1);
         schedule.tick();
-        let looked = tokio::time::timeout(GUARD, seen.wait_for(|passes| *passes >= next))
+        let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|passes| *passes >= next))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(looked, "no further pass");
     }
     assert_eq!(flags(), [1], "the listing fails");
     stop.send_replace(true);
-    let joined = tokio::time::timeout(GUARD, task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
