@@ -9,6 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -188,23 +189,21 @@ fn ready(relay: &mut Relay, port: u16) -> bool {
     ready
 }
 
-/// Each accepted form of a listen address, from the file and from the variables, through a real start of the relay.
-#[test]
-fn every_form_of_a_listen_address_serves() {
-    struct Case {
-        name: &'static str,
-        /// The host of the address, as written.
-        host: &'static str,
-        /// The address comes from the variables and not from the file.
-        variable: bool,
-        /// The hosts that answer and the hosts that do not.
-        answers: &'static [&'static str],
-        silent: &'static [&'static str],
-        needs_ipv6: bool,
-    }
-    // a machine without IPv6 has no `::1` to ask
-    let ipv6 = TcpListener::bind("[::1]:0").is_ok();
-    let case = |name, host, variable| Case {
+/// One row of [`every_form_of_a_listen_address_serves`].
+struct ListenCase {
+    name: &'static str,
+    /// The host of the address, as written.
+    host: &'static str,
+    /// The address comes from the variables and not from the file.
+    variable: bool,
+    /// The hosts that answer and the hosts that do not.
+    answers: &'static [&'static str],
+    silent: &'static [&'static str],
+    needs_ipv6: bool,
+}
+
+fn listen_cases() -> Vec<ListenCase> {
+    let case = |name, host, variable| ListenCase {
         name,
         host,
         variable,
@@ -212,27 +211,39 @@ fn every_form_of_a_listen_address_serves() {
         silent: &[],
         needs_ipv6: false,
     };
-    let cases = [
+    vec![
         case("no host, in the file", "", false),
         case("no host, in the variables", "", true),
         case("the IPv6 wildcard", "[::]", false),
-        Case {
+        case(
+            "the IPv4 wildcard, which takes both families as in Go",
+            "0.0.0.0",
+            false,
+        ),
+        ListenCase {
             answers: &["127.0.0.1"],
             silent: &["::1"],
             ..case("an IPv4 address", "127.0.0.1", false)
         },
-        Case {
+        ListenCase {
             answers: &["::1"],
             silent: &["127.0.0.1"],
             needs_ipv6: true,
             ..case("an IPv6 address", "[::1]", false)
         },
-        Case {
+        ListenCase {
             answers: &["localhost"],
             ..case("a name", "localhost", true)
         },
-    ];
-    for case in cases {
+    ]
+}
+
+/// Each accepted form of a listen address, from the file and from the variables, through a real start of the relay.
+#[test]
+fn every_form_of_a_listen_address_serves() {
+    // a machine without IPv6 has no `::1` to ask
+    let ipv6 = TcpListener::bind("[::1]:0").is_ok();
+    for case in listen_cases() {
         if case.needs_ipv6 && !ipv6 {
             continue;
         }
@@ -295,6 +306,72 @@ fn every_form_of_a_listen_address_serves() {
             }
         }
     }
+}
+
+/// A listener without a host is one socket of both families: an IPv4 client is accepted there as an IPv4-mapped IPv6
+/// address, and its spans name the plain IPv4 address, as Go's do.
+#[test]
+fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (exports, exported) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = exports.send(export(&mut stream));
+        }
+    });
+    let port = free_port();
+    let site = Site::new(port, &shutdown("0s"));
+    let tracing = format!("observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n");
+    let written = site
+        .bootstrap(port, &shutdown("0s"))
+        .replace(&format!("127.0.0.1:{port}"), &format!(":{port}"));
+    site.write(&format!("{written}{tracing}"));
+    let config = site.config();
+    let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    // any path that is not a probe: probes start no span
+    assert_eq!(status(port, "/nothing"), Some(404));
+    // the stop flushes the spans
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+
+    // the protobuf form of a string attribute: the key, then `AnyValue { string_value }`
+    let mut missing: Vec<Vec<u8>> = ["network.peer.address", "client.address"]
+        .iter()
+        .map(|key| [key.as_bytes(), b"\x12\x0b\x0a\x09127.0.0.1"].concat())
+        .collect();
+    while !missing.is_empty() {
+        let Ok(request) = exported.recv_timeout(scaled(BOUND)) else {
+            break;
+        };
+        missing.retain(|want| !request.windows(want.len()).any(|w| w == want));
+    }
+    let missing: Vec<_> = missing.iter().map(|m| String::from_utf8_lossy(m)).collect();
+    assert!(missing.is_empty(), "no export held {missing:?}");
+}
+
+/// Read one export with its body and answer it.
+fn export(stream: &mut TcpStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(read @ 1..) = stream.read(&mut chunk) {
+        request.extend_from_slice(&chunk[..read]);
+        if let Some(head) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let length = String::from_utf8_lossy(&request[..head])
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                .unwrap_or(0_usize);
+            if request.len().saturating_sub(head.saturating_add(4)) >= length {
+                break;
+            }
+        }
+    }
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    request
 }
 
 #[test]

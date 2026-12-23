@@ -1095,8 +1095,8 @@ async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError
 const BACKLOG: i32 = 1024;
 
 /// Listen on `address`. An address with no host (`:1031`, the form of Go's documentation and of semaphore's default) or
-/// with the host `[::]` takes every address of both families, as Go's `net.Listen` does; any other goes to the
-/// standard resolver.
+/// with the host `[::]` or `0.0.0.0` takes every address of both families, as Go's `net.Listen` does; any other goes to
+/// the standard resolver.
 async fn listen(address: &str) -> io::Result<TcpListener> {
     match port_of_every_host(address) {
         Some(port) => listen_everywhere(port),
@@ -1107,7 +1107,7 @@ async fn listen(address: &str) -> io::Result<TcpListener> {
 /// The last colon ends the host in every form that the bootstrap check accepts (an IPv6 host is in brackets).
 fn port_of_every_host(address: &str) -> Option<u16> {
     match address.rsplit_once(':')? {
-        ("" | "[::]", port) => port.parse().ok(),
+        ("" | "[::]" | "0.0.0.0", port) => port.parse().ok(),
         _ => None,
     }
 }
