@@ -40,7 +40,7 @@ pub fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, BodyErr
 
 /// Every invalid byte is one U+FFFD, as Go decodes a string (`utf8.DecodeRune` gives width 1 for an invalid byte),
 /// where `String::from_utf8_lossy` replaces a cut sequence by one.
-fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
+pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
     let Err(first) = std::str::from_utf8(bytes) else {
         return String::from_utf8_lossy(bytes);
     };

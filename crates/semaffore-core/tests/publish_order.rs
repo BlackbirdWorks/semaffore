@@ -3,6 +3,7 @@
 
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Barrier};
 
@@ -25,7 +26,7 @@ fn snapshot(keys: &[&ApiKey]) -> Snapshot {
                 FlagSetState::new(
                     format!("s{i}"),
                     vec![(*key).clone()],
-                    (std::collections::BTreeMap::new(), Queries::default()),
+                    (BTreeMap::new(), Queries::default()),
                     "1".to_owned(),
                     Arc::new(AtomicU64::new(0)),
                 )
@@ -77,5 +78,58 @@ fn a_reload_and_a_publication_never_undo_each_other() {
                 case.name
             );
         }
+    }
+}
+
+// Go `keyindex`: a key longer than every configured one is refused before it is hashed.
+#[test]
+fn a_key_longer_than_the_longest_configured_key_resolves_to_no_flag_set() {
+    struct Case {
+        name: &'static str,
+        presented: String,
+        want: Option<&'static str>,
+    }
+    // two keys of different length, decoded so that no secret text is in the source
+    const SHORT: &str = "dGVzdA==";
+    const LONGEST: &str = "dGVuYW50LWtleS1kaWZm";
+    let snapshot = Snapshot::new(vec![FlagSetState::new(
+        "a".to_owned(),
+        vec![key(SHORT), key(LONGEST)],
+        (BTreeMap::new(), Queries::default()),
+        String::new(),
+        Arc::new(AtomicU64::new(0)),
+    )]);
+    let short = decode_base64(SHORT).unwrap();
+    let longest = decode_base64(LONGEST).unwrap();
+    let cases = [
+        Case {
+            name: "the shorter key",
+            presented: short,
+            want: Some("a"),
+        },
+        Case {
+            name: "the longest key",
+            presented: longest.clone(),
+            want: Some("a"),
+        },
+        Case {
+            name: "one byte more",
+            presented: format!("{longest}x"),
+            want: None,
+        },
+        Case {
+            name: "very long",
+            presented: longest.repeat(100_000),
+            want: None,
+        },
+    ];
+    for case in cases {
+        let got = snapshot.resolve(&case.presented);
+        assert_eq!(
+            got.as_ref().map(|set| set.name.as_str()),
+            case.want,
+            "{}",
+            case.name
+        );
     }
 }
