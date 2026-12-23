@@ -7,7 +7,8 @@ use std::sync::Arc;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_config::{Bootstrap, Connection, Sampler};
-use semaffore_core::source::Source;
+use semaffore_core::poll::Class;
+use semaffore_core::source::{Source, SourceError};
 use semaffore_core::trace::{Component, PassTrace, SharedTracer, SpanEnd};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use semaffore_s3::S3Source;
@@ -183,9 +184,6 @@ async fn each_operation_of_a_pass_is_one_client_span() {
     }
 }
 
-const DENIED: &str = "the store refuses the object (denied)";
-const FAILED: &str = "source failed: service";
-
 /// What an error answer is (Go `classifyS3`): a client error is the store's refusal of that object or listing, unless the
 /// service names a throttle or a signature that will be good again; a missing bucket is a refusal too, not a missing key.
 #[tokio::test]
@@ -194,8 +192,8 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
         name: &'static str,
         status: u16,
         code: &'static str,
-        read: &'static str,
-        list: &'static str,
+        read: SourceError,
+        list: SourceError,
     }
     let case = |name, status, code, read, list| Case {
         name,
@@ -204,34 +202,36 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
         read,
         list,
     };
+    let denied = || SourceError::Denied;
+    let failed = || SourceError::failed(Class::Other, "service");
     let cases = [
-        case("access denied", 403, "AccessDenied", DENIED, DENIED),
+        case("access denied", 403, "AccessDenied", denied(), denied()),
         case(
             "another client error",
             400,
             "InvalidRequest",
-            DENIED,
-            DENIED,
+            denied(),
+            denied(),
         ),
-        case("a missing bucket", 404, "NoSuchBucket", DENIED, DENIED),
+        case("a missing bucket", 404, "NoSuchBucket", denied(), denied()),
         case(
             "a 404 that names no bucket",
             404,
             "NoSuchKey",
-            "object not found",
-            "source failed: bucket not found",
+            SourceError::NotFound,
+            SourceError::failed(Class::Other, "bucket not found"),
         ),
-        case("an expired token", 400, "ExpiredToken", FAILED, FAILED),
+        case("an expired token", 400, "ExpiredToken", failed(), failed()),
         case(
             "a skewed clock",
             403,
             "RequestTimeTooSkewed",
-            FAILED,
-            FAILED,
+            failed(),
+            failed(),
         ),
-        case("a throttle code", 400, "Throttling", FAILED, FAILED),
-        case("too many requests", 429, "Other", FAILED, FAILED),
-        case("a server error", 500, "InternalError", FAILED, FAILED),
+        case("a throttle code", 400, "Throttling", failed(), failed()),
+        case("too many requests", 429, "Other", failed(), failed()),
+        case("a server error", 500, "InternalError", failed(), failed()),
     ];
     let secret_file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-errors-credential");
     std::fs::write(secret_file, "test").unwrap();
@@ -245,12 +245,7 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
                 Call::Read => store.read("hidden-key").await.err(),
                 Call::List => store.list("hidden-prefix").await.err(),
             };
-            assert_eq!(
-                got.map(|e| e.to_string()).as_deref(),
-                Some(want),
-                "{}",
-                case.name
-            );
+            assert_eq!(got, Some(want), "{}", case.name);
         }
     }
 }
