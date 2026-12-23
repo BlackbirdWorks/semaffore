@@ -30,7 +30,10 @@ if [[ "$mode" == publish ]]; then
   exit 0
 fi
 
-rustup toolchain install --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+# Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+# --target without a word.
+rustup toolchain install
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 
 curl -sSfL --retry 3 -o "$tools/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
 echo "${ZIG_SHA256}  $tools/zig.tar.xz" | sha256sum -c -

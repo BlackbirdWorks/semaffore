@@ -82,7 +82,8 @@ def drive(run, loadgen):
                                      CONCURRENCY, "0", LIMIT_S, str(count)]).stdout)
         if out["codes"] != {str(status): count}:
             sys.exit(f"{label}: want {count} answers {status}, got {out['codes']}")
-        print(f"{label}: {count} x {status}", flush=True)
+        print(f"{label}: {count} x {status}, {out['rps']:.0f} req/s, p50 {out['p50_ms']:.2f} ms, "
+              f"p99 {out['p99_ms']:.2f} ms", flush=True)
 
 
 def tail_log(path):

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests of the repo-specific release scripts (import-binary.sh and pgo-train.sh) against scratch data.
+# Tests of the repo-specific release scripts (import-binary.sh,
+# install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -22,6 +23,53 @@ if (cd "$work/imp" && SEMAFFORE_PREBUILT="$work/pre" "$here/import-binary.sh" zi
   ok "import-binary: a 0644 input becomes executable"
 else
   bad "import-binary: a 0644 input is not executable"
+fi
+
+# install-release-tools.sh build: the cross targets must end up installed. The fake rustup does what rustup does:
+# `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores --target.
+mkdir -p "$work/tools/bin"
+for tool in curl sha256sum tar sudo; do printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tools/bin/$tool"; done
+cat > "$work/tools/bin/rustup" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$1 $2" == "target add" ]]; then shift 2; printf '%s\n' "$@" >> "$FAKE_TARGETS"; fi
+FAKE
+chmod +x "$work/tools/bin/"*
+: > "$work/tools/targets"
+PATH="$work/tools/bin:$PATH" FAKE_TARGETS="$work/tools/targets" "$here/install-release-tools.sh" build > "$work/tools/out" 2>&1 || true
+got=$(sort "$work/tools/targets" | tr '\n' ' ')
+if [[ "$got" == "aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu " ]]; then
+  ok "install tools: both linux targets are added"
+else
+  bad "install tools: both linux targets are added (got '$got')"
+fi
+
+# pgo-step.sh: an allowed failure keeps its exit status and says why in its output; so do warnings of a step that passed.
+step_case() { # name, want status, want cause, shell command
+  local status=0 got
+  : > "$work/step.output"
+  GITHUB_OUTPUT="$work/step.output" "$here/pgo-step.sh" bash -c "$4" > "$work/step.log" 2>&1 || status=$?
+  got=$(sed -n 's/^cause=//p' "$work/step.output")
+  if [[ "$status" == "$2" && "$got" == "$3" ]]; then ok "pgo step: $1"; else bad "pgo step: $1 (status $status, cause '$got')"; fi
+}
+step_case "passed, nothing to say" 0 "" "echo fine"
+step_case "failed: the first error line" 101 "exit 101: error[E0463]: can't find crate" \
+  "echo 'Compiling x'; echo \"error[E0463]: can't find crate\" >&2; echo 'error: could not compile'; exit 101"
+step_case "failed without an error line: the last line" 1 "exit 1: the relay did not get ready" \
+  "echo starting; echo 'the relay did not get ready'; echo; exit 1"
+step_case "passed with PGO warnings" 0 "a: no profile; b: no binary" \
+  "echo '::warning title=PGO::a: no profile'; echo '::warning title=PGO::b: no binary'"
+
+# pgo-report.sh: names every step that failed or left a cause, for the job and for the job `outcome`.
+: > "$work/report.output"
+GITHUB_OUTPUT="$work/report.output" GITHUB_STEP_SUMMARY="$work/report.summary" "$here/pgo-report.sh" \
+  "build it" failure "exit 101: error: x" "upload it" skipped "" "download it" failure "" "ship it" success "no profile" \
+  > "$work/report.log" 2>&1 || true
+want="build it: exit 101: error: x | download it: failure, see the step log | ship it: no profile"
+if [[ "$(sed -n 's/^failed=//p' "$work/report.output")" == "$want" ]] &&
+  grep -q '::warning title=PGO::build it: exit 101' "$work/report.log" && grep -q 'WARNING: ship it: ' "$work/report.summary"; then
+  ok "pgo report: failed steps and causes, not the skipped ones"
+else
+  bad "pgo report ($(cat "$work/report.output"))"
 fi
 
 # pgo-train.sh adopt: an optimised binary replaces the plain one; a missing one leaves it and is said loudly.
@@ -137,7 +185,7 @@ ship_case() { # name, failing triple, shipped amd64, arm64 waiting for its check
   echo plain > "$dir/pre/$x86/semaffore"; echo plain > "$dir/pre/$arm/semaffore"; echo raw > "$dir/arm-raw/a.profraw"
   PATH="$work/ship/bin:$PATH" FAKE_FAIL="$2" FAKE_PRE="$dir/pre" FAKE_SYSROOT="$work/ship/sysroot" \
     CARGO_TARGET_DIR="$dir/target" GITHUB_STEP_SUMMARY="$dir/summary" \
-    "$here/pgo-train.sh" ship "$dir/arm-raw" "$dir/pre" "$dir/unchecked" > "$dir/out" 2>&1 || true
+    "$here/pgo-train.sh" ship "$dir/arm-raw" "$dir/pre" "$dir/unchecked" "$dir/aside" > "$dir/out" 2>&1 || true
   amd=$(cat "$dir/pre/$x86/semaffore")
   if [[ -s "$dir/unchecked/$arm/semaffore" ]]; then held=$(cat "$dir/unchecked/$arm/semaffore"); fi
   seen=$(cat "$dir/at-arm64" 2> /dev/null || echo missing)
@@ -149,6 +197,80 @@ ship_case() { # name, failing triple, shipped amd64, arm64 waiting for its check
   fi
 }
 ship_case "both build: amd64 ships, arm64 waits for its check" "" fast fast fast
+# The plain-versus-PGO pair is a report of its own: `ship` only keeps the plain amd64 binary aside (arm64: next to the
+# binary that waits for its check), `check` runs the workload once, `measure` writes the pair and never fails.
+cat > "$work/ship/bin/python3" <<'FAKE'
+#!/usr/bin/env bash
+if [[ -n "${LLVM_PROFILE_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"
+  echo raw > "$(dirname "$LLVM_PROFILE_FILE")/x.profraw"
+fi
+# the third argument is the relay binary; its content says which build it is
+if [[ -n "${FAKE_CALLS:-}" ]]; then cat "$3" >> "$FAKE_CALLS"; fi
+if [[ "$(cat "$3")" == broken ]]; then echo "the relay did not get ready" >&2; exit 1; fi
+echo "single plain: 20000 x 200, $(cat "$3") req/s"
+FAKE
+x86=x86_64-unknown-linux-gnu arm=aarch64-unknown-linux-gnu
+ship_case "with a workload that says its numbers" "" fast fast fast
+if ! grep -q 'plain: single plain' "$work/ship/case/summary" && [[ "$(cat "$work/ship/case/aside/$x86/semaffore-plain")" == plain &&
+  "$(cat "$work/ship/case/unchecked/$arm/semaffore-plain")" == plain ]]; then
+  ok "pgo ship: measures nothing, keeps both plain binaries for the measure steps"
+else
+  bad "pgo ship: measures nothing, keeps both plain binaries ($(cat "$work/ship/case/summary"))"
+fi
+: > "$work/ship/calls"
+PATH="$work/ship/bin:$PATH" FAKE_CALLS="$work/ship/calls" GITHUB_STEP_SUMMARY="$work/ship/summary" "$here/pgo-train.sh" check \
+  "$work/ship/case/unchecked/$arm/semaffore" "$work/ship/case/unchecked/$arm/semaffore-plain" > "$work/ship/out" 2>&1 || true
+if [[ "$(cat "$work/ship/calls")" == fast ]]; then
+  ok "pgo check: runs the workload once, no measuring under its time limit"
+else
+  bad "pgo check: runs the workload once (ran: $(tr '\n' ' ' < "$work/ship/calls"))"
+fi
+measure_case() { # name, plain content, expected summary pattern, expected output pattern
+  local dir="$work/measure" status=0
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  [[ -z "$2" ]] || echo "$2" > "$dir/plain"
+  echo fast > "$dir/pgo"
+  PATH="$work/ship/bin:$PATH" GITHUB_STEP_SUMMARY="$dir/summary" "$here/pgo-train.sh" measure "$dir/plain" "$dir/pgo" \
+    > "$dir/out" 2>&1 || status=$?
+  if [[ "$status" == 0 ]] && grep -q "$3" "$dir/summary" && grep -q "$4" "$dir/out" && ! grep -q '::warning' "$dir/out"; then
+    ok "pgo measure: $1"
+  else
+    bad "pgo measure: $1 (status $status: $(cat "$dir/summary" 2> /dev/null))"
+  fi
+}
+measure_case "writes the plain numbers" plain 'plain: single plain: .* plain req/s' 'PGO: single plain'
+measure_case "writes the PGO numbers" plain 'PGO: single plain: .* fast req/s' 'plain: single plain'
+measure_case "a failed workload shows its output and fails nothing" broken 'plain: not measured' '^the relay did not get ready'
+measure_case "no plain binary, nothing to compare" "" 'not measured, there is no pair' 'not measured'
+
+# A failure that `ship` catches still names its reason, in the warning and so in the cause of the step.
+reason_case() { # name, cargo error line (empty: none), python output (empty: passes), expected reason
+  local dir="$work/reason" got
+  rm -rf "$dir"
+  mkdir -p "$dir/bin" "$dir/pre/$x86" "$dir/pre/$arm" "$dir/arm-raw"
+  cp "$work/ship/bin/rustc" "$work/ship/bin/python3" "$dir/bin/"
+  echo plain > "$dir/pre/$x86/semaffore"; echo plain > "$dir/pre/$arm/semaffore"
+  if [[ -n "$2" ]]; then
+    printf '#!/usr/bin/env bash\necho Compiling >&2\necho "%s" >&2\necho "error: could not compile" >&2\nexit 101\n' "$2" > "$dir/bin/cargo"
+  else
+    cp "$work/ship/bin/cargo" "$dir/bin/"
+  fi
+  if [[ -n "$3" ]]; then printf '#!/usr/bin/env bash\necho "%s" >&2\nexit 1\n' "$3" > "$dir/bin/python3"; fi
+  chmod +x "$dir/bin/"*
+  PATH="$dir/bin:$PATH" FAKE_FAIL=none FAKE_PRE="$dir/pre" FAKE_SYSROOT="$work/ship/sysroot" CARGO_TARGET_DIR="$dir/target" \
+    GITHUB_STEP_SUMMARY="$dir/summary" GITHUB_OUTPUT="$dir/output" \
+    "$here/pgo-step.sh" "$here/pgo-train.sh" ship "$dir/arm-raw" "$dir/pre" "$dir/unchecked" "$dir/aside" > "$dir/out" 2>&1 || true
+  got=$(sed -n 's/^cause=//p' "$dir/output")
+  if [[ "$got" == *"$x86: the profile-optimised build failed: $4; "* ]]; then
+    ok "pgo ship reason: $1"
+  else
+    bad "pgo ship reason: $1 (cause '$got')"
+  fi
+}
+reason_case "the first error line" "error[E0463]: cannot find crate" "" "error[E0463]: cannot find crate"
+reason_case "without an error line, the last line" "" "the relay did not get ready" "the relay did not get ready"
 ship_case "arm64 fails: amd64 ships optimised, arm64 plain" aarch64-unknown-linux-gnu fast none fast
 ship_case "amd64 fails: arm64 still waits for its check, amd64 plain" x86_64-unknown-linux-gnu plain fast plain
 

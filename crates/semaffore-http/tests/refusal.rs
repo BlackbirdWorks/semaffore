@@ -37,6 +37,14 @@ mod rows {
     const KEY: &str = "cmVmdXNhbC1rZXk=";
     /// A key that no flag set has, of the same length.
     const WRONG: &str = "cmVmdXNhbC1ub3A=";
+    /// A UUID-shaped flag set key.
+    const PLAIN: &str = "M2YyYTljMWUtN2I0ZC00ZThhLTljNjEtMGQ1ZThmMmE3Yjkz";
+    /// An admin key that no flag set has.
+    const ADMIN: &str = "OWIxZDRjN2EtMmU2My00ZjBiLWE4MTUtNmMzZTlkMjBmNGEx";
+    /// A key that is a flag set key and, in the rows, an admin key.
+    const SHARED: &str = "NWU4YzBhMmYtOTFkNy00YjM2LThmNGEtYzJiN2U2MTlkMDM1";
+    /// A key of the same length that nothing holds.
+    const OTHER: &str = "YzRhNzFmNTgtMGQyYi00OTYzLWI3ZTItOTFmMGE4ZDNjNTZl";
     const ONE: &str = "/ofrep/v1/evaluate/flags/gated";
     const BULK: &str = "/ofrep/v1/evaluate/flags";
     const CONTEXT: &str = r#"{"context":{"targetingKey":"user-7"}}"#;
@@ -321,6 +329,94 @@ mod rows {
             }
         }
         assert_eq!(logs.text(), "");
+        // a capture that receives nothing would pass the assertion above
+        tracing::trace!("capture alive");
+        assert_eq!(logs.lines_with("capture alive"), 1);
+    }
+
+    /// One flag set with a key of its own and a key that the admin keys may hold too.
+    fn guarded(admin: &[&str]) -> (MainService<Router>, Arc<Registry>) {
+        let flags =
+            Flags::from_yaml("gated:\n  variations: {on: true}\n  defaultRule: {variation: on}\n")
+                .expect("flags")
+                .0;
+        let queries = Queries::for_flags(flags.values());
+        let set = FlagSetState::new(
+            "keyed".to_owned(),
+            [PLAIN, SHARED].map(|k| ApiKey::from(decoded(k))).to_vec(),
+            (flags, queries),
+            "v".to_owned(),
+            Arc::default(),
+        );
+        let status = Arc::new(Status::new());
+        let registry = Arc::new(Registry::guarded(
+            admin.iter().map(|k| ApiKey::from(decoded(k))).collect(),
+            Arc::clone(&status),
+        ));
+        registry.store(Snapshot::new(vec![set]));
+        let app = router(AppState {
+            registry: Arc::clone(&registry),
+            status,
+            clock: Arc::new(FixedClock::epoch()),
+            settings: Arc::new(Settings::default()),
+        });
+        (app, registry)
+    }
+
+    /// semaphore `deriveRouting` and `userKeyAuth`: on a client route an admin key gets the answer of an unknown key,
+    /// also when a flag set defines it too; a reload of the admin keys moves what is refused.
+    #[tokio::test]
+    async fn an_admin_key_is_answered_as_an_unknown_key() {
+        struct Case {
+            name: &'static str,
+            key: String,
+            want: StatusCode,
+        }
+        let case = |name, key, want| Case { name, key, want };
+        let (ok, no) = (StatusCode::OK, StatusCode::UNAUTHORIZED);
+        let (plain, admin, shared) = (decoded(PLAIN), decoded(ADMIN), decoded(SHARED));
+        let (app, registry) = guarded(&[ADMIN, SHARED]);
+        let rounds: [(&[&str], Vec<Case>); 3] = [
+            (
+                &[ADMIN, SHARED],
+                vec![
+                    case("flag set key", plain.clone(), ok),
+                    case("admin key", admin.clone(), no),
+                    case("admin and flag set key", shared.clone(), no),
+                    case("same length", decoded(OTHER), no),
+                    case("one byte short", admin.chars().skip(1).collect(), no),
+                    case("one byte long", format!("{admin}x"), no),
+                    case("flag set key, cut", plain.chars().skip(1).collect(), no),
+                    case("longer than any key", plain.repeat(2), no),
+                ],
+            ),
+            (
+                &[],
+                vec![
+                    case("no admin keys: flag set key", plain.clone(), ok),
+                    case("no admin keys: shared key", shared.clone(), ok),
+                    case("no admin keys: former admin key", admin.clone(), no),
+                ],
+            ),
+            (
+                &[PLAIN],
+                vec![
+                    case("new admin key: flag set key", plain.clone(), no),
+                    case("new admin key: shared key", shared.clone(), ok),
+                ],
+            ),
+        ];
+        for (held, cases) in rounds {
+            registry.set_admin_keys(held.iter().map(|k| ApiKey::from(decoded(k))).collect());
+            for Case { name, key, want } in cases {
+                let request = post(ONE, &[("x-api-key", key.as_bytes())]);
+                let (status, body) = answer(&app, request).await;
+                assert_eq!(status, want, "{name}");
+                if want == no {
+                    assert_eq!(body, BODY_KEY, "{name}");
+                }
+            }
+        }
     }
 
     /// The accepted key reaches both doubles, so their silence under refusals says something.
