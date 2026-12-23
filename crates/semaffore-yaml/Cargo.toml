@@ -3,6 +3,7 @@ name = "semaffore-yaml"
 description = "Safe pull parser over the YAML library of semaffore; the one crate that may use unsafe"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 

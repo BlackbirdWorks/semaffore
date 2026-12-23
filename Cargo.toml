@@ -27,6 +27,21 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+# default features off where a crate picks its own: each crate names its features
+tokio = { version = "1", default-features = false }
+tracing = "0.1"
+reqwest = { version = "0.13", default-features = false }
+rustls = { version = "0.23", default-features = false }
+axum = { version = "0.8", default-features = false }
+arc-swap = "1"
+sha2 = "0.11"
+# one pin for the OpenTelemetry crates, so an upgrade misses none
+opentelemetry = { version = "=0.33.1", default-features = false }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false }
+opentelemetry-http = { version = "=0.33.1", default-features = false }
+opentelemetry-propagator-b3 = "=0.33.1"
+opentelemetry-semantic-conventions = "=0.33.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10"
