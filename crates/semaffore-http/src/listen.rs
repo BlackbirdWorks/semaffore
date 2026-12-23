@@ -417,6 +417,19 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
 }
 
+/// In the extensions of each request of a connection whose socket sends without delay (`TCP_NODELAY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoDelay;
+
+/// Set `TCP_NODELAY`, as Go does on every TCP connection: without it the last part of an answer that leaves in several
+/// writes waits for the delayed acknowledgement of the client. What the socket then reports is returned.
+fn send_without_delay(stream: &TcpStream) -> Option<NoDelay> {
+    if let Err(error) = stream.set_nodelay(true) {
+        tracing::debug!(error = %error, "setting TCP_NODELAY failed");
+    }
+    stream.nodelay().unwrap_or(false).then_some(NoDelay)
+}
+
 /// What the listener counts of its connections, shared by the connections.
 #[derive(Default)]
 struct Flight {
@@ -445,6 +458,7 @@ where
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    let no_delay = send_without_delay(&stream);
                     let secured = entry
                         .as_ref()
                         .map(|entry| (Arc::clone(entry), handshakes.admit(entry.max_pending)));
@@ -457,6 +471,7 @@ where
                             flight: Arc::clone(&flight),
                             limits,
                             drained: drained.clone(),
+                            no_delay,
                         },
                     ));
                 }
@@ -1045,6 +1060,7 @@ struct Served {
     flight: Arc<Flight>,
     limits: Limits,
     drained: watch::Receiver<bool>,
+    no_delay: Option<NoDelay>,
 }
 
 async fn run<I, S>(builder: Builder<TokioExecutor>, conn: Conn<I>, service: S, served: Served)
@@ -1058,6 +1074,7 @@ where
         flight,
         limits,
         mut drained,
+        no_delay,
     } = served;
     let active = Arc::new(Requests::new());
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
@@ -1090,6 +1107,9 @@ where
                 })
             });
             request.extensions_mut().insert(ConnectInfo(peer));
+            if let Some(no_delay) = no_delay {
+                request.extensions_mut().insert(no_delay);
+            }
             let call = async {
                 std::future::poll_fn(|cx| service.poll_ready(cx))
                     .await

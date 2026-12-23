@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
-use semaffore_rules::{EvalContext, Query, SegmentLookup, SegmentState};
+use semaffore_rules::{EvalContext, Query, SegmentLookup, SegmentReport, SegmentState};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -400,16 +400,8 @@ impl SegmentLookup for Reached<'_> {
         self.inner.state(segment, subject)
     }
 
-    fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.inner.unconfigured(segment, subject)
-    }
-
-    fn failed(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.inner.failed(segment, subject)
-    }
-
-    fn asked(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.inner.asked(segment, subject)
+    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
+        self.inner.report(segment, subject)
     }
 }
 
@@ -443,23 +435,23 @@ fn rule_matches(
     if recorder.reached.get() {
         // the subjects are read once, however many questions follow
         let subjects = query.subjects(&eval_ctx);
-        let any = |test: fn(&dyn SegmentLookup, &str, Option<&Value>) -> bool| {
-            query
-                .terms
-                .iter()
-                .zip(&subjects)
-                .any(|(term, subject)| test(segments, &term.name, subject.as_ref()))
-        };
-        if any(|s, name, subject| s.asked(name, subject)) {
-            // every term of a rule that reached one is looked up: one failure makes the status
-            let failed = any(|s, name, subject| s.failed(name, subject));
-            let outdated = !failed && any(|s, name, subject| s.stale(name, subject));
-            let unconfigured = any(|s, name, subject| s.unconfigured(name, subject));
-            let now = if unconfigured {
+        // every term of a rule that reached one is looked up: one failure makes the status
+        let report = query
+            .terms
+            .iter()
+            .zip(&subjects)
+            .filter_map(|(term, subject)| segments.report(&term.name, subject.as_ref()))
+            .reduce(|all, one| SegmentReport {
+                failed: all.failed || one.failed,
+                stale: all.stale || one.stale,
+                unconfigured: all.unconfigured || one.unconfigured,
+            });
+        if let Some(report) = report {
+            let now = if report.unconfigured {
                 SegmentStatus::NotConfigured
-            } else if failed {
+            } else if report.failed {
                 SegmentStatus::StoreError
-            } else if outdated {
+            } else if report.stale {
                 SegmentStatus::Stale
             } else {
                 SegmentStatus::Healthy
@@ -577,7 +569,12 @@ pub fn evaluate<'a>(
     ctx: &Context,
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
-    let now = current_date(ctx, inputs.clock);
+    // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
+    let now = if original.reads_date() {
+        current_date(ctx, inputs.clock)
+    } else {
+        i128::MIN
+    };
     if let Some(stage) = original.at(now) {
         return on_stage(original, stage, flag_key, (ctx, now), inputs);
     }
