@@ -1,0 +1,21 @@
+{
+  "name": "ofrep-js-server-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The official OFREP server provider for JavaScript against the relay, driven by the shared scenarios.",
+  "scripts": {
+    "test": "jest --detectOpenHandles"
+  },
+  "devDependencies": {
+    "@jest/globals": "30.5.2",
+    "jest": "30.5.2"
+  },
+  "dependencies": {
+    "@openfeature/ofrep-provider": "0.2.5",
+    "@openfeature/server-sdk": "1.23.0"
+  },
+  "overrides": {
+    "glob": "^15.0.0",
+    "minimatch": "^11.0.1"
+  }
+}
