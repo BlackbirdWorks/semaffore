@@ -46,18 +46,23 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
    keys, ids or credentials. A source answers `SourceError::failed(words)`; a used-up request limit is
    `SourceError::Throttled`, which `ratelimit::Limit::take` returns.
-4. Plug it in:
-   - Its settings and rules: `semaffore-config/src/connection/foo.rs` (struct, `SERVES`, `check` and the rules it
-     needs; `connection/file.rs` is the smallest).
-   - `semaffore-config/src/connection.rs`: the `Connection` variant and its arm in `serves`, `check_declared`, `check`,
-     `check_source`, `ignored_keys` and `client_block` (the compiler names each); re-export the struct in `lib.rs`.
-   - If semaphore has the type: take its name out of the `serde` aliases of `Connection::Unsupported`, and out of
-     `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler does not name these.
+4. Plug it in. These are all the product files outside the new crate that change. A new connection kind edits
+   `semaffore-config`, a core crate; no other core, HTTP, evaluation or rules crate changes.
+   - New `crates/semaffore-config/src/connection/foo.rs`: the struct, `SERVES`, `check` and the rules it needs
+     (`connection/file.rs` is the smallest; a kind with no start-up check reads `startup` with `rules::skip_only`).
+   - `semaffore-config/src/connection.rs`: the `mod` and `pub use` lines, the `Connection` variant and its arm in
+     `serves`, `check_declared`, `check`, `check_source`, `ignored_keys` and `client_block` (the compiler names each).
+   - `semaffore-config/src/lib.rs`: re-export the struct.
+   - If semaphore has the type: take its name out of the `serde` aliases of `Connection::Unsupported`
+     (`connection.rs`), and out of `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler
+     does not name these.
    - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
      `usage_exporter` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
-     Add the crate to `crates/semaffore/Cargo.toml`.
-   - An exporter adds an `ExporterKind` (`semaffore-config/src/bootstrap.rs`), takes its name out of
-     `UNSERVED_EXPORTERS` (`ignored.rs`), and adds `build_foo_usage_sink` and its arm in `usage_exporter` (`wire.rs`).
+   - The root `Cargo.toml` (`members`, step 1) and `crates/semaffore/Cargo.toml`.
+   - An exporter also changes: `semaffore-config/src/bootstrap.rs` (an `ExporterKind` variant and any new key of
+     `Exporter`), `rules.rs` (`exporters` and `exporter_bounds` hold the rules and texts of the valkey kind only),
+     `ignored.rs` (take its name out of `UNSERVED_EXPORTERS`) and `wire.rs` (`build_foo_usage_sink` and its arm in
+     `usage_exporter`).
 5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
    `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
 
