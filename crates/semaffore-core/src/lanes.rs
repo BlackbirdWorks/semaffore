@@ -132,13 +132,6 @@ pub struct RestoredLane {
     pub ghosts: Vec<Ghost>,
 }
 
-/// Tell of each definition of a name that an earlier one has.
-pub(crate) fn tell_twice(twice: usize) {
-    for _ in 0..twice {
-        tracing::warn!("a flag set name is defined twice, the first definition wins");
-    }
-}
-
 /// semaphore `msgLostClaim`.
 const MSG_LOST_CLAIM: &str =
     "flag data: a flag set file lost a name, API key or public flag key to another file";
@@ -187,13 +180,12 @@ type Merged = (
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
-/// no place has confirmed. Returns the entries that stand, in the order they were given, the names of the flag sets
-/// that lost a claim and how many definitions repeat a name. It logs nothing: a preview asks it too, and only the merge
-/// that is served tells them ([`tell_twice`]).
+/// no place has confirmed. Returns the entries that stand, in the order they were given, and the names of the flag sets
+/// that lost a claim.
 pub(crate) fn resolve<'a, T>(
     placed: impl Iterator<Item = (&'a LaneEntry, T)>,
     unconfirmed: impl Iterator<Item = (&'a LaneEntry, T)>,
-) -> (Placed<'a, T>, BTreeSet<String>, usize) {
+) -> (Placed<'a, T>, BTreeSet<String>) {
     let mut entries: Vec<(u8, &LaneEntry, T)> = placed
         .map(|(entry, with)| (u8::from(entry.yields), entry, with))
         .collect();
@@ -202,14 +194,13 @@ pub(crate) fn resolve<'a, T>(
     let mut claims = Claims::default();
     let mut stands = vec![false; entries.len()];
     let mut lost = BTreeSet::new();
-    let mut twice = 0_usize;
     for turn in 0..=2 {
         for ((of, entry, _), stands) in entries.iter().zip(&mut stands) {
             if *of != turn {
                 continue;
             }
             if names.contains(entry.name.as_str()) {
-                twice = twice.saturating_add(1);
+                tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
             if !claims.take(entry) {
@@ -225,7 +216,7 @@ pub(crate) fn resolve<'a, T>(
         .zip(stands)
         .filter_map(|((_, entry, with), stands)| stands.then_some((entry, with)))
         .collect();
-    (kept, lost, twice)
+    (kept, lost)
 }
 
 /// Tell each flag set that lost a claim once, until it stops losing (semaphore `tellProblem`).
@@ -412,44 +403,6 @@ impl Gather {
         drop(slots);
     }
 
-    /// The names among `entries`, what the lane `key` is about to publish, that stand beside what the places serve
-    /// now. It is decided for each entry: another place may have a losing flag set of the same name.
-    pub(crate) fn standing(&self, key: &LaneKey, entries: &[LaneEntry]) -> BTreeSet<String> {
-        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = slots.order.iter().position(|(known, _)| known == key);
-        let placed =
-            slots
-                .outs
-                .iter()
-                .zip(&slots.held)
-                .enumerate()
-                .flat_map(|(at, (slot, held))| {
-                    let own = Some(at) == index;
-                    let answered: &[LaneEntry] = if own {
-                        entries
-                    } else {
-                        slot.as_ref().map_or(&[], |out| out.entries.as_slice())
-                    };
-                    let waiting = held.iter().filter_map(move |(entry, _)| {
-                        let listed = answered.iter().any(|e| e.name == entry.name);
-                        (!listed).then_some((entry, false))
-                    });
-                    answered
-                        .iter()
-                        .map(move |entry| (entry, own))
-                        .chain(waiting)
-                });
-        let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, false));
-        let (kept, ..) = resolve(placed, unconfirmed);
-        let standing = kept
-            .into_iter()
-            .filter(|(_, own)| *own)
-            .map(|(entry, _)| entry.name.clone())
-            .collect();
-        drop(slots);
-        standing
-    }
-
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
     /// still hold: every one of them has listed its flag set files.
     fn confirm(slots: &mut Slots) {
@@ -526,20 +479,10 @@ impl Gather {
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        // what a removed place hands on is what was served: an entry that lost a claim was not
-        // (semaphore `Source.takenOver`)
-        let standing: BTreeSet<(usize, String)> = {
-            let placed = Self::placed(&slots).map(|(at, entry, _)| (entry, at));
-            let (kept, ..) = resolve(placed, std::iter::empty());
-            kept.into_iter()
-                .map(|(entry, at)| (at, entry.name.clone()))
-                .collect()
-        };
         let mut before: Vec<_> = std::mem::take(&mut slots.order)
             .into_iter()
             .zip(std::mem::take(&mut slots.outs))
             .zip(std::mem::take(&mut slots.held))
-            .enumerate()
             .map(Some)
             .collect();
         let mut outs: Vec<Option<LaneOut>> = Vec::with_capacity(order.len());
@@ -547,14 +490,14 @@ impl Gather {
             Vec::with_capacity(order.len());
         for (key, _) in &order {
             let kept = before.iter_mut().find_map(|slot| {
-                slot.take_if(|(_, ((known, _), _))| known.0 == *key)
-                    .map(|(_, ((_, out), held))| (out, held))
+                slot.take_if(|((known, _), _)| known.0 == *key)
+                    .map(|((_, out), held)| (out, held))
             });
             let (out, kept_held) = kept.unwrap_or_default();
             outs.push(out);
             held.push(kept_held);
         }
-        for (at, ((_, out), gone_held)) in before.into_iter().flatten() {
+        for ((_, out), gone_held) in before.into_iter().flatten() {
             let served = out.into_iter().flat_map(|out| {
                 let modified = out.modified;
                 out.entries.into_iter().map(move |entry| {
@@ -562,10 +505,7 @@ impl Gather {
                     (entry, date)
                 })
             });
-            for (entry, date) in served
-                .chain(gone_held)
-                .filter(|(entry, _)| standing.contains(&(at, entry.name.clone())))
-            {
+            for (entry, date) in served.chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
                         LaneKey::Source(source) => covers(source, file),
@@ -683,21 +623,21 @@ impl Gather {
         slots.told_unknown = told;
     }
 
-    /// What the places answered and what is held for them, in the order of the merge, each with the index of its
-    /// place in that order and its date.
-    fn placed(slots: &Slots) -> impl Iterator<Item = (usize, &LaneEntry, Option<jiff::Timestamp>)> {
-        slots
+    /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
+    /// and the flag sets that lost a claim.
+    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
+        let placed = slots
             .outs
             .iter()
             .zip(&slots.held)
-            .enumerate()
-            .flat_map(|(at, (slot, held))| {
+            .zip(&slots.order)
+            .flat_map(|((slot, held), (_, place))| {
                 let answered = slot.iter().flat_map(|out| {
                     out.entries
                         .iter()
                         .map(|entry| (entry, out.modified.get(&entry.name).copied()))
                 });
-                let standing = held.iter().filter_map(move |(entry, date)| {
+                let standing = held.iter().filter_map(|(entry, date)| {
                     let listed = slot
                         .as_ref()
                         .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
@@ -705,17 +645,8 @@ impl Gather {
                 });
                 answered
                     .chain(standing)
-                    .map(move |(entry, date)| (at, entry, date))
-            })
-    }
-
-    /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
-    /// and the flag sets that lost a claim.
-    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
-        let placed = Self::placed(slots).filter_map(|(at, entry, date)| {
-            let (_, place) = slots.order.get(at)?;
-            Some((entry, (date, *place)))
-        });
+                    .map(move |(entry, date)| (entry, (date, *place)))
+            });
         let unconfirmed = slots.ghosts.iter().filter_map(|ghost| {
             let place = slots.order.iter().find_map(|(key, place)| match key {
                 LaneKey::Source(source) => {
@@ -725,8 +656,7 @@ impl Gather {
             })?;
             Some((&ghost.entry, (ghost.modified, place)))
         });
-        let (kept, lost, twice) = resolve(placed, unconfirmed);
-        tell_twice(twice);
+        let (kept, lost) = resolve(placed, unconfirmed);
         let mut served = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();

@@ -12,13 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-
 use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
-use semaffore_http::server::{ops_router, router, serve};
+use semaffore_http::server::{router, serve};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -53,7 +50,6 @@ fn flag(value: u32) -> String {
 const SET: &str = "name: s\nflags:\n  - key: f.yaml\n";
 
 struct Sync {
-    state: AppState,
     base: String,
     client: reqwest::Client,
     dir: tempfile::TempDir,
@@ -76,29 +72,12 @@ impl Sync {
     /// it the first pass is made at once and no check ever ends.
     async fn start(poll: bool) -> Self {
         let files = [("flagsets/s.yaml", SET.to_owned()), ("f.yaml", flag(1))];
-        Self::start_over(&files, &[], poll).await
-    }
-
-    /// The same over `files`, with the modification times of `written`.
-    async fn start_over(
-        files: &[(&str, String)],
-        written: &[(&str, std::time::SystemTime)],
-        poll: bool,
-    ) -> Self {
         let Prepared {
             dir,
             mut loader,
             state,
             ..
-        } = Rig::prepare(files, "").await;
-        for (name, when) in written {
-            std::fs::File::options()
-                .write(true)
-                .open(dir.path().join(name))
-                .unwrap()
-                .set_modified(*when)
-                .unwrap();
-        }
+        } = Rig::prepare(&files, "").await;
         let schedule = Arc::new(ManualWaiter::new());
         let interval = Arc::new(ManualWaiter::new());
         let slots = Arc::new(ManualWaiter::new());
@@ -127,7 +106,6 @@ impl Sync {
             settings: Arc::new(settings),
             ..state
         };
-        let held = state.clone();
         let (stop, stopped) = watch::channel(false);
         let mut tasks = Vec::new();
         if poll {
@@ -156,7 +134,6 @@ impl Sync {
             .await;
         }));
         let relay = Self {
-            state: held,
             base,
             client: reqwest::Client::new(),
             dir,
@@ -504,85 +481,4 @@ async fn the_date_is_the_modification_time_of_the_files() {
         }
         relay.finish().await;
     }
-}
-
-/// API keys of two flag sets, in base64.
-const KEY_OF_A: &str = "a2V5LW9mLWE=";
-const KEY_OF_B: &str = "a2V5LW9mLWI=";
-
-/// Two flag sets of one source each keep their own date, in `/info` and in what a client that names only a date is
-/// answered (semaphore `stage.dateOf`, a date for each flag set).
-#[tokio::test]
-async fn each_flag_set_keeps_its_own_date() {
-    let key = |encoded: &str| String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
-    let set = |name: &str, encoded: &str| {
-        format!(
-            "name: {name}\napiKeys: [{}]\nflags:\n  - key: {name}.yaml\n",
-            key(encoded)
-        )
-    };
-    let files = [
-        ("flagsets/a.yaml", set("a", KEY_OF_A)),
-        ("flagsets/b.yaml", set("b", KEY_OF_B)),
-        ("a.yaml", flag(1)),
-        ("b.yaml", flag(2)),
-    ];
-    let at = |secs| std::time::UNIX_EPOCH + Duration::from_secs(secs);
-    let (first, second) = (at(1_600_000_000), at(1_700_000_000));
-    let written = [
-        ("flagsets/a.yaml", first),
-        ("a.yaml", first),
-        ("flagsets/b.yaml", second),
-        ("b.yaml", second),
-    ];
-    let relay = Box::pin(Sync::start_over(&files, &written, true)).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ops = format!("http://{}", listener.local_addr().unwrap());
-    let (end, ended) = oneshot::channel::<()>();
-    let task = tokio::spawn(serve(
-        listener,
-        ops_router(relay.state.clone()),
-        async move {
-            let _ = ended.await;
-        },
-    ));
-    let answer = relay
-        .client
-        .get(format!("{ops}/info"))
-        .send()
-        .await
-        .unwrap();
-    let info: serde_json::Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
-    assert_eq!(
-        info["flagsets"],
-        serde_json::json!({"a": "2020-09-13T12:26:40Z", "b": "2023-11-14T22:13:20Z"}),
-        "{info}"
-    );
-    let _ = end.send(());
-    let _ = task.await;
-    // (the key of the flag set, query, behind)
-    let rows = [
-        (KEY_OF_A, "?flagConfigLastModified=1600000000", false),
-        (KEY_OF_A, "?flagConfigLastModified=1600000001", true),
-        (KEY_OF_B, "?flagConfigLastModified=1700000000", false),
-        (KEY_OF_B, "?flagConfigLastModified=1700000001", true),
-    ];
-    let mut looked = relay.schedule.waits();
-    for (encoded, query, behind) in rows {
-        relay.clock.advance(SECOND * 2);
-        let response = relay
-            .post(&format!("/ofrep/v1/evaluate/flags{query}"))
-            .header("X-API-Key", key(encoded))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 200, "{encoded} {query}");
-        if behind {
-            relay.passes(looked.saturating_add(1)).await;
-        }
-        let now = relay.schedule.waits();
-        assert_eq!(now > looked, behind, "{encoded} {query}");
-        looked = now;
-    }
-    relay.finish().await;
 }
