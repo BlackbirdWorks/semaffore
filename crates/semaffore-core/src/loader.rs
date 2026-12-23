@@ -3186,6 +3186,7 @@ impl Loader {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
                     self.made.entry_lists.insert(index, listing);
+        let mut prefix_unlisted = false;
                     (objects, true)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), true),
@@ -3217,6 +3218,7 @@ impl Loader {
                 if let Some((cached, fresh)) =
                     self.flag_file(&owner, &connection, info, failures).await
                 {
+                    prefix_unlisted |= entry.prefix.is_some();
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
@@ -3228,7 +3230,10 @@ impl Loader {
         }
         let version = version_of(&versions);
         self.lacks.flag_file = parts.is_empty() && all_listed;
-        self.lacks.unlisted = parts.is_empty() && !all_listed;
+        // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
+        // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
+        let nothing_held = prefix_unlisted && self.held_of(def).is_none();
+        self.lacks.unlisted = !all_listed && (parts.is_empty() || nothing_held);
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3502,10 +3507,10 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     self.build_partial = true;
-                    // a flag set that was never served holds only the providers of builds that were not
+                    // a set that holds nothing has only the providers of builds that were not served
+                    let holds = self.held_of(def).is_some();
                     let held = self.built_segments.get(&def.name);
-                    if let Some((_, handle)) = held.filter(|_| self.served.contains_key(&def.name))
-                    {
+                    if let Some((_, handle)) = held.filter(|_| holds) {
                         // a listing that failed shows nothing about its files: their documents stay known
                         if let Some(ids) = self.segment_ids.get(&def.name) {
                             self.touched.extend(ids.iter().cloned());
@@ -3525,8 +3530,8 @@ impl Loader {
                             good.map_or_else(BTreeMap::new, |good| good.segments.clone());
                         return Some(handle);
                     }
-                    // a taken-over flag set is not built without the segments that it was served with
-                    self.lacks.segments |= self.taken_of(def).is_some();
+                    // semaphore: the set serves its last good version, else nothing; never without these segments
+                    self.lacks.segments = true;
                     continue;
                 }
             };
@@ -3717,15 +3722,13 @@ impl Loader {
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = !self.served.contains_key(&def.name);
         if self.lacks.segments
-            || ((none_fresh || self.lacks.unlisted) && never_served)
+            || unlisted
+            || (none_fresh && never_served)
             || (self.lacks.flag_file && (never_served || !had_problem))
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments
-            || self.lacks.flag_file
-            || none_fresh
-            || (self.lacks.unlisted && never_served)
+        self.lacks.segments || self.lacks.flag_file || none_fresh || unlisted
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
@@ -3735,6 +3738,7 @@ impl Loader {
             .iter()
             .find(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| {
+        let unlisted = self.lacks.unlisted && self.held_of(def).is_none();
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
                 format!("{name}: {}", problem.reason)
             });
@@ -4164,6 +4168,48 @@ impl Loader {
         } else if self.note_over_bounds(def).await {
             self.touch_held(&def.name);
             self.keep_held(def, entries);
+        None
+    }
+
+    /// Keep what a build made. Only for a set that the claims let be served: a loser keeps what it served last and
+    /// tells the stores nothing (semaphore `choose`: `lastGood` and `good` move only for a chosen version).
+    fn commit_served(&mut self, def: &SetDef, pending: Pending) {
+        let Pending {
+            state,
+            made,
+            touched,
+            clean,
+            partial,
+        } = pending;
+        self.made = made;
+        self.build_partial = partial;
+        let without_segments = state.segments.is_none();
+        let was_served = self.served.insert(def.name.clone(), state).is_some();
+        self.served_place
+            .insert(def.name.clone(), (def.place, None));
+        self.note_date(&def.name);
+        // built from what the store holds now: the saved copy of the set stands in for nothing any more
+        if clean {
+            self.restored_records.remove(&def.name);
+            self.taken.remove(&def.name);
+        }
+        self.commit_made(&def.name);
+        let content = std::mem::take(&mut self.made.content);
+        self.good.insert(def.name.clone(), content);
+        self.tell_served(&def.name);
+        self.release_left(def, without_segments, was_served);
+        let built = self.built_objects(def);
+        self.served_objects.insert(def.name.clone(), built);
+        self.served_files.insert(def.name.clone(), touched);
+    }
+
+    /// The names of the flag sets of this pass that lose a claim: over all the places, when this is one lane.
+    fn lost_claims(&self, entries: &[LaneEntry]) -> BTreeSet<String> {
+        if let (Some(gather), Some(key)) = (&self.gather, &self.lane) {
+            return gather.lost(key.key(), entries);
+        }
+        let claimants = entries.iter().map(|entry| (entry, ()));
+        lanes::resolve(claimants, std::iter::empty()).1
         } else {
             return false;
         }

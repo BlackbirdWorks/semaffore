@@ -1622,11 +1622,11 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     .await;
     assert_eq!(
         value(&rig, "f").await,
-        Some(1),
-        "no segment of the refused build"
+        None,
+        "never served without its segments"
     );
     rig.loader.pass().await;
-    assert_eq!(value(&rig, "f").await, Some(1), "nor one pass later");
+    assert_eq!(value(&rig, "f").await, None, "nor one pass later");
     *mem.fail_prefix.lock().unwrap() = None;
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "listed again");
@@ -1640,6 +1640,42 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     let edit = format!("{set}segments:\n  - key: gone.yaml\n");
     refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
     assert_eq!(value(&rig, "f").await, None, "the prefix cannot be listed");
+}
+
+/// A flag set that holds nothing is not served from a part of its files (semaphore `resolveLoc`: an entry that cannot
+/// be listed is a problem of the flag set file).
+#[tokio::test]
+async fn a_set_never_served_is_not_served_while_an_entry_cannot_be_listed() {
+    struct Case {
+        name: &'static str,
+        set: String,
+        failing: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "one of two flag prefixes",
+            set: format!("{ENTRY_SET}a/\n  - prefix: b/\n"),
+            failing: "b/",
+        },
+        Case {
+            name: "a segments file",
+            set: format!("{ENTRY_SET}a/\nsegments:\n  - key: segs.yaml\n"),
+            failing: "segs.yaml",
+        },
+    ];
+    for case in cases {
+        let mem = segments_bucket();
+        mem.put("a/f.yaml", &flag_file(1));
+        mem.put("b/g.yaml", &named("g", 1));
+        mem.put("sets/s.yaml", &case.set);
+        *mem.fail_prefix.lock().unwrap() = Some(case.failing.to_owned());
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{}", case.name);
+        *mem.fail_prefix.lock().unwrap() = None;
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: listed", case.name);
+    }
 }
 
 /// A flag file that two flag sets name stands in for each with what that set served of it.

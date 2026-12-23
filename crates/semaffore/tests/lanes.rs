@@ -1580,7 +1580,7 @@ async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
 }
 
 /// What was taken over stands in the way of no other flag set file: one that defines the same name is built as any new
-/// one, also without the segments that cannot be listed.
+/// one: it serves nothing while its segments cannot be listed (semaphore `resolveLoc`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     let double = Double::new(SET, ONE);
@@ -1595,6 +1595,15 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/");
     let before = rig.status.passes();
     rig.respell();
+    rig.passes(before.saturating_add(2)).await;
+    assert_eq!(rig.serves("x"), None, "never without its segments");
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![SetSource {
+        connection: "c0".to_owned(),
+        prefix: Some("sets/".to_owned()),
+        key: None,
+    }]);
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(2), "the earlier file is served");
     rig.stopped().await;
