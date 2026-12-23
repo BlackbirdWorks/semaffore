@@ -123,8 +123,9 @@ S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds 
 evaluation context, targeting key, flag value, credential or error text.
 
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
-`warn`, and the OpenTelemetry libraries at `error` (the OTLP exporter quotes the text of a collector's partial success
-at `warn`, which only the filter can keep out of the log). No level opens the wire logs of a client library.
+`warn`, and the AWS SDK and the OpenTelemetry libraries at `error` (the SDK quotes an STS refusal, with the role and
+the external id, and the OTLP exporter the text of a collector's partial success, both at `warn`, which only the filter
+can keep out of the log). No level opens the wire logs of a client library.
 
 ## Differential test
 

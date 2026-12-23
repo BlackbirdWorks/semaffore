@@ -119,8 +119,8 @@ impl Clock for WallClock {
 
 /// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
 ///
-/// The other crates are the AWS SDK, the Valkey client, the OTLP exporter, `hyper`, `h2` and `rustls`, whatever the
-/// file asks for; the OpenTelemetry libraries are held at `error`. The client
+/// The other crates are the Valkey client, `hyper`, `h2` and `rustls`, whatever the
+/// file asks for; the AWS SDK and the OpenTelemetry libraries are held at `error`. The client
 /// libraries log what they send at `debug` and `trace`: the signed request of the AWS SDK holds the access key id, a
 /// Valkey `AUTH` the password, an OTLP request its headers. Go parity: semaphore never turns the request logging of
 /// its clients on, so no wire log of a client appears at any level. One place, so no level can open the door.
@@ -142,6 +142,11 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     ] {
         filter = filter.with_target(krate, level);
     }
+    // an STS refusal, which quotes the role and the external id, and the provider of a shared profile are `warn` lines
+    // of the AWS SDK: only `error` passes. A target is matched by its prefix, so `aws_smithy` covers `aws_smithy_*`
+    for krate in AWS_TARGETS {
+        filter = filter.with_target(krate, tracing::Level::ERROR);
+    }
     // the OpenTelemetry libraries log under targets of their own (`opentelemetry-otlp` with a hyphen: the library sets
     // it by hand). The exporter quotes the text a collector puts in `partial_success.error_message` at `warn`, inside
     // the library, where the wrapper of the exporter cannot redact it: only `error` passes, and the relay tells the
@@ -151,6 +156,16 @@ pub fn log_filter(level: tracing::Level) -> tracing_subscriber::filter::Targets 
     }
     filter
 }
+
+/// The log targets of the AWS SDK.
+const AWS_TARGETS: [&str; 6] = [
+    "aws_config",
+    "aws_credential_types",
+    "aws_runtime",
+    "aws_sdk",
+    "aws_sigv4",
+    "aws_smithy",
+];
 
 /// The log targets of the OpenTelemetry libraries.
 const OTEL_TARGETS: [&str; 7] = [

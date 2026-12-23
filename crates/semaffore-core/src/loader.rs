@@ -108,6 +108,8 @@ pub struct UndefinedSegment {
     pub segment: String,
 }
 
+/// A place that could not be listed: the name of its connection and the reason.
+type ListingFailure = (String, String);
 type ObjectId = (String, String);
 /// The object and the version of its content that a parse reads.
 type ParseOf = (ObjectId, Version);
@@ -949,7 +951,7 @@ pub struct Loader {
     folders: prefetch::Folders,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
-    listing_failures: Vec<String>,
+    listing_failures: Vec<ListingFailure>,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
@@ -963,7 +965,7 @@ pub struct Loader {
     unclaimed: Unlisted,
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
-    told_listing: Vec<String>,
+    told_listing: Vec<ListingFailure>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read: SetRead,
     // the last state of each flag set that was served from files that read now
@@ -1828,7 +1830,8 @@ impl Loader {
             source: format!("{connection}/{part}"),
             code,
         });
-        self.listing_failures.push(err.to_string());
+        self.listing_failures
+            .push((connection.to_owned(), err.to_string()));
     }
 
     /// The rules that use a segment nobody defines: kept, they match nobody (as semaphore, which only warns). One entry
@@ -1870,10 +1873,15 @@ impl Loader {
     fn over_budget(&mut self, index: usize, files: usize, keys: usize) -> bool {
         let prefix = self.cfg.set_sources.get(index).and_then(|spec| {
             let prefix = spec.prefix.as_deref()?;
-            Some(format!("{}/{prefix}", spec.connection))
+            Some((
+                spec.connection.clone(),
+                format!("{}/{prefix}", spec.connection),
+            ))
         });
         let max_keys = self.max_keys();
-        let Some(source) = prefix.filter(|_| files > self.max_objects || keys > max_keys) else {
+        let Some((connection, source)) =
+            prefix.filter(|_| files > self.max_objects || keys > max_keys)
+        else {
             return false;
         };
         self.listing = Listing::Failed;
@@ -1887,11 +1895,12 @@ impl Loader {
                 "over-budget"
             },
         });
-        self.listing_failures.push(if keys > max_keys {
+        let reason = if keys > max_keys {
             format!("more than {max_keys} keys under the prefix")
         } else {
             format!("{files} flag set files, the limit is {}", self.max_objects)
-        });
+        };
+        self.listing_failures.push((connection, reason));
         true
     }
 
@@ -3251,8 +3260,8 @@ impl Loader {
     /// Tell of the listings that failed, when they changed.
     fn tell_listing_failures(&mut self) {
         if self.listing_failures != self.told_listing {
-            for text in &self.listing_failures {
-                tracing::warn!(error = %text, "a flag source could not be listed, its flag sets stay as they are");
+            for (connection, text) in &self.listing_failures {
+                tracing::warn!(connection = %connection, error = %text, "a flag source could not be listed, its flag sets stay as they are");
             }
             self.told_listing.clone_from(&self.listing_failures);
         }
