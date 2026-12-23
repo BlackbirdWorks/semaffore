@@ -140,6 +140,8 @@ public sealed class Relay : IDisposable
         {
             if (process.HasExited)
             {
+                // waits for the output readers: what the relay said last may not be in the log before that
+                process.WaitForExit();
                 Directory.Delete(work, true);
                 throw new RelayExitedException($"relay exited ({process.ExitCode}): {relay.Log}");
             }

@@ -171,126 +171,129 @@ public class OfrepProviderTests
     private static string ErrorName(ErrorType type) =>
         string.Concat(type.ToString().Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + c : c.ToString())).ToUpperInvariant();
 
-    [TestCaseSource(nameof(Cases))]
-    public async Task SingleEvaluation(Scenario s)
-    {
-        Interlocked.Increment(ref _ran);
-        var ctx = ContextOf(s.Context);
-        var errorCode = s.Body["errorCode"]?.GetValue<string>();
-        var hasValue = errorCode == null && s.Body.ContainsKey("value");
-        // the default differs from the expected value, so a value that came from the default fails
-        JsonNode? fallback;
-        JsonNode? got;
-        ErrorType gotError;
-        string? gotMessage, gotVariant, gotReason;
-        ImmutableMetadata? gotMetadata;
+    /// <summary>What one evaluation gave, and the default it was asked with.</summary>
+    private sealed record Evaluated(JsonNode? Fallback, JsonNode? Value, ErrorType Error, string? Message,
+        string? Variant, string? Reason, ImmutableMetadata? Metadata);
 
+    private static Evaluated Of<T>(FlagEvaluationDetails<T> d, JsonNode fallback, JsonNode? value) =>
+        new(fallback, value, d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
+
+    // the default differs from the expected value, so a value that came from the default fails
+    private async Task<Evaluated> Evaluate(Scenario s)
+    {
+        var ctx = ContextOf(s.Context);
         switch (KindOf(s))
         {
             case "integer":
             {
-                fallback = JsonValue.Create((double)DefaultNumber);
                 var d = await _client.GetIntegerDetailsAsync(s.Flag, DefaultNumber, ctx);
-                got = JsonValue.Create((double)d.Value);
-                (gotError, gotMessage, gotVariant, gotReason, gotMetadata) = (d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
-                break;
+                return Of(d, JsonValue.Create((double)DefaultNumber), JsonValue.Create((double)d.Value));
             }
             case "float":
             {
-                fallback = JsonValue.Create((double)DefaultNumber);
                 var d = await _client.GetDoubleDetailsAsync(s.Flag, DefaultNumber, ctx);
-                got = JsonValue.Create(d.Value);
-                (gotError, gotMessage, gotVariant, gotReason, gotMetadata) = (d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
-                break;
+                return Of(d, JsonValue.Create((double)DefaultNumber), JsonValue.Create(d.Value));
             }
             case "string":
             {
-                fallback = JsonValue.Create(DefaultString);
                 var d = await _client.GetStringDetailsAsync(s.Flag, DefaultString, ctx);
-                got = JsonValue.Create(d.Value);
-                (gotError, gotMessage, gotVariant, gotReason, gotMetadata) = (d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
-                break;
+                return Of(d, JsonValue.Create(DefaultString)!, JsonValue.Create(d.Value));
             }
             case "object":
             {
-                var defaultObject = new JsonObject { ["default"] = true };
-                fallback = defaultObject;
-                var d = await _client.GetObjectDetailsAsync(s.Flag, ToValue(defaultObject), ctx);
-                got = Plain(d.Value);
-                (gotError, gotMessage, gotVariant, gotReason, gotMetadata) = (d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
-                break;
+                var fallback = new JsonObject { ["default"] = true };
+                var d = await _client.GetObjectDetailsAsync(s.Flag, ToValue(fallback), ctx);
+                return Of(d, fallback, Plain(d.Value));
             }
             default:
             {
                 var wantTrue = s.Body["value"]?.GetValue<bool>() == true;
-                fallback = JsonValue.Create(!wantTrue);
                 var d = await _client.GetBooleanDetailsAsync(s.Flag, !wantTrue, ctx);
-                got = JsonValue.Create(d.Value);
-                (gotError, gotMessage, gotVariant, gotReason, gotMetadata) = (d.ErrorType, d.ErrorMessage, d.Variant, d.Reason, d.FlagMetadata);
-                break;
+                return Of(d, JsonValue.Create(!wantTrue), JsonValue.Create(d.Value));
             }
         }
+    }
 
-        Assert.That(Canonical(got), Is.EqualTo(Canonical(hasValue ? s.Body["value"] : fallback)), "value");
-        if (errorCode != null)
+    private static void AssertError(Scenario s, string errorCode, Evaluated got)
+    {
+        if (Answers.TryGetValue(s.Name, out var answer))
         {
-            if (Answers.TryGetValue(s.Name, out var answer))
+            lock (Answered)
             {
-                lock (Answered)
-                {
-                    Answered.Add(s.Name);
-                }
-
-                Assert.That(gotReason, Is.EqualTo(answer["reason"]?.GetValue<string>()), "reason");
-                Assert.That(ErrorName(gotError), Is.EqualTo(answer["errorCode"]!.GetValue<string>()), "error code");
-            }
-            else
-            {
-                Assert.That(gotReason, Is.EqualTo(Reason.Error), "reason");
-                Assert.That(ErrorName(gotError), Is.EqualTo(errorCode), "error code");
+                Answered.Add(s.Name);
             }
 
-            Assert.That(gotMessage, Is.Not.Null);
+            Assert.That(got.Reason, Is.EqualTo(answer["reason"]?.GetValue<string>()), "reason");
+            Assert.That(ErrorName(got.Error), Is.EqualTo(answer["errorCode"]!.GetValue<string>()), "error code");
         }
         else
         {
-            Assert.That(gotVariant, Is.EqualTo(s.Body["variant"]?.GetValue<string>()), "variant");
-            Assert.That(gotReason, Is.EqualTo(s.Body["reason"]?.GetValue<string>()), "reason");
-            Assert.That(gotError, Is.EqualTo(ErrorType.None), "error code");
+            Assert.That(got.Reason, Is.EqualTo(Reason.Error), "reason");
+            Assert.That(ErrorName(got.Error), Is.EqualTo(errorCode), "error code");
         }
 
+        Assert.That(got.Message, Is.Not.Null);
+    }
+
+    private static void AssertMetadata(Scenario s, ImmutableMetadata? gotMetadata)
+    {
         // a scenario without metadata does not check it; the provider keeps what the relay sends
-        if (s.Metadata != null)
+        if (s.Metadata == null)
         {
-            Assert.That(gotMetadata, Is.Not.Null);
-            foreach (var (key, want) in s.Metadata)
-            {
-                var wantValue = want!.AsValue();
-                if (wantValue.TryGetValue<bool>(out var wantBool))
-                {
-                    Assert.That(gotMetadata!.GetBool(key), Is.EqualTo(wantBool), $"metadata {key}");
-                }
-                else if (wantValue.TryGetValue<string>(out var wantString))
-                {
-                    Assert.That(gotMetadata!.GetString(key), Is.EqualTo(wantString), $"metadata {key}");
-                }
-                else if (wantValue.TryGetValue<int>(out var wantInt))
-                {
-                    Assert.That(gotMetadata!.GetInt(key), Is.EqualTo(wantInt), $"metadata {key}");
-                }
-                else
-                {
-                    Assert.That(gotMetadata!.GetDouble(key), Is.EqualTo(wantValue.GetValue<double>()), $"metadata {key}");
-                }
-            }
+            return;
+        }
 
-            foreach (var key in s.AbsentMetadata)
+        Assert.That(gotMetadata, Is.Not.Null);
+        foreach (var (key, want) in s.Metadata)
+        {
+            var wantValue = want!.AsValue();
+            if (wantValue.TryGetValue<bool>(out var wantBool))
             {
-                Assert.That(gotMetadata!.GetBool(key), Is.Null, $"metadata {key}");
-                Assert.That(gotMetadata.GetString(key), Is.Null, $"metadata {key}");
-                Assert.That(gotMetadata.GetInt(key), Is.Null, $"metadata {key}");
-                Assert.That(gotMetadata.GetDouble(key), Is.Null, $"metadata {key}");
+                Assert.That(gotMetadata!.GetBool(key), Is.EqualTo(wantBool), $"metadata {key}");
+            }
+            else if (wantValue.TryGetValue<string>(out var wantString))
+            {
+                Assert.That(gotMetadata!.GetString(key), Is.EqualTo(wantString), $"metadata {key}");
+            }
+            else if (wantValue.TryGetValue<int>(out var wantInt))
+            {
+                Assert.That(gotMetadata!.GetInt(key), Is.EqualTo(wantInt), $"metadata {key}");
+            }
+            else
+            {
+                Assert.That(gotMetadata!.GetDouble(key), Is.EqualTo(wantValue.GetValue<double>()), $"metadata {key}");
             }
         }
+
+        foreach (var key in s.AbsentMetadata)
+        {
+            Assert.That(gotMetadata!.GetBool(key), Is.Null, $"metadata {key}");
+            Assert.That(gotMetadata.GetString(key), Is.Null, $"metadata {key}");
+            Assert.That(gotMetadata.GetInt(key), Is.Null, $"metadata {key}");
+            Assert.That(gotMetadata.GetDouble(key), Is.Null, $"metadata {key}");
+        }
+    }
+
+    [TestCaseSource(nameof(Cases))]
+    public async Task SingleEvaluation(Scenario s)
+    {
+        Interlocked.Increment(ref _ran);
+        var got = await Evaluate(s);
+        var errorCode = s.Body["errorCode"]?.GetValue<string>();
+        var hasValue = errorCode == null && s.Body.ContainsKey("value");
+
+        Assert.That(Canonical(got.Value), Is.EqualTo(Canonical(hasValue ? s.Body["value"] : got.Fallback)), "value");
+        if (errorCode != null)
+        {
+            AssertError(s, errorCode, got);
+        }
+        else
+        {
+            Assert.That(got.Variant, Is.EqualTo(s.Body["variant"]?.GetValue<string>()), "variant");
+            Assert.That(got.Reason, Is.EqualTo(s.Body["reason"]?.GetValue<string>()), "reason");
+            Assert.That(got.Error, Is.EqualTo(ErrorType.None), "error code");
+        }
+
+        AssertMetadata(s, got.Metadata);
     }
 }

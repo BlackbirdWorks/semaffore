@@ -98,6 +98,8 @@ final class Relay implements AutoCloseable {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_TIMEOUT_MS);
         while (true) {
             if (!process.isAlive()) {
+                // the reader ends with the output; what the relay said last may not be in the log before that
+                reader.join();
                 relay.cleanup();
                 throw new RelayExited("relay exited (" + process.exitValue() + "): " + relay.log);
             }
