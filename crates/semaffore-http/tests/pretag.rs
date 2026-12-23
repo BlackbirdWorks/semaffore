@@ -127,6 +127,8 @@ fn relay_with(yaml: &str, size: usize) -> Relay {
     registry.store(served(yaml, "user-9"));
     let memo = Arc::new(TagMemo::new(size));
     let usage = Arc::new(UsageLedger::new());
+    // the handlers are called without the router, which does this for a relay
+    registry.count_into(Arc::clone(&usage));
     let clock = Arc::new(StepClock::default());
     let settings = Settings {
         tag_memo: Arc::clone(&memo),
