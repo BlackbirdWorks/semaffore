@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The part of the relay that does background work (`semaphore.component`, Go `tracing.Component*`).
@@ -380,18 +381,43 @@ pub type SharedTracer = Arc<dyn Tracer>;
 /// assert!(!PassTrace::default().current().is_on());
 /// ```
 #[derive(Debug, Clone, Default)]
-pub struct PassTrace(Arc<Mutex<HashMap<Option<tokio::task::Id>, Trace>>>);
+pub struct PassTrace {
+    open: Arc<Mutex<OpenPasses>>,
+    next: Arc<AtomicU64>,
+}
+
+/// The open root spans of each task, the oldest first: a connection pass of the segments has two at once, and its one
+/// pipelined call is told under the first.
+type OpenPasses = HashMap<Option<tokio::task::Id>, Vec<(u64, Component, Trace)>>;
 
 impl PassTrace {
     /// The handle that starts children of the pass of this task.
     #[must_use]
     pub fn current(&self) -> Trace {
-        self.0
+        self.of(Component::FlagSource)
+    }
+
+    /// The handle that starts children of the segment pass of this task; off outside one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::PassTrace;
+    ///
+    /// assert!(!PassTrace::default().current_segments().is_on());
+    /// ```
+    #[must_use]
+    pub fn current_segments(&self) -> Trace {
+        self.of(Component::Segments)
+    }
+
+    fn of(&self, component: Component) -> Trace {
+        self.open
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&tokio::task::try_id())
-            .cloned()
-            .unwrap_or_else(Trace::off)
+            .and_then(|open| open.iter().find(|(_, of, _)| *of == component))
+            .map_or_else(Trace::off, |(_, _, trace)| trace.clone())
     }
 
     /// `tracer` for the loader whose passes this value follows: the same spans, and the flag source root span is the
@@ -413,20 +439,24 @@ struct Following {
 impl Following {
     fn hold(&self, component: Component, span: Box<dyn Span>) -> Box<dyn Span> {
         match component {
-            Component::FlagSource => {
+            Component::FlagSource | Component::Segments => {
                 let task = tokio::task::try_id();
+                let id = self.pass.next.fetch_add(1, Ordering::Relaxed);
                 self.pass
-                    .0
+                    .open
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(task, span.trace());
+                    .entry(task)
+                    .or_default()
+                    .push((id, component, span.trace()));
                 Box::new(PassSpan {
                     span,
                     task,
+                    id,
                     pass: self.pass.clone(),
                 })
             }
-            Component::Exporter | Component::Segments | Component::ConfigSync => span,
+            Component::Exporter | Component::ConfigSync => span,
         }
     }
 }
@@ -463,16 +493,23 @@ impl Tracer for Following {
 struct PassSpan {
     span: Box<dyn Span>,
     task: Option<tokio::task::Id>,
+    id: u64,
     pass: PassTrace,
 }
 
 impl PassSpan {
     fn clear(&self) {
-        self.pass
-            .0
+        let mut open = self
+            .pass
+            .open
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.task);
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(passes) = open.get_mut(&self.task) {
+            passes.retain(|(id, _, _)| *id != self.id);
+            if passes.is_empty() {
+                open.remove(&self.task);
+            }
+        }
     }
 }
 

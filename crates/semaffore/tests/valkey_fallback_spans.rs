@@ -13,7 +13,7 @@ use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_config::{Bootstrap, Connection, ValkeyConnection};
 use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store};
-use semaffore_core::trace::{Component, Tracer};
+use semaffore_core::trace::{Component, PassTrace, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualWaiter, free_port, wait_until};
 use semaffore_valkey::{DialTracer, GlideOptions, RetryWaiter, ValkeyStore};
@@ -378,4 +378,67 @@ async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
         .unwrap();
     assert_eq!(span.span_kind, SpanKind::Internal);
     assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+}
+
+// the names and sizes are those of the client spans of semaphore for the same keys
+#[tokio::test]
+async fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
+    let server = Server::start_as(false).await;
+    let set = "semaphore:segment:{snap}";
+    server.cli(&["SADD", set, "a"]);
+    let pass = PassTrace::default();
+    let options = GlideOptions {
+        pass_trace: pass.clone(),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", &connection(server.port), &options)
+        .await
+        .unwrap();
+    assert!(store.wait_up(Duration::from_secs(30)).await);
+    let exporter = InMemorySpanExporter::default();
+    let tracer = pass.follow(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(),
+        exporter.clone(),
+    )));
+    let root = tracer.background(Component::Segments, "snapshot refresh");
+    let meta = ["semaphore:segment:{always}:meta".to_owned()];
+    store.members(set).await.unwrap();
+    store
+        .version("semaphore:segment:snap:version")
+        .await
+        .unwrap();
+    store.size(set).await.unwrap();
+    store.metadata(&meta).await.unwrap();
+    drop(root);
+    // outside a pass nothing is traced
+    store.size(set).await.unwrap();
+    let spans = exporter.get_finished_spans().unwrap();
+    let root = spans
+        .iter()
+        .find(|span| span.name == "segments snapshot refresh")
+        .unwrap();
+    let got: Vec<(String, bool, Option<String>)> = spans
+        .iter()
+        .filter(|span| span.span_kind == SpanKind::Client)
+        .map(|span| {
+            let size = span
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == "db.stmt_size")
+                .map(|kv| kv.value.to_string());
+            (
+                span.name.to_string(),
+                span.parent_span_id == root.span_context.span_id(),
+                size,
+            )
+        })
+        .collect();
+    let want = [
+        ("SSCAN", "39"),
+        ("GET", "33"),
+        ("SCARD", "29"),
+        ("HMGET", "76"),
+    ]
+    .map(|(name, size)| (name.to_owned(), true, Some(size.to_owned())));
+    assert_eq!(got, want);
 }

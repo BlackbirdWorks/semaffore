@@ -34,11 +34,12 @@ use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::segments::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
-    client_span,
+    client_span, sent_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, Component, SharedTracer, SpanKind, Trace};
+use semaffore_core::trace::{Attr, Child, Component, PassTrace, SharedTracer, SpanKind, Trace};
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 
 mod connector;
 pub mod shards;
@@ -117,6 +118,8 @@ pub enum ValkeyBuildError {
 /// Deployment settings that the bootstrap does not carry (yet).
 #[derive(Debug, Clone, Default)]
 pub struct GlideOptions {
+    /// The segment pass that the calls of the background work are told under.
+    pub pass_trace: PassTrace,
     /// Use the cluster client without asking the server. When unset, the server is asked at the connect whether it is
     /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
     pub cluster: bool,
@@ -345,6 +348,7 @@ pub struct ValkeyStore {
     late: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Whether the connection was made, as lookups wait for it (Go: `connection.first`).
     phases: Arc<connector::Phases>,
+    pass_trace: PassTrace,
     read_retry: bool,
     /// The reconnect wait the client was configured with.
     reconnect: Option<glide::BackoffStrategy>,
@@ -1075,6 +1079,7 @@ impl ValkeyStore {
             cluster_link,
             late: Mutex::new(Some(connector)),
             phases,
+            pass_trace: options.pass_trace.clone(),
             tx: Arc::new(Transaction {
                 on: AtomicBool::new(conn.atomic.unwrap_or(true)),
                 explicit: conn.atomic.is_some(),
@@ -1375,7 +1380,8 @@ impl ValkeyStore {
         let mut ping = pipe();
         ping.cmd("PING");
         let limit = self.io_timeout.max(Duration::from_secs(1));
-        match tokio::time::timeout(limit, self.run(&ping)).await {
+        let send = tokio::time::timeout(limit, self.run(&ping));
+        match self.reported(&[vec!["PING"]], false, send).await {
             Ok(Ok(_)) => {
                 self.note(true);
                 Check::Passed
@@ -1404,7 +1410,9 @@ impl ValkeyStore {
         };
         let mut pipeline = pipe();
         pipeline.cmd("HMGET").arg(&key).arg("version");
-        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await {
+        let words = [vec!["HMGET", key.as_str(), "version"]];
+        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+        match self.reported(&words, false, send).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => match err.err_code() {
                     "WRONGTYPE" => Check::Passed,
@@ -1453,8 +1461,10 @@ impl ValkeyStore {
             return Check::Failed(Class::NotUsed, "");
         };
         for (name, words) in probe_commands(plan, false) {
-            let pipeline = pipeline_of(&[words]);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let pipeline = pipeline_of(std::slice::from_ref(&words));
+            let listed = [words.iter().map(String::as_str).collect()];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&listed, false, send).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
@@ -1478,7 +1488,12 @@ impl ValkeyStore {
         let calls = groups.iter().map(|group| async move {
             let mut pipeline = pipeline_of(group);
             pipeline.atomic();
-            tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await
+            let listed: Vec<Vec<&str>> = group
+                .iter()
+                .map(|words| words.iter().map(String::as_str).collect())
+                .collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            self.reported(&listed, true, send).await
         });
         let mut denied = false;
         for answer in futures::future::join_all(calls).await {
@@ -1994,6 +2009,27 @@ impl ValkeyStore {
         decode_replies(commands, values)
     }
 
+    /// One send of background work with its client span under the segment pass of this task.
+    async fn reported(
+        &self,
+        commands: &[Vec<&str>],
+        atomic: bool,
+        send: impl Future<Output = Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>>,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let trace = self.pass_trace.current_segments();
+        let mut call = ClientCall::new(sent_span(&trace, "valkey", atomic, commands));
+        let answer = send.await;
+        match &answer {
+            Ok(Ok(values)) => {
+                call.ended = true;
+                Self::settle(&mut call.span, values);
+            }
+            Ok(Err(_)) => call.failed(FAILED, "the call failed"),
+            Err(_) => call.failed(TIMED_OUT, "the call timed out"),
+        }
+        answer
+    }
+
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
         let mut members = HashSet::new();
         let mut cursor = String::from("0");
@@ -2005,7 +2041,10 @@ impl ValkeyStore {
                 .arg(&cursor)
                 .arg("COUNT")
                 .arg(SCAN_COUNT);
-            let page = tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await;
+            let count = SCAN_COUNT.to_string();
+            let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let page = self.reported(&words, false, send).await;
             let values = match page {
                 Ok(Ok(values)) => values,
                 Ok(Err(err)) => {
@@ -2135,7 +2174,9 @@ impl Store for ValkeyStore {
         Box::pin(async move {
             let mut pipeline = pipe();
             pipeline.cmd("SCARD").arg(key);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let words = [vec!["SCARD", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     match values.into_iter().next() {
@@ -2176,8 +2217,9 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
-            {
+            let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
                     Ok(values.iter().map(decode_meta).collect())
@@ -2223,8 +2265,11 @@ impl Store for ValkeyStore {
                     command.arg(field);
                 }
             }
-            match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await
-            {
+            let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
+            let words: Vec<Vec<&str>> =
+                gets.chain(meta.iter().map(|key| meta_words(key))).collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
                     let (gets, hashes) = values.split_at(versions.len());
@@ -2253,7 +2298,9 @@ impl Store for ValkeyStore {
         Box::pin(async move {
             let mut pipeline = pipe();
             pipeline.cmd("GET").arg(key);
-            match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            let words = [vec!["GET", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
                     match values.into_iter().next() {
@@ -2279,6 +2326,11 @@ impl Store for ValkeyStore {
             }
         })
     }
+}
+
+/// The words of the `HMGET` of one metadata key.
+fn meta_words(key: &str) -> Vec<&str> {
+    ["HMGET", key].into_iter().chain(META_FIELDS).collect()
 }
 
 /// The batches of a lookup call on a cluster (semaphore `groupsOf`), each the places of its commands of one hash slot:

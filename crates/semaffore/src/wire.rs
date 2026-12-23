@@ -258,7 +258,7 @@ pub async fn from_bootstrap_traced(
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     let mut limits: Vec<RequestLimit> = Vec::new();
-    let pass_trace = PassTrace::default();
+    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     for (name, connection) in &bootstrap.connections {
         match connection {
             Connection::File(file) => {
@@ -284,7 +284,7 @@ pub async fn from_bootstrap_traced(
                     (name, valkey),
                     call_timeout(bootstrap),
                     &mut gates,
-                    dial_tracer.clone(),
+                    &store_options,
                 )
                 .await?;
                 if store.read_only_endpoint() {
@@ -708,18 +708,25 @@ struct Gates {
     checks: Vec<(String, Arc<dyn Awaited>)>,
 }
 
+/// The options of the connections of the segments: where their dials and their background calls are told.
+fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions) {
+    let pass_trace = PassTrace::default();
+    let options = GlideOptions {
+        dial_tracer,
+        pass_trace: pass_trace.clone(),
+        ..GlideOptions::default()
+    };
+    (pass_trace, options)
+}
+
 async fn valkey_store(
     (name, valkey): (&str, &semaffore_config::ValkeyConnection),
     call_timeout: Duration,
     gates: &mut Gates,
-    dial_tracer: Option<DialTracer>,
+    options: &GlideOptions,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
-    let options = GlideOptions {
-        dial_tracer,
-        ..GlideOptions::default()
-    };
     let store = Arc::new(
-        Box::pin(ValkeyStore::connect_with(name, valkey, &options))
+        Box::pin(ValkeyStore::connect_with(name, valkey, options))
             .await?
             .with_call_timeout(call_timeout),
     );

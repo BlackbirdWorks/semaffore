@@ -17,7 +17,7 @@ use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
     StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check_counted,
-    run_holder, run_meta_watch,
+    run_holder_traced, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
@@ -341,8 +341,8 @@ pub async fn run_with(
     )
     .await?;
     let (stop, stopped) = watch::channel(false);
-    let watchers = spawn_meta_watchers(connections, &registry, &stopped);
-    let holder = spawn_holder(&registry, &stopped);
+    let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
+    let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
     let (failed_tx, failed_rx) = tokio::sync::oneshot::channel::<StartFailed>();
@@ -942,18 +942,31 @@ async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) ->
     false
 }
 
+/// The background work of the segments, traced under `pass_trace` so that the stores tell of their calls.
+fn spawn_segment_work(
+    (connections, registry): (Vec<String>, &Arc<Registry>),
+    stopped: &watch::Receiver<bool>,
+    (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
+) -> (Vec<JoinHandle<()>>, JoinHandle<()>) {
+    let tracer = tracer.map(|tracer| pass_trace.follow(Arc::clone(tracer)));
+    let watchers = spawn_meta_watchers(connections, registry, stopped, tracer.as_ref());
+    (watchers, spawn_holder(registry, stopped, tracer))
+}
+
 /// The versions and the metadata of the segment writer: one task for each connection, at the shortest `version.interval`
 /// of its segments (5 s by default), off the flag pass.
 fn spawn_meta_watchers(
     connections: Vec<String>,
     registry: &Arc<Registry>,
     stopped: &watch::Receiver<bool>,
+    tracer: Option<&SharedTracer>,
 ) -> Vec<JoinHandle<()>> {
     connections
         .into_iter()
         .map(|connection| {
             let registry = Arc::clone(registry);
             let stop = stopped.clone();
+            let tracer = tracer.cloned();
             // the spread of the first poll of a binding: random in [0, limit), as semaphore `RandomSpread`
             let mut spread = Spread::new(seed());
             tokio::spawn(async move {
@@ -961,7 +974,7 @@ fn spawn_meta_watchers(
                     connection,
                     registry,
                     on_pass: Arc::new(|_| {}),
-                    tracer: None,
+                    tracer,
                 };
                 run_meta_watch(
                     watch,
@@ -1113,11 +1126,15 @@ fn start_gate(
 }
 
 /// The task that keeps the published snapshot fresh.
-fn spawn_holder(registry: &Arc<Registry>, stopped: &watch::Receiver<bool>) -> JoinHandle<()> {
+fn spawn_holder(
+    registry: &Arc<Registry>,
+    stopped: &watch::Receiver<bool>,
+    tracer: Option<SharedTracer>,
+) -> JoinHandle<()> {
     let registry = Arc::clone(registry);
     let stopped = stopped.clone();
     tokio::spawn(async move {
-        run_holder(registry, &TimerWaiter, stopped).await;
+        run_holder_traced(registry, &TimerWaiter, stopped, tracer).await;
     })
 }
 

@@ -825,6 +825,50 @@ fn segment_fields(info: &serde_json::Value) -> serde_json::Value {
     got.into()
 }
 
+/// An OTLP collector double: keeps every byte it is sent and answers each request with 200.
+fn collector() -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
+    use std::io::{Read as _, Write as _};
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut buf = vec![0_u8; 64 * 1024];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if whole(&request) {
+                    break;
+                }
+            }
+            kept.lock().unwrap().extend_from_slice(&request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (port, seen)
+}
+
+/// Is the request here with all of its body?
+fn whole(request: &[u8]) -> bool {
+    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    request.len() >= end.saturating_add(4).saturating_add(length)
+}
+
 struct Running(std::process::Child);
 
 impl Drop for Running {
@@ -832,6 +876,68 @@ impl Drop for Running {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+const SNAP_SET: &str = "semaphore:segment:{snap}";
+const ALWAYS_SET: &str = "semaphore:segment:{always}";
+const ALWAYS_META: &str = "semaphore:segment:{always}:meta";
+
+/// The version key of one set, and the members and the writer's metadata of another.
+fn seed_the_sets(server: &Server) {
+    server.cli(&["SET", "semaphore:segment:snap:version", "1"]);
+    server.cli(&["SADD", ALWAYS_SET, "z"]);
+    server.cli(&[
+        "HSET",
+        ALWAYS_META,
+        "version",
+        "4",
+        "updatedAt",
+        "2026-12-20T10:00:00.5+02:00",
+        "members",
+        "7",
+        "layout",
+        "set",
+        "mode",
+        "snapshot",
+    ]);
+}
+
+/// The flag file, the segments file and the flag set file of the rows.
+fn segment_files() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    for (file, text) in [
+        (
+            "f.yaml",
+            "f:\n  colour: blue\n  variations: {on: true, off: false}\n  targeting:\n    - query: targetingKey in segment(\"look\")\n      variation: on\n    - query: targetingKey in segment(\"snap\")\n      variation: on\n    - query: targetingKey in segment(\"always\")\n      variation: on\n  defaultRule: {variation: off}\n",
+        ),
+        (
+            "segs.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nflavour: x\nsegments:\n  - {name: snap, connection: v, mode: snapshot, key: \"semaphore:segment:{snap}\", version: {key: \"semaphore:segment:snap:version\", interval: 1s}}\n  - {name: always, connection: v, mode: snapshot, key: \"semaphore:segment:{always}\"}\n  - {name: look, connection: v, mode: lookup, key: \"semaphore:segment:{look}\", version: {key: \"semaphore:segment:look:version\", interval: 1s}}\n",
+        ),
+        (
+            "flagsets/s.yaml",
+            "name: s\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+    dir
+}
+
+/// The names of spans and commands that no export holds yet.
+fn not_exported(exported: &std::sync::Mutex<Vec<u8>>) -> Vec<&'static str> {
+    let text = String::from_utf8_lossy(&exported.lock().unwrap()).into_owned();
+    [
+        "segments snapshot refresh",
+        "segments version check",
+        "segments hold refresh",
+        "SSCAN",
+        "HMGET",
+    ]
+    .into_iter()
+    .filter(|name| !text.contains(name))
+    .collect()
 }
 
 // the `want` of each row is what semaphore served for the same files and the same store
@@ -856,50 +962,18 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
     ];
     for case in cases {
         let server = Server::start("info", None).await;
-        let snap = "semaphore:segment:{snap}";
         if case.break_the_set {
-            server.cli(&["SET", snap, "text"]);
+            server.cli(&["SET", SNAP_SET, "text"]);
         } else {
-            server.cli(&["SADD", snap, "a", "b", "c"]);
+            server.cli(&["SADD", SNAP_SET, "a", "b", "c"]);
         }
-        server.cli(&["SET", "semaphore:segment:snap:version", "1"]);
-        server.cli(&["SADD", "semaphore:segment:{always}", "z"]);
-        server.cli(&[
-            "HSET",
-            "semaphore:segment:{always}:meta",
-            "version",
-            "4",
-            "updatedAt",
-            "2026-12-20T10:00:00.5+02:00",
-            "members",
-            "7",
-            "layout",
-            "set",
-            "mode",
-            "snapshot",
-        ]);
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("flagsets")).unwrap();
-        for (file, text) in [
-            (
-                "f.yaml",
-                "f:\n  colour: blue\n  variations: {on: true, off: false}\n  targeting:\n    - query: targetingKey in segment(\"look\")\n      variation: on\n    - query: targetingKey in segment(\"snap\")\n      variation: on\n    - query: targetingKey in segment(\"always\")\n      variation: on\n  defaultRule: {variation: off}\n",
-            ),
-            (
-                "segs.yaml",
-                "apiVersion: semaphore/v1\nkind: Segments\nflavour: x\nsegments:\n  - {name: snap, connection: v, mode: snapshot, key: \"semaphore:segment:{snap}\", version: {key: \"semaphore:segment:snap:version\", interval: 1s}}\n  - {name: always, connection: v, mode: snapshot, key: \"semaphore:segment:{always}\"}\n  - {name: look, connection: v, mode: lookup, key: \"semaphore:segment:{look}\", version: {key: \"semaphore:segment:look:version\", interval: 1s}}\n",
-            ),
-            (
-                "flagsets/s.yaml",
-                "name: s\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
-            ),
-        ] {
-            std::fs::write(dir.path().join(file), text).unwrap();
-        }
+        seed_the_sets(&server);
+        let dir = segment_files();
         let (api, ops, gone) = (free_port(), free_port(), free_port());
+        let (otlp, exported) = collector();
         let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
         let yaml = format!(
-            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\n",
+            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\n",
             v = valkey(server.port),
             other = valkey(gone),
             path = dir.path().display(),
@@ -908,6 +982,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         std::fs::write(&config, yaml).unwrap();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env("SEMAPHORE_CONFIG", &config)
+            .env("OTEL_BSP_SCHEDULE_DELAY", "100")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -935,5 +1010,17 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         )
         .await;
         assert_eq!(got, want, "{}", case.name);
+        // the background work of the segments is traced by the running relay, not only by its parts
+        let mut missing = Vec::new();
+        let _ = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || {
+                missing = not_exported(&exported);
+                missing.is_empty()
+            },
+        )
+        .await;
+        assert_eq!(missing, Vec::<&str>::new(), "{}", case.name);
     }
 }

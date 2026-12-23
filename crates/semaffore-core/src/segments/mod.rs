@@ -266,6 +266,45 @@ pub fn client_span(
     span
 }
 
+/// The client span of one send of background work: `commands` are the words of each command sent, and the name and
+/// the size are those of the request path ([`client_span`]).
+pub fn sent_span(
+    trace: &Trace,
+    system: &'static str,
+    transactional: bool,
+    commands: &[Vec<&str>],
+) -> Child {
+    if !trace.is_on() {
+        return Child::default();
+    }
+    let around: &[&str] = if transactional {
+        &["MULTI", "EXEC"]
+    } else {
+        &[]
+    };
+    let names = commands.iter().filter_map(|words| words.first().copied());
+    let operation = around
+        .iter()
+        .take(1)
+        .copied()
+        .chain(names)
+        .chain(around.iter().skip(1).copied())
+        .take(OPERATION_NAME_LIMIT)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let size = commands
+        .iter()
+        .flatten()
+        .chain(around)
+        .map(|word| word.len())
+        .fold(0, usize::saturating_add);
+    let mut span = trace.child(&operation, SpanKind::Client);
+    span.set("db.system", Attr::Str(system.to_owned()));
+    span.set("db.operation", Attr::Str(operation));
+    span.set("db.stmt_size", Attr::Int(count(size)));
+    span
+}
+
 fn bump(counter: &AtomicU64, by: usize) {
     counter.fetch_add(u64::try_from(by).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
