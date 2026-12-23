@@ -68,6 +68,14 @@ impl Formatter for GoFormatter {
     where
         W: ?Sized + Write,
     {
+        // most keys and strings hold nothing to escape: a test of the bytes (0xE2 starts U+2028 and U+2029) is cheaper
+        // than decoding each character
+        if !fragment
+            .bytes()
+            .any(|byte| matches!(byte, b'<' | b'>' | b'&' | 0xE2))
+        {
+            return CompactFormatter.write_string_fragment(writer, fragment);
+        }
         let mut start = 0;
         for (at, c) in fragment.char_indices() {
             let escape = match c {
