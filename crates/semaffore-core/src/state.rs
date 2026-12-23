@@ -5,7 +5,7 @@
 //! with one atomic store, so a request never sees half of a load.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -64,6 +64,27 @@ pub struct FlagSetState {
     pub(crate) pre_tags: PreTags,
     /// Set when the flag set is published by a registry that counts usage.
     counters: Counted,
+    /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
+    whole_terms: WholeTerms,
+}
+
+/// The distinct `segment()` terms of the flags that each [`Segments`] serves.
+type Grouped = Box<[(SegmentsHandle, Box<[SegmentTerm]>)]>;
+
+/// Made from `terms` and `segments`, so a copy of a flag set, which may change them, has none.
+#[derive(Debug, Default)]
+struct WholeTerms(OnceLock<Grouped>);
+
+impl Clone for WholeTerms {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for WholeTerms {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 /// The usage counters of a published flag set. A copy of a flag set has none: publishing it gives it its own.
@@ -147,6 +168,7 @@ impl FlagSetState {
             record: None,
             pre_tags: PreTags::default(),
             counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
         }
     }
 
@@ -173,7 +195,64 @@ impl FlagSetState {
             && self.version == other.version
     }
 
+    /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
+    pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
+        self.whole_terms.0.get_or_init(|| {
+            type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
+            let mut groups: Vec<(&Arc<Segments>, Distinct<'_>)> = Vec::new();
+            for (flag, terms) in self.terms.iter() {
+                let Some(segments) = self.segments_of(flag) else {
+                    continue;
+                };
+                let at = groups
+                    .iter()
+                    .position(|(known, _)| Arc::ptr_eq(known, segments))
+                    .unwrap_or_else(|| {
+                        groups.push((segments, Distinct::default()));
+                        groups.len().saturating_sub(1)
+                    });
+                if let Some((_, (list, seen))) = groups.get_mut(at) {
+                    list.extend(terms.iter().filter(|term| seen.insert(*term)));
+                }
+            }
+            groups
+                .into_iter()
+                .map(|(segments, (list, _))| {
+                    (
+                        SegmentsHandle(Arc::clone(segments)),
+                        list.into_iter().cloned().collect(),
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// The usage counters of the flags, when the registry that published the flag set counts usage.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let registry = Registry::new();
+    /// registry.count_into(Arc::new(UsageLedger::new()));
+    /// let set = || {
+    ///     FlagSetState::new(
+    ///         "a".to_owned(),
+    ///         Vec::new(),
+    ///         Default::default(),
+    ///         "1".to_owned(),
+    ///         Default::default(),
+    ///     )
+    /// };
+    /// assert!(set().counters().is_none());
+    /// registry.store(Snapshot::new(vec![set()]));
+    /// let public = registry.load().public();
+    /// assert!(public.as_deref().and_then(FlagSetState::counters).is_some());
+    /// ```
     #[must_use]
     pub fn counters(&self) -> Option<&SetCounters> {
         self.counters.0.get().map(AsRef::as_ref)
@@ -274,6 +353,10 @@ impl Snapshot {
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
             (None, several) => Some(Arc::new(Self::public_of(several, failures))),
         };
+        // here, at load, and not by the first request
+        for set in named.values().chain(&public) {
+            set.whole_terms();
+        }
         Self {
             sets: named,
             by_key,
@@ -318,6 +401,7 @@ impl Snapshot {
             record: None,
             pre_tags: PreTags::default(),
             counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
         }
     }
 
@@ -359,6 +443,7 @@ impl Snapshot {
             record: None,
             pre_tags: PreTags::default(),
             counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
         }
     }
 
@@ -564,9 +649,29 @@ impl Registry {
     }
 
     /// Count the usage of the served flags into `ledger`: the running flag sets get their counters now, and every
-    /// later one when it is published, never on a request.
+    /// later one when it is published, never on a request. A registry counts into one ledger: once it has one, another
+    /// call changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::state::{Registry, Snapshot};
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
+    /// let registry = Registry::new();
+    /// registry.count_into(Arc::clone(&first));
+    /// registry.count_into(Arc::clone(&second));
+    /// registry.store(Snapshot::new(Vec::new()));
+    /// assert_eq!(second.registrations(), 0);
+    /// ```
     pub fn count_into(&self, ledger: Arc<UsageLedger>) {
         let mut writer = self.writer();
+        if writer.usage.is_some() {
+            return;
+        }
         let running = self.load();
         running.attach_counters(&ledger, &running);
         writer.usage = Some(ledger);
