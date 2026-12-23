@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy the shared scenario files of semaphore. The only change to a file: the public test API key becomes a
-# placeholder, so that no key is committed; the suites put the value back at run time. SOURCE.json records the commit
-# and the SHA-256 of each file as written here, and `provider_scenarios.rs` checks them: never edit a copy by hand.
+# placeholder, so that no key is committed. The provider suites serve the placeholder as the key;
+# `provider_scenarios.rs` puts the value back at run time. SOURCE.json records the commit and the SHA-256 of each file
+# as written here, and `provider_scenarios.rs` checks them: never edit a copy by hand.
 set -euo pipefail
 
 source_dir=${1:?usage: copy.sh <semaphore checkout>}

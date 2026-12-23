@@ -213,6 +213,11 @@ impl PreparedFlag {
         self.stages = stages.into_boxed_slice();
     }
 
+    /// The flag as loaded, before any scheduled step.
+    pub(crate) fn loaded(&self) -> &Stage {
+        &self.base
+    }
+
     /// The ready flag after the scheduled steps that are due at `now`; `None` when that stage is not held.
     pub(crate) fn at(&self, now: i128) -> Option<&Stage> {
         let due = self.dates.partition_point(|date| *date <= now);
