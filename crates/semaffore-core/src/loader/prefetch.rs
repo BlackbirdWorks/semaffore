@@ -109,7 +109,7 @@ impl Loader {
         for def in defs {
             let left = def.cached
                 || only.is_some_and(|place| place != def.place)
-                || super::over_entries(def).is_some();
+                || super::refused_entries(def).is_some();
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
             for entry in def.entries.iter().chain(segments.into_iter().flatten()) {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);

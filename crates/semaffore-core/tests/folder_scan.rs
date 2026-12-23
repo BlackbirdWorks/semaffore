@@ -878,3 +878,48 @@ async fn a_limited_round_ends_in_its_requests_over_the_limit() {
         }
     }
 }
+
+/// Go `keyProblem`: a key or prefix that no store should be asked for refuses the flag set file, with no request.
+#[tokio::test]
+async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
+    const EMPTY_ELEMENT: &str =
+        "flags: a key or prefix must not hold a NUL byte or an empty element";
+    let long = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
+    let cases = [
+        (
+            "a lone key with //",
+            "{key: \"own//a.yaml\"}",
+            EMPTY_ELEMENT,
+        ),
+        ("a prefix with //", "{prefix: \"own//\"}", EMPTY_ELEMENT),
+        (
+            "a leading slash",
+            "{key: /own/a.yaml}",
+            "flags: a key or prefix must not start with a slash",
+        ),
+        (
+            "a dot element",
+            "{key: own/./a.yaml}",
+            "flags: a key or prefix must not hold a . or .. element",
+        ),
+        (
+            "too long",
+            long.as_str(),
+            "flags: a key or prefix is longer than 1024 bytes",
+        ),
+    ];
+    for (name, entry, problem) in cases {
+        let log = semaffore_testhelpers::capture_logs();
+        let store = Store::paged(1000);
+        store.put("own//a.yaml", FLAG);
+        store.put(
+            "sets/a.yaml",
+            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+        );
+        let mut rig = Rig::new(&store, None);
+        assert_eq!(rig.pass().await, (1, 0, 1), "{name}");
+        assert_eq!(rig.flags(), 0, "{name}");
+        rig.pass().await;
+        assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
+    }
+}
