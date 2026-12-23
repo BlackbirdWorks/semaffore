@@ -1025,3 +1025,16 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     }
     assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
 }
+
+#[tokio::test]
+async fn the_s3_source_passes_the_source_rows() {
+    let emulator = Emulator::start("conformance").await;
+    emulator.create_bucket("bucket-conformance").await;
+    for (key, body) in semaffore_testhelpers::conformance::SOURCE_OBJECTS {
+        emulator
+            .put("bucket-conformance", key, body.as_bytes().to_vec())
+            .await;
+    }
+    let source = source_for(&emulator.endpoint, "bucket-conformance", "").await;
+    semaffore_testhelpers::conformance::source(&source).await;
+}

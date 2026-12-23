@@ -37,6 +37,10 @@ enum Sink {
 }
 
 impl UsageSink for Sink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         _: &'a [UsageRecord],

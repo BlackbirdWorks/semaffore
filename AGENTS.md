@@ -40,10 +40,15 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 Add an adapter in five steps:
 1. New crate `semaffore-<name>` depending on `semaffore-core` (and `semaffore-config` for its settings), nothing else
    from the workspace; the client library stays inside it.
-2. Implement the port trait of the core (`Source` for flags, `Store` for segment membership).
-3. Make its errors one `thiserror` enum; logs and errors never carry keys, ids or credentials.
-4. Add its connection kind to `semaffore-config`, and one arm in `crates/semaffore/src/wire.rs`.
-5. Test the adapter alone against the real service or an emulator (feature `emulator`), and through `wire` end to end.
+2. Implement the port trait of the core (`Source` for flags, `Store` for segment membership, `UsageSink` for usage
+   exporters). `crates/semaffore-core/tests/new_adapter.rs` is a source and a store written from the public API alone.
+3. Make its errors one `thiserror` enum, mapped into the port's error at the edge; logs and errors never carry keys, ids
+   or credentials.
+4. Add its connection kind to `semaffore-config` (and remove its name from `Connection::Unsupported`), and its arm in
+   `crates/semaffore/src/wire.rs`; the compiler names the other places that match on the kind (config checks, reload).
+   An exporter adds an `ExporterKind`.
+5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
+   `semaffore_testhelpers::conformance` (`source` or `store`), and through `wire` end to end.
 
 Public items are `pub` inside private modules where `unreachable_pub` and `clippy::redundant_pub_crate` clash; no allow.
 

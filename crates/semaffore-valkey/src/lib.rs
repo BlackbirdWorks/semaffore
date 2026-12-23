@@ -34,8 +34,8 @@ use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
-    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
-    client_span, sent_span,
+    Command, DialState, InitError, MetaRead, Reply, SdkMeta, SpanNames, Store, StoreError,
+    WatchRead, client_span, sent_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Attr, Child, Component, PassTrace, SharedTracer, SpanKind, Trace};
@@ -1839,7 +1839,7 @@ impl ValkeyStore {
         self.start_retry();
         let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
         let pipeline = Self::batch(commands, transaction);
-        let mut call = ClientCall::new(client_span(trace, Some("valkey"), transaction, commands));
+        let mut call = ClientCall::new(client_span(trace, Some(span_names(transaction)), commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
         let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await;
         match first {
@@ -1856,7 +1856,7 @@ impl ValkeyStore {
                 self.tx.disable(&self.name);
                 let pipeline = Self::batch(commands, false);
                 let mut plain =
-                    ClientCall::new(client_span(trace, Some("valkey"), false, commands));
+                    ClientCall::new(client_span(trace, Some(span_names(false)), commands));
                 self.sends.fetch_add(1, Ordering::Relaxed);
                 match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await
                 {
@@ -2029,7 +2029,7 @@ impl ValkeyStore {
             .flatten()
             .filter_map(|i| commands.get(*i))
             .collect();
-        let mut span = client_span(call.trace, Some("valkey"), false, &all);
+        let mut span = client_span(call.trace, Some(span_names(false)), &all);
         let off = Trace::off();
         let unspanned = Call {
             trace: &off,
@@ -2137,7 +2137,7 @@ impl ValkeyStore {
         send: impl Future<Output = Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>>,
     ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
         let trace = self.pass_trace.current_segments();
-        let mut call = ClientCall::new(sent_span(&trace, "valkey", atomic, commands));
+        let mut call = ClientCall::new(sent_span(&trace, Some(span_names(atomic)), commands));
         let answer = send.await;
         match &answer {
             Ok(Ok(values)) => {
@@ -2232,7 +2232,21 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
     }
 }
 
+/// The names of the client spans, as the Valkey client library of semaphore records them.
+fn span_names(transaction: bool) -> SpanNames {
+    SpanNames {
+        system: "valkey",
+        members: "SMISMEMBER",
+        exists: "EXISTS",
+        wrapper: transaction.then_some(["MULTI", "EXEC"]),
+    }
+}
+
 impl Store for ValkeyStore {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn dial_state(&self) -> DialState {
         match self.phases.now() {
             connector::Phase::Dialing => DialState::Connecting,

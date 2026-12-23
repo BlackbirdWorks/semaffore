@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
+    AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
     FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls,
 };
 use thiserror::Error;
@@ -570,8 +570,13 @@ async fn usage_exporter(
         .connection
         .as_deref()
         .ok_or_else(|| fail("connection is required"))?;
-    let Some(Connection::Valkey(valkey)) = bootstrap.connections.get(connection) else {
-        return Err(fail("connection must name a valkey connection"));
+    let valkey = match exporter.kind {
+        ExporterKind::Valkey => match bootstrap.connections.get(connection) {
+            Some(Connection::Valkey(valkey)) => valkey,
+            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
+                return Err(fail("connection must name a valkey connection"));
+            }
+        },
     };
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
         .map_err(|_| fail("keyPrefix must not hold a brace"))?;

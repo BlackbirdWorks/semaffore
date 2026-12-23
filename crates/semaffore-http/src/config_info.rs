@@ -275,7 +275,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         .flat_map(|stores| &stores.0)
         .map(|(name, store)| SegmentStore {
             name: name.clone(),
-            kind: "valkey",
+            kind: store.kind(),
             state: if used.contains(name.as_str()) {
                 match store.dial_state() {
                     DialState::Connecting => "connecting",

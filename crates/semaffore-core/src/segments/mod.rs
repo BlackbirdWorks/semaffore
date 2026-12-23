@@ -208,46 +208,60 @@ fn count_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+/// What a store calls the things it sends, for the client spans of its calls ([`Store::span_names`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpanNames {
+    /// The `db.system` of the span.
+    pub system: &'static str,
+    /// The name of a [`Command::Members`].
+    pub members: &'static str,
+    /// The name of a [`Command::Exists`].
+    pub exists: &'static str,
+    /// What is sent before and after the commands of a call that is one transaction.
+    pub wrapper: Option<[&'static str; 2]>,
+}
+
 /// The client span of one call to a store.
 ///
-/// It is what the Valkey client library records in Go: a client span named after the
-/// commands, `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens and never the statement.
-pub fn client_span(
-    trace: &Trace,
-    system: Option<&'static str>,
-    transactional: bool,
-    commands: &[&Command],
-) -> Child {
-    let Some(system) = system.filter(|_| trace.is_on()) else {
+/// A client span named after the commands, with `db.system`, `db.operation` and `db.stmt_size`, the size of the tokens
+/// and never the statement. No span when `names` is `None` or the trace is off.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::segments::{SpanNames, client_span};
+/// use semaffore_core::trace::Trace;
+///
+/// let names = SpanNames { system: "mine", members: "Query", exists: "GetItem", wrapper: None };
+/// // a trace that is off records nothing
+/// let span = client_span(&Trace::off(), Some(names), &[]);
+/// assert!(!span.is_on());
+/// ```
+pub fn client_span(trace: &Trace, names: Option<SpanNames>, commands: &[&Command]) -> Child {
+    let Some(store) = names.filter(|_| trace.is_on()) else {
         return Child::default();
     };
     let names: Vec<&str> = commands
         .iter()
         .map(|command| match **command {
-            Command::Members { .. } => "SMISMEMBER",
-            Command::Exists { .. } => "EXISTS",
+            Command::Members { .. } => store.members,
+            Command::Exists { .. } => store.exists,
         })
         .collect();
-    // what was sent: `MULTI` and `EXEC` around the commands of an atomic call, the name capped at 5 commands
+    // what was sent: the wrapper around the commands of an atomic call, the name capped at 5 commands
     let mut sent: Vec<&str> = Vec::with_capacity(names.len().saturating_add(2));
-    if transactional {
-        sent.push("MULTI");
-    }
+    sent.extend(store.wrapper.map(|[open, _]| open));
     sent.extend(names.iter().copied());
-    if transactional {
-        sent.push("EXEC");
-    }
+    sent.extend(store.wrapper.map(|[_, close]| close));
     let operation = sent
         .iter()
         .take(OPERATION_NAME_LIMIT)
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    let wrapper: usize = if transactional {
-        "MULTI".len().saturating_add("EXEC".len())
-    } else {
-        0
-    };
+    let wrapper: usize = store
+        .wrapper
+        .map_or(0, |[open, close]| open.len().saturating_add(close.len()));
     let size: usize = commands
         .iter()
         .zip(&names)
@@ -261,7 +275,7 @@ pub fn client_span(
         })
         .fold(wrapper, usize::saturating_add);
     let mut span = trace.child(&operation, SpanKind::Client);
-    span.set("db.system", Attr::Str(system.to_owned()));
+    span.set("db.system", Attr::Str(store.system.to_owned()));
     span.set("db.operation", Attr::Str(operation));
     span.set("db.stmt_size", Attr::Int(count(size)));
     span
@@ -271,26 +285,18 @@ pub fn client_span(
 /// the size are those of the request path ([`client_span`]).
 ///
 /// ```
-/// use semaffore_core::segments::sent_span;
+/// use semaffore_core::segments::{SpanNames, sent_span};
 /// use semaffore_core::trace::Trace;
 ///
-/// let span = sent_span(&Trace::off(), "valkey", false, &[vec!["GET", "key"]]);
+/// let names = SpanNames { system: "mine", members: "Query", exists: "GetItem", wrapper: None };
+/// let span = sent_span(&Trace::off(), Some(names), &[vec!["GetItem", "key"]]);
 /// assert!(!span.is_on());
 /// ```
-pub fn sent_span(
-    trace: &Trace,
-    system: &'static str,
-    transactional: bool,
-    commands: &[Vec<&str>],
-) -> Child {
-    if !trace.is_on() {
+pub fn sent_span(trace: &Trace, names: Option<SpanNames>, commands: &[Vec<&str>]) -> Child {
+    let Some(store) = names.filter(|_| trace.is_on()) else {
         return Child::default();
-    }
-    let around: &[&str] = if transactional {
-        &["MULTI", "EXEC"]
-    } else {
-        &[]
     };
+    let around: &[&str] = store.wrapper.as_ref().map_or(&[], |wrapper| wrapper);
     let names = commands.iter().filter_map(|words| words.first().copied());
     let operation = around
         .iter()
@@ -308,7 +314,7 @@ pub fn sent_span(
         .map(|word| word.len())
         .fold(0, usize::saturating_add);
     let mut span = trace.child(&operation, SpanKind::Client);
-    span.set("db.system", Attr::Str(system.to_owned()));
+    span.set("db.system", Attr::Str(store.system.to_owned()));
     span.set("db.operation", Attr::Str(operation));
     span.set("db.stmt_size", Attr::Int(count(size)));
     span
@@ -477,8 +483,8 @@ impl Class {
 /// the state of the whole connection then.
 #[derive(Debug)]
 pub(crate) enum PassLine {
-    /// The check of the store failed.
-    Check(InitError),
+    /// The check of the store of this [`Store::kind`] failed.
+    Check(&'static str, InitError),
     /// The version keys of lookup segments could not be read.
     Versions { failed: usize, error: String },
     /// The metadata of the segment writer could not be read.
@@ -501,9 +507,10 @@ impl PassLine {
             };
         }
         match self {
-            Self::Check(error) => {
+            Self::Check(store, error) => {
                 let error = format!(
-                    "connection {connection:?}: the segment store check: valkey segment: init failed: {error}"
+                    "connection {connection:?}: the segment store check: {store} segment: init failed: {}",
+                    error.log_text(store)
                 );
                 line!(down, error = %error, "a segment could not be refreshed");
             }
@@ -963,6 +970,24 @@ impl Segments {
             total = total.saturating_add(1);
         }
         (lookups, failing, total)
+    }
+
+    /// [`Segments::ask_store`] as the lines the watcher writes.
+    pub(crate) async fn check_lines(
+        &self,
+        connection: &str,
+        checks: Vec<StoreCheck>,
+        tracer: Option<&SharedTracer>,
+    ) -> Vec<PassLine> {
+        let failed = self.ask_store(connection, checks, tracer).await;
+        let kind = self
+            .stores
+            .get(connection)
+            .map_or("custom", |store| store.kind());
+        failed
+            .into_iter()
+            .map(|error| PassLine::Check(kind, error))
+            .collect()
     }
 
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures

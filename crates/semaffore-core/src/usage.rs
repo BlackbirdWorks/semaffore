@@ -93,9 +93,7 @@ pub trait UsageSink: Send + Sync {
     }
 
     /// Exporter kind for telemetry (`semaphore.exporter.kind`, Go `bootstrap.ExporterValkey`).
-    fn kind(&self) -> &'static str {
-        "valkey"
-    }
+    fn kind(&self) -> &'static str;
 }
 
 #[derive(Debug, Default)]

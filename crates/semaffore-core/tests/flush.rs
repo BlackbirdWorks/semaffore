@@ -522,6 +522,10 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
 struct Silent;
 
 impl UsageSink for Silent {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         _records: &'a [UsageRecord],
@@ -574,6 +578,10 @@ struct LostAnswer {
 }
 
 impl UsageSink for LostAnswer {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         _records: &'a [UsageRecord],

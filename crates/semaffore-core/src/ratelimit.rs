@@ -152,6 +152,31 @@ impl<S: Source> Source for Limited<S> {
         })
     }
 
+    fn list_paged<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.list_paged(prefix).await
+        })
+    }
+
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.list_bounded(prefix, max_keys).await
+        })
+    }
+
     fn head<'a>(
         &'a self,
         key: &'a str,
