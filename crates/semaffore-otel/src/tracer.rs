@@ -11,17 +11,13 @@ use opentelemetry::trace::{
     TraceState, Tracer as _,
 };
 use opentelemetry::{Array, Context, KeyValue, StringValue, Value};
-use opentelemetry_otlp::{SpanExporter as OtlpSpanExporter, WithExportConfig, WithHttpConfig};
+use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::SdkMeterProvider;
-use opentelemetry_sdk::trace::{
-    BatchSpanProcessor, Sampler as SdkSampler, SdkTracer, SdkTracerProvider, Span as SdkSpan,
-    SpanExporter,
-};
+use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::trace::{
-    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as CoreKind, SpanLink, Trace,
-    Tracer,
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer,
 };
 
 use crate::export_state::StateSpanExporter;
@@ -195,7 +191,7 @@ impl Extractor for Carrier<'_> {
 }
 
 /// The sampler that runs: the file, else the variable, else the SDK default (`SamplerChoice`).
-fn chosen(settings: &Settings) -> Option<SdkSampler> {
+fn chosen(settings: &Settings) -> Option<opentelemetry_sdk::trace::Sampler> {
     SamplerChoice::resolve(
         settings.sampler,
         settings.variables.get("OTEL_TRACES_SAMPLER"),
@@ -212,7 +208,7 @@ impl OtelTracer {
     pub fn otlp(settings: &Settings) -> Result<Self, OtelError> {
         let timeout = timeout_of("TRACES", &settings.variables);
         let (client, observed) = http_client(settings.ca_pem.as_deref(), timeout)?;
-        let mut builder = OtlpSpanExporter::builder()
+        let mut builder = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_timeout(timeout)
             .with_http_client(client);
@@ -471,7 +467,7 @@ struct OtelSpan {
 impl OtelSpan {
     fn boxed(
         tracer: &SdkTracer,
-        span: SdkSpan,
+        span: opentelemetry_sdk::trace::Span,
         server_metric: Option<ServerMetric>,
     ) -> Box<dyn Span> {
         Box::new(Self {
@@ -490,13 +486,13 @@ struct OtelParent {
 }
 
 impl Parent for OtelParent {
-    fn child(&self, name: &str, kind: CoreKind) -> Box<dyn Span> {
+    fn child(&self, name: &str, kind: semaffore_core::trace::SpanKind) -> Box<dyn Span> {
         let builder = self
             .tracer
             .span_builder(name.to_owned())
             .with_kind(match kind {
-                CoreKind::Internal => SpanKind::Internal,
-                CoreKind::Client => SpanKind::Client,
+                semaffore_core::trace::SpanKind::Internal => SpanKind::Internal,
+                semaffore_core::trace::SpanKind::Client => SpanKind::Client,
             });
         let span = self.tracer.build_with_context(builder, &self.cx);
         OtelSpan::boxed(&self.tracer, span, None)

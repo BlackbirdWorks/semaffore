@@ -1465,7 +1465,10 @@ impl Bootstrap {
         {
             match err {
                 ConfigError::Many(many) => errs.extend(many),
-                one => errs.push(one),
+                one @ (ConfigError::Yaml(_)
+                | ConfigError::Read(_)
+                | ConfigError::NotSupported { .. }
+                | ConfigError::Invalid { .. }) => errs.push(one),
             }
         }
         if let Err(err) = self.refuse_unserved_server_keys() {

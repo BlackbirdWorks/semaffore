@@ -99,8 +99,7 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
             FlagSetState::new(
                 format!("set{at}"),
                 Vec::new(),
-                BTreeMap::new(),
-                Queries::default(),
+                (BTreeMap::new(), Queries::default()),
                 "v".to_owned(),
                 Arc::new(AtomicU64::new(0)),
             )

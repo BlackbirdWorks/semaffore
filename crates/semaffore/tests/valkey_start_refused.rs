@@ -189,7 +189,7 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         told && again
     };
     tokio::select! {
-        ended = Box::pin(run(&file)) => panic!("{}: the relay ended: {ended:?}", case.name),
+        ended = Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
         told = told => assert!(told, "{}: {}", case.name, new()),
     }
     let text = new();
@@ -291,7 +291,9 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     let log = capture_logs();
     let yaml = bootstrap(dir.path(), server.port, ", atomic: true");
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-    let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
+    let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
+        .await
+        .unwrap();
     assert!(parts.waits.is_empty(), "skip waits for nothing");
     let (name, store) = parts.checks.first().unwrap();
     assert_eq!(name, "v");
@@ -300,7 +302,11 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     // the relay itself runs on: the whole run does not end while the check only reports
     let file = dir.path().join("relay.yaml");
     std::fs::write(&file, &yaml).unwrap();
-    let ended = tokio::time::timeout(Duration::from_secs(5), Box::pin(run(&file))).await;
+    let ended = tokio::time::timeout(
+        Duration::from_secs(5),
+        Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))),
+    )
+    .await;
     assert!(ended.is_err(), "the relay started and keeps running");
     assert_eq!(
         log.lines_with("connection check failed"),

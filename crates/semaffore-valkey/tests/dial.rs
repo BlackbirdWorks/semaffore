@@ -160,7 +160,10 @@ async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    let err = ValkeyStore::connect("v", conn).await.err().unwrap();
+    let err = ValkeyStore::connect("v", conn, &|_| None)
+        .await
+        .err()
+        .unwrap();
     assert!(
         matches!(err, ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
         "{err}"

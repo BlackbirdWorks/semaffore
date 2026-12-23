@@ -708,8 +708,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     let set_state = FlagSetState::new(
         "set0".to_owned(),
         Vec::new(),
-        BTreeMap::new(),
-        Queries::default(),
+        (BTreeMap::new(), Queries::default()),
         "v".to_owned(),
         Arc::new(AtomicU64::new(0)),
     )
@@ -941,9 +940,12 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
         "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.display(),
     );
-    semaffore::wire::from_bootstrap(&semaffore_config::Bootstrap::from_yaml(&yaml).unwrap())
-        .await
-        .unwrap()
+    semaffore::wire::from_bootstrap(
+        &semaffore_config::Bootstrap::from_yaml(&yaml).unwrap(),
+        &|_| None,
+    )
+    .await
+    .unwrap()
 }
 
 async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
@@ -1064,9 +1066,11 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let lanes = tokio::spawn(semaffore_core::supervisor::run_lanes(
         loader,
-        PollSettings::default(),
-        waits,
-        semaffore_core::poll::Spread::new(1),
+        semaffore_core::supervisor::Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: semaffore_core::poll::Spread::new(1),
+        },
         stopped,
         None,
         None,
@@ -1112,8 +1116,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
         BoundedCheck::new(
             Arc::clone(&places),
             Duration::from_secs(2),
-            waiter.clone(),
-            waiter,
+            (waiter.clone(), waiter),
             clock,
             Duration::from_secs(3600),
         )
@@ -1206,8 +1209,7 @@ async fn a_check_that_is_cut_is_one_failed_span() {
     let check = BoundedCheck::new(
         places,
         Duration::from_secs(2),
-        bound.clone(),
-        slot.clone(),
+        (bound.clone(), slot.clone()),
         clock,
         Duration::from_secs(3600),
     )
@@ -1318,8 +1320,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
     let check = BoundedCheck::new(
         Arc::clone(&places),
         bound,
-        Arc::new(ManualWaiter::new()),
-        Arc::new(ManualWaiter::new()),
+        (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
         clock,
         Duration::ZERO,
     )

@@ -81,8 +81,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
     FlagSetState::new(
         "bench".to_owned(),
         Vec::new(),
-        flags,
-        queries,
+        (flags, queries),
         "bench".to_owned(),
         Arc::default(),
     )

@@ -269,12 +269,9 @@ fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn document_metadata(metadata: &Map<String, Value>) -> Map<String, Value> {
+fn document_metadata(mut metadata: Map<String, Value>) -> Map<String, Value> {
+    metadata.retain(|_, v| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)));
     metadata
-        .iter()
-        .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 const fn ofrep_reason(reason: Reason) -> &'static str {
@@ -433,7 +430,7 @@ pub async fn evaluate_one(
         ctx: &ctx,
     };
     let outcome = evaluate_in_span(asked, &state, trace).await;
-    let Some(outcome) = outcome else {
+    let Some(mut outcome) = outcome else {
         // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
             StatusCode::NOT_FOUND,
@@ -460,7 +457,7 @@ pub async fn evaluate_one(
             },
         );
     }
-    let mut metadata = document_metadata(&outcome.metadata);
+    let mut metadata = document_metadata(std::mem::take(&mut outcome.metadata));
     if outcome.reason == Reason::Default && !state.settings.disable_semaphore_metadata {
         metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
     }
@@ -568,7 +565,7 @@ pub async fn evaluate_bulk(
         .settings
         .span_entries
         .record_request(&mut span, &headers);
-    let outcomes = match &set {
+    let mut outcomes = match &set {
         Some(set) => {
             evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await
         }
@@ -589,13 +586,14 @@ pub async fn evaluate_bulk(
         }
     }
     let flags = outcomes
-        .iter()
+        .iter_mut()
         .map(|(key, outcome)| {
+            let held = std::mem::take(&mut outcome.metadata);
             let failed = outcome.reason == Reason::Error;
             let mut metadata = if failed {
                 Map::new()
             } else {
-                document_metadata(&outcome.metadata)
+                document_metadata(held)
             };
             if outcome.reason == Reason::Default && !legacy_only {
                 metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));

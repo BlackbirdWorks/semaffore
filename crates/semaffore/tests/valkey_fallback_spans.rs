@@ -248,9 +248,10 @@ fn settings() -> Settings {
 }
 
 async fn connect_port(port: u16) -> (ValkeyStore, InMemorySpanExporter, OtelTracer) {
-    let store = ValkeyStore::connect_with("v", &connection(port), &GlideOptions::default())
-        .await
-        .unwrap();
+    let store =
+        ValkeyStore::connect_with("v", &connection(port), &GlideOptions::default(), &|_| None)
+            .await
+            .unwrap();
     let exporter = InMemorySpanExporter::default();
     let tracer = OtelTracer::with_simple_exporter(&settings(), exporter.clone());
     (store, exporter, tracer)
@@ -293,7 +294,7 @@ async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
             retry_waiter: Some(RetryWaiter(waiter)),
             ..GlideOptions::default()
         };
-        let store = ValkeyStore::connect_with("v", &connection(case.port), &options)
+        let store = ValkeyStore::connect_with("v", &connection(case.port), &options, &|_| None)
             .await
             .unwrap();
         let ended = async || !exporter.get_finished_spans().unwrap().is_empty();
@@ -349,7 +350,7 @@ async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
         transaction_recheck: Some(Duration::ZERO),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with("v", &connection(server.port), &options)
+    let store = ValkeyStore::connect_with("v", &connection(server.port), &options, &|_| None)
         .await
         .unwrap();
     let commands = [Command::Members {
@@ -391,7 +392,7 @@ async fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
         pass_trace: pass.clone(),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with("v", &connection(server.port), &options)
+    let store = ValkeyStore::connect_with("v", &connection(server.port), &options, &|_| None)
         .await
         .unwrap();
     assert!(store.wait_up(Duration::from_secs(30)).await);

@@ -124,7 +124,9 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         replica.port
     );
     let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
-    let parts = Box::pin(from_bootstrap(&bootstrap)).await.unwrap();
+    let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
+        .await
+        .unwrap();
     let store = Arc::clone(parts.segment_setup.stores.get("v").unwrap());
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
@@ -204,9 +206,12 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         dir.path().display(),
         port
     );
-    let parts = Box::pin(from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap()))
-        .await
-        .unwrap();
+    let parts = Box::pin(from_bootstrap(
+        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &|_| None,
+    ))
+    .await
+    .unwrap();
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     let mut loader = Loader::new(

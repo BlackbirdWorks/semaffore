@@ -73,13 +73,9 @@ async fn secret_text(
     Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
 }
 
-/// [`resolve_secret_with`] the variables of the process.
-///
-/// # Errors
-/// [`Unresolved`], as [`resolve_secret_with`].
-pub async fn resolve_secret(secret: Option<&Secret>) -> Result<Option<String>, Unresolved> {
-    resolve_secret_with(secret, |name| std::env::var(name).ok()).await
-}
+/// Gives the value of an environment variable by name, `None` when it is not set. `main` is the one that reads the
+/// process; everything below it is handed this.
+pub type Lookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// The text of a secret reference, as semaphore `Secret.Resolve` reads it, with `var` giving the value of an
 /// environment variable (`None` when it is not set).

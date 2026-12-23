@@ -22,7 +22,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp};
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
-use rustls::pki_types::pem::{Error as PemError, PemObject};
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -534,7 +534,7 @@ fn pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<CertifiedKey, PairFault> {
         return Err(PairFault::NoCertificate);
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| {
-        if matches!(error, PemError::NoItemsFound) {
+        if matches!(error, pem::Error::NoItemsFound) {
             PairFault::NoKey
         } else {
             PairFault::BadKey

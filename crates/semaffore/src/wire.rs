@@ -6,17 +6,16 @@ use std::time::Duration;
 
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry,
-    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
+    FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls,
 };
 use thiserror::Error;
 
-use semaffore_core::flush::{
-    FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
-};
+use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
+use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
     BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
 };
@@ -147,14 +146,16 @@ pub struct Parts {
 ///
 /// # Errors
 /// [`WireError::AdminKey`] for a reference that cannot be read.
-pub async fn admin_keys(bootstrap: &Bootstrap) -> Result<Vec<ApiKey>, WireError> {
+pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKey>, WireError> {
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
         let text = match key {
             AdminKey::Plain(text) => Some(text.clone()),
-            AdminKey::Secret(secret) => semaffore_core::secret::resolve_secret(Some(secret))
-                .await
-                .map_err(|_| WireError::AdminKey(index))?,
+            AdminKey::Secret(secret) => {
+                semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                    .await
+                    .map_err(|_| WireError::AdminKey(index))?
+            }
         };
         keys.extend(text.map(ApiKey::from));
     }
@@ -214,6 +215,24 @@ fn file_source(
     })
 }
 
+/// The source of an `s3` connection, its reads traced below the pass, behind its request limit when it has one.
+async fn s3_source(
+    name: &str,
+    s3: &S3Connection,
+    (var, pass_trace): (&Lookup, &PassTrace),
+    limits: &mut Vec<RequestLimit>,
+) -> Result<Arc<dyn Source>, WireError> {
+    let mut source = S3Source::connect(name, s3, var)
+        .await?
+        .with_pass_trace(pass_trace.clone());
+    // the limit counts every page of a listing and every read of the connection
+    if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
+        source = source.with_limit(Arc::clone(&limit.limit));
+        limits.push(limit);
+    }
+    Ok(Arc::new(source))
+}
+
 /// Look at the root of every `file` connection, as the start of the relay does.
 ///
 /// # Errors
@@ -236,8 +255,8 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 ///
 /// # Errors
 /// [`WireError`] for a connection that cannot be built.
-pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
-    Box::pin(from_bootstrap_traced(bootstrap, None)).await
+pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
+    Box::pin(from_bootstrap_traced(bootstrap, var, None)).await
 }
 
 /// [`from_bootstrap`] with the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
@@ -255,16 +274,17 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
 ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
 /// )
 /// .unwrap();
-/// assert!(from_bootstrap_traced(&bootstrap, None).await.is_ok());
+/// assert!(from_bootstrap_traced(&bootstrap, &|_| None, None).await.is_ok());
 /// # });
 /// ```
 pub async fn from_bootstrap_traced(
     bootstrap: &Bootstrap,
+    var: &Lookup,
     tracer: Option<&SharedTracer>,
 ) -> Result<Parts, WireError> {
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
-    let usage = usage_exporter(bootstrap, dial_tracer.clone()).await?;
+    let usage = usage_exporter(bootstrap, dial_tracer.clone(), var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
@@ -278,15 +298,8 @@ pub async fn from_bootstrap_traced(
                 sources.insert(name.clone(), file_source(name, file, &mut limits)?);
             }
             Connection::S3(s3) => {
-                let mut source = S3Source::connect(name, s3)
-                    .await?
-                    .with_pass_trace(pass_trace.clone());
-                // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
-                    source = source.with_limit(Arc::clone(&limit.limit));
-                    limits.push(limit);
-                }
-                sources.insert(name.clone(), Arc::new(source));
+                let source = s3_source(name, s3, (var, &pass_trace), &mut limits).await?;
+                sources.insert(name.clone(), source);
             }
             Connection::Valkey(valkey) => {
                 // a Valkey connection serves segments, not flags
@@ -298,6 +311,7 @@ pub async fn from_bootstrap_traced(
                     call_timeout(bootstrap),
                     &mut gates,
                     &store_options,
+                    var,
                 )
                 .await?;
                 if store.read_only_endpoint() {
@@ -319,8 +333,14 @@ pub async fn from_bootstrap_traced(
         usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
     )?;
     let address_of_ops = ops_address(bootstrap)?;
-    let (main_tls, ops_tls) =
-        identities(bootstrap, &address, address_of_ops.as_deref(), &settings).await?;
+    let (main_tls, ops_tls) = identities(
+        bootstrap,
+        &address,
+        address_of_ops.as_deref(),
+        &settings,
+        var,
+    )
+    .await?;
     Ok(Parts {
         main_tls,
         ops_tls,
@@ -335,11 +355,7 @@ pub async fn from_bootstrap_traced(
         pass_trace,
         poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
         refused_span_headers: span_entries(bootstrap).refused_headers,
-        max_objects: bootstrap
-            .flag_sets
-            .as_ref()
-            .and_then(|sets| sets.max_objects)
-            .and_then(|max| usize::try_from(max).ok()),
+        max_objects: max_objects(bootstrap),
         config_sync_interval: config_sync_interval(bootstrap),
         settings,
         address,
@@ -360,8 +376,14 @@ pub async fn from_bootstrap_traced(
         checks: gates.checks,
         read_only,
         flusher: usage.map(|(_, flusher)| flusher),
-        admin_keys: Box::pin(admin_keys(bootstrap)).await?,
+        admin_keys: Box::pin(admin_keys(bootstrap, var)).await?,
     })
+}
+
+/// How many flag set files a place may hold (`flagSets.maxObjects`).
+fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
+    let max = bootstrap.flag_sets.as_ref()?.max_objects?;
+    usize::try_from(max).ok()
 }
 
 /// The set sources of the `flagSets` block, in order.
@@ -515,6 +537,7 @@ fn instance_id() -> String {
 async fn usage_exporter(
     bootstrap: &Bootstrap,
     dial_tracer: Option<DialTracer>,
+    var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     // one exporter is served, the first by name
     let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
@@ -558,7 +581,7 @@ async fn usage_exporter(
         dial_tracer,
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with(connection, valkey, &options).await?;
+    let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
     let sink = ValkeyUsageSink::new(
         store,
         layout,
@@ -610,8 +633,12 @@ fn flush_settings(
                 .max_elapsed
                 .map_or(base.max_elapsed, semaffore_config::Duration::get),
             on_exhausted: match retry.on_exhausted {
-                Some(semaffore_config::OnExhausted::Drop) => FlushOnExhausted::Drop,
-                Some(semaffore_config::OnExhausted::Keep) | None => FlushOnExhausted::Keep,
+                Some(semaffore_config::OnExhausted::Drop) => {
+                    semaffore_core::flush::OnExhausted::Drop
+                }
+                Some(semaffore_config::OnExhausted::Keep) | None => {
+                    semaffore_core::flush::OnExhausted::Keep
+                }
             },
         };
     }
@@ -737,9 +764,10 @@ async fn valkey_store(
     call_timeout: Duration,
     gates: &mut Gates,
     options: &GlideOptions,
+    var: &Lookup,
 ) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
     let store = Arc::new(
-        Box::pin(ValkeyStore::connect_with(name, valkey, options))
+        Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
             .with_call_timeout(call_timeout),
     );
@@ -775,10 +803,11 @@ async fn identities(
     address: &str,
     ops: Option<&str>,
     settings: &Settings,
+    var: &Lookup,
 ) -> Result<(Option<Identity>, Option<Identity>), WireError> {
-    let main = listener_identity(bootstrap, Role::Api, address, settings).await?;
+    let main = listener_identity(bootstrap, Role::Api, address, settings, var).await?;
     let ops = match ops {
-        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings).await?,
+        Some(ops) => listener_identity(bootstrap, Role::Ops, ops, settings, var).await?,
         None => None,
     };
     Ok((main, ops))
@@ -806,6 +835,7 @@ async fn listener_identity(
     role: Role,
     address: &str,
     settings: &Settings,
+    var: &Lookup,
 ) -> Result<Option<Identity>, WireError> {
     let Some((index, listener)) = listener_of(bootstrap, role) else {
         return Ok(None);
@@ -825,7 +855,7 @@ async fn listener_identity(
         Role::Api => "api",
         Role::Ops => "ops",
     };
-    let source = cert_source(&block, index, address).await?;
+    let source = cert_source(&block, index, address, var).await?;
     let tls = TlsSettings {
         name: name.to_owned(),
         source,
@@ -841,7 +871,12 @@ async fn listener_identity(
     Ok(Some(identity))
 }
 
-async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSource, WireError> {
+async fn cert_source(
+    block: &Tls,
+    index: usize,
+    address: &str,
+    var: &Lookup,
+) -> Result<CertSource, WireError> {
     if let (Some(cert_file), Some(key_file)) = (
         block.cert_file.as_deref().filter(|f| !f.is_empty()),
         block.key_file.as_deref().filter(|f| !f.is_empty()),
@@ -853,8 +888,8 @@ async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSou
     }
     if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
         return Ok(CertSource::Pem {
-            cert: pem_secret(cert, index, "cert")?,
-            key: Redacted::new(pem_secret(key, index, "key")?),
+            cert: pem_secret(cert, index, "cert", var)?,
+            key: Redacted::new(pem_secret(key, index, "key", var)?),
         });
     }
     let bind_host = address
@@ -878,7 +913,12 @@ async fn cert_source(block: &Tls, index: usize, address: &str) -> Result<CertSou
 }
 
 /// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
-fn pem_secret(secret: &Secret, index: usize, key: &'static str) -> Result<Vec<u8>, WireError> {
+fn pem_secret(
+    secret: &Secret,
+    index: usize,
+    key: &'static str,
+    var: &Lookup,
+) -> Result<Vec<u8>, WireError> {
     use base64::Engine;
     let fail = |why: String| WireError::TlsSecret { index, key, why };
     let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
@@ -886,8 +926,7 @@ fn pem_secret(secret: &Secret, index: usize, key: &'static str) -> Result<Vec<u8
         (None, Some(name)) => (name, true),
         (None, None) => return Err(fail("not set".to_owned())),
     };
-    let value =
-        std::env::var(name).map_err(|_| fail(format!("environment variable {name} is not set")))?;
+    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
     let text = if encoded {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(value.trim())

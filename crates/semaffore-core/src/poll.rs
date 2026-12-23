@@ -14,7 +14,7 @@ use crate::refresh::Places;
 use crate::segments::PassLine;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Snapshot, Status};
-pub use crate::supervisor::run_lanes;
+pub use crate::supervisor::{Schedule, run_lanes};
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
@@ -588,9 +588,11 @@ pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
     } = polling;
     run_lanes(
         loader,
-        settings,
-        (waiter, Arc::new(TimerWaiter)),
-        spread,
+        Schedule {
+            settings,
+            waits: (waiter, Arc::new(TimerWaiter)),
+            spread,
+        },
         stop,
         places,
         None,

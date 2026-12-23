@@ -65,6 +65,7 @@ fn main() -> ExitCode {
         &config,
         &resolved.overrides,
         &resolved.telemetry,
+        std::sync::Arc::new(|name: &str| std::env::var(name).ok()),
     )));
     let code = match &result {
         Ok(()) => ExitCode::SUCCESS,

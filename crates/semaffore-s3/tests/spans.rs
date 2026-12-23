@@ -50,7 +50,7 @@ async fn source(endpoint: &str, secret_file: &str) -> S3Source {
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
         panic!("no S3 connection");
     };
-    S3Source::connect("store", s3).await.unwrap()
+    S3Source::connect("store", s3, &|_| None).await.unwrap()
 }
 
 fn tracer(exporter: &InMemorySpanExporter) -> Arc<OtelTracer> {

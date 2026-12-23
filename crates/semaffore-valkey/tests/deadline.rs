@@ -55,7 +55,7 @@ async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeySto
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    ValkeyStore::connect_with("v", conn, &GlideOptions::default())
+    ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
         .await
         .unwrap()
 }
@@ -222,7 +222,7 @@ async fn both_client_configurations_carry_the_reconnect_strategy() {
             cluster,
             ..GlideOptions::default()
         };
-        let store = ValkeyStore::connect_with("v", conn, &options)
+        let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
             .await
             .unwrap();
         let got = store.reconnect_strategy().unwrap();
@@ -310,7 +310,7 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         retry_waiter: Some(RetryWaiter(waiter.clone())),
         ..GlideOptions::default()
     };
-    let store = ValkeyStore::connect_with("v", conn, &options)
+    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
         .await
         .unwrap();
     let commands = [Command::Members {

@@ -1,7 +1,7 @@
 //! The reading of a secret: semaphore `decodeBase64` and the trim of `fromFile` (only trailing CR and LF).
 
 use semaffore_config::Secret;
-use semaffore_core::secret::{Unresolved, decode_base64, resolve_secret, resolve_secret_with};
+use semaffore_core::secret::{Unresolved, decode_base64, resolve_secret_with};
 
 #[test]
 fn a_base64_value_is_read_as_semaphore_reads_it() {
@@ -96,7 +96,7 @@ async fn a_file_loses_only_its_trailing_line_break() {
             from_file: Some(path.display().to_string()),
         };
         assert_eq!(
-            resolve_secret(Some(&secret)).await,
+            resolve_secret_with(Some(&secret), |_| None).await,
             Ok(Some(want.to_owned())),
             "{name}"
         );
@@ -144,12 +144,16 @@ async fn a_reference_that_cannot_be_read_is_an_error_and_an_absent_key_is_not() 
     ];
     for (name, secret) in rows {
         assert_eq!(
-            resolve_secret(Some(&secret)).await,
+            resolve_secret_with(Some(&secret), |_| None).await,
             Err(Unresolved),
             "{name}"
         );
     }
-    assert_eq!(resolve_secret(None).await, Ok(None), "key absent");
+    assert_eq!(
+        resolve_secret_with(None, |_| None).await,
+        Ok(None),
+        "key absent"
+    );
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
-use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
 use serde_json::Value;
 
@@ -128,7 +128,7 @@ pub struct LookupSpec {
     /// What a missing set means.
     pub missing: MissingKey,
     /// What a failed lookup becomes.
-    pub on_error: OnError,
+    pub on_error: SegmentOnError,
     /// Id normalisation.
     pub normalize: Normalize,
     /// Time a member answer is cached (semaphore default 30 s).
@@ -399,7 +399,7 @@ pub struct SnapshotSpec {
     /// What a missing set means.
     pub missing: MissingKey,
     /// What an unloaded snapshot becomes.
-    pub on_error: OnError,
+    pub on_error: SegmentOnError,
     /// Id normalisation.
     pub normalize: Normalize,
     /// Version rule.
@@ -699,14 +699,14 @@ pub fn segment_id(value: &Value) -> Option<String> {
     }
 }
 
-fn resolve(on_error: OnError, state: SegmentState) -> SegmentState {
+fn resolve(on_error: SegmentOnError, state: SegmentState) -> SegmentState {
     if state != SegmentState::Unknown {
         return state;
     }
     match on_error {
-        OnError::NotMember => SegmentState::NotMember,
-        OnError::Member => SegmentState::Member,
-        OnError::Unknown => SegmentState::Unknown,
+        SegmentOnError::NotMember => SegmentState::NotMember,
+        SegmentOnError::Member => SegmentState::Member,
+        SegmentOnError::Unknown => SegmentState::Unknown,
     }
 }
 

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use futures::future::BoxFuture;
@@ -21,6 +21,7 @@ use glide::PipelineExt;
 use semaffore_core::poll::{Class, Waiter};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::{Client, GlideError, Link, ReadFrom, ValkeyStore, ValkeyValue, dial, pipe, reply_code};
 

@@ -84,15 +84,14 @@ pub fn authenticate(
     if is_key(x_api_key) {
         return resolve(snapshot, x_api_key).map(Some).ok_or(Refusal::Key);
     }
-    let authorization: Vec<&[u8]> = headers
+    if let Some(token) = headers
         .get_all(header::AUTHORIZATION)
         .iter()
-        .map(HeaderValue::as_bytes)
-        .collect();
-    if let Some(token) = authorization.iter().find_map(|v| bearer_token(v)) {
+        .find_map(|v| bearer_token(v.as_bytes()))
+    {
         return resolve(snapshot, token).map(Some).ok_or(Refusal::Bearer);
     }
-    if authorization.is_empty() {
+    if !headers.contains_key(header::AUTHORIZATION) {
         return snapshot.public().map(Some).ok_or(Refusal::Missing);
     }
     Err(Refusal::Invalid)

@@ -1,5 +1,5 @@
 //! No credential reaches a log line at any level: the relay's log filter keeps the client libraries (AWS SDK, Valkey
-//! client, OTLP exporter) at `warn` and below, whatever level the file asks for. The rows run the real clients against
+//! client at `warn` and below, AWS SDK and OTLP exporter at `error`), whatever the file asks for. The rows run the real clients against
 //! local listeners at `trace` level with run-time credentials and scan every captured line.
 
 #![cfg(test)]
@@ -29,6 +29,9 @@ const USER: &str = "enF1c3Jwcm9iZTQ=";
 // the text a collector puts in `partial_success.error_message`
 const COLLECTOR_TEXT: &str = "Y29sbGVjdG9ycHJvYmU1";
 const HEADER_VALUE: &str = "enFoZHJwcm9iZTM=";
+// an assumed-role setting, and what an STS refusal quotes of it
+const ROLE_ARN: &str = "YXJuOmF3czppYW06OjEyMzQ1Njc4OTAxMjpyb2xlL3pxcm9sZXByb2JlNg==";
+const EXTERNAL_ID: &str = "enFleHRpZHByb2JlNw==";
 
 fn decode(text: &str) -> String {
     String::from_utf8(
@@ -209,7 +212,7 @@ async fn an_s3_pass_logs_no_credential() {
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
         unreachable!()
     };
-    let source = S3Source::connect("s3", conn).await.unwrap();
+    let source = S3Source::connect("s3", conn, &|_| None).await.unwrap();
     let _ = source.list("flagsets/").await;
     let request = first_request(&rx);
     // the request carries the credential: the row proves the client did sign with it
@@ -239,7 +242,7 @@ async fn a_valkey_connect_logs_no_password() {
         unreachable!()
     };
     let bound = semaffore_testhelpers::scaled(Duration::from_secs(60));
-    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn)).await;
+    let made = tokio::time::timeout(bound, ValkeyStore::connect("v", conn, &|_| None)).await;
     // the start check dials and probes too, when the client could be made
     if let Ok(Ok(store)) = made {
         let _ = tokio::time::timeout(bound, store.probe()).await;
@@ -303,6 +306,84 @@ fn an_otlp_export_logs_no_header_value() {
     let request = request.unwrap_or_else(|_| panic!("no export arrived; output:\n{}", out.text()));
     assert!(String::from_utf8_lossy(&request).contains(&decode(HEADER_VALUE)));
     assert_clean(&out.text(), &[&decode(HEADER_VALUE)]);
+}
+
+/// An STS refusal quotes the role and may quote the external id, and the AWS SDK puts that text in a `warn` line: at
+/// the most verbose level of the file neither reaches the output, and the relay's own line names the connection.
+#[test]
+fn a_refused_assume_role_logs_no_role_and_no_external_id() {
+    let (tx, rx) = mpsc::channel();
+    let address = listener(sts_refusal(), tx);
+    let dir = tempfile::tempdir().unwrap();
+    let external_id = secret_file(EXTERNAL_ID);
+    let config = dir.path().join("bootstrap.yaml");
+    let api_port = semaffore_testhelpers::free_port();
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  flagstore: {{type: s3, region: us-east-1, endpoint: \"http://{address}\", pathStyle: true, bucket: b, retry: {{maxAttempts: 1}}, credentials: {{type: assumeRole, roleArn: \"{}\", externalId: {{fromFile: {}}}}}}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: flagstore, prefix: flagsets/}}]\nobservability:\n  logging: {{level: debug}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
+            decode(ROLE_ARN),
+            external_id.path().display(),
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env("SEMAPHORE_CONFIG", &config)
+        .env("AWS_ENDPOINT_URL_STS", format!("http://{address}"))
+        .env("AWS_ACCESS_KEY_ID", decode(KEY_ID))
+        .env("AWS_SECRET_ACCESS_KEY", decode(SECRET))
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = Log::default();
+    let mut readers = Vec::new();
+    if let Some(pipe) = child.stdout.take() {
+        readers.push(drain(pipe, out.clone()));
+    }
+    if let Some(pipe) = child.stderr.take() {
+        readers.push(drain(pipe, out.clone()));
+    }
+    let request = rx.recv_timeout(semaffore_testhelpers::scaled(Duration::from_secs(60)));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    // the relay's line comes after the SDK gave up, so whatever the SDK logs is already there
+    let named = || {
+        out.text().lines().any(|line| {
+            line.contains("could not be listed") && line.contains("\"connection\":\"flagstore\"")
+        })
+    };
+    let told = runtime.block_on(semaffore_testhelpers::wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(60),
+        async || named(),
+    ));
+    let _ = child.kill();
+    let _ = child.wait();
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let text = out.text();
+    assert!(request.is_ok(), "no request to STS; output:\n{text}");
+    assert!(told, "no line of the relay names the connection:\n{text}");
+    assert_clean(&text, &[&decode(ROLE_ARN), &decode(EXTERNAL_ID)]);
+}
+
+/// The answer of STS to a caller that may not assume the role, quoting the role and the external id.
+fn sts_refusal() -> &'static [u8] {
+    let body = format!(
+        "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized to assume {} with external id {}</Message></Error><RequestId>r</RequestId></ErrorResponse>",
+        decode(ROLE_ARN),
+        decode(EXTERNAL_ID),
+    );
+    let reply = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    Box::leak(reply.into_bytes().into_boxed_slice())
 }
 
 /// A collector that answers an export with a partial success: the exporter library logs the text of
