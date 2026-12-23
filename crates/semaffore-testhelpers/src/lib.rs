@@ -124,6 +124,12 @@ impl MemoryStore {
     }
 
     /// Every plan the store was told ([`Store::declare`]), in order.
+    ///
+    /// ```
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert!(MemoryStore::new().declared_plans().is_empty());
+    /// ```
     #[must_use]
     pub fn declared_plans(&self) -> Vec<ProbePlan> {
         lock(&self.declared).clone()

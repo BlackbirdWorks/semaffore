@@ -5,17 +5,19 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
 use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
 use semaffore_core::trace::Trace;
-use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
+use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_testhelpers::ManualWaiter;
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -42,6 +44,12 @@ struct Script {
     mute: bool,
     /// How many times the usage retentions note was written.
     notes: Arc<AtomicUsize>,
+    /// The connection is closed at `EXEC`: the answer of the transaction is lost.
+    drop_at_exec: bool,
+    /// The reply to `GET`.
+    get: Option<String>,
+    /// How many `GET`s arrived.
+    gets: Arc<AtomicUsize>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -170,6 +178,35 @@ fn scripted(script: &Script, words: &[String]) -> bool {
         .is_none_or(|part| words.get(1).is_some_and(|key| key.contains(part)))
 }
 
+/// What the rows of a lost answer make of a command.
+enum LostAnswer {
+    Close,
+    Reply(String),
+}
+
+fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
+    if script.drop_at_exec && name == "EXEC" {
+        return Some(LostAnswer::Close);
+    }
+    if name != "GET" {
+        return None;
+    }
+    script.gets.fetch_add(1, Ordering::SeqCst);
+    script.get.clone().map(LostAnswer::Reply)
+}
+
+/// The answer to the handshake of a connection.
+fn hello(cluster: bool) -> String {
+    let mode = if cluster {
+        "$7\r\ncluster"
+    } else {
+        "$10\r\nstandalone"
+    };
+    format!(
+        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
+    )
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
@@ -196,6 +233,16 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
             }
+            match lost_answer_reply(&script, &name) {
+                Some(LostAnswer::Close) => return,
+                Some(LostAnswer::Reply(raw)) => {
+                    if socket.write_all(raw.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                None => {}
+            }
             silent |= script.mute && (name == "MULTI" || is_lookup(&words));
             if silent {
                 continue;
@@ -204,16 +251,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 "CLUSTER" if cluster.is_some() => script
                     .slots
                     .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
-                "HELLO" => {
-                    let mode = if cluster.is_some() {
-                        "$7\r\ncluster"
-                    } else {
-                        "$10\r\nstandalone"
-                    };
-                    format!(
-                        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
-                    )
-                }
+                "HELLO" => hello(cluster.is_some()),
                 "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
                 "PING" => "+PONG\r\n".to_owned(),
                 "MULTI" => {
@@ -680,6 +718,179 @@ async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
     .unwrap();
     let _ = sink.export(&records, 0).await;
     assert_eq!(notes.load(Ordering::SeqCst), 1, "once");
+}
+
+/// The clock of the usage sinks of the rows below.
+const USAGE_NOW: i64 = 4_102_444_799;
+
+/// A usage sink on the fake, whose clock the row moves.
+async fn usage_sink(port: u16) -> (Arc<ValkeyUsageSink>, Arc<AtomicI64>) {
+    let store = connected(store(port, "").await).await;
+    let store = Arc::try_unwrap(store).ok().unwrap();
+    let now = Arc::new(AtomicI64::new(USAGE_NOW));
+    let clock = Arc::clone(&now);
+    let sink = ValkeyUsageSink::new(
+        store,
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(move || clock.load(Ordering::SeqCst)),
+        "row",
+    );
+    (Arc::new(sink), now)
+}
+
+fn one_use() -> [UsageRecord; 1] {
+    [UsageRecord {
+        flag_set: "s".to_owned(),
+        flag: "a".to_owned(),
+        count: 1,
+        last_used: USAGE_NOW,
+    }]
+}
+
+/// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal
+/// by the access rules gives the attempt up as not applied; any other error keeps it open.
+#[tokio::test]
+async fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read() {
+    struct Row {
+        name: &'static str,
+        reply: &'static str,
+        later: i64,
+        want: Settlement,
+        open: usize,
+    }
+    let rows = [
+        Row {
+            name: "the access rules refuse the read",
+            reply: "-NOPERM this user has no permissions to run the 'get' command\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "the marker key holds another type",
+            reply: WRONG_TYPE,
+            later: 0,
+            want: Settlement::Unknown,
+            open: 1,
+        },
+        Row {
+            name: "the server is loading",
+            reply: "-LOADING Valkey is loading the dataset in memory\r\n",
+            later: 0,
+            want: Settlement::Unknown,
+            open: 1,
+        },
+        Row {
+            name: "no marker",
+            reply: "$-1\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "the marker of another attempt",
+            reply: "$5\r\nrow-0\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "no marker after its safe age",
+            reply: "$-1\r\n",
+            later: 86_400,
+            want: Settlement::Expired,
+            open: 0,
+        },
+    ];
+    for row in rows {
+        let fake = Fake::start().await;
+        let gets = Arc::new(AtomicUsize::new(0));
+        fake.set(Script {
+            drop_at_exec: true,
+            get: Some(row.reply.to_owned()),
+            gets: Arc::clone(&gets),
+            ..Script::default()
+        });
+        let (sink, now) = usage_sink(fake.port).await;
+        let got = sink.export(&one_use(), 0).await;
+        let Err(UsageError::Lost(attempt)) = got else {
+            panic!("{}: the answer was not lost: {got:?}", row.name);
+        };
+        now.fetch_add(row.later, Ordering::SeqCst);
+        // until the connection is back the read does not reach the server
+        let guard = semaffore_testhelpers::scaled(Duration::from_secs(60));
+        let settled = tokio::time::timeout(guard, async {
+            loop {
+                let settled = sink.settle(attempt).await;
+                if gets.load(Ordering::SeqCst) > 0 {
+                    return settled;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(settled.ok(), Some(row.want), "{}", row.name);
+        assert_eq!(sink.open_attempts(), row.open, "{}", row.name);
+    }
+}
+
+/// A batch whose answer was lost and cannot be settled: `onExhausted: drop` gives it up and the sink forgets its
+/// attempt, `keep` holds both for the next flush.
+#[tokio::test]
+async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink() {
+    struct Row {
+        name: &'static str,
+        on_exhausted: OnExhausted,
+        dropped: i64,
+        owed: i64,
+        open: usize,
+    }
+    let rows = [
+        Row {
+            name: "drop",
+            on_exhausted: OnExhausted::Drop,
+            dropped: 1,
+            owed: 0,
+            open: 0,
+        },
+        Row {
+            name: "keep",
+            on_exhausted: OnExhausted::Keep,
+            dropped: 0,
+            owed: 1,
+            open: 1,
+        },
+    ];
+    for row in rows {
+        let fake = Fake::start().await;
+        fake.set(Script {
+            drop_at_exec: true,
+            get: Some(WRONG_TYPE.to_owned()),
+            ..Script::default()
+        });
+        let (sink, _) = usage_sink(fake.port).await;
+        let ledger = Arc::new(UsageLedger::new());
+        ledger
+            .retain("s", std::iter::once("a"))
+            .count("a", USAGE_NOW);
+        let mut settings = FlushSettings::default();
+        settings.retry.max_attempts = 3;
+        settings.retry.on_exhausted = row.on_exhausted;
+        let flusher = Flusher::new(
+            "usage",
+            ledger,
+            Arc::<ValkeyUsageSink>::clone(&sink),
+            settings,
+        );
+        let waiter = ManualWaiter::new();
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&waiter).await;
+        assert_eq!(flusher.stats().dropped(), row.dropped, "{}", row.name);
+        assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
+        assert_eq!(sink.open_attempts(), row.open, "{}", row.name);
+    }
 }
 
 /// The try of a refused transaction is a task of the store: the close ends it and waits for it, so the try has ended
