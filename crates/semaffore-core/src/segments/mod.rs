@@ -23,7 +23,9 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm, subject_of};
+use semaffore_rules::{
+    EvalContext, SegmentLookup, SegmentReport, SegmentState, SegmentTerm, subject_of,
+};
 use serde_json::Value;
 
 use flight::{Flights, Lead, Part, Told};
@@ -732,6 +734,14 @@ impl SegmentLookup for Prefetched {
         self.answer(segment, subject)
             .is_some_and(|answer| answer.stale)
     }
+
+    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
+        self.answer(segment, subject).map(|answer| SegmentReport {
+            failed: answer.failed,
+            stale: answer.stale,
+            unconfigured: answer.unconfigured,
+        })
+    }
 }
 
 /// The identifier a segment lookup uses for the value of an attribute (semaphore `flagdef.SegmentID`): a non empty
@@ -1211,19 +1221,20 @@ impl Segments {
     ) -> Prefetched {
         let mut pairs: Vec<(&str, String)> = Vec::new();
         // many flags name the same term: its attribute is read once
-        let mut seen: Vec<&SegmentTerm> = Vec::new();
+        let mut seen: HashSet<&SegmentTerm> = HashSet::new();
+        // two attributes may name one id: the store is asked about it once
+        let mut asked: HashSet<(&str, String)> = HashSet::new();
         for term in terms {
-            if seen.contains(&term) {
+            if !seen.insert(term) {
                 continue;
             }
-            seen.push(term);
             if !self.defines(&term.name) {
                 continue;
             }
             let Some(id) = subject_of(ctx, &term.path).as_ref().and_then(segment_id) else {
                 continue;
             };
-            if !pairs.iter().any(|(n, i)| *n == term.name && *i == id) {
+            if asked.insert((term.name.as_str(), id.clone())) {
                 pairs.push((term.name.as_str(), id));
             }
         }
@@ -1596,8 +1607,8 @@ impl Segments {
                 SegmentState::NotMember
             });
         }
-        drop(guard);
-        seg.held.store(Arc::new(None));
+        // only the set that was seen: a refresh may have held a fresh one since
+        seg.held.compare_and_swap(&*guard, Arc::new(None));
         None
     }
 
