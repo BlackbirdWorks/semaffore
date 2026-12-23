@@ -2674,3 +2674,52 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     assert_eq!(rig.serves("z"), Some(2), "what was served last");
     rig.stopped().await;
 }
+
+/// Two flag set files of one place may name one flag set and one child file. What one of them was served with never
+/// stands in for a child file that the other cannot use: its API keys would get the flags or segments of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_file_never_stands_in_for_another_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The entries of the first and of the second flag set file.
+        first: &'static str,
+        second: &'static str,
+        /// The shared child file that is broken.
+        child: &'static str,
+        /// The flags the second file serves once the first one is gone.
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "a flag file",
+            first: "flags:\n  - key: f.yaml\n",
+            second: "flags:\n  - key: f.yaml\n  - key: g.yaml\n",
+            child: "f.yaml",
+            want: Some(1),
+        },
+        Case {
+            name: "a segments file",
+            first: "flags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+            second: "flags:\n  - key: g.yaml\nsegments:\n  - key: seg/s.yaml\n",
+            child: "seg/s.yaml",
+            want: None,
+        },
+    ];
+    for case in cases {
+        let set =
+            |key: &str, entries: &str| format!("name: z\napiKeys: [{}]\n{entries}", decoded(key));
+        let double = Double::new(&set(SERVED_KEY, case.second), ONE);
+        double.put("sets/a.yaml", &set(OTHER_KEY, case.first));
+        double.put("g.yaml", &ONE.replace("one:", "other:"));
+        double.put("seg/s.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert!(rig.serves("z").is_some(), "{}: the first file", case.name);
+        double.put(case.child, "{");
+        rig.all_read().await;
+        double.files().remove("sets/a.yaml");
+        rig.all_read().await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}

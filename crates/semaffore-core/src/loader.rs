@@ -559,6 +559,8 @@ const NOT_UTF8: &str = "the object is not a valid document: decode error";
 struct Owner<'a> {
     set_label: &'a str,
     set_name: &'a str,
+    // two files of one place may name one flag set: what one was served with stands in for no other
+    set_file: Option<&'a ObjectId>,
 }
 
 fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
@@ -2281,7 +2283,7 @@ impl Loader {
             return Some(read);
         }
         // what was served last: its version stamps what is built from it
-        let previous = self.good_segments(owner.set_name, &id);
+        let previous = self.good_segments(owner, &id);
         let kept = previous.is_some();
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
@@ -2369,12 +2371,22 @@ impl Loader {
         })
     }
 
-    fn good_flags(&self, set: &str, id: &ObjectId) -> Option<CachedFlags> {
-        self.good.get(set)?.flags.get(id).cloned()
+    /// The served content of the flag set of `owner`, unless it was built from another flag set file.
+    fn good_of(&self, owner: &Owner<'_>) -> Option<&Good> {
+        let served = self.served_place.get(owner.set_name);
+        let from = served.and_then(|(_, file)| file.as_ref());
+        if from.is_some_and(|file| Some(file) != owner.set_file) {
+            return None;
+        }
+        self.good.get(owner.set_name)
     }
 
-    fn good_segments(&self, set: &str, id: &ObjectId) -> Option<SegmentCopy> {
-        self.good.get(set)?.segments.get(id).cloned()
+    fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
+        self.good_of(owner)?.flags.get(id).cloned()
+    }
+
+    fn good_segments(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<SegmentCopy> {
+        self.good_of(owner)?.segments.get(id).cloned()
     }
 
     /// The segment providers of the builds that are served and of the ones that are not.
@@ -2801,7 +2813,7 @@ impl Loader {
     ) -> Option<(CachedFlags, bool)> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
-        let previous = self.good_flags(owner.set_name, &id);
+        let previous = self.good_flags(owner, &id);
         let kept = previous.is_some();
         let stand_in = previous.map(|cached| (cached, false));
         if let Some(cached) = self
@@ -3166,7 +3178,7 @@ impl Loader {
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
-        let previous = self.good_flags(owner.set_name, &file_id);
+        let previous = self.good_flags(owner, &file_id);
         let problem = if listed {
             (ProblemKind::Missing, "the object does not exist".to_owned())
         } else {
@@ -3259,6 +3271,7 @@ impl Loader {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
+            set_file: def.file.as_ref(),
         };
         self.begin_build(def);
         let mut parts: Vec<FlagFile> = Vec::new();
@@ -3390,6 +3403,7 @@ impl Loader {
         let owner = &Owner {
             set_label: &def.label,
             set_name: &def.name,
+            set_file: def.file.as_ref(),
         };
         let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
         let flags = def.entries.iter().map(|entry| ("flags", entry));
@@ -3530,7 +3544,7 @@ impl Loader {
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), key.to_owned());
         self.touched.insert(id.clone());
-        let previous = self.good_segments(owner.set_name, &id);
+        let previous = self.good_segments(owner, &id);
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, Child::segments(&id), problem, previous.is_some());
         self.lacks.segments |= previous.is_none();
