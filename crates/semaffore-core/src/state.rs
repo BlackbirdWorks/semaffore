@@ -8,14 +8,15 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
-use semaffore_config::{ApiKey, Flag, constant_time_eq};
+use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::Segments;
@@ -48,7 +49,7 @@ pub struct FlagSetState {
     pub segments: Option<SegmentsHandle>,
     /// In the merged public flag set: the segments of the flag set each flag comes from.
     pub flag_segments: BTreeMap<String, SegmentsHandle>,
-    /// The rules of the flags that failed to evaluate and were told about, until this flag set is loaded again.
+    /// Where a rule that fails to evaluate is counted and told; the relay has one for all its flag sets.
     pub failures: Arc<RuleFailureLog>,
     /// What it was built from, kept only when the relay has a cache directory.
     pub record: Option<Arc<SetRecord>>,
@@ -71,8 +72,8 @@ impl PartialEq for SegmentsHandle {
 }
 
 impl FlagSetState {
-    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log with
-    /// nothing told, counting into `counter`.
+    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log of its
+    /// own, counting into `counter`.
     #[must_use]
     pub fn new(
         name: String,
@@ -82,7 +83,7 @@ impl FlagSetState {
         version: String,
         counter: Arc<AtomicU64>,
     ) -> Self {
-        let failures = Arc::new(RuleFailureLog::new(&flags, counter));
+        let failures = Arc::new(RuleFailureLog::new(counter));
         let flags: FlagMap = flags
             .into_iter()
             .map(|(key, flag)| (key, Arc::new(flag)))
@@ -96,8 +97,8 @@ impl FlagSetState {
         )
     }
 
-    /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log it
-    /// already has (an unchanged flag set keeps its log).
+    /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log of the
+    /// relay.
     #[must_use]
     pub fn shared(
         name: String,
@@ -184,10 +185,10 @@ impl Snapshot {
         let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
-        // the merged public flag set counts into the counter of the flag sets it merges
-        let counter = sets
+        // the public flag set tells its failures into the log of the flag sets it is made of
+        let failures: Arc<RuleFailureLog> = sets
             .first()
-            .map_or_else(Arc::default, |set| Arc::clone(set.failures.counter()));
+            .map_or_else(Arc::default, |set| Arc::clone(&set.failures));
         for set in sets {
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
@@ -203,9 +204,12 @@ impl Snapshot {
         }
         let public = match (previous.public_from(&keyless), keyless.as_slice()) {
             (_, []) => None,
-            (Some(kept), _) => Some(Arc::new(Self::public_again(kept, counter))),
-            (None, [only]) => Some(Arc::new(Self::public_of_one(only, counter))),
-            (None, several) => Some(Arc::new(Self::public_of(several, counter))),
+            (Some(kept), _) => Some(Arc::new(FlagSetState {
+                failures,
+                ..kept.clone()
+            })),
+            (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
+            (None, several) => Some(Arc::new(Self::public_of(several, failures))),
         };
         Self {
             sets: named,
@@ -236,21 +240,8 @@ impl Snapshot {
         self.public.as_deref().filter(|_| unchanged)
     }
 
-    /// The public flag set of a publication that changed no keyless set. It forgets the rule failures that were told
-    /// about, as one that is merged again does.
-    fn public_again(kept: &FlagSetState, counter: Arc<AtomicU64>) -> FlagSetState {
-        let failures = Arc::new(RuleFailureLog::new(
-            kept.flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-            counter,
-        ));
-        FlagSetState {
-            failures,
-            ..kept.clone()
-        }
-    }
-
     /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
-    fn public_of_one(set: &FlagSetState, counter: Arc<AtomicU64>) -> FlagSetState {
+    fn public_of_one(set: &FlagSetState, failures: Arc<RuleFailureLog>) -> FlagSetState {
         let flag_segments = set.segments.as_ref().map_or_else(BTreeMap::new, |handle| {
             set.terms
                 .keys()
@@ -266,16 +257,13 @@ impl Snapshot {
             terms: Arc::clone(&set.terms),
             segments: None,
             flag_segments,
-            failures: Arc::new(RuleFailureLog::new(
-                set.flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-                counter,
-            )),
+            failures,
             record: None,
         }
     }
 
     /// The public flag set of several keyless sets: the first definition of a flag key wins.
-    fn public_of(sets: &[Arc<FlagSetState>], counter: Arc<AtomicU64>) -> FlagSetState {
+    fn public_of(sets: &[Arc<FlagSetState>], failures: Arc<RuleFailureLog>) -> FlagSetState {
         let mut flags = FlagMap::new();
         let mut queries = Queries::default();
         let mut version = String::new();
@@ -297,10 +285,6 @@ impl Snapshot {
             queries.merge(set.queries.as_ref());
             version.push_str(&set.version);
         }
-        let failures = Arc::new(RuleFailureLog::new(
-            flags.iter().map(|(key, flag)| (key, flag.as_ref())),
-            counter,
-        ));
         FlagSetState {
             name: PUBLIC_NAME.to_owned(),
             api_keys: Vec::new(),
@@ -397,11 +381,57 @@ struct Writer {
     told: (BTreeSet<String>, usize),
 }
 
+/// The result of parsing one flag file: what it holds, or why it is refused.
+pub(crate) type Parse = Result<Parsed, String>;
+
+/// What a flag file holds.
+#[derive(Debug)]
+pub(crate) struct Parsed {
+    pub(crate) flags: Arc<FlagMap>,
+    pub(crate) queries: Arc<Queries>,
+    pub(crate) unknown: UnknownKeys,
+}
+
+/// The parses of flag files by the checksum of their bytes, those that some object still refers to (semaphore
+/// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
+/// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
+#[derive(Debug, Default)]
+pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+
+impl Parses {
+    /// The parse of this content, when an object refers to one.
+    pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(digest).and_then(Weak::upgrade)
+    }
+
+    /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
+    /// first for this content is the one that stays.
+    pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|_, parse| parse.strong_count() > 0);
+        if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
+            return first;
+        }
+        let parse = Arc::new(parse);
+        held.insert(digest, Arc::downgrade(&parse));
+        parse
+    }
+
+    /// How many parses some object refers to.
+    pub(crate) fn len(&self) -> usize {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.values().filter(|p| p.strong_count() > 0).count()
+    }
+}
+
 /// The current snapshot, swapped atomically.
 #[derive(Debug)]
 pub struct Registry {
     current: ArcSwap<Snapshot>,
-    rule_failures: Arc<AtomicU64>,
+    rule_failures: Arc<RuleFailureLog>,
+    /// The parses of flag files that the loaders of this registry share.
+    parses: Parses,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
     status: Option<Arc<Status>>,
@@ -414,6 +444,7 @@ impl Default for Registry {
         Self {
             current: ArcSwap::default(),
             rule_failures: Arc::default(),
+            parses: Parses::default(),
             published: watch::channel(0).0,
             status: None,
             writer: Mutex::default(),
@@ -454,17 +485,21 @@ impl Registry {
         drop(writer);
     }
 
-    /// The counter of the evaluations of a rule that failed (it keeps counting across loads); give it to the log of each
-    /// flag set when it is built.
+    pub(crate) const fn parses(&self) -> &Parses {
+        &self.parses
+    }
+
+    /// The log of the rules that failed to evaluate (it counts and budgets across loads); give it to each flag set
+    /// when it is built.
     #[must_use]
-    pub fn rule_failure_counter(&self) -> Arc<AtomicU64> {
+    pub fn rule_failure_log(&self) -> Arc<RuleFailureLog> {
         Arc::clone(&self.rule_failures)
     }
 
     /// How many rule evaluations failed (an error or a limit), over all flag sets and loads.
     #[must_use]
     pub fn rule_failures(&self) -> u64 {
-        self.rule_failures.load(Ordering::Relaxed)
+        self.rule_failures.counter().load(Ordering::Relaxed)
     }
 
     /// The snapshot as of now.

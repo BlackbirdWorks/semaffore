@@ -161,7 +161,7 @@ fn short(text: &str, length: usize) -> &str {
 }
 
 /// The checksum and size of a content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ContentDigest {
     checksum: String,
     size: u64,
