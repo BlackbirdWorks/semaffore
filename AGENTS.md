@@ -44,7 +44,7 @@ Add an adapter in five steps (a name such as `foo` stands for the new one):
    segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters). `crates/semaffore-core/tests/
    new_adapter.rs` is a source and a store written from the public API alone.
 3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
-   keys, ids or credentials. A source answers `SourceError::failed(class, words)`; a used-up request limit is
+   keys, ids or credentials. A source answers `SourceError::failed(words)`; a used-up request limit is
    `SourceError::Throttled`, which `ratelimit::Limit::take` returns.
 4. Plug it in:
    - Its settings and rules: `semaffore-config/src/connection/foo.rs` (struct, `SERVES`, `check` and the rules it

@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::poll::Class;
 use crate::source::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
 
 /// The text of the failure of a refused request.
@@ -99,7 +98,7 @@ impl Limit {
         let mut bucket = self
             .bucket
             .lock()
-            .map_err(|_| SourceError::failed(Class::Other, "limit"))?;
+            .map_err(|_| SourceError::failed("limit"))?;
         // read under the lock: a caller with a later reading never moves `last` back for one with an earlier one
         let now = self.clock.elapsed();
         // a clock that steps backward adds nothing and takes nothing

@@ -29,7 +29,6 @@ pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
 /// A `flags:` section with one source on [`FLAG_CONNECTION`]: semaphore's `Load` refuses a file that serves no flags.
 pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]}\n";
 
-use semaffore_core::poll::Class;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -377,12 +376,12 @@ impl FailingSource {
 impl Source for FailingSource {
     fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(SourceError::failed(Class::Other, "unreachable")) })
+        Box::pin(async { Err(SourceError::failed("unreachable")) })
     }
 
     fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(SourceError::failed(Class::Other, "unreachable")) })
+        Box::pin(async { Err(SourceError::failed("unreachable")) })
     }
 }
 

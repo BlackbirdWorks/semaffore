@@ -135,11 +135,7 @@ fn given(value: Option<i64>) -> bool {
 
 impl ValkeyConnection {
     /// Segment lookups are made of it and usage counts are written to it; no flag source reads through it yet.
-    pub(super) const SERVES: Serves = Serves {
-        flags: false,
-        segments: true,
-        usage: true,
-    };
+    pub(super) const SERVES: Serves = Serves { flags: false };
 
     /// The checks made with the name of the connection, before the sections are looked at.
     pub(super) fn check_declared(

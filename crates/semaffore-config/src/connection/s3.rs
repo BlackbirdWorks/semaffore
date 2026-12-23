@@ -50,11 +50,7 @@ pub struct S3Connection {
 
 impl S3Connection {
     /// Flag and segments files are read from a bucket.
-    pub(super) const SERVES: Serves = Serves {
-        flags: true,
-        segments: false,
-        usage: false,
-    };
+    pub(super) const SERVES: Serves = Serves { flags: true };
 
     /// The keys of the `client` block that are applied.
     const APPLIED_CLIENT: &'static [&'static str] = &["retryMode"];

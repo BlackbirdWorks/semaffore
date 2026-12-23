@@ -39,10 +39,6 @@ pub use valkey::ValkeyConnection;
 pub struct Serves {
     /// Flag files, flag set files and segments files are read from it.
     pub flags: bool,
-    /// Segment lookups are made of it.
-    pub segments: bool,
-    /// Usage counts are written to it.
-    pub usage: bool,
 }
 
 /// A connection of the bootstrap file, by its `type`.
