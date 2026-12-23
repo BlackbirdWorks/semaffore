@@ -10,14 +10,14 @@ use crate::source::BoxFuture;
 /// One command of a lookup round trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `SMISMEMBER key id...`: membership of ids in a set.
+    /// Membership of ids in a set.
     Members {
         /// The set key.
         key: String,
         /// The (normalised) ids.
         ids: Vec<String>,
     },
-    /// `EXISTS key`: a set key (to tell a missing segment) or one member key of the keys layout.
+    /// Whether a key exists: a set key (to tell a missing segment) or one member key of the keys layout.
     Exists {
         /// The key.
         key: String,
@@ -162,14 +162,9 @@ pub trait Store: Send + Sync {
         false
     }
 
-    /// The `db.system` of the client spans of a call to this store (`valkey`); `None`: no client span.
-    fn system(&self) -> Option<&'static str> {
+    /// How the client spans of a call name what this store sends; `None`: no client span.
+    fn span_names(&self) -> Option<super::SpanNames> {
         None
-    }
-
-    /// Does the store send a call wrapped in `MULTI` and `EXEC`? The client span names and sizes what was sent.
-    fn transactional(&self) -> bool {
-        false
     }
 
     /// The commands that the segments served from this store need: the start check probes them (semaphore
@@ -221,7 +216,7 @@ pub trait Store: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
             let refs: Vec<&Command> = commands.iter().collect();
-            let mut client = super::client_span(trace, self.system(), self.transactional(), &refs);
+            let mut client = super::client_span(trace, self.span_names(), &refs);
             let reply = self.round_trip(commands).await;
             match &reply {
                 Ok(_) => client.ok(),

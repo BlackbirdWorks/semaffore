@@ -37,7 +37,7 @@ use jiff::Timestamp;
 use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::segments::{
-    Command, InitError, MetaRead, ProbePlan, Reply, Store, StoreError, Ticker, WatchRead,
+    Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
@@ -180,12 +180,13 @@ impl MemoryStore {
 
 impl Store for MemoryStore {
     /// The stand-in of a Valkey store: its calls get client spans.
-    fn system(&self) -> Option<&'static str> {
-        Some("valkey")
-    }
-
-    fn transactional(&self) -> bool {
-        true
+    fn span_names(&self) -> Option<SpanNames> {
+        Some(SpanNames {
+            system: "valkey",
+            members: "SMISMEMBER",
+            exists: "EXISTS",
+            wrapper: Some(["MULTI", "EXEC"]),
+        })
     }
 
     fn checks_after_start(&self) -> bool {
