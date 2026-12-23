@@ -2,9 +2,12 @@
 
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use from_bootstrap::from_bootstrap;
 use semaffore::wire::WireError;
 use semaffore_config::Bootstrap;
-use semaffore_testhelpers::from_bootstrap;
 
 const BASE: &str = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n";
 

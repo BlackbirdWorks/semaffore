@@ -3,8 +3,11 @@
 
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, ConfigError};
-use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{capture_logs, install_logs};
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";

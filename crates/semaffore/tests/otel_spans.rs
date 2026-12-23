@@ -1,5 +1,8 @@
 //! The server span and the background root span, read from an in-memory exporter behind the tracing port.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use semaffore_testhelpers::begin_place;
 use semaffore_testhelpers::end_place;
 use semaffore_testhelpers::probe_store;
@@ -931,7 +934,7 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
         "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.display(),
     );
-    semaffore_testhelpers::from_bootstrap(
+    from_bootstrap::from_bootstrap(
         &semaffore_config::Bootstrap::from_yaml(&yaml).unwrap(),
         &|_| None,
     )

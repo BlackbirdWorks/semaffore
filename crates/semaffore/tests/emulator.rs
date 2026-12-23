@@ -3,6 +3,9 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -13,6 +16,7 @@ use std::time::Duration;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
 use semaffore_core::ratelimit::{Elapsed, Limit};
@@ -20,7 +24,6 @@ use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
 use semaffore_s3::{S3Source, S3Stats};
-use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};

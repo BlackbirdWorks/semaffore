@@ -3,11 +3,14 @@
 
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::time::Duration;
 
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::flush::{OnExhausted, RetrySettings};
-use semaffore_testhelpers::from_bootstrap;
 
 #[tokio::test(start_paused = true)]
 async fn every_value_of_the_retry_block_reaches_the_flusher() {

@@ -3,9 +3,12 @@
 
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::source::SourceError;
-use semaffore_testhelpers::from_bootstrap;
 
 const CALLS: usize = 40;
 

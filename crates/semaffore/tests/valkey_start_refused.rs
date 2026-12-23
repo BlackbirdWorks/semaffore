@@ -5,16 +5,21 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
-use semaffore_testhelpers::run_relay;
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::path::Path;
 use std::process::Command as Process;
 use std::time::Duration;
 
 use base64::Engine as _;
 
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::poll::{Check, Class};
-use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
 // valkey 9.1

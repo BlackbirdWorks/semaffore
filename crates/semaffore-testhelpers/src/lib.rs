@@ -57,21 +57,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
-#[cfg(feature = "relay")]
-use semaffore::app::{RunError, run_with};
-#[cfg(feature = "relay")]
-use semaffore::wire::{Parts, WireError};
-#[cfg(feature = "relay")]
-use semaffore_config::Bootstrap;
-#[cfg(feature = "relay")]
-use semaffore_config::Overrides;
 use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::ratelimit::{Limit, Limited};
 use semaffore_core::refresh::Places;
-#[cfg(feature = "relay")]
-use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
@@ -80,10 +70,6 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError}
 use semaffore_core::trace::SharedTracer;
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
-#[cfg(feature = "relay")]
-use semaffore_otel::Variables;
-#[cfg(feature = "relay")]
-use std::path::Path;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -738,47 +724,6 @@ pub fn checked_by_file<'a>(
         })
         .collect();
     segments.checked_by_object(setup, &files)
-}
-
-/// The parts of a relay from a bootstrap file, with no tracer.
-///
-/// # Errors
-/// [`WireError`] for a connection that cannot be built.
-///
-/// ```
-/// use semaffore_config::Bootstrap;
-///
-/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let bootstrap = Bootstrap::from_yaml(
-///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
-/// )
-/// .unwrap();
-/// assert!(semaffore_testhelpers::from_bootstrap(&bootstrap, &|_| None).await.is_ok());
-/// # });
-/// ```
-#[cfg(feature = "relay")]
-pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
-    Box::pin(semaffore::wire::from_bootstrap(bootstrap, var, None)).await
-}
-
-/// [`semaffore::app::run_with`] with no flag and no variable over the file.
-///
-/// # Errors
-/// As `run_with`.
-///
-/// ```
-/// use std::path::Path;
-/// use std::sync::Arc;
-///
-/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let missing = Path::new("no-such-file.yaml");
-/// assert!(semaffore_testhelpers::run_relay(missing, Arc::new(|_| None)).await.is_err());
-/// # });
-/// ```
-#[cfg(feature = "relay")]
-pub async fn run_relay(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
-    let overrides = Overrides::default();
-    Box::pin(run_with(config, &overrides, &Variables::default(), var)).await
 }
 
 /// `inner` behind `per_second` requests per second.

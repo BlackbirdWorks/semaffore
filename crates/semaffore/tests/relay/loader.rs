@@ -11,9 +11,9 @@ use semaffore_core::source::{BoxFuture, Source};
 use semaffore_core::state::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::from_bootstrap::from_bootstrap;
 use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
 use semaffore_config::Bootstrap;
-use semaffore_testhelpers::from_bootstrap;
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry

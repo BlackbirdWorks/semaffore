@@ -1,7 +1,10 @@
 //! The whole wiring of the S3 client spans: a relay with an S3 flag source exports them to its collector.
 #![cfg(test)]
 
-use semaffore_testhelpers::run_relay;
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;

@@ -2,10 +2,10 @@
 //!
 //! Expectations follow semaphore `internal/relay/api` (`browserPolicy`, `cors_test.go`, `testdata/fixtures/open`).
 
+use crate::from_bootstrap::from_bootstrap;
 use reqwest::Method;
 use semaffore_config::Bootstrap;
 use semaffore_http::server::{ops_router, serve};
-use semaffore_testhelpers::from_bootstrap;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use tokio::net::TcpListener;
 

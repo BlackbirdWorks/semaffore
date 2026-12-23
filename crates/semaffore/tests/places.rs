@@ -1,11 +1,14 @@
 //! A pass of one place (semaphore `polling.Source.RefreshFiles`): the flag sets of the other places are not read.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::sync::Arc;
 
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_testhelpers::from_bootstrap;
 
 // a flag key for each place: public sets may not share one
 fn flag(key: &str, value: u32) -> String {

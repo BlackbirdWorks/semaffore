@@ -1,12 +1,15 @@
 //! The name rule of a flag set (semaphore `flagspec.ValidName`): a file whose name breaks it is not served, so no set
 //! can take the name of the merged public flag set.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::sync::Arc;
 
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_testhelpers::from_bootstrap;
 
 #[tokio::test]
 async fn a_flag_set_file_with_a_bad_name_is_not_served() {

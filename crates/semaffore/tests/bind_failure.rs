@@ -2,7 +2,10 @@
 //! shutdown: the final export reached the collector before `run` returned.
 #![cfg(test)]
 
-use semaffore_testhelpers::run_relay;
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
