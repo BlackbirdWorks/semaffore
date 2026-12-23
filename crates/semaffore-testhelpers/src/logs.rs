@@ -14,10 +14,11 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
+use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
 thread_local! {
-    static SINK: RefCell<Option<LogCapture>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<(LogCapture, Level)>> = const { RefCell::new(None) };
 }
 
 /// What the events of one test said, one line each.
@@ -45,12 +46,15 @@ impl LogCapture {
     }
 }
 
-struct ToSink;
+/// The writer of one event: its level, `None` where the subscriber does not say.
+struct ToSink(Option<Level>);
 
 impl Write for ToSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         SINK.with(|slot| {
-            if let Some(sink) = slot.borrow().as_ref() {
+            if let Some((sink, most)) = slot.borrow().as_ref()
+                && self.0.is_none_or(|level| level <= *most)
+            {
                 sink.bytes().extend_from_slice(buf);
             }
         });
@@ -62,11 +66,17 @@ impl Write for ToSink {
     }
 }
 
-impl MakeWriter<'_> for ToSink {
-    type Writer = Self;
+struct Sinks;
 
-    fn make_writer(&self) -> Self {
-        Self
+impl MakeWriter<'_> for Sinks {
+    type Writer = ToSink;
+
+    fn make_writer(&self) -> ToSink {
+        ToSink(None)
+    }
+
+    fn make_writer_for(&self, meta: &Metadata<'_>) -> ToSink {
+        ToSink(Some(*meta.level()))
     }
 }
 
@@ -75,22 +85,33 @@ pub fn install_logs() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(ToSink)
+            .with_writer(Sinks)
             .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
+            // every level is made, and each sink keeps what it asked for
+            .with_max_level(Level::TRACE)
             .finish();
         // another subscriber already set in this binary only makes the rows below fail loudly, never silently
         drop(tracing::subscriber::set_global_default(subscriber));
     });
 }
 
-/// Start capturing the events of the calling thread into a new sink.
+/// Start capturing the events of the calling thread, debug level and above, into a new sink.
 ///
 /// The rows run on the one thread of `#[tokio::test]`, so spawned tasks are seen. The sink replaces the one of an earlier call on this thread.
 #[must_use]
 pub fn capture_logs() -> LogCapture {
+    capture_down_to(Level::DEBUG)
+}
+
+/// [`capture_logs`] with the trace events too, for a row that says nothing at all is told.
+#[must_use]
+pub fn capture_all_logs() -> LogCapture {
+    capture_down_to(Level::TRACE)
+}
+
+fn capture_down_to(most: Level) -> LogCapture {
     install_logs();
     let sink = LogCapture::default();
-    SINK.with(|slot| *slot.borrow_mut() = Some(sink.clone()));
+    SINK.with(|slot| *slot.borrow_mut() = Some((sink.clone(), most)));
     sink
 }
