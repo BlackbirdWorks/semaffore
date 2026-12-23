@@ -261,6 +261,24 @@ fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String
         .with_refused_span_headers(refused_headers)
 }
 
+/// Telemetry, then the parts of the relay: the first dial of a connection starts in the wiring, and its span needs the
+/// tracer.
+async fn wired(
+    bootstrap: &Bootstrap,
+    variables: &Variables,
+) -> Result<(Telemetry, Parts), RunError> {
+    let version = format!("v{VERSION}");
+    let telemetry = Telemetry::start(bootstrap, &version, variables).await?;
+    match Box::pin(from_bootstrap_traced(bootstrap, telemetry.tracer.as_ref())).await {
+        Ok(parts) => Ok((telemetry, parts)),
+        Err(error) => {
+            // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
+            telemetry.shutdown(TELEMETRY_BOUND).await;
+            Err(error.into())
+        }
+    }
+}
+
 /// Run until SIGTERM or SIGINT.
 ///
 /// The signal context runs the server, and a fresh timeout bounds the shutdown. A second signal during the shutdown
@@ -295,17 +313,7 @@ pub async fn run_with(
     let hangup = signal(SignalKind::hangup());
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    // before the wiring: the first dial of a connection starts there, and its span needs the tracer
-    let version = format!("v{VERSION}");
-    let telemetry = Telemetry::start(&bootstrap, &version, variables).await?;
-    let parts = match Box::pin(from_bootstrap_traced(&bootstrap, telemetry.tracer.as_ref())).await {
-        Ok(parts) => parts,
-        Err(error) => {
-            // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
-            telemetry.shutdown(TELEMETRY_BOUND).await;
-            return Err(error.into());
-        }
-    };
+    let (telemetry, parts) = wired(&bootstrap, variables).await?;
     trace_flusher(parts.flusher.as_ref(), &telemetry);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
@@ -341,7 +349,8 @@ pub async fn run_with(
     );
     let mut settings = parts.settings;
     settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
-    settings.config_check = Some(config_check(&places, clock, parts.config_sync_interval));
+    let check = (&places, clock, parts.config_sync_interval);
+    settings.config_check = Some(config_check(check, &telemetry));
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
@@ -1059,18 +1068,18 @@ async fn bind_all(
 
 /// The check that a client's newer configuration asks for, on the real timer.
 fn config_check(
-    places: &Arc<Places>,
-    clock: Arc<dyn Elapsed>,
-    interval: Duration,
+    (places, clock, interval): (&Arc<Places>, Arc<dyn Elapsed>, Duration),
+    telemetry: &Telemetry,
 ) -> Arc<BoundedCheck> {
-    Arc::new(BoundedCheck::new(
+    let check = BoundedCheck::new(
         Arc::clone(places),
         WAIT,
         Arc::new(TimerWaiter),
         Arc::new(TimerWaiter),
         clock,
         interval,
-    ))
+    );
+    Arc::new(check.with_tracer(telemetry.tracer.clone()))
 }
 
 /// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).

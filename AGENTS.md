@@ -115,7 +115,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 The span tree follows the Go relay. A request gets a server span; below it the evaluation handler starts
 `flagEvaluation` (one flag) or `AllFlagsState` (the bulk route), below that `segmentLookups` (only when segments are
 asked), and below that one client span for each real Valkey send (named after the commands sent, for example `MULTI
-SMISMEMBER EXEC`). The config-sync check of the bulk route runs inside the server span and starts no span of its own.
+SMISMEMBER EXEC`). A check of the flag sources that a client asks for has a root span of its own, `configsync check`, linked to the
+requests that wait for it; the pass it asks for links to the check.
 Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
 trace, never under a request; the attribute `semaphore.work` tells the two apart. Each S3 operation of a flag source pass is
 one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the

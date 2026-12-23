@@ -512,7 +512,7 @@ async fn checked_set(
     uri: &axum::http::Uri,
     headers: &HeaderMap,
     snapshot: &Snapshot,
-    set: Option<Arc<FlagSetState>>,
+    (set, trace): (Option<Arc<FlagSetState>>, Option<&Extension<Trace>>),
 ) -> Result<Option<Arc<FlagSetState>>, Response> {
     if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
         && let Some(target) = configsync::Target::from_query(raw)
@@ -521,7 +521,8 @@ async fn checked_set(
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
         let (slot, names) = configsync::names_of(snapshot, set.as_ref());
         // semaphore logs nothing here, whether the check finished or not
-        let _finished = check.check_now(&slot, &names).await;
+        let cause = trace.and_then(|Extension(trace)| trace.link());
+        let _finished = check.check_for(&slot, &names, cause).await;
         return flag_set_of(state, headers);
     }
     Ok(set)
@@ -552,7 +553,7 @@ pub async fn evaluate_bulk(
         );
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
-    let set = match checked_set(&state, &uri, &headers, &snapshot, set).await {
+    let set = match checked_set(&state, &uri, &headers, &snapshot, (set, trace.as_ref())).await {
         Ok(set) => set,
         Err(response) => return response,
     };

@@ -17,6 +17,8 @@ pub enum Component {
     Exporter,
     /// Segment snapshot refresh, version check, and held-set refresh (Go `ComponentSegments`).
     Segments,
+    /// The check of the sources that a client behind the served configuration asks for.
+    ConfigSync,
 }
 
 impl Component {
@@ -37,6 +39,7 @@ impl Component {
             Self::FlagSource => "flagsource",
             Self::Exporter => "exporter",
             Self::Segments => "segments",
+            Self::ConfigSync => "configsync",
         }
     }
 }
@@ -423,7 +426,7 @@ impl Following {
                     pass: self.pass.clone(),
                 })
             }
-            Component::Exporter | Component::Segments => span,
+            Component::Exporter | Component::Segments | Component::ConfigSync => span,
         }
     }
 }

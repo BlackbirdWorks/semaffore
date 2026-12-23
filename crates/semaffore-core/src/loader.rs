@@ -18,7 +18,7 @@
 mod offload;
 mod prefetch;
 
-use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
+use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -890,6 +890,8 @@ pub struct Loader {
     listing_failures: Vec<String>,
     /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
     listed_keys: usize,
+    /// What the span of the next pass links to: the checks that asked for it.
+    causes: Vec<SpanLink>,
     /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
     changed_sets: usize,
     // the places that the pass could not list, for `/info`
@@ -1030,6 +1032,7 @@ impl Loader {
             incomplete: false,
             listing_failures: Vec::new(),
             listed_keys: 0,
+            causes: Vec::new(),
             changed_sets: 0,
             unlisted: Vec::new(),
             clock: None,
@@ -3520,6 +3523,11 @@ impl Loader {
         serve_state(def, rekeyed(held, &def.api_keys), entries);
     }
 
+    /// The checks that asked for the pass that runs next; its span links to them.
+    pub(crate) fn link_next_pass(&mut self, causes: Vec<SpanLink>) {
+        self.causes = causes;
+    }
+
     /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
     pub async fn pass(&mut self) -> PassReport {
         Box::pin(self.pass_place(None)).await
@@ -3530,10 +3538,12 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
-        let mut span = BackgroundSpan::start(
+        let causes = std::mem::take(&mut self.causes);
+        let mut span = BackgroundSpan::start_linked(
             self.tracer.as_ref(),
             Component::FlagSource,
             "poll",
+            &causes,
             "incomplete",
         );
         (self.listed_keys, self.changed_sets) = (0, 0);
