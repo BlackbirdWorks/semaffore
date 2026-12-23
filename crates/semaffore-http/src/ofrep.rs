@@ -13,7 +13,6 @@ use http_body_util::LengthLimitError;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
-use sha1::{Digest, Sha1};
 
 use crate::auth::{Refusal, authenticate};
 use crate::configsync;
@@ -492,8 +491,9 @@ pub async fn evaluate_one(
 }
 
 fn tag_of(body: &[u8]) -> String {
-    let digest = Sha1::digest(body);
-    let hex = semaffore_core::text::hex(&digest);
+    // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
+    let hex = semaffore_core::text::hex(digest.as_ref());
     format!("\"{}-{hex}\"", body.len())
 }
 
