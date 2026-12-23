@@ -1,0 +1,283 @@
+//! What the S3 source makes of the answers of a scripted server.
+#![cfg(test)]
+
+pub mod common;
+
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use common::{answer, connection, server};
+use semaffore_core::ratelimit::{Limit, Monotonic};
+use semaffore_core::source::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
+use semaffore_s3::S3Source;
+
+/// The variable that the static credentials of these rows name; any value: the server checks no signature.
+const STATIC: &str = "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ANY}\n      \
+    secretAccessKey: {fromEnv: ANY}\n";
+
+async fn source(endpoint: &str, settings: &str) -> S3Source {
+    let settings = format!("{settings}{STATIC}");
+    let var = |_: &str| Some("any".to_owned());
+    S3Source::connect("store", &connection(endpoint, &settings), &var)
+        .await
+        .unwrap()
+}
+
+/// An object of `length` bytes with an `ETag`, its length in the header or ended by the close of the connection.
+fn object(length: u64, declared: Option<u64>) -> Vec<u8> {
+    let header = declared.map_or_else(String::new, |n| format!("Content-Length: {n}\r\n"));
+    let mut answer =
+        format!("HTTP/1.1 200 X\r\nETag: \"e\"\r\n{header}Connection: close\r\n\r\n").into_bytes();
+    answer.resize(
+        answer
+            .len()
+            .saturating_add(usize::try_from(length).unwrap()),
+        b'x',
+    );
+    answer
+}
+
+// Go `storekit.ReadBody`: the bound holds by the declared length and by the bytes that come.
+#[tokio::test]
+async fn an_object_is_read_up_to_the_size_limit_and_no_further() {
+    struct Case {
+        name: &'static str,
+        answer: Vec<u8>,
+        want: Result<u64, SourceError>,
+    }
+    let over = MAX_OBJECT_BYTES + 1;
+    let cases = [
+        Case {
+            name: "the header names the limit",
+            answer: object(MAX_OBJECT_BYTES, Some(MAX_OBJECT_BYTES)),
+            want: Ok(MAX_OBJECT_BYTES),
+        },
+        Case {
+            name: "the header names one byte more, and no body follows",
+            answer: object(0, Some(over)),
+            want: Err(SourceError::TooLarge),
+        },
+        Case {
+            name: "no header, a body of the limit",
+            answer: object(MAX_OBJECT_BYTES, None),
+            want: Ok(MAX_OBJECT_BYTES),
+        },
+        Case {
+            name: "no header, a body of one byte more",
+            answer: object(over, None),
+            want: Err(SourceError::TooLarge),
+        },
+        Case {
+            name: "the body ends before its declared length",
+            answer: object(3, Some(10)),
+            want: Err(SourceError::failed("body")),
+        },
+        Case {
+            // an S3 store always sends one; semaphore takes the object without it
+            name: "no ETag",
+            answer: answer(200, "", "{}"),
+            want: Err(SourceError::failed("no ETag")),
+        },
+    ];
+    for case in cases {
+        let (endpoint, _requests) = server(vec![case.answer]).await;
+        let got = source(&endpoint, "").await.read("f.json").await;
+        let got = got.map(|o| u64::try_from(o.body.len()).unwrap());
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_page_gives_its_objects_and_the_token_of_the_next_page() {
+    struct Case {
+        name: &'static str,
+        asked: Option<&'static str>,
+        next: &'static str,
+        want: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "a first page with a next one",
+            asked: None,
+            next: "<NextContinuationToken>2</NextContinuationToken>",
+            want: Some("2"),
+        },
+        Case {
+            name: "the last page",
+            asked: Some("2"),
+            next: "",
+            want: None,
+        },
+        Case {
+            // or the listing would never end
+            name: "a page that names its own token again",
+            asked: Some("2"),
+            next: "<NextContinuationToken>2</NextContinuationToken>",
+            want: None,
+        },
+    ];
+    for case in cases {
+        let body = format!(
+            "<ListBucketResult><Contents><Key>p/a</Key><ETag>\"e\"</ETag><Size>7</Size>\
+             <LastModified>2030-01-02T03:04:05.900Z</LastModified></Contents>{}</ListBucketResult>",
+            case.next
+        );
+        let (endpoint, _requests) = server(vec![answer(200, "", &body)]).await;
+        let store = source(&endpoint, "").await;
+        assert!(store.lists_folders(), "{}", case.name);
+        let page = store.list_folder("p/", case.asked).await.unwrap();
+        let entry = ObjectInfo {
+            key: "p/a".to_owned(),
+            version: Version::new("e"),
+            size: Some(7),
+            // whole seconds (Go `storekit.WholeSecond`)
+            modified: Some(UNIX_EPOCH + Duration::from_secs(1_893_553_445)),
+        };
+        assert_eq!(
+            (page.entries, page.next.as_deref()),
+            (vec![entry], case.want),
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_paged_listing_says_whether_a_page_was_answered() {
+    struct Case {
+        name: &'static str,
+        first: u16,
+        want: (Result<usize, SourceError>, bool),
+    }
+    const PAGE: &str = "<ListBucketResult><IsTruncated>true</IsTruncated>\
+        <NextContinuationToken>1</NextContinuationToken></ListBucketResult>";
+    let cases = [
+        Case {
+            name: "refused at the first page",
+            first: 403,
+            want: (Err(SourceError::Denied), false),
+        },
+        Case {
+            name: "refused at the second page",
+            first: 200,
+            want: (Err(SourceError::Denied), true),
+        },
+    ];
+    for case in cases {
+        let steps = vec![answer(case.first, "", PAGE), answer(403, "", "")];
+        let (endpoint, _requests) = server(steps).await;
+        let (found, paged) = source(&endpoint, "").await.list_paged("p/").await;
+        assert_eq!((found.map(|f| f.len()), paged), case.want, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_usable_answer_is_a_failure_of_its_kind() {
+    struct Case {
+        name: &'static str,
+        answers: Vec<Vec<u8>>,
+        want: SourceError,
+    }
+    let cases = [
+        Case {
+            name: "an answer that is not a listing",
+            answers: vec![answer(200, "", "not a listing")],
+            want: SourceError::failed("service"),
+        },
+        Case {
+            // the input of the row: the server takes the request and never answers it
+            name: "no answer within the request timeout",
+            answers: Vec::new(),
+            want: SourceError::failed("timeout"),
+        },
+    ];
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for case in cases {
+        let (endpoint, settings) = if case.answers.is_empty() {
+            (
+                format!("http://{}", silent.local_addr().unwrap()),
+                "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n",
+            )
+        } else {
+            (server(case.answers).await.0, "")
+        };
+        let got = source(&endpoint, settings).await.list("p/").await.err();
+        assert_eq!(got, Some(case.want), "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn the_counters_tell_the_retries_of_an_operation_apart() {
+    struct Case {
+        name: &'static str,
+        settings: &'static str,
+        failures: usize,
+        // gets, requests, retries
+        want: (u64, u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "answered at once",
+            settings: "",
+            failures: 0,
+            want: (1, 1, 0),
+        },
+        Case {
+            name: "answered at the second attempt",
+            settings: "",
+            failures: 1,
+            want: (1, 2, 1),
+        },
+        Case {
+            name: "the adaptive mode, timeouts and backoff of the connection",
+            settings: "    client: {retryMode: adaptive}\n    requestChecksumCalculation: whenRequired\n    \
+                timeouts: {connect: 100s, request: 100s}\n    retry: {maxAttempts: 2, maxBackoff: 1ms}\n",
+            failures: 1,
+            want: (1, 2, 1),
+        },
+    ];
+    for case in cases {
+        let mut steps = vec![answer(500, "", ""); case.failures];
+        steps.push(answer(200, "ETag: \"e\"\r\n", "{}"));
+        let (endpoint, _requests) = server(steps).await;
+        let store = source(&endpoint, case.settings).await;
+        store.read("f.json").await.unwrap();
+        let stats = store.stats();
+        assert_eq!(
+            (stats.gets(), stats.requests(), stats.retries()),
+            case.want,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_source_names_its_bucket_and_its_request_limit_only() {
+    struct Case {
+        name: &'static str,
+        limit: Option<u32>,
+    }
+    let cases = [
+        Case {
+            name: "no limit",
+            limit: None,
+        },
+        Case {
+            name: "five a second",
+            limit: Some(5),
+        },
+    ];
+    for case in cases {
+        let mut store = source("http://127.0.0.1:1", "").await;
+        if let Some(limit) = case.limit {
+            store = store.with_limit(Arc::new(Limit::new(limit, Arc::new(Monotonic::start()))));
+        }
+        assert_eq!(
+            (store.request_limit(), format!("{store:?}")),
+            (case.limit, "S3Source { bucket: \"b\", .. }".to_owned()),
+            "{}",
+            case.name
+        );
+    }
+}
