@@ -1157,7 +1157,11 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     ));
     let store = Arc::new(MemoryStore::new());
     // not connected, then refused, then passed
-    store.script_init([None, Some(Err(InitError::Transaction)), Some(Ok(()))]);
+    store.script_init([
+        None,
+        Some(Err(InitError::Transaction("refused"))),
+        Some(Ok(())),
+    ]);
     let shared: Arc<dyn Store> = store;
     let setup = SegmentSetup {
         states: ConnStates::default(),
@@ -1355,4 +1359,99 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
         .map(|link| link.span_context.span_id())
         .collect();
     assert_eq!(linked, [checks[0].span_context.span_id()]);
+}
+
+/// Semaphore `source.askPlace`: the check is kept with the ask, so a scheduled pass that begins while the check waits
+/// for the end of the place's interval links nothing, and the pass the check asks for links it.
+#[tokio::test]
+async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::poll::{PollSettings, Polling, Spread, run_refreshable};
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::trace::SpanLink;
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter = Arc::new(ManualWaiter::new());
+    let turns = Arc::new(ManualWaiter::new());
+    let places_wait: Arc<dyn Waiter> = turns.clone();
+    let loader = one_set_loader(dir.path())
+        .await
+        .with_tracer(Arc::clone(&tracer));
+    let places = Arc::new(Places::new(
+        loader.places(),
+        Duration::from_secs(3600),
+        &clock,
+        &places_wait,
+    ));
+    let loader = loader.with_place_map(places.map());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_refreshable(
+        Polling {
+            loader,
+            settings: PollSettings::default(),
+            waiter: waiter.clone(),
+            spread: Spread::new(1),
+            stop: stopped,
+        },
+        Some(Arc::clone(&places)),
+    ));
+    let spans = |name: &str| -> Vec<SpanData> {
+        let all = exporter.get_finished_spans().unwrap();
+        all.into_iter().filter(|span| span.name == name).collect()
+    };
+    let every = Duration::from_millis(10);
+    let bound = Duration::from_secs(30);
+    let polled = async |count: usize| {
+        wait_until(every, bound, async || {
+            spans("flagsource poll").len() >= count
+        })
+        .await
+    };
+    assert!(polled(1).await);
+    let check = Arc::new(
+        BoundedCheck::new(
+            Arc::clone(&places),
+            bound,
+            (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new())),
+            clock,
+            Duration::ZERO,
+        )
+        .with_tracer(Some(tracer)),
+    );
+    let request = SpanLink::new([1; 16], [2; 8], 1).unwrap();
+    // the first check finds the place free and starts its interval
+    assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
+    assert!(polled(2).await);
+    let second = tokio::spawn({
+        let check = Arc::clone(&check);
+        async move { check.check_for("a", &["a".to_owned()], Some(request)).await }
+    });
+    assert!(wait_until(every, bound, async || turns.waits() >= 1).await);
+    waiter.tick();
+    assert!(polled(3).await);
+    turns.tick();
+    assert!(matches!(second.await, Ok(true)));
+    assert!(polled(4).await);
+    let _ = stop.send(true);
+    assert!(matches!(task.await, Ok(())));
+
+    let checks = spans("configsync check");
+    let got: Vec<Vec<_>> = spans("flagsource poll")
+        .iter()
+        .skip(2)
+        .map(|span| {
+            let links = span.links.iter();
+            links.map(|link| link.span_context.span_id()).collect()
+        })
+        .collect();
+    assert_eq!(got, [vec![], vec![checks[1].span_context.span_id()]]);
 }

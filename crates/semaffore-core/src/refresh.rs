@@ -159,14 +159,10 @@ impl Refresher {
     /// # });
     /// ```
     pub async fn refresh_for(&self, cause: Option<SpanLink>) -> Result<(), RefreshError> {
-        {
-            let mut state = self.state();
-            if state.idle {
-                return Ok(());
-            }
-            keep_cause(&mut state.causes, cause);
+        if self.state().idle {
+            return Ok(());
         }
-        let Some(need) = self.ask_in_turn().await? else {
+        let Some(need) = self.ask_in_turn(cause).await? else {
             return Ok(());
         };
         let mut progress = self.0.progress.subscribe();
@@ -193,8 +189,8 @@ impl Refresher {
     /// `askInTurn`: ask now when no interval runs, else wait for its end and ask, or share the ask of a call that
     /// waited for the same end.
     /// None when the place retired during the wait: there is nothing to ask.
-    async fn ask_in_turn(&self) -> Result<Option<u64>, RefreshError> {
-        let slot = match self.ask_if_free()? {
+    async fn ask_in_turn(&self, cause: Option<SpanLink>) -> Result<Option<u64>, RefreshError> {
+        let slot = match self.ask_if_free(cause)? {
             Ok(need) => return Ok(Some(need)),
             Err(slot) => slot,
         };
@@ -228,7 +224,7 @@ impl Refresher {
         }
         if state.asked_at.is_none_or(|at| at < slot) {
             let now = self.0.clock.elapsed().max(slot);
-            return Ok(Some(self.ask(&mut state, now)));
+            return Ok(Some(self.ask(&mut state, now, cause)));
         }
         Ok(Some(state.asked_need))
     }
@@ -238,7 +234,7 @@ impl Refresher {
         clippy::significant_drop_tightening,
         reason = "the check of the interval and the ask are one step under the lock, so two callers cannot both find it free"
     )]
-    fn ask_if_free(&self) -> Result<Result<u64, Duration>, RefreshError> {
+    fn ask_if_free(&self, cause: Option<SpanLink>) -> Result<Result<u64, Duration>, RefreshError> {
         let mut state = self.state();
         if state.stopped {
             return Err(RefreshError::Stopped);
@@ -248,11 +244,14 @@ impl Refresher {
             .asked_at
             .and_then(|at| at.checked_add(self.0.interval))
             .filter(|next| *next > now);
-        Ok(next.map_or_else(|| Ok(self.ask(&mut state, now)), Err))
+        Ok(next.map_or_else(|| Ok(self.ask(&mut state, now, cause)), Err))
     }
 
-    /// `askPlace`: the pass that answers is the next one to begin; the poll loop wakes for it.
-    fn ask(&self, state: &mut State, now: Duration) -> u64 {
+    /// `askPlace`: the pass that answers is the next one to begin; the poll loop wakes for it. Only the call that asks
+    /// leaves its cause (a call that shares the ask adds none), in the same step as the ask: a pass that begins before
+    /// it does not take it.
+    fn ask(&self, state: &mut State, now: Duration, cause: Option<SpanLink>) -> u64 {
+        keep_cause(&mut state.causes, cause);
         state.asked_at = Some(now);
         state.asked_need = state.started.saturating_add(1);
         self.0.wake.notify_one();
@@ -271,9 +270,12 @@ impl Refresher {
         state.asked_need > state.started
     }
 
-    /// The causes of the pass that begins, forgotten here (`takeCauses`).
-    pub(crate) fn take_causes(&self) -> Vec<SpanLink> {
-        std::mem::take(&mut self.state().causes)
+    /// [`Refresher::begin`] that hands over the causes of the pass that begins, forgotten here (`takeCauses`): one step,
+    /// so an ask for the pass after it keeps its cause.
+    pub(crate) fn begin_linked(&self) -> Vec<SpanLink> {
+        let mut state = self.state();
+        state.started = state.started.saturating_add(1);
+        std::mem::take(&mut state.causes)
     }
 
     /// The poll loop begins a pass.

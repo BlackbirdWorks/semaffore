@@ -23,11 +23,7 @@ pub struct FileConnection {
 
 impl FileConnection {
     /// Flag and segments files are read from a directory.
-    pub(super) const SERVES: Serves = Serves {
-        flags: true,
-        segments: false,
-        usage: false,
-    };
+    pub(super) const SERVES: Serves = Serves { flags: true };
 
     pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
         let conn = self;
