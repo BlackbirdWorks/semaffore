@@ -717,6 +717,38 @@ mod rows {
         server.task.await.expect("ends");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_peer_that_stays_after_the_idle_goaway_is_closed_a_second_later() {
+        let idle = Duration::from_secs(7);
+        let server = start(Limits {
+            idle,
+            ..Limits::api(true, DEFAULT_DRAIN)
+        })
+        .await;
+        let began = tokio::time::Instant::now();
+        let mut client = connect(server.address).await;
+        // the preface and an empty SETTINGS frame; the peer answers no ping and never closes
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            .await
+            .expect("write");
+        let seen = until_closed(&mut client).await;
+        let closed = began.elapsed();
+        let mut rest = seen.as_slice();
+        let mut kinds = Vec::new();
+        while let Some(&[a, b, c, kind]) = rest.first_chunk::<4>() {
+            let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+            kinds.push(kind);
+            rest = rest.get(length + 9..).unwrap_or_default();
+        }
+        assert!(kinds.contains(&GOAWAY), "{kinds:?}");
+        assert!(closed >= idle + Duration::from_secs(1), "{closed:?}");
+        // virtual time: without the forced close only the ping timeout, far later, would end it
+        assert!(closed < idle + Duration::from_secs(10), "{closed:?}");
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
     const GOAWAY: u8 = 7;
     const SETTINGS: u8 = 4;
     const PING: u8 = 6;
