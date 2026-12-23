@@ -97,6 +97,12 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
    outgoing call. Check: grep for `tokio::spawn`, `std::fs`, `thread::sleep`, `unbounded`.
+   Two async locks are held across a wait on purpose, and no other:
+   - `gate` of a segment connection (`segments/meta.rs`): one metadata read of a connection at a time; safe because only
+     background work takes it (the watcher waits, the build only tries it), never a request.
+   - `Endpoint::rebuild` (`semaffore-valkey`): one client is made again for an endpoint with no primary; safe because a
+     request takes it only after its own send found no primary (never on a healthy connection), the client it makes there
+     is lazy, and the dial of the background task is bounded by the connect timeout.
 8. Explicit conversions: `From`/`TryFrom`, not `as`; checked or saturating arithmetic. Check: clippy `as_conversions`,
    `arithmetic_side_effects`.
 9. Few crates, few dependencies: each dependency justified in one line in the state file; `cargo deny` clean.
