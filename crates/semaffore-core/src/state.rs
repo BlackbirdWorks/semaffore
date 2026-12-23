@@ -17,6 +17,7 @@ use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::loader::Refusal;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
@@ -387,7 +388,7 @@ struct Writer {
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
-pub(crate) type Parse = Result<Parsed, String>;
+pub(crate) type Parse = Result<Parsed, Refusal>;
 
 /// What a flag file holds.
 #[derive(Debug)]
