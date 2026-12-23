@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use crate::{capture, decode};
 use semaffore_core::evaluation::evaluate_one;
@@ -402,7 +404,11 @@ async fn value(rig: &Rig, flag: &str) -> Option<i64> {
 }
 
 async fn value_in(rig: &Rig, key: &str, flag: &str) -> Option<i64> {
-    let set = rig.registry.load().resolve(key)?;
+    served(&rig.registry, key, flag).await
+}
+
+async fn served(registry: &Registry, key: &str, flag: &str) -> Option<i64> {
+    let set = registry.load().resolve(key)?;
     let ctx = Context {
         key: "user".to_owned(),
         anonymous: false,
@@ -2119,79 +2125,106 @@ async fn the_denial_of_a_connection_outlives_the_segments_that_follow_it() {
     assert_eq!(store.meta_calls(), 1);
 }
 
-/// Unclosed depth under many items: valid YAML that the parser is slow on.
-fn slow_value() -> String {
-    format!(
-        "{}{}{}",
-        "[".repeat(9_000),
-        "1,".repeat(1_000),
-        "]".repeat(9_000)
-    )
+/// The one blocking thread of the runtime, taken by the test until this is dropped: a parse of the loader, which runs on
+/// that thread, waits behind it.
+type Held = std::sync::mpsc::Sender<()>;
+
+/// Run `test` on a runtime with one thread for the tasks and one blocking thread.
+fn with_one_blocking_thread(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(test);
 }
 
-fn slow_flag_file(value: i64) -> String {
-    format!("{}  extra: {}\n", flag_file(value), slow_value())
+/// Take the blocking thread, behind every job that waits for it now: dropping `previous` lets those run.
+async fn hold_parses(previous: Option<Held>) -> Held {
+    let (held, release) = std::sync::mpsc::channel::<()>();
+    let (taken, is_taken) = oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        let _ = taken.send(());
+        // ends when the sender is dropped
+        let _ = release.recv();
+    });
+    drop(previous);
+    is_taken.await.unwrap();
+    held
 }
 
-/// Go parses on a goroutine that the scheduler preempts, so requests are answered while a slow document is parsed. The
-/// runtime of this test has one thread: a parse on it would let nothing else run before the pass ends.
-#[tokio::test]
-async fn requests_are_answered_while_a_slow_document_is_parsed() {
+/// Poll `pass` once: it goes as far as it can, and whether it still waits.
+async fn still_waits(pass: Pin<&mut impl Future>) -> bool {
+    let mut pass = pass;
+    std::future::poll_fn(|cx| Poll::Ready(pass.as_mut().poll(cx).is_pending())).await
+}
+
+/// Go parses on a goroutine that the scheduler preempts, so requests are answered while a document is parsed. The
+/// runtime of this test has one thread for its tasks, and the parse is held on the blocking thread: a parse on the
+/// thread of the tasks would end the pass at once.
+#[test]
+fn requests_are_answered_while_a_slow_document_is_parsed() {
     struct Case {
         name: &'static str,
         input: (&'static str, String),
-        want: bool,
+        /// The value served and whether the segment `beta` is defined, after the parse.
+        want: (Option<i64>, bool),
     }
     let cases = [
         Case {
             name: "a flag file",
-            input: ("f.yaml", slow_flag_file(1)),
-            want: true,
+            input: ("f.yaml", flag_file(2)),
+            want: (Some(2), true),
         },
         Case {
             name: "a flag set file, refused for its unknown field",
-            input: (
-                "sets/s.yaml",
-                format!("{SEGMENTS_SET}extra: {}\n", slow_value()),
-            ),
-            want: false,
+            input: ("sets/s.yaml", format!("{SET}extra: 1\n")),
+            want: (Some(1), true),
         },
         Case {
             name: "a segments file",
-            input: (
-                "segs.yaml",
-                format!("{STATIC_SEGMENTS}extra: {}\n", slow_value()),
-            ),
-            want: true,
+            input: ("segs.yaml", STATIC_SEGMENTS.replace("beta", "gamma")),
+            want: (Some(1), false),
         },
     ];
-    for Case { name, input, want } in cases {
-        let mem = segments_bucket();
-        mem.put(input.0, &input.1);
-        let mut rig = segments_rig(&mem);
-        let asked = Arc::new(AtomicU64::new(0));
-        let requests = tokio::spawn({
-            let (registry, asked) = (Arc::clone(&rig.registry), Arc::clone(&asked));
-            async move {
-                loop {
-                    let _ = registry.load().resolve(KEY);
-                    asked.fetch_add(1, Ordering::SeqCst);
-                    tokio::task::yield_now().await;
+    with_one_blocking_thread(async {
+        for Case { name, input, want } in cases {
+            let mem = segments_bucket();
+            let mut rig = segments_rig(&mem);
+            rig.loader.pass().await;
+            let before = rig.loader.stats().documents_parsed;
+            mem.put(input.0, &input.1);
+            let held = hold_parses(None).await;
+            {
+                let mut pass = std::pin::pin!(rig.loader.pass());
+                assert!(still_waits(pass.as_mut()).await, "{name}: no parse to hold");
+                for _ in 0..3 {
+                    let registry = Arc::clone(&rig.registry);
+                    let request = tokio::spawn(async move { served(&registry, KEY, "f").await });
+                    assert_eq!(request.await.unwrap(), Some(1), "{name}: during the parse");
+                    assert!(
+                        still_waits(pass.as_mut()).await,
+                        "{name}: the parse is held"
+                    );
                 }
+                drop(held);
+                pass.await;
             }
-        });
-        rig.loader.pass().await;
-        let during = asked.load(Ordering::SeqCst);
-        requests.abort();
-        assert!(during > 100, "{name}: {during} requests during the pass");
-        assert_eq!(rig.registry.load().resolve(KEY).is_some(), want, "{name}");
-    }
+            let got = (value(&rig, "f").await, defines_beta(&rig));
+            assert_eq!(got, want, "{name}");
+            let parses = rig.loader.stats().documents_parsed.saturating_sub(before);
+            assert_eq!(
+                parses, 1,
+                "{name}: the held parse is of the changed document"
+            );
+        }
+    });
 }
 
 /// A pass that is dropped while a document is parsed (its bound, or a stop) leaves the parse with the loader: the next
 /// pass takes its result, or waits for it and reads the newer content.
-#[tokio::test]
-async fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
+#[test]
+fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
     struct Case {
         name: &'static str,
         input: Option<String>,
@@ -2210,48 +2243,55 @@ async fn a_pass_dropped_during_a_parse_is_made_good_by_the_next() {
             want: (2, 4),
         },
     ];
-    for Case { name, input, want } in cases {
-        let mem = segments_bucket();
-        mem.put("f.yaml", &slow_flag_file(1));
-        let mut rig = segments_rig(&mem);
-        tokio::select! {
-            biased;
-            _ = rig.loader.pass() => panic!("{name}: the pass ended before it could be dropped"),
-            // the set file and then the flag file were read: the parse of the flag file runs
-            () = async {
-                while mem.gets.load(Ordering::SeqCst) < 2 {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
+    with_one_blocking_thread(async {
+        for Case { name, input, want } in cases {
+            let mem = segments_bucket();
+            let mut rig = segments_rig(&mem);
+            let mut held = hold_parses(None).await;
+            {
+                let mut pass = std::pin::pin!(rig.loader.pass());
+                assert!(still_waits(pass.as_mut()).await, "{name}: the set file");
+                held = hold_parses(Some(held)).await;
+                assert!(still_waits(pass.as_mut()).await, "{name}: the flag file");
+            }
+            // the set file and then the flag file were read: the parse of the flag file is held
+            assert_eq!(mem.gets.load(Ordering::SeqCst), 2, "{name}");
+            assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
+            if let Some(newer) = input {
+                mem.put("f.yaml", &newer);
+            }
+            {
+                let mut pass = std::pin::pin!(rig.loader.pass());
+                assert!(still_waits(pass.as_mut()).await, "{name}: the next pass");
+                drop(held);
+                pass.await;
+            }
+            let got = (value(&rig, "f").await, rig.loader.stats().documents_parsed);
+            assert_eq!(got, (Some(want.0), want.1), "{name}");
         }
-        assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
-        if let Some(newer) = input {
-            mem.put("f.yaml", &newer);
-        }
-        rig.loader.pass().await;
-        let got = (value(&rig, "f").await, rig.loader.stats().documents_parsed);
-        assert_eq!(got, (Some(want.0), want.1), "{name}");
-    }
+    });
 }
 
-/// Drop a pass once it has asked for one object, so that the parse of that one runs.
+/// Drop a pass once it has asked for one object and the parse of that one is held.
 async fn drop_during_the_parse(rig: &mut Rig, mem: &Mem, name: &str) {
     let asked = mem.gets.load(Ordering::SeqCst);
-    tokio::select! {
-        biased;
-        _ = rig.loader.pass() => panic!("{name}: the pass ended before it could be dropped"),
-        () = async {
-            while mem.gets.load(Ordering::SeqCst) == asked {
-                tokio::task::yield_now().await;
-            }
-        } => {}
+    let held = hold_parses(None).await;
+    {
+        let pass = std::pin::pin!(rig.loader.pass());
+        assert!(still_waits(pass).await, "{name}: no parse to hold");
     }
+    assert_eq!(
+        mem.gets.load(Ordering::SeqCst),
+        asked.saturating_add(1),
+        "{name}"
+    );
+    drop(held);
 }
 
 /// An object changes, the pass that reads the new content is dropped, and the object goes back to the version that was
 /// refused: the refusal is still reported, and nothing is said to have recovered.
-#[tokio::test]
-async fn a_refusal_is_still_reported_after_a_dropped_pass() {
+#[test]
+fn a_refusal_is_still_reported_after_a_dropped_pass() {
     struct Case {
         name: &'static str,
         input: (&'static str, String),
@@ -2259,42 +2299,41 @@ async fn a_refusal_is_still_reported_after_a_dropped_pass() {
     let cases = [
         Case {
             name: "a flag file",
-            input: ("f.yaml", slow_flag_file(1)),
+            input: ("f.yaml", flag_file(2)),
         },
         Case {
             name: "a flag set file",
-            input: (
-                "sets/s.yaml",
-                format!("{SEGMENTS_SET}extra: {}\n", slow_value()),
-            ),
+            input: ("sets/s.yaml", format!("{SEGMENTS_SET}extra: 1\n")),
         },
     ];
-    for Case { name, input } in cases {
-        let sink = capture();
-        let mem = segments_bucket();
-        mem.put("f.yaml", &flag_file(1));
-        mem.put(input.0, BROKEN);
-        let refused = mem.files.lock().unwrap().get(input.0).cloned().unwrap();
-        let mut rig = segments_rig(&mem);
-        rig.loader.pass().await;
-        rig.loader.pass().await;
-        let before = sink.told();
-        assert_eq!(before, 1, "{name}: {}", sink.text());
-        mem.put(input.0, &input.1);
-        drop_during_the_parse(&mut rig, &mem, name).await;
-        mem.files
-            .lock()
-            .unwrap()
-            .insert(input.0.to_owned(), refused);
-        rig.loader.pass().await;
-        rig.loader.pass().await;
-        let told = (
-            sink.told(),
-            sink.count("is not failing any more"),
-            sink.count("is valid again"),
-        );
-        assert_eq!(told, (before, 0, 0), "{name}: {}", sink.text());
-    }
+    with_one_blocking_thread(async {
+        for Case { name, input } in cases {
+            let sink = capture();
+            let mem = segments_bucket();
+            mem.put("f.yaml", &flag_file(1));
+            mem.put(input.0, BROKEN);
+            let refused = mem.files.lock().unwrap().get(input.0).cloned().unwrap();
+            let mut rig = segments_rig(&mem);
+            rig.loader.pass().await;
+            rig.loader.pass().await;
+            let before = sink.told();
+            assert_eq!(before, 1, "{name}: {}", sink.text());
+            mem.put(input.0, &input.1);
+            drop_during_the_parse(&mut rig, &mem, name).await;
+            mem.files
+                .lock()
+                .unwrap()
+                .insert(input.0.to_owned(), refused);
+            rig.loader.pass().await;
+            rig.loader.pass().await;
+            let told = (
+                sink.told(),
+                sink.count("is not failing any more"),
+                sink.count("is valid again"),
+            );
+            assert_eq!(told, (before, 0, 0), "{name}: {}", sink.text());
+        }
+    });
 }
 
 /// `yaml.v3` reads a document in UTF-16 behind its byte order mark, so the relay does too, for each of the three kinds of
