@@ -3,7 +3,7 @@
 use semaffore_config::{Bootstrap, ConfigError};
 
 fn read(tracing: &str) -> Result<Bootstrap, ConfigError> {
-    Bootstrap::from_yaml(&format!(
+    semaffore_testhelpers::bootstrap(&format!(
         "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nobservability:\n  tracing:\n{tracing}"
     ))
 }

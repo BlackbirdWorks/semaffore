@@ -2,8 +2,6 @@
 
 //! Fuzz target for bulk-route request header parsing (`If-None-Match`, dates, credentials).
 
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 
 use arbitrary::Arbitrary;
@@ -12,8 +10,9 @@ use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libfuzzer_sys::fuzz_target;
+use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
-use semaffore_eval::{Clock, Queries};
+use semaffore_eval::Clock;
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use tower::ServiceExt;
 
@@ -45,12 +44,12 @@ fn app() -> &'static MainService<Router> {
     static APP: OnceLock<MainService<Router>> = OnceLock::new();
     APP.get_or_init(|| {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![FlagSetState::new(
+        registry.store(Snapshot::new(vec![FlagSetState::shared(
             "open".to_owned(),
             Vec::new(),
-            (BTreeMap::new(), Queries::default()),
+            (Arc::default(), Arc::default()),
             "v".to_owned(),
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(RuleFailureLog::new(Default::default())),
         )]));
         let state = AppState {
             registry,

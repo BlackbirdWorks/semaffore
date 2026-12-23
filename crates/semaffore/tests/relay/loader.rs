@@ -13,7 +13,6 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::from_bootstrap::from_bootstrap;
 use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
-use semaffore_config::Bootstrap;
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry
@@ -357,7 +356,7 @@ async fn unknown_keys_of_two_sources_are_told_together() {
         dir.path().display()
     );
     let parts = Box::pin(from_bootstrap(
-        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
     ))
     .await

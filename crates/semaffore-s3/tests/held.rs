@@ -49,7 +49,8 @@ async fn a_read_keeps_nothing_of_the_object() {
          accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\n\
          flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: f.json}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap =
+        Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
         panic!("no S3 connection");
     };
@@ -132,7 +133,8 @@ async fn a_listing_that_was_cut_is_forgotten_with_its_place() {
              accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\n\
              flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, prefix: p/}}\n"
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap =
+            Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
         let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
             panic!("no S3 connection");
         };

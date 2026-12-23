@@ -3,7 +3,6 @@
 #![cfg(test)]
 
 use semaffore::describe::describe;
-use semaffore_config::Bootstrap;
 use semaffore_otel::Variables;
 
 /// A credential-looking value, kept base64 as the repository rules ask.
@@ -61,7 +60,7 @@ fn open_telemetry_is_described_as_semaphore_describes_it() {
             "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  {}\n",
             case.tracing.replace("@TOKEN@", &token())
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let tracing = bootstrap.observability.tracing.as_ref();
         let variables = variables(case.env);
         let on = (
@@ -200,7 +199,7 @@ fn the_sampler_is_the_one_that_runs() {
             "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"{}}}\n",
             case.file
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let variables = variables(case.env);
         let info = describe(
             bootstrap.observability.tracing.as_ref(),
@@ -284,7 +283,7 @@ fn the_endpoint_is_host_and_port_only_for_every_source() {
         let yaml = format!(
             "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{{endpoint}}}\n"
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let pairs: Vec<(String, String)> = case
             .env
             .iter()
@@ -338,7 +337,7 @@ fn the_exporter_is_the_one_that_runs() {
         },
     ];
     for case in cases {
-        let bootstrap = Bootstrap::from_yaml(
+        let bootstrap = semaffore_testhelpers::bootstrap(
             "version: 2\nconnections:\n  c: {type: file, path: x}\nflagSets:\n  sources: [{connection: c, prefix: f/}]\n",
         )
         .unwrap();

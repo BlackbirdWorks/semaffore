@@ -11,13 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{
     Command, ConnStates, MetaRead, Reply, SdkMeta, SegmentSetup, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
 use tokio::sync::watch;
@@ -90,8 +89,10 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
     let handles: Vec<SegmentsHandle> = documents
         .iter()
         .map(|yaml| {
-            let doc =
-                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+            let doc = semaffore_testhelpers::segments_document(
+                &semaffore_testhelpers::segments_file(yaml),
+            )
+            .unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -99,7 +100,7 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
         .iter()
         .enumerate()
         .map(|(at, handle)| {
-            FlagSetState::new(
+            semaffore_testhelpers::flag_set(
                 format!("set{at}"),
                 Vec::new(),
                 (BTreeMap::new(), Queries::default()),

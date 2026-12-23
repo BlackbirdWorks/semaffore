@@ -46,7 +46,7 @@ fn step(total: usize) -> usize {
 
 /// The flag file as the loader keeps it, or `None` when it refuses the file.
 fn loaded(text: &str) -> Option<Flags> {
-    Flags::from_yaml(text)
+    semaffore_testhelpers::flags(text)
         .ok()
         .filter(|flags| validate_flag_file(flags).is_empty())
 }

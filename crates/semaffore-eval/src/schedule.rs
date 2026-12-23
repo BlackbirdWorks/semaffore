@@ -158,7 +158,7 @@ pub fn apply_step(flag: &mut Flag, step: &ScheduledStep) {
 ///     - date: 2026-01-01T00:00:00Z
 ///       defaultRule: {variation: on}
 /// "#;
-/// let flags = Flags::from_yaml(yaml)?;
+/// let flags = Flags::from_yaml_noting(yaml)?.0;
 /// let flag = flags.0.get("flag-a").ok_or("missing flag")?;
 /// assert!(with_due_steps(flag, 0).is_none());
 /// assert!(with_due_steps(flag, i128::MAX).is_some());

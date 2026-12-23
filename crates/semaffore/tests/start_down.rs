@@ -9,13 +9,12 @@ pub mod from_bootstrap;
 use std::time::Duration;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 
 #[tokio::test(start_paused = true)]
 async fn a_store_that_is_down_holds_the_start_for_no_time() {
     // 192.0.2.1 is a documentation address (TEST-NET-1): nothing answers there
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"192.0.2.1:6379\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
-    let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
@@ -37,7 +36,7 @@ async fn a_store_that_is_down_holds_the_start_for_no_time() {
 #[tokio::test(start_paused = true)]
 async fn a_store_that_refuses_the_connection_holds_the_start_for_no_time() {
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n  usage: {kind: valkey, connection: v, eventType: usage}\n";
-    let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
     let started = tokio::time::Instant::now();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await

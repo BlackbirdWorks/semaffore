@@ -4,7 +4,7 @@
 
 #![cfg(test)]
 
-use semaffore_config::{Bootstrap, Flags, SegmentsDocument, SetFile};
+use semaffore_config::SetFile;
 use serde::Deserialize;
 
 const ROWS: &str = include_str!("golden/after_document_rows.jsonl");
@@ -28,9 +28,9 @@ fn what_stands_behind_the_first_document_is_taken_as_in_semaphore() {
         let Ok(row) = row else { continue };
         let accept = match row.reader.as_str() {
             "set" => SetFile::from_yaml(&row.text).is_ok(),
-            "flag" => Flags::from_yaml(&row.text).is_ok(),
-            "seg" => SegmentsDocument::from_yaml(&row.text).is_ok(),
-            "boot" => Bootstrap::from_yaml(&row.text).is_ok(),
+            "flag" => semaffore_testhelpers::flags(&row.text).is_ok(),
+            "seg" => semaffore_testhelpers::segments_document(&row.text).is_ok(),
+            "boot" => semaffore_testhelpers::bootstrap(&row.text).is_ok(),
             other => panic!("unknown reader {other}"),
         };
         read += 1;

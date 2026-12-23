@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use semaffore_config::{Bootstrap, ConfigError, Flags, SetFile};
+use semaffore_config::{ConfigError, SetFile};
 
 fn aliases(count: usize) -> String {
     vec!["*x"; count].join(", ")
@@ -36,7 +36,7 @@ fn aliases_count_against_the_ratio_as_in_semaphore() {
                 "f:\n  variations:\n    a: &x {value}\n    b: [{}]\n  defaultRule: {{variation: a}}\n",
                 aliases(count)
             );
-            Flags::from_yaml(&text).is_ok()
+            semaffore_testhelpers::flags(&text).is_ok()
         };
         let got = match kind {
             "list" => flags("[1,2,3,4,5,6,7,8,9]"),
@@ -83,7 +83,7 @@ fn a_rule_used_through_aliases_counts_as_in_semaphore() {
             "f:\n  variations: {{a: 1, b: 2, c: 3}}\n  targeting: [{rules}, {}]\n  defaultRule: {{variation: a}}\n",
             vec!["*r"; count].join(", ")
         );
-        assert_eq!(Flags::from_yaml(&text).is_ok(), want, "{name}");
+        assert_eq!(semaffore_testhelpers::flags(&text).is_ok(), want, "{name}");
     }
 }
 
@@ -118,10 +118,14 @@ fn a_date_of_the_bootstrap_file_is_no_string() {
             "version: 2\nconnections:\n  c: {{{}, {}}}\nflags:\n  sources:\n    - {{connection: c, key: a.yaml}}\n",
             input.0, input.1
         );
-        assert_eq!(Bootstrap::from_yaml(&text).is_ok(), want, "{name}");
+        assert_eq!(
+            semaffore_testhelpers::bootstrap(&text).is_ok(),
+            want,
+            "{name}"
+        );
     }
     let cache = "version: 2\ncacheDir: 2024-01-01\nconnections:\n  c: {type: file, path: /tmp}\nflags:\n  sources:\n    - {connection: c, key: a.yaml}\n";
-    let got = Bootstrap::from_yaml(cache);
+    let got = semaffore_testhelpers::bootstrap(cache);
     assert!(
         matches!(got, Err(ConfigError::Yaml(_))),
         "a date as cacheDir: {got:?}"
@@ -169,7 +173,7 @@ const BOOTSTRAP: &str = "version: 2\nconnections:\n  c: {type: file, path: /d}\n
 /// The keys of the enrichment and the text of each value, or `None` for a file that is refused.
 fn enrichment(block: &str) -> Option<String> {
     let text = format!("{BOOTSTRAP}evaluation:\n  contextEnrichment: {block}\n");
-    let file = Bootstrap::from_yaml(&text).ok()?;
+    let file = semaffore_testhelpers::bootstrap(&text).ok()?;
     let entries: Vec<String> = file
         .evaluation
         .context_enrichment
@@ -258,7 +262,7 @@ fn a_key_that_is_not_text_does_not_stop_the_first_look() {
         ),
     ];
     for Case { name, input } in cases {
-        let read = Bootstrap::from_yaml(&format!("{BOOTSTRAP}{input}"));
+        let read = semaffore_testhelpers::bootstrap(&format!("{BOOTSTRAP}{input}"));
         assert!(read.is_ok(), "{name}: {read:?}");
     }
 }
