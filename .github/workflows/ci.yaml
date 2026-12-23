@@ -431,7 +431,7 @@ jobs:
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test with coverage
         run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info'
-      # the numbers are readable here whether or not Codecov processes the upload
+      # the numbers are readable here and in the log whether or not Codecov processes the upload
       - name: Write the line coverage to the job summary
         run: |
           {
@@ -445,7 +445,7 @@ jobs:
               END { for (c in found) printf "| %s | %d | %.1f%% |\n", c, found[c], 100 * hit[c] / found[c] }
             ' lcov.info | sort
             awk -F: '/^LF:/ { f += $2 } /^LH:/ { h += $2 } END { printf "| **total** | %d | %.1f%% |\n", f, 100 * h / f }' lcov.info
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
