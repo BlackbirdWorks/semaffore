@@ -86,8 +86,8 @@ impl TagMemo {
         self.hits.load(Ordering::Relaxed)
     }
 
-    /// The key of a bulk request: the generation of the flag set, the context as the evaluation reads it and the list
-    /// of flags. None when the request has no flag set, a flag of it is not pre-taggable or the memo holds nothing.
+    /// The key of a bulk request: the hash of the JSON text of the generation of the flag set, the context as the
+    /// evaluation reads it (whole numbers as integers, the keys of an object in order) and the list of flags. None when the request has no flag set, a flag of it is not pre-taggable or the memo holds nothing.
     #[must_use]
     pub fn key(
         &self,
@@ -99,9 +99,12 @@ impl TagMemo {
             return None;
         }
         let generation = set?.pre_tag(wanted)?;
+        // the JSON text and not the `Hash` of the values: a JSON number hashes its raw bytes alone, so a float, a
+        // negative integer and a large unsigned one of the same bytes would be one input
         let inputs = (generation, &ctx.key, ctx.anonymous, &ctx.attributes, wanted);
+        let text = serde_json::to_vec(&inputs).ok()?;
         let [low, high] = &self.seeds;
-        Some(Key([low.hash_one(inputs), high.hash_one(inputs)]))
+        Some(Key([low.hash_one(&text), high.hash_one(&text)]))
     }
 
     fn shard(&self, key: Key) -> Option<&RwLock<LruCache<Key, HeaderValue>>> {

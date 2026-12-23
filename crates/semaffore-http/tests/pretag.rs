@@ -355,6 +355,46 @@ const DIFFERING: &[(&str, &str, &str)] = &[
         r#"{"context":{"targetingKey":"user-1","n":{"n":1}}}"#,
     ),
     (
+        "null and absent",
+        r#"{"context":{"targetingKey":"u","n":null}}"#,
+        r#"{"context":{"targetingKey":"u"}}"#,
+    ),
+    (
+        "nesting of lists",
+        r#"{"context":{"l":[1,2]}}"#,
+        r#"{"context":{"l":[[1],2]}}"#,
+    ),
+    (
+        "dotted name and nested object",
+        r#"{"context":{"a":{"b":1}}}"#,
+        r#"{"context":{"a.b":1}}"#,
+    ),
+    (
+        "bits of a float as an integer",
+        r#"{"context":{"n":1.5}}"#,
+        r#"{"context":{"n":4609434218613702656}}"#,
+    ),
+    (
+        "negative and the unsigned of its bits",
+        r#"{"context":{"n":-1}}"#,
+        r#"{"context":{"n":18446744073709551615}}"#,
+    ),
+    (
+        "order of the flag list",
+        r#"{"context":{"semaphore":{"flagList":["a","b"]}}}"#,
+        r#"{"context":{"semaphore":{"flagList":["b","a"]}}}"#,
+    ),
+    (
+        "flag named twice",
+        LIST_A,
+        r#"{"context":{"targetingKey":"u","semaphore":{"flagList":["a","a"]}}}"#,
+    ),
+    (
+        "flag names split elsewhere",
+        r#"{"context":{"semaphore":{"flagList":["ab","c"]}}}"#,
+        r#"{"context":{"semaphore":{"flagList":["a","bc"]}}}"#,
+    ),
+    (
         "false and null",
         r#"{"context":{"b":false}}"#,
         r#"{"context":{"b":null}}"#,
@@ -400,6 +440,12 @@ const DIFFERING: &[(&str, &str, &str)] = &[
 fn alike() -> Vec<KeyCase<'static>> {
     vec![
         pair("same request", VIP, VIP, true),
+        pair(
+            "negative zero",
+            r#"{"context":{"n":0}}"#,
+            r#"{"context":{"n":-0.0}}"#,
+            true,
+        ),
         pair(
             "order of the keys",
             r#"{"context":{"a":1,"b":"x","targetingKey":"u"}}"#,
@@ -471,6 +517,54 @@ async fn the_key_is_everything_that_decides_the_body() {
         assert_eq!(issued.status, StatusCode::OK, "{}", case.name);
         let got = relay.send(case.asked, Some(&issued.tag)).await;
         assert_eq!(got.remembered, case.hit, "{}", case.name);
+        // the memo gives what the evaluation would have given
+        let plain = relay_with(FLAGS, 0)
+            .send(case.asked, Some(&issued.tag))
+            .await;
+        assert_eq!(
+            (got.status, got.tag, got.body),
+            (plain.status, plain.tag, plain.body),
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// Flags whose answers tell a large or a negative number from another.
+const LARGE: &str = "\
+c:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'n gt 100', variation: on}
+  defaultRule: {variation: off}
+d:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'n lt 0', variation: on}
+  defaultRule: {variation: off}
+";
+
+#[tokio::test]
+async fn numbers_of_the_same_raw_bytes_have_their_own_answers() {
+    let cases = [
+        (
+            "bits of a float as an integer",
+            r#"{"context":{"n":1.5}}"#,
+            r#"{"context":{"n":4609434218613702656}}"#,
+        ),
+        (
+            "negative and the unsigned of its bits",
+            r#"{"context":{"n":-1}}"#,
+            r#"{"context":{"n":18446744073709551615}}"#,
+        ),
+    ];
+    for (name, small, large) in cases {
+        let relay = relay_with(LARGE, DEFAULT_BULK_TAG_MEMO);
+        let issued = relay.send(ask(small), None).await;
+        let got = relay.send(ask(large), Some(&issued.tag)).await;
+        let want = relay_with(LARGE, 0).send(ask(large), None).await;
+        assert_ne!(want.body, issued.body, "{name}: the two answers differ");
+        assert_eq!(got, want, "{name}");
     }
 }
 
