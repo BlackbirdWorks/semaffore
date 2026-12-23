@@ -1268,30 +1268,36 @@ async fn a_store_that_never_answers_fails_the_start_and_a_stop_ends_the_wait() {
 
 const ENTRY_SET: &str = "name: s\napiKeys: [reload-key]\nflags:\n  - prefix: ";
 
-/// A listing that fails is stood in for by the last listing of the SAME entry only: when the set file moves the entry
-/// to another prefix and the new prefix cannot be listed, the flags of the old prefix are not served.
+/// A prefix that the set file newly names and that cannot be listed is a problem of the whole flag set file
+/// (semaphore `resolvePrefix`, `failf`): the set keeps what it served, and the listing of another entry does not stand
+/// in for the prefix, so a changed object below the old one is not read.
 #[tokio::test]
-async fn a_failed_listing_does_not_reuse_the_listing_of_another_entry() {
-    let mem = Arc::new(Mem::default());
-    mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
-    mem.put("a/f.yaml", &named("fa", 1));
-    mem.put("b/f.yaml", &named("fb", 5));
-    let mut rig = rig_over(&mem);
-    rig.loader.pass().await;
-    assert_eq!(value(&rig, "fa").await, Some(1));
-    mem.put("sets/s.yaml", &format!("{ENTRY_SET}b/\n"));
-    *mem.fail_prefix.lock().unwrap() = Some("b/".to_owned());
-    rig.loader.pass().await;
-    assert_eq!(
-        value(&rig, "fa").await,
-        None,
-        "the old prefix is not served"
-    );
-    assert_eq!(value(&rig, "fb").await, None);
-    *mem.fail_prefix.lock().unwrap() = None;
-    rig.loader.pass().await;
-    assert_eq!(value(&rig, "fb").await, Some(5));
-    assert_eq!(value(&rig, "fa").await, None);
+async fn a_new_prefix_that_cannot_be_listed_keeps_what_was_served() {
+    let rows = [
+        ("the prefix moves", "b/\n", None),
+        ("a prefix is added", "a/\n  - prefix: b/\n", Some(2)),
+    ];
+    for (name, entries, a_after) in rows {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
+        mem.put("a/f.yaml", &named("fa", 1));
+        mem.put("b/f.yaml", &named("fb", 5));
+        let mut rig = rig_over(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fa").await, Some(1), "{name}: good");
+        mem.put("sets/s.yaml", &format!("{ENTRY_SET}{entries}"));
+        mem.put("a/f.yaml", &named("fa", 2));
+        *mem.fail_prefix.lock().unwrap() = Some("b/".to_owned());
+        for pass in ["first", "second"] {
+            rig.loader.pass().await;
+            assert_eq!(value(&rig, "fa").await, Some(1), "{name}: {pass}");
+            assert_eq!(value(&rig, "fb").await, None, "{name}: {pass}");
+        }
+        *mem.fail_prefix.lock().unwrap() = None;
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "fb").await, Some(5), "{name}: listed");
+        assert_eq!(value(&rig, "fa").await, a_after, "{name}: listed");
+    }
 }
 
 /// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries

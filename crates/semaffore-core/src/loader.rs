@@ -1064,6 +1064,8 @@ struct Lacks {
     /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
     /// set holds nothing.
     unlisted: bool,
+    /// A flag prefix could not be listed and no listing of it stands in.
+    unlisted_prefix: bool,
 }
 
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
@@ -3186,6 +3188,7 @@ impl Loader {
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
         let mut prefix_unlisted = false;
+        let mut prefix_without_listing = false;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -3218,6 +3221,7 @@ impl Loader {
                     }
                     self.build_partial = true;
                     prefix_unlisted |= entry.prefix.is_some();
+                    prefix_without_listing |= entry.prefix.is_some() && held.is_empty();
                     (held, false)
                 }
             };
@@ -3251,6 +3255,8 @@ impl Loader {
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
         let nothing_held = prefix_unlisted && self.held_of(def).is_none();
         self.lacks.unlisted = !all_listed && (parts.is_empty() || nothing_held);
+        // and a set that holds something keeps it: without that prefix the build would be another set
+        self.lacks.unlisted_prefix = prefix_without_listing;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3749,7 +3755,11 @@ impl Loader {
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments || self.lacks.flag_file || none_fresh || unlisted
+        self.lacks.segments
+            || self.lacks.flag_file
+            || self.lacks.unlisted_prefix
+            || none_fresh
+            || unlisted
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
