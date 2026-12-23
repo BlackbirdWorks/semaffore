@@ -30,17 +30,6 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The `message` of the 401 body.
-    #[must_use]
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::Missing => "missing value in request header",
-            Self::Invalid => "invalid value in request header",
-            Self::Key => "Unauthorized",
-            Self::Bearer => "authenticating the API key: code=401, message=invalid key",
-        }
-    }
-
     /// The whole 401 body, as the JSON encoder of the Go relay writes it (semaphore `refusedKey` and its siblings):
     /// a constant, so that a refused request serialises nothing.
     ///

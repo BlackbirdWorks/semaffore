@@ -24,10 +24,10 @@ mod rows {
     use semaffore_http::listen::{Limits, serve_any};
     use semaffore_http::ofrep::{evaluate_bulk, evaluate_one};
     use semaffore_http::server::{AppState, MainRoute, MainService, Settings, router};
-    use semaffore_testhelpers::capture_logs;
-    use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+    use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, capture_all_logs};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::task::JoinHandle;
     use tower::{Service, ServiceExt};
 
     /// A refusal row: its name, the credential lines, the body and the refusal.
@@ -173,8 +173,7 @@ mod rows {
             ),
         ];
         for (name, lines, body, refusal) in rows {
-            let message = format!("{{\"message\":\"{}\"}}\n", refusal.message());
-            assert_eq!(refusal.body(), message, "{name}");
+            assert_eq!(refusal.body(), body, "{name}");
             for path in [ONE, BULK] {
                 let response = match relay.app.clone().oneshot(post(path, &lines)).await {
                     Ok(response) => response,
@@ -239,25 +238,33 @@ mod rows {
         }
     }
 
-    async fn listening(app: MainService<Router>) -> std::net::SocketAddr {
+    async fn listening(
+        app: MainService<Router>,
+    ) -> (std::net::SocketAddr, JoinHandle<std::io::Result<()>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let limits = Limits::api(true, std::time::Duration::ZERO);
-        drop(tokio::spawn(serve_any(
+        let server = tokio::spawn(serve_any(
             listener,
             app,
             None,
             limits,
             std::future::pending::<()>(),
-        )));
-        address
+        ));
+        (address, server)
+    }
+
+    /// End the server of a row: it was still serving, so it did not end or panic on its own.
+    async fn stop(server: JoinHandle<std::io::Result<()>>) {
+        server.abort();
+        assert!(server.await.is_err_and(|end| end.is_cancelled()));
     }
 
     /// HTTP/1.1: the client has sent its head and none of its body. It reads the 401, no `100 Continue` before it, and
     /// the connection ends.
     #[tokio::test]
     async fn http1_answers_before_the_body_and_closes() {
-        let address = listening(relay().app).await;
+        let (address, server) = listening(relay().app).await;
         let wrong = decoded(WRONG);
         for (name, expect) in [("plain", ""), ("expect", "Expect: 100-continue\r\n")] {
             let mut stream = TcpStream::connect(address).await.expect("connect");
@@ -272,16 +279,17 @@ mod rows {
             assert!(seen.contains("\r\nconnection: close\r\n"), "{name}: {seen}");
             assert!(seen.ends_with(BODY_KEY), "{name}: {seen}");
         }
+        stop(server).await;
     }
 
     /// HTTP/2: the answer comes while the request stream is open with no data, and the connection serves the next
     /// request.
     #[tokio::test]
     async fn http2_answers_before_the_data_and_keeps_the_connection() {
-        let address = listening(relay().app).await;
+        let (address, server) = listening(relay().app).await;
         let stream = TcpStream::connect(address).await.expect("connect");
         let (mut client, connection) = h2::client::handshake(stream).await.expect("handshake");
-        drop(tokio::spawn(connection));
+        let connection = tokio::spawn(connection);
         for round in 0..2 {
             let request = axum::http::Request::post(format!("http://relay{ONE}"))
                 .header("x-api-key", decoded(WRONG))
@@ -294,12 +302,15 @@ mod rows {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{round}");
             client = ready;
         }
+        connection.abort();
+        assert!(connection.await.is_err_and(|end| end.is_cancelled()));
+        stop(server).await;
     }
 
-    /// A flood of refusals writes no log line, at any level of this process.
+    /// A flood of refusals writes no log line, at any level down to trace.
     #[tokio::test]
     async fn refusals_write_no_log_line() {
-        let logs = capture_logs();
+        let logs = capture_all_logs();
         let relay = relay();
         let wrong = decoded(WRONG);
         for _ in 0..50 {
