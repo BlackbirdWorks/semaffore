@@ -307,13 +307,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the benchmarks
         shell: bash  # bash -e -o pipefail: a failed benchmark fails the step even though tee follows
-        run: cargo bench --locked -p semaffore-bench --bench evaluation -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
+        run: cargo bench --locked -p semaffore-bench --bench evaluation --bench request -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
       - name: Write the numbers to the job summary
         run: |
           {
-            echo '### Evaluation benchmarks (report only, shared runner)'
+            echo '### Evaluation and request benchmarks (report only, shared runner)'
             echo '```'
-            grep -E 'time:' "$RUNNER_TEMP/bench.txt"
+            grep -E 'time:|^[a-z0-9_]+$' "$RUNNER_TEMP/bench.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
