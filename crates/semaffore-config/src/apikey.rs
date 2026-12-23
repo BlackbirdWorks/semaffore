@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
+use subtle::ConstantTimeEq;
 
 /// A plain string API key. `Debug` and `Display` print a fixed placeholder, so a key cannot reach a log by accident.
 ///
@@ -71,11 +72,8 @@ impl fmt::Display for ApiKey {
 /// Compare two keys without stopping at the first difference (semaphore `keyindex.equal`). Only the length leaks.
 #[must_use]
 pub fn constant_time_eq(configured: &str, presented: &str) -> bool {
-    let (a, b) = (configured.as_bytes(), presented.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    // the comparison of the `subtle` crate: the compiler cannot make it stop at the first difference
+    configured.as_bytes().ct_eq(presented.as_bytes()).into()
 }
 
 impl PartialEq for ApiKey {
