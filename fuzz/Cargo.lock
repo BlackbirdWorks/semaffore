@@ -1719,6 +1719,7 @@ dependencies = [
  "semaffore-yaml",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror",
  "yaml_serde",
 ]
