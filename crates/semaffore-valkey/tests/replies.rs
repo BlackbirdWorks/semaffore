@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
+use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
 use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -35,6 +37,8 @@ struct Script {
     only_key: Option<&'static str>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
     slots: Option<String>,
+    /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
+    held_exec: Option<Arc<AtomicUsize>>,
     /// The node never answers a lookup, nor anything that comes after it on that connection.
     mute: bool,
     /// How many times the usage retentions note was written.
@@ -173,6 +177,35 @@ fn scripted(script: &Script, words: &[String]) -> bool {
         .is_none_or(|part| words.get(1).is_some_and(|key| key.contains(part)))
 }
 
+/// What the rows of a lost answer make of a command.
+enum LostAnswer {
+    Close,
+    Reply(String),
+}
+
+fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
+    if script.drop_at_exec && name == "EXEC" {
+        return Some(LostAnswer::Close);
+    }
+    if name != "GET" {
+        return None;
+    }
+    script.gets.fetch_add(1, Ordering::SeqCst);
+    script.get.clone().map(LostAnswer::Reply)
+}
+
+/// The answer to the handshake of a connection.
+fn hello(cluster: bool) -> String {
+    let mode = if cluster {
+        "$7\r\ncluster"
+    } else {
+        "$10\r\nstandalone"
+    };
+    format!(
+        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
+    )
+}
+
 async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
     let mut pending = Vec::new();
     let mut queued: Option<Vec<Vec<String>>> = None;
@@ -199,17 +232,15 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
             }
-            if script.drop_at_exec && name == "EXEC" {
-                return;
-            }
-            if name == "GET" {
-                script.gets.fetch_add(1, Ordering::SeqCst);
-                if let Some(raw) = &script.get {
+            match lost_answer_reply(&script, &name) {
+                Some(LostAnswer::Close) => return,
+                Some(LostAnswer::Reply(raw)) => {
                     if socket.write_all(raw.as_bytes()).await.is_err() {
                         return;
                     }
                     continue;
                 }
+                None => {}
             }
             silent |= script.mute && (name == "MULTI" || is_lookup(&words));
             if silent {
@@ -219,22 +250,22 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 "CLUSTER" if cluster.is_some() => script
                     .slots
                     .unwrap_or_else(|| cluster.map_or_else(String::new, slots_of)),
-                "HELLO" => {
-                    let mode = if cluster.is_some() {
-                        "$7\r\ncluster"
-                    } else {
-                        "$10\r\nstandalone"
-                    };
-                    format!(
-                        "%7\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n9.0.0\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
-                    )
-                }
+                "HELLO" => hello(cluster.is_some()),
                 "INFO" => "$28\r\n# Replication\r\nrole:master\r\n\r\n".to_owned(),
                 "PING" => "+PONG\r\n".to_owned(),
                 "MULTI" => {
                     queued = Some(Vec::new());
                     aborted = false;
                     "+OK\r\n".to_owned()
+                }
+                "EXEC"
+                    if script
+                        .held_exec
+                        .as_ref()
+                        .is_some_and(|execs| execs.fetch_add(1, Ordering::SeqCst) > 0) =>
+                {
+                    silent = true;
+                    continue;
                 }
                 "EXEC" => {
                     let items = queued.take().unwrap_or_default();
@@ -358,7 +389,7 @@ async fn ask(segments: &Segments, wanted: &[(&'static str, &'static str)]) -> (S
                 (name, id),
                 (
                     got.state(name, Some(&subject)),
-                    got.failed(name, Some(&subject)),
+                    got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
                 ),
             )
         })
@@ -845,7 +876,12 @@ async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink() {
         let mut settings = FlushSettings::default();
         settings.retry.max_attempts = 3;
         settings.retry.on_exhausted = row.on_exhausted;
-        let flusher = Flusher::new("usage", ledger, sink.clone(), settings);
+        let flusher = Flusher::new(
+            "usage",
+            ledger,
+            Arc::<ValkeyUsageSink>::clone(&sink),
+            settings,
+        );
         let waiter = ManualWaiter::new();
         waiter.tick();
         waiter.tick();
@@ -854,4 +890,45 @@ async fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink() {
         assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
         assert_eq!(sink.open_attempts(), row.open, "{}", row.name);
     }
+}
+
+/// The try of a refused transaction is a task of the store: the close ends it and waits for it, so the try has ended
+/// (and is counted) when the close returns.
+#[tokio::test]
+async fn the_close_waits_for_the_try_of_a_refused_transaction() {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        exec: Some("-NOPERM this user has no permissions to run the 'exec' command\r\n".to_owned()),
+        held_exec: Some(Arc::default()),
+        ..Script::default()
+    });
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], {TIMEOUTS}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+        fake.port
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    // due at once
+    let options = GlideOptions {
+        transaction_recheck: Some(Duration::ZERO),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
+        .await
+        .unwrap();
+    let store = connected(Arc::new(store)).await;
+    let segments = segments(Arc::clone(&store));
+    // the try reads a key that the loader tells of
+    segments.declare_uses();
+    ask(&segments, &[("beta", "alice")]).await;
+    assert!(!store.transaction_enabled(), "the transaction was refused");
+    // the next call starts the try and does not wait for it
+    ask(&segments, &[("beta", "bob")]).await;
+    assert_eq!(store.transaction_tries(), 0, "the try has no answer");
+
+    <ValkeyStore as Awaited>::close(&store).await;
+
+    assert_eq!(store.transaction_tries(), 1);
 }

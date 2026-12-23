@@ -71,7 +71,7 @@ async fn resume<T>(ended: Result<T, tokio::task::JoinError>) -> T {
     match ended {
         Ok(done) => done,
         Err(error) => match error.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
+            Ok(panic) => resume_unwind(panic),
             // cancelled: only a runtime that shuts down does that, and it drops the caller too
             Err(_) => std::future::pending().await,
         },

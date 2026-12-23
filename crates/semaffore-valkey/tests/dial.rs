@@ -82,7 +82,10 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots() {
     let bundle = private.cert.pem().into_bytes();
     let (via_public, task_a) = tls_server(public).await;
     let (via_private, task_b) = tls_server(private).await;
-    let both = Roots::new(system.clone(), Some(bundle.clone()));
+    let both = Roots::new(
+        Arc::<[CertificateDer<'_>]>::clone(&system),
+        Some(bundle.clone()),
+    );
     for address in [via_public, via_private] {
         let dial = dial_of(address, Some(both.clone()));
         assert_eq!(class_at(&dial, address).await, None, "{address}");

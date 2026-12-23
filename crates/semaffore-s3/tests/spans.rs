@@ -134,7 +134,7 @@ async fn each_operation_of_a_pass_is_one_client_span() {
         let exporter = InMemorySpanExporter::default();
         let otel = tracer(&exporter);
         let pass = PassTrace::default();
-        let shared: SharedTracer = otel.clone();
+        let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
         let followed = pass.follow(shared);
         let store = source(&server(case.steps).await, secret_file)
             .await
@@ -272,9 +272,13 @@ async fn two_passes_at_once_keep_their_own_calls() {
     );
     let turn = Arc::new(Barrier::new(2));
 
-    let (tracer_a, store_a, turn_a) = (followed.clone(), store.clone(), turn.clone());
+    let (tracer_a, store_a, turn_a) = (
+        Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed),
+        Arc::<S3Source>::clone(&store),
+        Arc::<Barrier>::clone(&turn),
+    );
     // the exporter forgets its spans when the tracer is dropped, so one handle stays until they are read
-    let tracer_b = followed.clone();
+    let tracer_b = Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed);
     let lists = tokio::spawn(async move {
         let mut root = tracer_a.background(Component::FlagSource, "a");
         turn_a.wait().await; // both passes are open

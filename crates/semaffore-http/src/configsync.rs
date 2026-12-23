@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use semaffore_config::parse_current_date_time;
 use semaffore_core::state::{FlagSetState, Snapshot};
 
 const QUERY_ETAG: &str = "flagConfigEtag";
@@ -77,127 +78,9 @@ fn parse_last_modified(value: &[u8]) -> Option<i64> {
     {
         return (seconds >= 0).then_some(seconds);
     }
-    rfc3339(value)
-}
-
-/// `time.Parse(time.RFC3339, value)` and its `Unix()`: `YYYY-MM-DDTH:MM:SS` (the hour has one or two digits), an optional fraction (`.` or `,` and any
-/// number of digits, dropped), then `Z` or `+hh:mm` / `-hh:mm`. Month 1-12, a day the month has, hour 0-23, minute and
-/// second 0-59; a zone hour up to 24 and a zone minute up to 60, as Go's generic reader takes them.
-fn rfc3339(value: &[u8]) -> Option<i64> {
-    let digits = |from: usize, count: usize| -> Option<i64> {
-        let part = value.get(from..from.checked_add(count)?)?;
-        part.iter().try_fold(0_i64, |sum, byte| {
-            let digit = char::from(*byte).to_digit(10)?;
-            sum.checked_mul(10)?.checked_add(i64::from(digit))
-        })
-    };
-    let at = |index: usize| value.get(index).copied();
-    let (year, month, day) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
-    // Go reads the hour with one or two digits (`getnum` not fixed); minute and second take two
-    let hour_len = if at(12) == Some(b':') { 1 } else { 2 };
-    let colon = 11_usize.checked_add(hour_len)?;
-    let minute_at = colon.checked_add(1)?;
-    let colon2 = colon.checked_add(3)?;
-    let second_at = colon.checked_add(4)?;
-    let (hour, minute, second) = (
-        digits(11, hour_len)?,
-        digits(minute_at, 2)?,
-        digits(second_at, 2)?,
-    );
-    if at(4)? != b'-'
-        || at(7)? != b'-'
-        || at(10)? != b'T'
-        || at(colon)? != b':'
-        || at(colon2)? != b':'
-    {
-        return None;
-    }
-    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    if day < 1 || day > days_in(year, month) {
-        return None;
-    }
-    let mut rest = value.get(colon.checked_add(6)?..)?;
-    if let [b'.' | b',', first, ..] = rest
-        && first.is_ascii_digit()
-    {
-        let used = rest
-            .iter()
-            .skip(1)
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        rest = rest.get(used.checked_add(1)?..)?;
-    }
-    let offset = match rest {
-        [b'Z'] => 0,
-        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
-            let zone = |a: &u8, b: &u8| -> Option<i64> {
-                let a = i64::from(char::from(*a).to_digit(10)?);
-                let b = i64::from(char::from(*b).to_digit(10)?);
-                a.checked_mul(10)?.checked_add(b)
-            };
-            let (hours, minutes) = (zone(h1, h2)?, zone(m1, m2)?);
-            if hours > 24 || minutes > 60 {
-                return None;
-            }
-            let seconds = hours
-                .checked_mul(60)?
-                .checked_add(minutes)?
-                .checked_mul(60)?;
-            if *sign == b'-' {
-                seconds.checked_neg()?
-            } else {
-                seconds
-            }
-        }
-        _ => return None,
-    };
-    let days = days_from_civil(year, month, day)?;
-    days.checked_mul(86_400)?
-        .checked_add(hour.checked_mul(3600)?)?
-        .checked_add(minute.checked_mul(60)?)?
-        .checked_add(second)?
-        .checked_sub(offset)
-}
-
-const fn days_in(year: i64, month: i64) -> i64 {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date.
-fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
-    let year = if month <= 2 {
-        year.checked_sub(1)?
-    } else {
-        year
-    };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let shifted = if month > 2 {
-        month.checked_sub(3)?
-    } else {
-        month.checked_add(9)?
-    };
-    let day_of_year = shifted
-        .checked_mul(153)?
-        .checked_add(2)?
-        .div_euclid(5)
-        .checked_add(day.checked_sub(1)?)?;
-    let day_of_era = year_of_era
-        .checked_mul(365)?
-        .checked_add(year_of_era.div_euclid(4))?
-        .checked_sub(year_of_era.div_euclid(100))?
-        .checked_add(day_of_year)?;
-    era.checked_mul(146_097)?
-        .checked_add(day_of_era)?
-        .checked_sub(719_468)
+    // the reader of `currentDateTime`, so a parity fix reaches both; `Unix()` drops the fraction
+    let nanos = parse_current_date_time(std::str::from_utf8(value).ok()?)?;
+    i64::try_from(nanos.div_euclid(1_000_000_000)).ok()
 }
 
 /// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.

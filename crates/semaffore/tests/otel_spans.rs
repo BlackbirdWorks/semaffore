@@ -50,7 +50,7 @@ fn app(trusted: bool, skip: &[&str]) -> (Traced<Router>, InMemorySpanExporter, A
         .route("/health", any(|| async { StatusCode::OK }))
         .route("/internal/x", any(|| async { StatusCode::OK }))
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let shared: SharedTracer = tracer.clone();
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
     (Traced::new(routes, shared), exporter, tracer)
 }
 
@@ -284,7 +284,7 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     );
     // the order of the wiring: the span outside the headers and the panic catch, so it sees the 500
     // kept alive: dropping the tracer shuts the exporter down and clears it
-    let shared: SharedTracer = tracer.clone();
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
     let app = Traced::new(MainService::new(routes, &state), shared);
     let response = app
         .oneshot(
@@ -565,44 +565,23 @@ struct HangingSegmentStore;
 impl semaffore_core::segments::Store for HangingSegmentStore {
     fn round_trip<'a>(
         &'a self,
-        _: &'a [semaffore_core::segments::Command],
-    ) -> semaffore_core::source::BoxFuture<
-        'a,
-        Result<
-            Vec<Result<semaffore_core::segments::Reply, semaffore_core::segments::StoreError>>,
-            semaffore_core::segments::StoreError,
-        >,
-    > {
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(std::future::pending())
     }
 
     fn members<'a>(
         &'a self,
         _: &'a str,
-    ) -> semaffore_core::source::BoxFuture<
-        'a,
-        Result<Option<std::collections::HashSet<String>>, semaffore_core::segments::StoreError>,
-    > {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(std::future::pending())
     }
 
-    fn metadata<'a>(
-        &'a self,
-        _: &'a [String],
-    ) -> semaffore_core::source::BoxFuture<
-        'a,
-        Result<Vec<semaffore_core::segments::MetaRead>, semaffore_core::segments::StoreError>,
-    > {
+    fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
         Box::pin(std::future::pending())
     }
 
-    fn version<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> semaffore_core::source::BoxFuture<
-        'a,
-        Result<Option<String>, semaffore_core::segments::StoreError>,
-    > {
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(std::future::pending())
     }
 }
@@ -642,7 +621,7 @@ fn assert_segment_span(span: &SpanData, want_name: &str, want_error: bool) {
     assert!(!rendered.contains("alice-member-id"), "{want_name}");
 }
 
-async fn run_one_meta_pass(registry: Arc<semaffore_core::state::Registry>, tracer: SharedTracer) {
+async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
     use semaffore_core::poll::{MetaWatch, run_meta_watch};
     use semaffore_testhelpers::{ManualWaiter, Passes};
     use std::time::Duration;
@@ -698,20 +677,20 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
         &settings(false, &[]),
         exporter.clone(),
     ));
-    let shared_tracer: SharedTracer = tracer.clone();
+    let shared_tracer: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
 
     let store = Arc::new(MemoryStore::new());
     store.put_version("ver-snap", "1");
     store.put_version("ver-look", "1");
     store.put_set("semaphore:segment:{secret-seg}", &["alice-member-id"]);
     let clock = Arc::new(ManualTicker::default());
-    let shared_store: Arc<dyn Store> = store.clone();
+    let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
     };
@@ -821,7 +800,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     ));
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&meta_key("", "secret-look"), MetaRead::Denied);
-    let shared_store: Arc<dyn Store> = store.clone();
+    let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
@@ -1050,7 +1029,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
         .iter()
         .find(|span| span.name == "flagsource poll")
         .unwrap();
-    assert_eq!(poll.status, opentelemetry::trace::Status::Unset);
+    assert_eq!(poll.status, Status::Unset);
     assert_eq!(seg_attrs(poll)["semaphore.flagsource.result"], "cancelled");
 }
 
@@ -1079,7 +1058,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
         exporter.clone(),
     )));
     let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
-    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, bound.clone());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, Arc::<ManualWaiter>::clone(&bound));
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let lanes = tokio::spawn(semaffore_core::supervisor::run_lanes(
         loader,
@@ -1104,7 +1083,7 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let finished = async || ended().is_some();
     assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), finished).await);
     let poll = ended().unwrap();
-    assert_eq!(poll.status, opentelemetry::trace::Status::error("failed"));
+    assert_eq!(poll.status, Status::error("failed"));
     assert_eq!(seg_attrs(&poll)["semaphore.flagsource.result"], "failed");
     stop.send(true).unwrap();
     bound.tick();
@@ -1133,7 +1112,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
         BoundedCheck::new(
             Arc::clone(&places),
             Duration::from_secs(2),
-            (waiter.clone(), waiter),
+            (Arc::<dyn Waiter>::clone(&waiter), waiter),
             clock,
             Duration::from_secs(3600),
         )
@@ -1163,7 +1142,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
     places.end(0, &[0]);
     let ended = async || !checks().is_empty();
     assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ended).await);
-    assert_eq!(checks(), [opentelemetry::trace::Status::Unset]);
+    assert_eq!(checks(), [Status::Unset]);
 }
 
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
@@ -1238,7 +1217,7 @@ async fn a_check_that_is_cut_is_one_failed_span() {
     let check = BoundedCheck::new(
         places,
         Duration::from_secs(2),
-        (bound.clone(), slot),
+        (Arc::<ManualWaiter>::clone(&bound), slot),
         clock,
         Duration::from_secs(3600),
     )
@@ -1266,10 +1245,7 @@ async fn a_check_that_is_cut_is_one_failed_span() {
     });
     assert!(!ok);
     until(&|| !checks().is_empty()).await;
-    assert_eq!(
-        checks(),
-        [opentelemetry::trace::Status::error("check failed")]
-    );
+    assert_eq!(checks(), [Status::error("check failed")]);
 }
 
 /// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
@@ -1308,7 +1284,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
         Polling {
             loader,
             settings: PollSettings::default(),
-            waiter: waiter.clone(),
+            waiter: Arc::<ManualWaiter>::clone(&waiter),
             spread: Spread::new(1),
             stop: stopped,
         },
@@ -1345,7 +1321,7 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
         checks[0].parent_span_id,
         opentelemetry::trace::SpanId::INVALID
     );
-    assert_eq!(checks[0].status, opentelemetry::trace::Status::Unset);
+    assert_eq!(checks[0].status, Status::Unset);
     let linked: Vec<[u8; 8]> = checks[0]
         .links
         .iter()
@@ -1384,7 +1360,7 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
     let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
     let waiter = Arc::new(ManualWaiter::new());
     let turns = Arc::new(ManualWaiter::new());
-    let places_wait: Arc<dyn Waiter> = turns.clone();
+    let places_wait: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&turns);
     let loader = one_set_loader(dir.path())
         .await
         .with_tracer(Arc::clone(&tracer));
@@ -1400,7 +1376,7 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
         Polling {
             loader,
             settings: PollSettings::default(),
-            waiter: waiter.clone(),
+            waiter: Arc::<ManualWaiter>::clone(&waiter),
             spread: Spread::new(1),
             stop: stopped,
         },

@@ -227,8 +227,8 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
         exercise(text.clone(), Map::new());
         // every cut natively, a few under Miri
         for cut in (0..=text.len().min(300)).step_by(if cfg!(miri) { 97 } else { 1 }) {
-            if text.is_char_boundary(cut) {
-                exercise(text[..cut].to_owned(), Map::new());
+            if let Some(head) = text.get(..cut) {
+                exercise(head.to_owned(), Map::new());
             }
         }
     }

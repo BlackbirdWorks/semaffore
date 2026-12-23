@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -47,7 +47,12 @@ impl Files {
     }
 
     fn refuses(&self, what: &str) -> Result<(), SourceError> {
-        if self.denied.lock().unwrap().contains(what) {
+        if self
+            .denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(what)
+        {
             return Err(SourceError::Denied);
         }
         Ok(())
@@ -656,7 +661,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             }],
             default_set: None,
         };
-        let source: Arc<dyn Source> = Arc::new(Shared(files.clone()));
+        let source: Arc<dyn Source> = Arc::new(Shared(Arc::<Files>::clone(&files)));
         let mut loader = Loader::new(
             config,
             BTreeMap::from([("flags".to_owned(), source)]),
