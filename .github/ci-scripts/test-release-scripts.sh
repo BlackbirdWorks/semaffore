@@ -455,6 +455,24 @@ outcome "dry run that built" ok true R_DRY_RUN_JOB=success R_BUILD=skipped R_REL
 outcome "dry run that built nothing" fail true R_DRY_RUN_JOB=skipped R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 outcome "dry run that failed" ok true R_DRY_RUN_JOB=failure R_BUILD=skipped R_RELEASE=skipped R_IMAGES=skipped R_VERIFY=skipped R_PUBLISH=skipped
 
+# install-release-tools.sh build: the cross targets must end up installed. The fake rustup does what rustup does:
+# `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores --target.
+mkdir -p "$work/tools/bin"
+for tool in curl sha256sum tar sudo; do printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tools/bin/$tool"; done
+cat > "$work/tools/bin/rustup" <<'FAKE'
+#!/usr/bin/env bash
+if [[ "$1 $2" == "target add" ]]; then shift 2; printf '%s\n' "$@" >> "$FAKE_TARGETS"; fi
+FAKE
+chmod +x "$work/tools/bin/"*
+: > "$work/tools/targets"
+PATH="$work/tools/bin:$PATH" FAKE_TARGETS="$work/tools/targets" "$here/install-release-tools.sh" build > "$work/tools/out" 2>&1 || true
+got=$(sort "$work/tools/targets" | tr '\n' ' ')
+if [[ "$got" == "aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu " ]]; then
+  ok "install tools: both linux targets are added"
+else
+  bad "install tools: both linux targets are added (got '$got')"
+fi
+
 # pgo-train.sh adopt: an optimised binary replaces the plain one; a missing one leaves it and is said loudly.
 mkdir -p "$work/pgo/pre/a" "$work/pgo/pre/b" "$work/pgo/opt/a"
 echo plain > "$work/pgo/pre/a/semaffore"; echo plain > "$work/pgo/pre/b/semaffore"; echo fast > "$work/pgo/opt/a/semaffore"
