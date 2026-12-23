@@ -318,6 +318,8 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     relay.evaluate().await;
     // (c) after the evaluations and before a tick: no write command on the server
     assert_eq!(server.writes(), 0, "the request path writes nothing");
+    // the server keeps every command from here on with its arguments
+    server.cli(&["CONFIG", "SET", "slowlog-log-slower-than", "0"]);
     let waiter = ManualWaiter::new();
     relay.flusher.flush(&waiter).await;
     assert_eq!(
@@ -346,15 +348,29 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     // the expiry of a bucket is its end plus the retention: 168 h hourly, 720 h daily
     assert_eq!(server.cli(&["EXPIRETIME", HOUR_KEY]), HOUR_EXPIRES);
     assert_eq!(server.cli(&["EXPIRETIME", DAY_KEY]), DAY_EXPIRES);
-    let last_ttl: i64 = server.cli(&["TTL", LAST_KEY]).parse().unwrap();
+    // the stored date, not `TTL`, for the reason given for the marker below; a year from the flush, to the hour
+    let last_expires: i64 = server.cli(&["EXPIRETIME", LAST_KEY]).parse().unwrap();
+    let year_on = jiff::Timestamp::now().as_second() + 31_536_000;
     assert!(
-        (31_532_400..=31_536_000).contains(&last_ttl),
-        "the last-use set expires: {last_ttl}"
+        (year_on - 3_600..=year_on + 3_600).contains(&last_expires),
+        "the last-use set expires: {last_expires}"
     );
     let held = markers(&server);
     assert_eq!(held.len(), 1, "one delivery marker");
-    let marker_ttl: i64 = server.cli(&["TTL", held.first().unwrap()]).parse().unwrap();
-    assert!((1..=7200).contains(&marker_ttl), "marker ttl {marker_ttl}");
+    // The life of the marker is read from the command that set it: `TTL` is the server's wall clock against a stored
+    // date, so a clock that was stepped back between the two answers more than the life given.
+    let marker = held.first().unwrap();
+    let marker_ttl: i64 = server.cli(&["TTL", marker]).parse().unwrap();
+    assert!(marker_ttl > 0, "the marker expires: {marker_ttl}");
+    let sent = server.cli(&["SLOWLOG", "GET", "-1"]);
+    let sent: Vec<&str> = sent.lines().collect();
+    assert!(
+        sent.windows(5).any(|w| matches!(
+            w,
+            ["SET", key, _, "EX", "7200"] if *key == marker.as_str()
+        )),
+        "the marker was set with a life of 7200 s: {sent:?}"
+    );
     // a second flush with nothing counted is no transaction
     relay.flusher.flush(&waiter).await;
     assert_eq!(server.calls("multi"), 1);

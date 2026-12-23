@@ -2,7 +2,7 @@
 //! `polling`: `list_test.go` `FlagFilesOutsideTheSources_*`, `ratelimit_carry_test.go`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -29,6 +29,12 @@ struct Store {
     lists: AtomicU64,
     heads: AtomicU64,
     gets: AtomicU64,
+    /// Modification times in seconds, of the objects that have one.
+    modified: Mutex<BTreeMap<String, i64>>,
+    /// A key the listings show and no read finds.
+    ghost: Mutex<Option<String>>,
+    /// The bucket is not there: every request is refused.
+    gone: AtomicBool,
 }
 
 impl Store {
@@ -74,13 +80,24 @@ impl Store {
         );
     }
 
-    fn info(key: &str, body: &str) -> ObjectInfo {
+    fn info(&self, key: &str, body: &str) -> ObjectInfo {
+        let modified = lock(&self.modified).get(key).and_then(|seconds| {
+            let seconds = u64::try_from(*seconds).ok()?;
+            std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+        });
         ObjectInfo {
             key: key.to_owned(),
             version: Version::new(body),
             size: u64::try_from(body.len()).ok(),
-            modified: None,
+            modified,
         }
+    }
+
+    fn there(&self) -> Result<(), SourceError> {
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(SourceError::Denied);
+        }
+        Ok(())
     }
 }
 
@@ -93,7 +110,7 @@ impl Source for Shared {
             Ok(lock(&self.0.objects)
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
-                .map(|(key, body)| Store::info(key, body))
+                .map(|(key, body)| self.0.info(key, body))
                 .collect())
         })
     }
@@ -104,9 +121,12 @@ impl Source for Shared {
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
             self.0.heads.fetch_add(1, Ordering::SeqCst);
+            if let Err(error) = self.0.there() {
+                return (Err(error), false);
+            }
             let found = lock(&self.0.objects)
                 .get(key)
-                .map(|body| Store::info(key, body));
+                .map(|body| self.0.info(key, body));
             (Ok(found.into_iter().collect()), false)
         })
     }
@@ -130,7 +150,7 @@ impl Source for Shared {
                         && token.is_none_or(|after| key.as_str() > after)
                 })
                 .take(self.0.page.saturating_add(1))
-                .map(|(key, body)| Store::info(key, body))
+                .map(|(key, body)| self.0.info(key, body))
                 .collect();
             let more = entries.len() > self.0.page;
             entries.truncate(self.0.page);
@@ -142,6 +162,10 @@ impl Source for Shared {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.0.gets.fetch_add(1, Ordering::SeqCst);
+            self.0.there()?;
+            if lock(&self.0.ghost).as_deref() == Some(key) {
+                return Err(SourceError::NotFound);
+            }
             let body = lock(&self.0.objects)
                 .get(key)
                 .cloned()
@@ -174,12 +198,23 @@ struct Rig {
 
 impl Rig {
     fn new(store: &Arc<Store>, limit: Option<u32>) -> Self {
+        Self::with_other(store, None, limit)
+    }
+
+    /// `store` is the connection `c`, with the flag set files; `other` the connection `d`.
+    fn with_other(store: &Arc<Store>, other: Option<&Arc<Store>>, limit: Option<u32>) -> Self {
         let clock = Clock::default();
-        let shared = Shared(Arc::clone(store));
-        let source: Arc<dyn Source> = match limit {
-            Some(limit) => Arc::new(Limited::new(shared, limit, clock.clone())),
-            None => Arc::new(shared),
+        let source_of = |store: &Arc<Store>| -> Arc<dyn Source> {
+            let shared = Shared(Arc::clone(store));
+            match limit {
+                Some(limit) => Arc::new(Limited::new(shared, limit, clock.clone())),
+                None => Arc::new(shared),
+            }
         };
+        let mut sources = BTreeMap::from([("c".to_owned(), source_of(store))]);
+        if let Some(other) = other {
+            sources.insert("d".to_owned(), source_of(other));
+        }
         let registry = Arc::new(Registry::new());
         let config = LoaderConfig {
             unusable: BTreeMap::default(),
@@ -192,7 +227,7 @@ impl Rig {
         };
         let loader = Loader::new(
             config,
-            BTreeMap::from([("c".to_owned(), source)]),
+            sources,
             Arc::clone(&registry),
             Arc::new(Status::new()),
         );
@@ -608,5 +643,317 @@ async fn a_flag_set_file_over_a_bound_is_refused_without_a_request() {
             rig.pass().await;
             assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
         }
+    }
+}
+
+/// Go `TestSource_Poll_MissingFileBackoff`: a key that the store says is missing is asked for after two passes, then
+/// four, then eight, and at once when its flag set file changes. It is never read.
+#[tokio::test]
+async fn a_missing_file_is_asked_for_less_often_until_its_set_file_changes() {
+    let store = Store::paged(1000);
+    store.set("a", &["elsewhere/a.yaml".to_owned()]);
+    let mut rig = Rig::new(&store, None);
+    let mut heads = Vec::new();
+    let mut gets = Vec::new();
+    for _ in 0..16 {
+        let counts = rig.pass().await;
+        heads.push(counts.1);
+        gets.push(counts.2);
+    }
+    assert_eq!(heads, [1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+    // the flag set file alone, once
+    assert_eq!(gets.iter().sum::<u64>(), 1);
+    store.put(
+        "sets/a.yaml",
+        "# changed\napiKeys: [key-a]\nflags:\n  - {key: elsewhere/a.yaml}\n",
+    );
+    assert_eq!(rig.pass().await.1, 1, "the set file changed");
+    store.put("elsewhere/a.yaml", FLAG);
+    store.put(
+        "sets/a.yaml",
+        "apiKeys: [key-a]\nflags:\n  - {key: elsewhere/a.yaml}\n",
+    );
+    assert_eq!(rig.pass().await, (1, 1, 2), "found again");
+    assert_eq!(rig.flags(), 1);
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_BackoffKeepsTheFolder`: while the flag set waits for its missing
+/// files the folder is not forgotten: they are asked for by key, never paged through again.
+#[tokio::test]
+async fn the_wait_for_a_missing_file_keeps_the_folder_asked_by_key() {
+    let store = Store::paged(1000);
+    let _ = store.flag_files("flags/foreign-", 3000);
+    store.set(
+        "s",
+        &[
+            "flags/missing-1.yaml".to_owned(),
+            "flags/missing-2.yaml".to_owned(),
+        ],
+    );
+    let mut rig = Rig::new(&store, None);
+    assert_eq!(
+        rig.pass().await,
+        (3, 2, 1),
+        "the source, two pages, two keys"
+    );
+    for round in 2..=12 {
+        let (lists, heads, _) = rig.pass().await;
+        assert_eq!(lists, 1, "pass {round}: the source only, never the folder");
+        assert!(heads == 0 || heads == 2, "pass {round}: {heads}");
+    }
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_Connections`: flag files on two connections are grouped by connection,
+/// each listed for its own folder.
+#[tokio::test]
+async fn flag_files_are_grouped_by_connection() {
+    let (first, second) = (Store::paged(1000), Store::paged(1000));
+    let _ = (
+        first.flag_files("flags/", 5),
+        second.flag_files("flags/", 5),
+    );
+    let entries: String = (0..5)
+        .map(|i| format!("  - {{key: flags/f-{i:03}.yaml}}\n  - {{connection: d, key: flags/f-{i:03}.yaml}}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    first.put(
+        "sets/s.yaml",
+        &format!("apiKeys: [key-s]\nflags:\n{entries}"),
+    );
+    let mut rig = Rig::with_other(&first, Some(&second), None);
+    rig.pass().await;
+    let before = second.counts();
+    assert_eq!(
+        rig.pass().await,
+        (2, 0, 0),
+        "the sets and the folder of the first"
+    );
+    assert_eq!(
+        second.counts().0,
+        before.0.saturating_add(1),
+        "the folder of the second"
+    );
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_PrefixEntry`: a prefix entry is one listing that covers its files.
+#[tokio::test]
+async fn a_prefix_entry_is_one_listing() {
+    let store = Store::paged(1000);
+    let _ = store.flag_files("flags/", 20);
+    store.put(
+        "sets/s.yaml",
+        "apiKeys: [key-s]\nflags:\n  - {prefix: flags/}\n",
+    );
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 20);
+    assert_eq!(rig.pass().await, (2, 0, 0), "the sets and the prefix");
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_SameBytesMoveTheDate`: a file written again with the same bytes moves
+/// the date of its flag set, at no read.
+#[tokio::test]
+async fn the_same_bytes_written_again_move_the_date_of_the_flag_set() {
+    for (name, files) in [("a listing of the folder", 3), ("one request", 1)] {
+        let store = Store::paged(1000);
+        let keys = store.flag_files("flags/", files);
+        store.set("s", &keys);
+        lock(&store.modified).extend(keys.iter().map(|k| (k.clone(), 1000)));
+        let mut rig = Rig::new(&store, None);
+        rig.pass().await;
+        let date = |rig: &Rig| {
+            rig.registry
+                .load()
+                .modified()
+                .values()
+                .map(|d| d.as_second())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(date(&rig), [1000], "{name}");
+        lock(&store.modified).extend(keys.first().map(|k| (k.clone(), 4600)));
+        let (_, _, reads) = rig.pass().await;
+        assert_eq!((date(&rig), reads), (vec![4600], 0), "{name}");
+    }
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_DeletedBetweenListAndRead`: a file gone between the listing and the
+/// read is a problem of its own flag set file and of nothing else.
+#[tokio::test]
+async fn a_file_deleted_between_the_listing_and_the_read_fails_alone() {
+    let store = Store::paged(1000);
+    store.set("a", &store.flag_files("flags/a/", 3));
+    store.set("b", &store.flag_files("flags/b/", 3));
+    *lock(&store.ghost) = Some("flags/a/f-001.yaml".to_owned());
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    let served: BTreeMap<String, usize> = rig
+        .registry
+        .load()
+        .sets()
+        .map(|set| (set.name.as_str().to_owned(), set.flags.len()))
+        .collect();
+    assert_eq!(
+        served,
+        BTreeMap::from([("a".to_owned(), 2), ("b".to_owned(), 3)])
+    );
+}
+
+/// Go `TestSource_Poll_FlagFilesOutsideTheSources_MissingBucket`: a key in a bucket that is not there is a failure of the
+/// store, not a missing file. (A source of this relay asks for one key with a listing, which names the bucket, so it has
+/// no `HEAD` to confirm.)
+#[tokio::test]
+async fn a_missing_bucket_is_not_a_missing_file() {
+    let log = semaffore_testhelpers::capture_logs();
+    let (first, second) = (Store::paged(1000), Store::paged(1000));
+    second.gone.store(true, Ordering::SeqCst);
+    let entries: String = (0..4)
+        .map(|i| format!("  - {{connection: d, key: dir{i}/f.yaml}}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    first.put(
+        "sets/s.yaml",
+        &format!("apiKeys: [key-s]\nflags:\n{entries}"),
+    );
+    let mut rig = Rig::with_other(&first, Some(&second), None);
+    rig.pass().await;
+    assert_eq!(second.counts(), (0, 4, 0), "each key once, and no read");
+    assert_eq!(rig.flags(), 0);
+    rig.pass().await;
+    assert_eq!(
+        log.lines_with("the object does not exist"),
+        0,
+        "{}",
+        log.text()
+    );
+}
+
+/// Go `TestSource_Poll_RateLimitRoundBound`: under a limit a round asks what an unlimited pass asks, every pass but the
+/// last makes exactly the limit, and nothing is read twice.
+#[tokio::test]
+async fn a_limited_round_ends_in_its_requests_over_the_limit() {
+    let layout = |sets: usize| {
+        let store = Store::paged(2);
+        for i in 0..sets {
+            let key = format!("flags/f-{i:03}.yaml");
+            store.put(&key, &FLAG.replace("f:", &format!("f{i}:")));
+            store.set(&format!("s-{i:03}"), &[key]);
+        }
+        store
+    };
+    let sum = |c: Counts| c.0.saturating_add(c.1).saturating_add(c.2);
+    for sets in [4_usize, 6, 10, 20, 30, 50] {
+        let first = sum(Rig::new(&layout(sets), None).pass().await);
+        for limit in [1_u32, 2, 3, 4, 5, 8] {
+            if sets == 50 && limit != 1 && limit != 3 {
+                continue;
+            }
+            let case = format!("{sets} sets, limit {limit}");
+            let limit = u64::from(limit);
+            let store = layout(sets);
+            let mut rig = Rig::new(&store, u32::try_from(limit).ok());
+            let mut passes = 0_u64;
+            let bound = first.div_ceil(limit).saturating_add(10);
+            while rig.registry.load().sets().count() < sets && passes < bound {
+                let made = sum(rig.pass().await);
+                passes = passes.saturating_add(1);
+                if rig.registry.load().sets().count() < sets {
+                    assert_eq!(made, limit, "{case}: pass {passes}");
+                }
+            }
+            let requests = sum(store.counts());
+            assert_eq!(rig.registry.load().sets().count(), sets, "{case}");
+            assert_eq!(passes, requests.div_ceil(limit), "{case}");
+            // Go bounds it by `first + 2`; its double pages the listing of the flag set files, so the keys reach the
+            // folder a few at a time. Here they come at once, and a round longer than ten passes lists the folder again
+            // (two pages, `perKeyRetryPasses`).
+            let relisted = (passes / 10).saturating_mul(2);
+            assert!(
+                requests <= first.saturating_add(2).saturating_add(relisted),
+                "{case}: {requests} of {first}"
+            );
+            assert!(
+                store.counts().2 <= u64::try_from(sets.saturating_mul(2)).unwrap(),
+                "{case}: reads"
+            );
+        }
+    }
+}
+
+/// Go `keyProblem`: a key or prefix that no store should be asked for refuses the flag set file, with no request.
+#[tokio::test]
+async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
+    const EMPTY_ELEMENT: &str =
+        "flags: a key or prefix must not hold a NUL byte or an empty element";
+    const EXACTLY_ONE: &str = "flags: each entry sets exactly one of key and prefix";
+    let oversized = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
+    let halves = format!("{{key: \"{0}.yaml\", prefix: \"{0}/\"}}", "k".repeat(600));
+    let cases = [
+        (
+            "a key and a prefix, long together",
+            halves.as_str(),
+            EXACTLY_ONE,
+        ),
+        ("a key and a prefix", "{key: own/, prefix: /x}", EXACTLY_ONE),
+        ("neither a key nor a prefix", "{}", EXACTLY_ONE),
+        (
+            "an empty key and an empty prefix",
+            "{key: \"\", prefix: \"\"}",
+            EXACTLY_ONE,
+        ),
+        (
+            "a lone key with //",
+            "{key: \"own//a.yaml\"}",
+            EMPTY_ELEMENT,
+        ),
+        ("a prefix with //", "{prefix: \"own//\"}", EMPTY_ELEMENT),
+        (
+            "a leading slash",
+            "{key: /own/a.yaml}",
+            "flags: a key or prefix must not start with a slash",
+        ),
+        (
+            "a dot element",
+            "{key: own/./a.yaml}",
+            "flags: a key or prefix must not hold a . or .. element",
+        ),
+        (
+            "too long",
+            oversized.as_str(),
+            "flags: a key or prefix is longer than 1024 bytes",
+        ),
+    ];
+    for (name, entry, problem) in cases {
+        let log = semaffore_testhelpers::capture_logs();
+        let store = Store::paged(1000);
+        store.put("own//a.yaml", FLAG);
+        store.put(
+            "sets/a.yaml",
+            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+        );
+        let mut rig = Rig::new(&store, None);
+        assert_eq!(rig.pass().await, (1, 0, 1), "{name}");
+        assert_eq!(rig.flags(), 0, "{name}");
+        rig.pass().await;
+        assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
+    }
+}
+
+/// Go `resolveLoc`: an empty `key` or `prefix` is one that is not set.
+#[tokio::test]
+async fn an_empty_key_or_prefix_is_not_set() {
+    let cases = [
+        ("an empty key", "{key: \"\", prefix: own/}"),
+        ("an empty prefix", "{key: own/a.yaml, prefix: \"\"}"),
+    ];
+    for (name, entry) in cases {
+        let store = Store::paged(1000);
+        store.put("own/a.yaml", FLAG);
+        store.put(
+            "sets/a.yaml",
+            &format!("apiKeys: [key-a]\nflags:\n  - {entry}\n"),
+        );
+        let mut rig = Rig::new(&store, None);
+        rig.pass().await;
+        assert_eq!(rig.flags(), 1, "{name}");
     }
 }

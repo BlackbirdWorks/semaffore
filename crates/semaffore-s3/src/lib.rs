@@ -24,7 +24,7 @@ use aws_sdk_s3::config::{
     ConfigBag, Credentials, Intercept, Region, RequestChecksumCalculation,
     ResponseChecksumValidation, RuntimeComponents,
 };
-use aws_sdk_s3::error::{BoxError, SdkError};
+use aws_sdk_s3::error::{BoxError, ProvideErrorMetadata, SdkError};
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
@@ -448,13 +448,7 @@ impl S3Source {
                 .send()
                 .await;
             end(span, sent.is_ok());
-            let page = sent.map_err(|e| {
-                if status_of(&e) == Some(404) {
-                    SourceError::failed("bucket not found")
-                } else {
-                    kind(&e)
-                }
-            })?;
+            let page = sent.map_err(|e| listing_error(&e))?;
             *paged = true;
             found.extend(page.contents().iter().filter_map(entry_of));
             if found.len() > max_keys {
@@ -488,13 +482,7 @@ impl S3Source {
             .send()
             .await;
         end(span, sent.is_ok());
-        let page = sent.map_err(|e| {
-            if status_of(&e) == Some(404) {
-                SourceError::failed("bucket not found")
-            } else {
-                kind(&e)
-            }
-        })?;
+        let page = sent.map_err(|e| listing_error(&e))?;
         Ok(FolderPage {
             entries: page.contents().iter().filter_map(entry_of).collect(),
             next: page
@@ -531,6 +519,51 @@ fn end(mut span: Child, ok: bool) {
         span.ok();
     } else {
         span.fail("");
+    }
+}
+
+const NO_BUCKET: &str = "NoSuchBucket";
+
+/// The codes of a client error that passes: a throttle (Go `throttleCode`), and a signature that will be good again
+/// with renewed credentials or a clock set right (Go `refreshCode`).
+const RETRYABLE_CODES: [&str; 7] = [
+    "SlowDown",
+    "Throttling",
+    "ThrottlingException",
+    "RequestLimitExceeded",
+    "RequestTimeout",
+    "ExpiredToken",
+    "RequestTimeTooSkewed",
+];
+
+type S3Error<E> = SdkError<E, aws_sdk_s3::config::http::HttpResponse>;
+
+fn code_of<E: ProvideErrorMetadata>(err: &S3Error<E>) -> Option<&str> {
+    err.as_service_error().and_then(ProvideErrorMetadata::code)
+}
+
+/// An error answer (Go `classifyS3`, a 404 aside): a client error and a missing bucket are the store's refusal, which
+/// is its answer about what was asked; anything else is a failure of the store.
+fn answer<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
+    let code = code_of(err);
+    let refused = match status_of(err) {
+        _ if code == Some(NO_BUCKET) => true,
+        Some(429) => false,
+        Some(400..=499) => !code.is_some_and(|code| RETRYABLE_CODES.contains(&code)),
+        _ => false,
+    };
+    if refused {
+        SourceError::Denied
+    } else {
+        kind(err)
+    }
+}
+
+fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
+    if status_of(err) == Some(404) && code_of(err) != Some(NO_BUCKET) {
+        SourceError::failed("bucket not found")
+    } else {
+        answer(err)
     }
 }
 
@@ -636,14 +669,14 @@ impl Source for S3Source {
                                 })
                                 .ok_or_else(|| SourceError::failed("HTTP status 304"))
                         }
-                        Some(404) => {
+                        Some(404) if code_of(&err) != Some(NO_BUCKET) => {
                             self.cache
                                 .lock()
                                 .map_err(|_| SourceError::failed("cache"))?
                                 .remove(key);
                             Err(SourceError::NotFound)
                         }
-                        _ => Err(kind(&err)),
+                        _ => Err(answer(&err)),
                     };
                 }
             };
