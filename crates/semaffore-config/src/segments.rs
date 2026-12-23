@@ -143,19 +143,17 @@ pub struct SegmentsDocument {
 }
 
 impl SegmentsDocument {
-    /// Read and validate a YAML segments file.
+    /// Read and validate a YAML segments file as the relay reads it: `apiVersion` and `kind` must be there
+    /// (`flagspec.UnmarshalSegments`).
     ///
     /// # Errors
     /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let (doc, _, _) = Self::read(text)?;
-        doc.validate()?;
-        Ok(doc)
+        Self::from_yaml_noting(text).map(|(doc, _)| doc)
     }
 
-    /// As [`SegmentsDocument::from_yaml`] for a file as the relay reads it: `apiVersion` and `kind` must be there
-    /// (`flagspec.UnmarshalSegments`), and the result tells the keys the document does not know ([`UnknownKeys`], as
-    /// `segments[0].onEror`, never a value). Such a key is not an error.
+    /// As [`SegmentsDocument::from_yaml`], and the result also tells the keys the document does not know
+    /// ([`UnknownKeys`], as `segments[0].onEror`, never a value). Such a key is not an error.
     ///
     /// # Errors
     /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
@@ -200,16 +198,6 @@ impl SegmentsDocument {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self
-            .api_version
-            .as_deref()
-            .is_some_and(|v| v != API_VERSION)
-        {
-            return Err(ConfigError::invalid("apiVersion", "unsupported apiVersion"));
-        }
-        if self.kind.as_deref().is_some_and(|k| k != "Segments") {
-            return Err(ConfigError::invalid("kind", "kind must be Segments"));
-        }
         let mut seen = BTreeSet::new();
         for (index, seg) in self.segments.iter().enumerate() {
             let path = format!("segments[{index}]");
@@ -246,8 +234,8 @@ impl SegmentsDocument {
     }
 }
 
-/// A file names its kind and version (`flagspec.UnmarshalSegments`); only a document built in memory may leave them
-/// empty (`ValidateSegments`). The text as written counts, so a `!!binary` header is refused.
+/// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
+/// header is refused.
 fn require_header([api_version, kind]: &Header) -> Result<(), ConfigError> {
     if kind.as_deref() != Some("Segments") {
         return Err(ConfigError::invalid("kind", "kind must be Segments"));

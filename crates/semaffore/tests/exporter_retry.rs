@@ -3,9 +3,12 @@
 
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::flush::{OnExhausted, RetrySettings};
 

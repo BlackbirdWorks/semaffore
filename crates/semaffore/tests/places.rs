@@ -1,8 +1,11 @@
 //! A pass of one place (semaphore `polling.Source.RefreshFiles`): the flag sets of the other places are not read.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::sync::Arc;
 
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};

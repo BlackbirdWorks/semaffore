@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, Class, Verdict, Waiter, run_bounded, run_check,
+    Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, Checked, Class, Tally, Verdict, Waiter,
+    run_bounded, run_check,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_testhelpers::capture_logs;
@@ -87,6 +88,18 @@ impl Waiter for Virtual {
 
 const REFUSED: Check = Check::Failed(Class::Refused, "");
 const AUTH: Check = Check::Failed(Class::Auth, "");
+
+/// The check of one connection, with a tally of its own.
+async fn check_one(
+    name: &str,
+    store: &dyn Awaited,
+    bound: Duration,
+    waiter: &dyn Waiter,
+    stop: watch::Receiver<bool>,
+) {
+    let checked = Checked { name, store, bound };
+    run_check(checked, waiter, stop, &Tally::new(1)).await;
+}
 
 #[tokio::test]
 async fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() {
@@ -166,7 +179,7 @@ async fn a_skip_check_stops_at_once_for_a_class_that_only_the_wait_rule_cures() 
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
     let store = Scripted::new(vec![Check::Failed(Class::Other, "")]);
-    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
     assert_eq!(store.tries(), 1);
     assert_eq!(log.lines_with("connection check failed"), 1);
 }
@@ -177,7 +190,7 @@ async fn a_skip_check_tells_one_line_when_its_bound_ends_and_nothing_after() {
     let (_stop, stopped) = watch::channel(false);
     let store = Scripted::new(vec![REFUSED]);
     let timer = Virtual::default();
-    run_check("v", &store, CHECK_BOUND, &timer, stopped).await;
+    check_one("v", &store, CHECK_BOUND, &timer, stopped).await;
     assert!(timer.elapsed() >= CHECK_BOUND);
     assert!(store.tries() > 1, "retried within the bound");
     assert_eq!(log.lines_with("connection check failed"), 1);
@@ -190,7 +203,7 @@ async fn a_skip_check_ends_when_the_store_passes() {
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
     let store = Scripted::new(vec![REFUSED, Check::Passed]);
-    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
     assert_eq!(log.lines_with("connection check passed"), 1);
     assert_eq!(log.lines_with("connection check failed"), 0);
 }
@@ -200,7 +213,7 @@ async fn a_skip_check_tells_a_refused_login_once_and_ends() {
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
     let store = Scripted::new(vec![REFUSED, AUTH]);
-    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
     assert_eq!(store.tries(), 2);
     assert_eq!(log.lines_with("connection check failed"), 1);
     assert_eq!(log.lines_with("the credentials were refused"), 1);
@@ -212,7 +225,7 @@ async fn a_stop_ends_a_check_with_no_line() {
     let (stop, stopped) = watch::channel(false);
     let store = Arc::new(Scripted::new(vec![REFUSED]));
     stop.send(true).unwrap();
-    run_check(
+    check_one(
         "v",
         store.as_ref(),
         CHECK_BOUND,
@@ -254,7 +267,7 @@ async fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
     let log = capture_logs();
     let (_stop, stopped) = watch::channel(false);
     let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
-    run_check("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+    check_one("v", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
     assert_eq!(
         log.lines_with("connection check skipped: nothing uses the connection"),
         1
@@ -287,7 +300,7 @@ async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_su
         let log = capture_logs();
         let (_stop, stopped) = watch::channel(false);
         let store = Scripted::new(answers);
-        run_check("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
+        check_one("c", &store, CHECK_BOUND, &Virtual::default(), stopped).await;
         assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
         if let Some(class) = class {
             assert_eq!(log.lines_with(class), 1, "{class}");

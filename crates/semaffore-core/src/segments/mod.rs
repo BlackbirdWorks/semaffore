@@ -1,7 +1,7 @@
 //! Segment membership: static sets, dynamic `snapshot` and dynamic `lookup` segments (port of semaphore's
 //! `modules/core/segment`, `resolver` and `valkeysegment`).
 //!
-//! One evaluation is one store round trip: [`Segments::prefetch`] takes every `(segment, id)` pair that the rules of a
+//! One evaluation is one store round trip: [`Segments::prefetch_traced`] takes every `(segment, id)` pair that the rules of a
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
@@ -447,7 +447,7 @@ struct SnapshotSegment {
     overdue: AtomicBool,
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
-    /// The file whose definition this is (`checked_by_file`).
+    /// The file whose definition this is (`checked_by_object`).
     file: Option<FileId>,
 }
 
@@ -469,7 +469,7 @@ pub struct Segments {
     states: ConnStates,
     /// The bound of one lookup call.
     call: CallBound,
-    /// The checks of the segments files read here, one for each file and connection (`checked_by_file`); empty for
+    /// The checks of the segments files read here, one for each file and connection (`checked_by_object`); empty for
     /// segments that no file made, which check each connection for themselves.
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
@@ -514,7 +514,7 @@ pub(crate) enum PassLine {
 impl PassLine {
     /// Write the line of `connection`: a warning, or detail while the connection is down (its state line tells that),
     /// except for a set that the store answered about, which is always a warning.
-    pub(crate) fn write(&self, connection: &str, down: bool) {
+    fn write(&self, connection: &str, down: bool) {
         macro_rules! line {
             ($detail:expr, $($rest:tt)*) => {
                 if $detail {
@@ -555,11 +555,55 @@ impl PassLine {
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum FileId {
-    /// A file that a source gave.
-    Object(Arc<((String, String), Option<ContentDigest>)>),
-    /// A document that came with no name: the document itself, by address.
-    Document(usize),
+pub struct FileId(Arc<((String, String), Option<ContentDigest>)>);
+
+impl FileId {
+    /// The file `key` of `connection` that holds `body`.
+    ///
+    /// ```
+    /// use semaffore_core::segments::FileId;
+    ///
+    /// let file = FileId::new("audiences", "beta.yaml", b"segments: []");
+    /// assert_eq!(file, FileId::new("audiences", "beta.yaml", b"segments: []"));
+    /// assert_ne!(file, FileId::new("audiences", "beta.yaml", b"segments: [ ]"));
+    /// ```
+    #[must_use]
+    pub fn new(connection: &str, key: &str, body: &[u8]) -> Self {
+        let digest = Some(ContentDigest::of(body));
+        Self::digested((connection.to_owned(), key.to_owned()), digest)
+    }
+
+    /// The file at `object`, with the digest the loader has of it, if any.
+    pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
+        Self(Arc::new((object, digest)))
+    }
+}
+
+/// The lines a pass has to tell, kept until it is over and then written at once.
+///
+/// ```
+/// use semaffore_core::segments::PassLines;
+///
+/// // nothing was read, so nothing is written
+/// PassLines::default().write("audiences", false);
+/// ```
+#[derive(Debug, Default)]
+pub struct PassLines(pub(crate) Vec<PassLine>);
+
+impl PassLines {
+    /// Write the lines of `connection`: a warning each, or detail while the connection is down (its state line tells
+    /// that), except for a set that the store answered about, which is always a warning.
+    pub fn write(&self, connection: &str, down: bool) {
+        for line in &self.0 {
+            line.write(connection, down);
+        }
+    }
+
+    /// Whether there is nothing to tell.
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// One check of the store of a connection (semaphore `segBinding.probe`).
@@ -954,7 +998,16 @@ impl Segments {
     }
 
     /// The checks of `connection`: those of the files read here, else one for these segments.
-    fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert!(segments.checks_of("audiences").is_empty());
+    /// ```
+    #[must_use]
+    pub fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
         if !self.checks.is_empty() {
             return self
                 .checks
@@ -1020,14 +1073,11 @@ impl Segments {
             .collect()
     }
 
-    /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures
-    /// that were not returned last time.
-    pub async fn probe_store(&self, connection: &str) -> Vec<InitError> {
-        self.probe_store_traced(connection, None).await
-    }
-
-    /// [`Segments::probe_store`] under a `segments store check` root span when the store is asked (semaphore
-    /// `segBinding.probe`).
+    /// Asks the store of `connection` what `checks` need, unless that passed before. `checks` are of this connection:
+    /// those of [`Segments::watch_probe`], which are due, or all of [`Segments::checks_of`].
+    ///
+    /// Returns the failures that were not returned last time. A `segments store check` root span covers it when the
+    /// store is asked (semaphore `segBinding.probe`).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1035,20 +1085,11 @@ impl Segments {
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-    /// assert!(segments.probe_store_traced("audiences", None).await.is_empty());
+    /// let checks = segments.checks_of("audiences");
+    /// assert!(segments.ask_store("audiences", checks, None).await.is_empty());
     /// # });
     /// ```
-    pub async fn probe_store_traced(
-        &self,
-        connection: &str,
-        tracer: Option<&SharedTracer>,
-    ) -> Vec<InitError> {
-        self.ask_store(connection, self.checks_of(connection), tracer)
-            .await
-    }
-
-    /// Runs `checks` of `connection`, the ones [`Segments::watch_probe`] gave.
-    pub(crate) async fn ask_store(
+    pub async fn ask_store(
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,
@@ -1192,18 +1233,10 @@ impl Segments {
             || self.snapshots.contains_key(name)
     }
 
-    /// Answer the memberships a flag's rules can need for one evaluation: the attribute of each term is the id, the
-    /// terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for
-    /// all the flags of a bulk request.
-    pub async fn prefetch_terms<'a>(
-        &self,
-        terms: impl IntoIterator<Item = &'a SegmentTerm>,
-        ctx: &EvalContext<'_>,
-    ) -> Prefetched {
-        self.prefetch_terms_traced(terms, ctx, &Trace::off()).await
-    }
-
-    /// [`Segments::prefetch_terms`] with the spans of the lookups as children of `trace`.
+    /// Answer the memberships a flag's rules can need for one evaluation.
+    ///
+    /// The attribute of each term is the id, the terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for
+    /// all the flags of a bulk request. The spans of the lookups are children of `trace`.
     pub async fn prefetch_terms_traced<'a>(
         &self,
         terms: impl IntoIterator<Item = &'a SegmentTerm>,
@@ -1234,14 +1267,6 @@ impl Segments {
             }
         }
         self.prefetch_traced(&wanted, trace).await
-    }
-
-    /// Is every snapshot loaded at least once?
-    #[must_use]
-    pub fn snapshots_ready(&self) -> bool {
-        self.snapshots
-            .values()
-            .all(|snap| snap.loaded.load(Ordering::Acquire))
     }
 
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -1302,7 +1327,7 @@ impl Segments {
     }
 
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
-    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass`]).
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass_lines`]).
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
         if snap.loaded.load(Ordering::Acquire) {
             return Ok(());
@@ -1355,14 +1380,10 @@ impl Segments {
         Ok(())
     }
 
-    /// Answer every wanted `(segment, id)` pair. All cache misses of all lookup segments of one connection go out as
-    /// ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
-    pub async fn prefetch(&self, wanted: &[(&str, &str)]) -> Prefetched {
-        self.prefetch_traced(wanted, &Trace::off()).await
-    }
-
-    /// [`Segments::prefetch`] inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client
-    /// span for each call to a store below it. No span when nothing is asked.
+    /// Answer the memberships of `(segment, id)` pairs. All cache misses of all lookup segments of one connection go out
+    /// as ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
+    ///
+    /// Inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client span for each call to a store below it. No span when nothing is asked.
     pub async fn prefetch_traced(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         if wanted.is_empty() || !trace.is_on() {
             return self.prefetch_in(wanted, &Trace::off()).await;
@@ -1604,61 +1625,6 @@ impl Segments {
         // only the set that was seen: a refresh may have held a fresh one since
         seg.held.compare_and_swap(&*guard, Arc::new(None));
         None
-    }
-
-    /// When the next held set is due to be read, as an offset of the clock; `None` when no segment holds its set.
-    #[must_use]
-    pub fn held_wait(&self) -> Option<Duration> {
-        let now = self.clock.elapsed();
-        self.lookups
-            .values()
-            .filter(|seg| seg.holds())
-            .map(|seg| lock(&seg.hold_due).map_or(Duration::ZERO, |due| due.saturating_sub(now)))
-            .min()
-    }
-
-    /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
-    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
-    /// Returns how many segments failed.
-    pub async fn refresh_held(&self) -> usize {
-        let mut failed = 0_usize;
-        for seg in self.lookups.values().filter(|seg| seg.holds()) {
-            let now = self.clock.elapsed();
-            if lock(&seg.hold_due).is_some_and(|due| now < due) {
-                continue;
-            }
-            let epoch = seg.epoch.load(Ordering::Acquire);
-            let read = self.read_whole(seg).await;
-            // checked and applied under the lock of `hold_due`, where `follow` starts a new generation: a version
-            // change while the set was read means what was read is older than the change; it is dropped and the set
-            // is read again at the next step (`follow` cleared the due time)
-            let mut due = lock(&seg.hold_due);
-            if seg.epoch.load(Ordering::Acquire) != epoch {
-                continue;
-            }
-            *due = Some(now.saturating_add(seg.hold_period()));
-            match read {
-                Err(_) => {
-                    failed = failed.saturating_add(1);
-                    let expired = (**seg.held.load())
-                        .as_ref()
-                        .is_some_and(|held| now.saturating_sub(held.read_at) >= seg.spec.ttl);
-                    if expired {
-                        seg.held.store(Arc::new(None));
-                    }
-                }
-                Ok(None) => seg.held.store(Arc::new(None)),
-                Ok(Some(members)) => {
-                    seg.cache.clear();
-                    seg.held.store(Arc::new(Some(HeldSet {
-                        members,
-                        read_at: now,
-                    })));
-                }
-            }
-            drop(due);
-        }
-        failed
     }
 
     /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.

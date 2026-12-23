@@ -38,39 +38,6 @@ fn process_status() -> Option<procfs::process::Status> {
     procfs::process::Process::myself().ok()?.status().ok()
 }
 
-/// Parse user and system CPU time in seconds from Linux `/proc/self/stat` content.
-///
-/// Uses `procfs` to handle command names containing spaces and parentheses, and converts 64-bit
-/// tick counters via [`ticks_to_f64`]. Returns `None` when `ticks_per_second` is zero or the
-/// stat text cannot be parsed.
-///
-/// ```
-/// let tail = vec!["0"; 37].join(" ");
-/// let stat = format!("42 (semaffore) S 1 1 1 0 -1 0 0 0 0 0 150 25 {tail}");
-/// assert_eq!(semaffore_otel::parse_cpu_seconds(&stat, 100), Some((1.5, 0.25)));
-/// assert_eq!(semaffore_otel::parse_cpu_seconds(&stat, 0), None);
-/// ```
-#[must_use]
-pub fn parse_cpu_seconds(stat_text: &str, ticks_per_second: u64) -> Option<(f64, f64)> {
-    if ticks_per_second == 0 {
-        return None;
-    }
-    let trimmed = stat_text.trim();
-    let start_paren = trimmed.find('(')?;
-    let end_paren = trimmed.rfind(')')?;
-    let pid_part = trimmed.get(..start_paren)?;
-    if !pid_part.ends_with(' ') || pid_part.len() < 2 || start_paren >= end_paren {
-        return None;
-    }
-    let after_paren = trimmed.get(end_paren.checked_add(1)?..)?;
-    if !after_paren.starts_with(' ') || after_paren.len() < 2 {
-        return None;
-    }
-    let stat = <procfs::process::Stat as procfs::FromRead>::from_read(trimmed.as_bytes()).ok()?;
-    let hz = ticks_to_f64(ticks_per_second);
-    Some((ticks_to_f64(stat.utime) / hz, ticks_to_f64(stat.stime) / hz))
-}
-
 fn cpu_seconds() -> Option<(f64, f64)> {
     let hz = procfs::ticks_per_second();
     if hz == 0 {

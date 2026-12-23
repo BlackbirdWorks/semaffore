@@ -4,11 +4,14 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;

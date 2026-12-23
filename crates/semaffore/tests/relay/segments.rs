@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use semaffore_core::loader::UndefinedSegment;
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::{Value, json};
@@ -214,14 +213,20 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
         lru: None,
         max_id: 0,
     });
+    let sink = crate::capture();
     prepared.loader.pass().await;
     prepared.loader.pass().await;
-    let want = vec![UndefinedSegment {
-        flag_set: "s".to_owned(),
-        flag: "staff-only".to_owned(),
-        segment: "ghost".to_owned(),
-    }];
-    assert_eq!(prepared.loader.undefined_segments(), want);
+    let text = sink.text();
+    let told: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("segment that is not defined"))
+        .collect();
+    assert_eq!(told.len(), 1, "{text}");
+    assert!(
+        told[0].contains("flag_set=s flag=staff-only segment=ghost"),
+        "{}",
+        told[0]
+    );
     let rig = prepared.serve().await;
     let got = single(
         &rig,

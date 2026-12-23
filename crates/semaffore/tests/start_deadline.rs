@@ -21,6 +21,8 @@ enum Step {
     /// A pass ends; `true` when it left a source unread.
     Pass(bool),
     Deadline,
+    /// The relay is told to stop.
+    Stop,
 }
 
 #[test]
@@ -51,11 +53,16 @@ fn the_deadline_fails_only_a_start_with_an_unread_source() {
             steps: &[Step::Deadline, Step::Pass(false)],
             fails: false,
         },
+        Case {
+            name: "a stop and the deadline at once: a stop is no failed start",
+            steps: &[Step::Stop, Step::Deadline],
+            fails: false,
+        },
     ];
     for case in cases {
         let status = Arc::new(Status::new());
         let waiter = ManualWaiter::new();
-        let (_stop, signal) = watch::channel(false);
+        let (stop, signal) = watch::channel(false);
         let mut watchdog = pin!(start_watchdog(
             Arc::clone(&status),
             signal,
@@ -73,6 +80,9 @@ fn the_deadline_fails_only_a_start_with_an_unread_source() {
             match *step {
                 Step::Pass(unread) => status.pass_done(unread, false, false),
                 Step::Deadline => waiter.tick(),
+                Step::Stop => {
+                    stop.send_replace(true);
+                }
             }
         }
         let ended = watchdog.as_mut().poll(&mut context);

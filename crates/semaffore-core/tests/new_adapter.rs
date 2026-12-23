@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use semaffore_config::Layout;
-use semaffore_core::evaluation::evaluate_one;
+use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::segments::{
     CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, SystemTicker,
@@ -16,6 +16,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Registry, Status};
+use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context};
 use semaffore_testhelpers::{FixedClock, conformance};
 use serde_json::json;
@@ -179,7 +180,9 @@ async fn a_new_source_and_store_load_and_evaluate() {
             attributes: serde_json::Map::from_iter([("userId".to_owned(), json!(user))]),
             ..Context::default()
         };
-        let outcome = evaluate_one(set, "f", &context, clock).await.unwrap();
+        let outcome = evaluate_one_in(set, "f", &context, clock, &mut Child::default())
+            .await
+            .unwrap();
         assert_eq!(outcome.value.as_deref(), Some(&want), "{user}");
     }
 }

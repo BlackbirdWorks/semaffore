@@ -45,7 +45,7 @@ reqwest.workspace = true
 serde.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 sha2.workspace = true
 tempfile = "3"
