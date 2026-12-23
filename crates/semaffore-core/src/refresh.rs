@@ -12,13 +12,16 @@
 //! place, and the map from a flag set to its place that the loader keeps up to date.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use tokio::sync::{Notify, OnceCell, watch};
+use futures_util::FutureExt as _;
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
@@ -63,6 +66,13 @@ struct State {
 }
 
 impl State {
+    /// A pass begins; true when a call asked for it.
+    const fn start(&mut self) -> bool {
+        let asked = self.asked_need > self.started;
+        self.started = self.started.saturating_add(1);
+        asked
+    }
+
     /// The bit of the pass `number` in `results`: the passes that are kept have one each.
     fn bit(number: u64) -> u64 {
         1_u64.rotate_left(u32::try_from(number % RESULTS_KEPT).unwrap_or_default())
@@ -272,16 +282,19 @@ impl Refresher {
 
     /// [`Refresher::begin`] that hands over the causes of the pass that begins, forgotten here (`takeCauses`): one step,
     /// so an ask for the pass after it keeps its cause.
-    pub(crate) fn begin_linked(&self) -> Vec<SpanLink> {
+    pub(crate) fn begin_linked(&self) -> (bool, Vec<SpanLink>) {
         let mut state = self.state();
-        state.started = state.started.saturating_add(1);
-        std::mem::take(&mut state.causes)
+        (state.start(), std::mem::take(&mut state.causes))
     }
 
-    /// The poll loop begins a pass.
-    pub fn begin(&self) {
-        let mut state = self.state();
-        state.started = state.started.saturating_add(1);
+    /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
+    /// later asks for the one after.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "the pass begins whether or not the caller reads the answer"
+    )]
+    pub fn begin(&self) -> bool {
+        self.state().start()
     }
 
     /// The poll loop ended a pass; `ok` tells that it had no failure.
@@ -455,7 +468,9 @@ impl Places {
 
     /// A pass of every place begins.
     pub fn begin_all(&self) {
-        self.all().iter().for_each(|(_, gate)| gate.begin());
+        self.all().iter().for_each(|(_, gate)| {
+            gate.begin();
+        });
     }
 
     /// A pass of every place ended; `failures` is the failures of each place.
@@ -565,50 +580,63 @@ struct Slot {
     last: Option<Duration>,
 }
 
-/// One check that waits for its slot, or runs (`configsync.round`). Whoever claims it first runs the check; the others
-/// wait for its result, and when the one that runs is dropped another takes the check over.
+/// One check that waits for its slot, or runs (`configsync.round`). Whoever claims it first starts the check; the
+/// others wait for its result.
 #[derive(Debug)]
 struct Round {
     at: Duration,
     claimed: AtomicBool,
-    result: OnceCell<bool>,
+    result: watch::Sender<Option<bool>>,
     /// The requests that joined before the check started.
     causes: Mutex<Vec<SpanLink>>,
-    /// The span of the check, which stays with the round when another request takes the check over. None with
-    /// tracing off: there is no lock for a request to take.
-    span: Option<Mutex<Option<CheckSpan>>>,
 }
 
-/// The span of a check. A round that every request left before the check ended is a failed check when one of them left
-/// at its bound, as semaphore marks a check cut at its bound (`Gate.check`). A request that only went away (its client
-/// closed the connection) is no failure of the check.
-#[derive(Debug)]
-struct CheckSpan {
-    span: Option<BackgroundSpan>,
-    bound_passed: bool,
+/// What the task of one check holds.
+struct Job {
+    places: Arc<Places>,
+    timer: Arc<dyn Waiter>,
+    bound: Duration,
+    tracer: Option<SharedTracer>,
+    round: Arc<Round>,
 }
 
-impl Drop for CheckSpan {
-    fn drop(&mut self) {
-        // during a panic the drop of the span itself records it
-        if let Some(span) = self.span.take()
-            && !std::thread::panicking()
-        {
-            span.finish(self.bound_passed);
+impl Job {
+    /// One check, a root span that links the requests which waited for its slot (`Gate.check`). It is background work:
+    /// it ends with its pass or at its own bound, whether or not a request still waits for it.
+    async fn run(self, names: Vec<String>) {
+        let checked = AssertUnwindSafe(self.check(&names)).catch_unwind().await;
+        if checked.is_err() {
+            tracing::error!("a flag source check panicked");
         }
+        self.round
+            .result
+            .send_replace(Some(checked.unwrap_or(false)));
     }
-}
 
-impl Round {
-    /// A request of the round leaves at its bound.
-    fn bound_passed(&self) {
-        let Some(span) = &self.span else {
-            return;
+    async fn check(&self, names: &[String]) -> bool {
+        let span = self.tracer.as_ref().map(|tracer| {
+            let causes = self
+                .round
+                .causes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            BackgroundSpan::start_linked(
+                Some(tracer),
+                Component::ConfigSync,
+                "check",
+                &causes,
+                "check failed",
+            )
+        });
+        let cause = span.as_ref().and_then(|span| span.trace().link());
+        let ok = tokio::select! {
+            done = self.places.refresh_for(names, cause) => done.is_ok(),
+            () = self.timer.wait(self.bound) => false,
         };
-        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(check) = held.as_mut() {
-            check.bound_passed = true;
+        if let Some(span) = span {
+            span.finish(!ok);
         }
+        ok
     }
 }
 
@@ -627,6 +655,8 @@ pub struct BoundedCheck {
     // requests write it: sharded, and no guard of it is held across a wait
     slots: DashMap<String, Slot>,
     tracer: Option<SharedTracer>,
+    // the checks that run: dropped with the check, which cancels them
+    running: Mutex<JoinSet<()>>,
 }
 
 impl BoundedCheck {
@@ -649,6 +679,7 @@ impl BoundedCheck {
             interval,
             slots: DashMap::new(),
             tracer: None,
+            running: Mutex::new(JoinSet::new()),
         }
     }
 
@@ -699,9 +730,8 @@ impl BoundedCheck {
                 Arc::new(Round {
                     at,
                     claimed: AtomicBool::new(false),
-                    result: OnceCell::new(),
+                    result: watch::channel(None).0,
                     causes: Mutex::new(Vec::new()),
-                    span: self.tracer.as_ref().map(|_| Mutex::new(None)),
                 })
             }))
         };
@@ -710,10 +740,10 @@ impl BoundedCheck {
     }
 
     /// `claim`: the first request to claim the round ends the wait of the slot and starts the interval of the next
-    /// check, in one step.
-    fn claim(&self, flag_set: &str, round: &Arc<Round>) {
+    /// check, in one step. True for that request.
+    fn claim(&self, flag_set: &str, round: &Arc<Round>) -> bool {
         if round.claimed.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let now = self.clock.elapsed();
         let mut slot = self.slots.entry(flag_set.to_owned()).or_default();
@@ -725,6 +755,7 @@ impl BoundedCheck {
             slot.next = None;
         }
         slot.last = Some(now);
+        true
     }
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
@@ -746,53 +777,29 @@ impl BoundedCheck {
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
         }
-        self.claim(slot, round);
-        *round
-            .result
-            .get_or_init(|| self.run_check(round, names))
+        if self.claim(slot, round) {
+            self.start_check(round, names);
+        }
+        let mut result = round.result.subscribe();
+        result
+            .wait_for(Option::is_some)
             .await
+            .is_ok_and(|done| *done == Some(true))
     }
 }
 
 impl BoundedCheck {
-    /// One check, a root span that links the requests which wait for it (`Gate.check`).
-    async fn run_check(&self, round: &Round, names: &[String]) -> bool {
-        let traced = self.tracer.as_ref().zip(round.span.as_ref());
-        let cause = traced.and_then(|(tracer, span)| Self::check_span(tracer, round, span));
-        let ok = self.places.refresh_for(names, cause).await.is_ok();
-        let done =
-            traced.and_then(|(_, span)| span.lock().unwrap_or_else(PoisonError::into_inner).take());
-        if let Some(span) = done.and_then(|mut check| check.span.take()) {
-            span.finish(!ok);
-        }
-        ok
-    }
-
-    /// The span of the check of `round`, started by the first request that runs it; the link of the pass to it.
-    fn check_span(
-        tracer: &SharedTracer,
-        round: &Round,
-        span: &Mutex<Option<CheckSpan>>,
-    ) -> Option<SpanLink> {
-        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
-        let check = held.get_or_insert_with(|| {
-            let causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
-            let span = BackgroundSpan::start_linked(
-                Some(tracer),
-                Component::ConfigSync,
-                "check",
-                &causes,
-                "check failed",
-            );
-            drop(causes);
-            CheckSpan {
-                span: Some(span),
-                bound_passed: false,
-            }
-        });
-        let link = check.span.as_ref().and_then(|span| span.trace().link());
-        drop(held);
-        link
+    fn start_check(&self, round: &Arc<Round>, names: &[String]) {
+        let job = Job {
+            places: Arc::clone(&self.places),
+            timer: Arc::clone(&self.timer),
+            bound: self.bound,
+            tracer: self.tracer.clone(),
+            round: Arc::clone(round),
+        };
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        while running.try_join_next().is_some() {}
+        running.spawn(job.run(names.to_vec()));
     }
 }
 
@@ -823,11 +830,7 @@ impl ConfigCheck for BoundedCheck {
             let bound = self.timer.wait(self.bound);
             tokio::select! {
                 ok = self.check_flag_set((&slot, &flag_sets), (&round, delay), cause) => ok,
-                // the mark is set before this request drops its part of the check
-                () = async {
-                    bound.await;
-                    round.bound_passed();
-                } => false,
+                () = bound => false,
             }
         })
     }
