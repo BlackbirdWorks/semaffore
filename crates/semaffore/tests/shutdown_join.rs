@@ -16,6 +16,13 @@ use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::sync::{Notify, watch};
 
+/// One answer of one flag, counted as a published flag set counts it.
+fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
 const BOUND: Duration = Duration::from_millis(200);
 
 /// Sets the flag when it is dropped: the future that held it is gone.
@@ -82,7 +89,7 @@ async fn a_flusher_stuck_in_a_store_call_is_aborted_at_the_bound_and_does_not_ru
         let waiter = Arc::new(ManualWaiter::new());
         let ticking: Arc<dyn Waiter> = waiter.clone();
         let (stop, stopped) = watch::channel(false);
-        ledger.count("s", "a", 100);
+        count(&ledger, "s", "a", 100);
         let task = spawn_flusher(flusher, ticking, stopped);
         waiter.tick();
         inside.notified().await;
@@ -187,7 +194,7 @@ async fn a_second_signal_ends_the_exporter_window() {
         let ticking: Arc<dyn Waiter> = waiter.clone();
         let (stop, stopped) = watch::channel(false);
         let (hard, mut hard_rx) = watch::channel(false);
-        ledger.count("s", "a", 100);
+        count(&ledger, "s", "a", 100);
         let task = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
         waiter.tick();
         inside.notified().await;
@@ -255,7 +262,7 @@ fn stopping_flusher(
 ) -> (tokio::task::JoinHandle<()>, Arc<Flusher>) {
     let ledger = Arc::new(UsageLedger::new());
     for _ in 0..5 {
-        ledger.count("s", "a", 100);
+        count(&ledger, "s", "a", 100);
     }
     let flusher = Arc::new(Flusher::new(
         "usage",

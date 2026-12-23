@@ -60,7 +60,7 @@ pub enum Literal {
 }
 
 /// A `segment("name")` term: the attribute that is looked up, and the segment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SegmentTerm {
     /// The attribute.
     pub path: Path,
