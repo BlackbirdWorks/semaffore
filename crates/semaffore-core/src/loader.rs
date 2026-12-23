@@ -1064,8 +1064,29 @@ struct Lacks {
     /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
     /// set holds nothing.
     unlisted: bool,
-    /// A flag prefix could not be listed and no listing of it stands in.
-    unlisted_prefix: bool,
+    /// The flag prefixes that could not be listed. With one that no listing stands in for, the build would be another
+    /// set, so a set that holds something keeps it.
+    prefixes: PrefixMiss,
+}
+
+/// How bad the worst listing of a flag prefix went.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PrefixMiss {
+    #[default]
+    None,
+    /// The last listing of it stands in.
+    StoodIn,
+    Bare,
+}
+
+impl PrefixMiss {
+    const fn of(prefix: Option<&String>, held: &[ObjectInfo]) -> Self {
+        match (prefix, held.is_empty()) {
+            (None, _) => Self::None,
+            (Some(_), false) => Self::StoodIn,
+            (Some(_), true) => Self::Bare,
+        }
+    }
 }
 
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
@@ -3195,8 +3216,7 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
-        let mut prefix_unlisted = false;
-        let mut prefix_without_listing = false;
+        let mut prefixes = PrefixMiss::None;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -3228,8 +3248,7 @@ impl Loader {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
                     self.build_partial = true;
-                    prefix_unlisted |= entry.prefix.is_some();
-                    prefix_without_listing |= entry.prefix.is_some() && held.is_empty();
+                    prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
                     (held, false)
                 }
             };
@@ -3261,10 +3280,8 @@ impl Loader {
         self.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        let nothing_held = prefix_unlisted && self.held_of(def).is_none();
-        self.lacks.unlisted = !all_listed && (parts.is_empty() || nothing_held);
-        // and a set that holds something keeps it: without that prefix the build would be another set
-        self.lacks.unlisted_prefix = prefix_without_listing;
+        self.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
+        self.lacks.prefixes = prefixes;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3763,11 +3780,8 @@ impl Loader {
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments
-            || self.lacks.flag_file
-            || self.lacks.unlisted_prefix
-            || none_fresh
-            || unlisted
+        let bare = self.lacks.prefixes == PrefixMiss::Bare;
+        self.lacks.segments || self.lacks.flag_file || bare || none_fresh || unlisted
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
