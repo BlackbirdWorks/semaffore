@@ -74,7 +74,9 @@ pub struct Limits {
     /// Time to send the request line and the headers; a connection that is slower is closed, with no status. HTTP/1.1
     /// only: the `http2` server of Go has no header limit either, an h2 connection has the idle limit.
     pub read_header: Duration,
-    /// Time to read a whole request, its body included; slower: the connection is closed, with no status.
+    /// Time to read a whole request, its body included. Slower: the read of the body fails and the handler answers, which
+    /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
+    /// that reads no body is not touched.
     pub read: Duration,
     /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
     /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of

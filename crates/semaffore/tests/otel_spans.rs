@@ -1429,7 +1429,8 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
 }
 
 /// A request that meets a time limit has a status in the duration metric, as in semaphore: the 400 it is answered with
-/// when its body did not arrive, else the 200 the writer of semaphore starts with.
+/// when its body did not arrive, else the 200 the writer of semaphore starts with. A request that is dropped without an
+/// answer has the 400 when its body was not read to the end.
 #[tokio::test(start_paused = true)]
 async fn a_cut_request_has_a_status_in_the_duration_metric() {
     struct Case {
@@ -1451,6 +1452,12 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
             answer: "",
             want: (1, "200"),
         },
+        Case {
+            name: "cut before the body was read, with no answer",
+            request: "POST /unread HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+            answer: "",
+            want: (1, "400"),
+        },
     ];
     for case in cases {
         let metrics = InMemoryMetricExporter::default();
@@ -1463,10 +1470,15 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
         )
         .with_meter_provider(&provider);
         let shared: SharedTracer = Arc::new(tracer);
-        let routes = Router::new().route(
-            "/stuck",
-            post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
-        );
+        let routes = Router::new()
+            .route(
+                "/stuck",
+                post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
+            )
+            .route(
+                "/unread",
+                post(|| async { std::future::pending::<()>().await }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
