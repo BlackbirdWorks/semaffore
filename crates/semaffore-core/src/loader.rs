@@ -364,6 +364,8 @@ struct RefusedSet<'a> {
 /// What one round built of a flag set: whether the request limit cut it, whether a file had a problem, and the
 /// objects it read.
 struct Built<'a> {
+    // no problem and no failed request: a served build replaces the saved copy of the set
+    clean: bool,
     state: FlagSetState,
     cut: bool,
     had_problem: bool,
@@ -772,6 +774,14 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
 }
 
+/// What a build made that a later pass reads as what is served: it is kept only when the build is served.
+#[derive(Default)]
+struct Made {
+    entry_lists: EntryLists,
+    segments: Option<(String, SegmentsHandle)>,
+    segment_ids: Option<BTreeSet<ObjectId>>,
+}
+
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
 
@@ -1093,6 +1103,8 @@ pub struct Loader {
     // whether what is served is recorded for the cache directory
     recording: bool,
     build_records: Vec<ObjectRecord>,
+    // what the flag set being built made for the maps that stand for what is served (see [`Loader::commit_made`])
+    made: Made,
     // the flags the files of the flag set being built left out
     build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
@@ -1258,6 +1270,7 @@ impl Loader {
             cache: None,
             recording: false,
             build_records: Vec::new(),
+            made: Made::default(),
             build_rejected: 0,
             segment_bodies: HashMap::new(),
             restored: HashMap::new(),
@@ -3058,6 +3071,7 @@ impl Loader {
     fn begin_build(&mut self, def: &SetDef) {
         self.build_modified = def.modified;
         self.build_records.clear();
+        self.made = Made::default();
         // a pass abandoned at its bound leaves what it had counted
         self.build_rejected = 0;
         let Some(copies) = self.taken_of(def) else {
@@ -3134,8 +3148,8 @@ impl Loader {
                 .await
             {
                 Ok(objects) => {
-                    let lists = self.entry_objects.entry(def.name.clone()).or_default();
-                    lists.insert(index, (identity, objects.clone()));
+                    let listing = (identity, objects.clone());
+                    self.made.entry_lists.insert(index, listing);
                     (objects, true)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), true),
@@ -3501,7 +3515,7 @@ impl Loader {
                 }
             }
         }
-        self.segment_ids.insert(def.name.clone(), used);
+        self.made.segment_ids = Some(used);
         // the later definition of a name stands
         let effective: BTreeMap<&str, &SegmentDefinition> =
             definitions.iter().map(|d| (d.name.as_str(), d)).collect();
@@ -3514,6 +3528,7 @@ impl Loader {
         }
         let key = versions.join("\n");
         if let Some(handle) = self.same_provider(&def.name, &key) {
+            self.made.segments = Some((key, handle.clone()));
             return Some(handle);
         }
         let files: Vec<_> = read
@@ -3535,8 +3550,7 @@ impl Loader {
         // from then on, off the pass
         Box::pin(built.follow_meta()).await;
         let handle = SegmentsHandle(Arc::new(built));
-        self.built_segments
-            .insert(def.name.clone(), (key, handle.clone()));
+        self.made.segments = Some((key, handle.clone()));
         Some(handle)
     }
 
@@ -4004,6 +4018,21 @@ impl Loader {
         flags.chain(set).chain(segments).collect()
     }
 
+    /// Keep what the build of the flag set `set` listed and made.
+    fn commit_made(&mut self, set: &str) {
+        let made = std::mem::take(&mut self.made);
+        if !made.entry_lists.is_empty() {
+            let lists = self.entry_objects.entry(set.to_owned()).or_default();
+            lists.extend(made.entry_lists);
+        }
+        if let Some(segments) = made.segments {
+            self.built_segments.insert(set.to_owned(), segments);
+        }
+        if let Some(ids) = made.segment_ids {
+            self.segment_ids.insert(set.to_owned(), ids);
+        }
+    }
+
     /// The build of `def` is served: what only an earlier one used is dropped. A build that is not served releases
     /// nothing, as the state that stays may use it.
     fn release_left(&mut self, def: &SetDef, without_segments: bool) {
@@ -4022,8 +4051,13 @@ impl Loader {
             state,
             cut,
             had_problem,
+            clean,
             touched,
         } = built;
+        // a set that serves nothing has nothing that a build could spoil
+        if !self.served.contains_key(&def.name) {
+            self.commit_made(&def.name);
+        }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
         if cut {
@@ -4042,6 +4076,12 @@ impl Loader {
                 self.served_place
                     .insert(def.name.clone(), (def.place, None));
                 self.note_date(&def.name);
+                // built from what the store holds now: the saved copy of the set stands in for nothing any more
+                if clean {
+                    self.restored_records.remove(&def.name);
+                    self.taken.remove(&def.name);
+                }
+                self.commit_made(&def.name);
                 self.release_left(def, state.segments.is_none());
                 serve_state(def, state, entries);
                 let built = self.built_objects(def, touched);
@@ -4051,6 +4091,8 @@ impl Loader {
             }
             Standing::Current | Standing::Unread | Standing::Unreadable => {}
         }
+        // the segments files of what stays served stay known: this build may not have named them
+        self.touch_held(&def.name);
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self.held_of(def) {
@@ -4261,15 +4303,12 @@ impl Loader {
         if !cut {
             self.drop_left_copies(def, &files);
         }
-        // built from what the store holds now: the saved copy of the set stands in for nothing any more
-        if !cut && !had_problem && *failures == failed_before && def.standing == Standing::Current {
-            self.restored_records.remove(&def.name);
-            self.taken.remove(&def.name);
-        }
+        let clean = !had_problem && *failures == failed_before;
         let built = Built {
             state,
             cut,
             had_problem,
+            clean,
             touched: &files,
         };
         self.settle(def, built, entries);
