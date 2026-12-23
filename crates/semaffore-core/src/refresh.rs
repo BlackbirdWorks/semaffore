@@ -538,6 +538,24 @@ struct Round {
     result: OnceCell<bool>,
     /// The requests that joined before the check started.
     causes: Mutex<Vec<SpanLink>>,
+    /// The span of the check, which stays with the round when another request takes the check over.
+    span: Mutex<Option<CheckSpan>>,
+}
+
+/// The span of a check. A round that every request left before the check ended was cut at its bound, which semaphore
+/// (`Gate.check`) marks as a failed check.
+#[derive(Debug)]
+struct CheckSpan(Option<BackgroundSpan>);
+
+impl Drop for CheckSpan {
+    fn drop(&mut self) {
+        // during a panic the drop of the span itself records it
+        if let Some(span) = self.0.take()
+            && !std::thread::panicking()
+        {
+            span.finish(true);
+        }
+    }
 }
 
 /// The [`Places`] behind the gate of the flag sets (`configsync.Gate`).
@@ -619,6 +637,7 @@ impl BoundedCheck {
                     claimed: AtomicBool::new(false),
                     result: OnceCell::new(),
                     causes: Mutex::new(Vec::new()),
+                    span: Mutex::new(None),
                 })
             }))
         };
@@ -673,25 +692,36 @@ impl BoundedCheck {
 impl BoundedCheck {
     /// One check, a root span that links the requests which wait for it (`Gate.check`).
     async fn run_check(&self, round: &Round, names: &[String]) -> bool {
-        let causes = round
-            .causes
+        let cause = self
+            .tracer
+            .as_ref()
+            .and_then(|tracer| Self::check_span(tracer, round));
+        let ok = self.places.refresh_for(names, cause).await.is_ok();
+        let done = round
+            .span
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let span = BackgroundSpan::start_linked(
-            self.tracer.as_ref(),
-            Component::ConfigSync,
-            "check",
-            &causes,
-            "check failed",
-        );
-        let ok = self
-            .places
-            .refresh_for(names, span.trace().link())
-            .await
-            .is_ok();
-        span.finish(!ok);
+            .take();
+        if let Some(span) = done.and_then(|mut check| check.0.take()) {
+            span.finish(!ok);
+        }
         ok
+    }
+
+    /// The span of the check of `round`, started by the first request that runs it; the link of the pass to it.
+    fn check_span(tracer: &SharedTracer, round: &Round) -> Option<SpanLink> {
+        let mut held = round.span.lock().unwrap_or_else(PoisonError::into_inner);
+        let check = held.get_or_insert_with(|| {
+            let causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
+            CheckSpan(Some(BackgroundSpan::start_linked(
+                Some(tracer),
+                Component::ConfigSync,
+                "check",
+                &causes,
+                "check failed",
+            )))
+        });
+        check.0.as_ref().and_then(|span| span.trace().link())
     }
 }
 

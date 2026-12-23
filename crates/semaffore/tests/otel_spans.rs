@@ -1079,6 +1079,87 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     assert_segment_span(&spans[2], "segments store check", false);
 }
 
+/// Semaphore `Gate.check`: one span for each round, failed when the check is cut at its bound, also when a second
+/// request takes the check over.
+#[tokio::test]
+async fn a_check_that_is_cut_is_one_failed_span() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let places_wait: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    // no lane runs the place, so a check never ends by itself
+    let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &places_wait));
+    let (bound, slot) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let check = BoundedCheck::new(
+        places,
+        Duration::from_secs(2),
+        bound.clone(),
+        slot.clone(),
+        clock,
+        Duration::from_secs(3600),
+    )
+    .with_tracer(Some(tracer));
+    let names = ["a".to_owned()];
+    let until = async |waiter: &ManualWaiter, waits: u64| {
+        let ready = async || waiter.waits() >= waits;
+        assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), ready).await);
+    };
+
+    // `join!` starts with another branch each pass: a few passes reach every branch
+    let settle = async || {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    let (ok, ()) = tokio::join!(check.check_now("a", &names), async {
+        until(&bound, 1).await;
+        bound.tick();
+    });
+    assert!(!ok);
+    // the next round waits for its slot, so two requests share it
+    let (first, second, ()) = tokio::join!(
+        check.check_now("a", &names),
+        async {
+            // the first request is the first that waits at the bound, so it is cut first
+            until(&slot, 1).await;
+            check.check_now("a", &names).await
+        },
+        async {
+            until(&slot, 2).await;
+            // one at a time: the first claims the round and runs the check, the second waits for its answer
+            slot.tick();
+            settle().await;
+            slot.tick();
+            // the second is polled again before each bound ends, so it takes the check over
+            settle().await;
+            bound.tick();
+            settle().await;
+            bound.tick();
+        }
+    );
+    assert_eq!((first, second), (false, false));
+
+    let got: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|span| span.name == "configsync check")
+        .map(|span| span.status)
+        .collect();
+    let failed = opentelemetry::trace::Status::error("check failed");
+    assert_eq!(got, [failed.clone(), failed]);
+}
+
 /// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
 /// request, and the pass it asks for is a root span linked to the check.
 #[tokio::test]
