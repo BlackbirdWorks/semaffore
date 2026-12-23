@@ -234,6 +234,9 @@ pub fn is_transaction_denied(err: &GlideError) -> bool {
     lower.contains("unknown command 'multi'") || lower.contains("unknown command 'exec'")
 }
 
+/// What [`InitError::Transaction`] says of this store, as semaphore words it.
+const TRANSACTION_REFUSED: &str = "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)";
+
 /// Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
 struct Transaction {
     on: AtomicBool,
@@ -1418,7 +1421,7 @@ impl ValkeyStore {
             Check::Failed(Class::Permission, command) => Err(InitError::Command(command)),
             // the one failure of the class `other` that carries a text is the refused transaction
             Check::Failed(Class::Other, detail) if !detail.is_empty() => {
-                Err(InitError::Transaction)
+                Err(InitError::Transaction(TRANSACTION_REFUSED))
             }
             Check::Failed(..) => Err(InitError::Unanswered),
         })

@@ -11,7 +11,6 @@
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
 //! names it, however many attempts it takes. It carries no bucket, key or error text.
 
-use semaffore_core::poll::Class;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -424,7 +423,7 @@ impl S3Source {
         let (mut token, mut found) = self
             .partial
             .lock()
-            .map_err(|_| SourceError::failed(Class::Other, "cache"))?
+            .map_err(|_| SourceError::failed("cache"))?
             .remove(prefix)
             .unwrap_or_default();
         loop {
@@ -432,7 +431,7 @@ impl S3Source {
                 if matches!(err, SourceError::Throttled) {
                     self.partial
                         .lock()
-                        .map_err(|_| SourceError::failed(Class::Other, "cache"))?
+                        .map_err(|_| SourceError::failed("cache"))?
                         .insert(prefix.to_owned(), (token, found));
                 }
                 return Err(err);
@@ -451,7 +450,7 @@ impl S3Source {
             end(span, sent.is_ok());
             let page = sent.map_err(|e| {
                 if status_of(&e) == Some(404) {
-                    SourceError::failed(Class::Other, "bucket not found")
+                    SourceError::failed("bucket not found")
                 } else {
                     kind(&e)
                 }
@@ -491,7 +490,7 @@ impl S3Source {
         end(span, sent.is_ok());
         let page = sent.map_err(|e| {
             if status_of(&e) == Some(404) {
-                SourceError::failed(Class::Other, "bucket not found")
+                SourceError::failed("bucket not found")
             } else {
                 kind(&e)
             }
@@ -537,14 +536,13 @@ fn end(mut span: Child, ok: bool) {
 
 /// The kind of a failure, never its text (it could carry a request id or a host).
 fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
-    let (class, word) = match err {
-        SdkError::TimeoutError(_) => (Class::Timeout, "timeout"),
-        SdkError::DispatchFailure(_) => (Class::Other, "connect"),
-        SdkError::ConstructionFailure(_) => (Class::Other, "request"),
-        SdkError::ResponseError(_) => (Class::Other, "response"),
-        _ => (Class::Other, "service"),
-    };
-    SourceError::failed(class, word)
+    SourceError::failed(match err {
+        SdkError::TimeoutError(_) => "timeout",
+        SdkError::DispatchFailure(_) => "connect",
+        SdkError::ConstructionFailure(_) => "request",
+        SdkError::ResponseError(_) => "response",
+        _ => "service",
+    })
 }
 
 fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Option<u16> {
@@ -604,7 +602,7 @@ impl Source for S3Source {
             let cached = self
                 .cache
                 .lock()
-                .map_err(|_| SourceError::failed(Class::Other, "cache"))?
+                .map_err(|_| SourceError::failed("cache"))?
                 .get(key)
                 .cloned();
             self.take()?;
@@ -636,12 +634,12 @@ impl Source for S3Source {
                                     version,
                                     body: body.as_ref().clone(),
                                 })
-                                .ok_or_else(|| SourceError::failed(Class::Other, "HTTP status 304"))
+                                .ok_or_else(|| SourceError::failed("HTTP status 304"))
                         }
                         Some(404) => {
                             self.cache
                                 .lock()
-                                .map_err(|_| SourceError::failed(Class::Other, "cache"))?
+                                .map_err(|_| SourceError::failed("cache"))?
                                 .remove(key);
                             Err(SourceError::NotFound)
                         }
@@ -659,13 +657,13 @@ impl Source for S3Source {
             let version = output
                 .e_tag()
                 .map(etag_of)
-                .ok_or_else(|| SourceError::failed(Class::Other, "no ETag"))?;
+                .ok_or_else(|| SourceError::failed("no ETag"))?;
             let mut body: Vec<u8> = Vec::new();
             while let Some(chunk) = output
                 .body
                 .try_next()
                 .await
-                .map_err(|_| SourceError::failed(Class::Other, "body"))?
+                .map_err(|_| SourceError::failed("body"))?
             {
                 let total =
                     u64::try_from(body.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
@@ -676,7 +674,7 @@ impl Source for S3Source {
             }
             self.cache
                 .lock()
-                .map_err(|_| SourceError::failed(Class::Other, "cache"))?
+                .map_err(|_| SourceError::failed("cache"))?
                 .insert(key.to_owned(), (version.clone(), Arc::new(body.clone())));
             Ok(Object {
                 key: key.to_owned(),

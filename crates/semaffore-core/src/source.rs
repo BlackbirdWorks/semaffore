@@ -8,8 +8,6 @@ use std::pin::Pin;
 
 use thiserror::Error;
 
-use crate::poll::Class;
-
 /// A boxed future, so that a source can be used as `dyn Source`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -104,8 +102,6 @@ pub enum SourceError {
     /// The store failed.
     #[error("source failed: {detail}")]
     Failed {
-        /// The class of the failure.
-        class: Class,
         /// The kind of the failure in words, never a key, an id or a host.
         detail: String,
     },
@@ -117,16 +113,14 @@ impl SourceError {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::poll::Class;
     /// use semaffore_core::source::SourceError;
     ///
-    /// let error = SourceError::failed(Class::Timeout, "timeout");
+    /// let error = SourceError::failed("timeout");
     /// assert_eq!(error.to_string(), "source failed: timeout");
     /// ```
     #[must_use]
-    pub fn failed(class: Class, detail: impl Into<String>) -> Self {
+    pub fn failed(detail: impl Into<String>) -> Self {
         Self::Failed {
-            class,
             detail: detail.into(),
         }
     }
@@ -184,7 +178,7 @@ pub trait Source: Send + Sync {
         _folder: &'a str,
         _token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
-        Box::pin(async { Err(SourceError::failed(Class::Other, "unsupported")) })
+        Box::pin(async { Err(SourceError::failed("unsupported")) })
     }
 
     /// One object with the stamp of the bytes that were read.

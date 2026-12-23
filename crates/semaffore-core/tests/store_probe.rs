@@ -75,21 +75,27 @@ async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_a
         asked,
     };
     let cases = [
-        case("not connected: nothing told", None, None, 1),
-        case("refused: told", Some(Err(SMISMEMBER)), Some(SMISMEMBER), 2),
-        case("the same again: quiet", Some(Err(SMISMEMBER)), None, 3),
+        case(
+            "not connected: told",
+            None,
+            Some(InitError::NotConnected),
+            1,
+        ),
+        case("not connected again: quiet", None, None, 2),
+        case("refused: told", Some(Err(SMISMEMBER)), Some(SMISMEMBER), 3),
+        case("the same again: quiet", Some(Err(SMISMEMBER)), None, 4),
         case(
             "another failure: told",
-            Some(Err(InitError::Transaction)),
-            Some(InitError::Transaction),
-            4,
+            Some(Err(InitError::Transaction("refused"))),
+            Some(InitError::Transaction("refused")),
+            5,
         ),
-        case("passed", Some(Ok(())), None, 5),
+        case("passed", Some(Ok(())), None, 6),
         case(
             "after a pass nothing is asked",
             Some(Err(SMISMEMBER)),
             None,
-            5,
+            6,
         ),
     ];
     let store = Arc::new(MemoryStore::new());
@@ -308,6 +314,30 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
             case.name
         );
     }
+}
+
+/// Semaphore `lazyBinding.Init` and `ErrNotConnected`: the check of a store that is not connected is told once, in the
+/// relay's own words.
+#[tokio::test]
+async fn a_store_that_is_not_connected_is_told_once_by_the_watcher() {
+    let log = capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.script_init([None, None, None, None]);
+    let watched = Watched::over(vec![Arc::new(segments(LOOKUP, &store))]).await;
+    watched.ten_seconds().await;
+    watched.end().await;
+    let text = log.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("the segment store check"))
+        .collect();
+    assert!(store.init_plans().len() > 1, "asked again");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines.iter().all(|line| line.contains("WARN")
+            && line.contains("error=connection \"a\": the segment store check: the segment store is not connected")),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test]

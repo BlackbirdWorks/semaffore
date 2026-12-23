@@ -511,8 +511,15 @@ impl PassLine {
         }
         match self {
             Self::Check(store, error) => {
+                // the check of a store with no connection never reached the provider (semaphore `lazyBinding.Init`)
+                let init = match error {
+                    InitError::NotConnected => String::new(),
+                    InitError::Command(_) | InitError::Transaction(_) | InitError::Unanswered => {
+                        format!("{store} segment: init failed: ")
+                    }
+                };
                 let error = format!(
-                    "connection {connection:?}: the segment store check: {store} segment: init failed: {}",
+                    "connection {connection:?}: the segment store check: {init}{}",
                     error.log_text(store)
                 );
                 line!(down, error = %error, "a segment could not be refreshed");
@@ -1067,6 +1074,8 @@ impl Segments {
             let Some(answer) = store.init(&plan).await else {
                 // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
                 failed = true;
+                let told = Self::note_probe(&mut lock(&probe), Err(InitError::NotConnected));
+                failures.extend(told);
                 continue;
             };
             self.states.of(connection).record(answer.is_ok());

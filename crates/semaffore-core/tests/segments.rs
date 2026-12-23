@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_config::{Layout, MissingKey, SegmentOnError as OnError};
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::segments::{
     LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
-fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: OnError) -> LookupSpec {
+fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnError) -> LookupSpec {
     LookupSpec {
         connection: "v".to_owned(),
         layout,
@@ -120,7 +120,7 @@ async fn hit_miss_and_missing_key_for_both_layouts() {
         let (mut segments, _) = rig(&store);
         segments.add_lookup(
             row.name,
-            spec(row.layout, row.name, row.missing, OnError::Unknown),
+            spec(row.layout, row.name, row.missing, SegmentOnError::Unknown),
         );
         assert_eq!(
             ask(&segments, row.name, row.id).await,
@@ -137,9 +137,9 @@ async fn hit_miss_and_missing_key_for_both_layouts() {
 #[tokio::test]
 async fn store_error_follows_on_error() {
     let rows = [
-        (OnError::Unknown, Unknown),
-        (OnError::NotMember, NotMember),
-        (OnError::Member, Member),
+        (SegmentOnError::Unknown, Unknown),
+        (SegmentOnError::NotMember, NotMember),
+        (SegmentOnError::Member, Member),
     ];
     for layout in [Layout::Set, Layout::Keys] {
         for (on_error, want) in rows {
@@ -173,7 +173,7 @@ async fn cache_ttl_capacity_and_zero_calls() {
             layout,
             if layout == Layout::Set { "s" } else { "k" },
             MissingKey::NotMember,
-            OnError::Unknown,
+            SegmentOnError::Unknown,
         );
         one.max_entries = 2;
         one.shards = 1; // one order over both entries
@@ -223,7 +223,7 @@ async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
             store.put_key(&format!("{}alice", default_key("", &name, Layout::Keys)));
             segments.add_lookup(
                 &name,
-                spec(layout, &name, MissingKey::Unknown, OnError::Unknown),
+                spec(layout, &name, MissingKey::Unknown, SegmentOnError::Unknown),
             );
             wanted.push(name);
         }
@@ -258,7 +258,12 @@ async fn static_snapshot_normalisation_and_undefined() {
     );
     assert_eq!(store.calls(), 0);
 
-    let mut norm = spec(Layout::Set, "s", MissingKey::NotMember, OnError::Unknown);
+    let mut norm = spec(
+        Layout::Set,
+        "s",
+        MissingKey::NotMember,
+        SegmentOnError::Unknown,
+    );
     norm.normalize = Normalize::TrimLower;
     norm.key = "semaphore:segment:{s}".to_owned();
     segments.add_lookup("s", norm);
@@ -275,7 +280,7 @@ async fn static_snapshot_normalisation_and_undefined() {
             connection: "v".to_owned(),
             key: "semaphore:segment:{s}".to_owned(),
             missing: MissingKey::NotMember,
-            on_error: OnError::Unknown,
+            on_error: SegmentOnError::Unknown,
             normalize: Normalize::None,
             version: SnapshotVersion::Key("ver".to_owned()),
             meta_key: None,
@@ -323,7 +328,12 @@ async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
     segments.add_store("v", store.clone());
     segments.add_lookup(
         "s",
-        spec(Layout::Set, "s", MissingKey::NotMember, OnError::Unknown),
+        spec(
+            Layout::Set,
+            "s",
+            MissingKey::NotMember,
+            SegmentOnError::Unknown,
+        ),
     );
     let got = segments.prefetch(&[("s", "far-too-long-an-id")]).await;
     let tally = got.tally();
@@ -394,7 +404,12 @@ async fn a_partial_failure_is_a_failed_call_in_the_tally() {
         for name in ["s", "t"] {
             segments.add_lookup(
                 name,
-                spec(Layout::Set, name, MissingKey::NotMember, OnError::Unknown),
+                spec(
+                    Layout::Set,
+                    name,
+                    MissingKey::NotMember,
+                    SegmentOnError::Unknown,
+                ),
             );
         }
         let got = segments.prefetch(&[("s", "alice"), ("t", "alice")]).await;
@@ -424,7 +439,12 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
         for segment in ["gone", "t"] {
             segments.add_lookup(
                 segment,
-                spec(Layout::Set, segment, MissingKey::Unknown, OnError::Unknown),
+                spec(
+                    Layout::Set,
+                    segment,
+                    MissingKey::Unknown,
+                    SegmentOnError::Unknown,
+                ),
             );
         }
         let got = segments

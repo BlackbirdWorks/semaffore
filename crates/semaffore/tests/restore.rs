@@ -1,7 +1,6 @@
 //! What a restart does with the flag sets of the cache directory (semaphore `Consumer.Seed` and `Consumer.ghosts`),
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
-use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -65,7 +64,7 @@ impl Source for Bucket {
                 return Err(SourceError::RootUnavailable);
             }
             if lock(&self.down).iter().any(|down| prefix.starts_with(down)) {
-                return Err(SourceError::failed(Class::Other, "down"));
+                return Err(SourceError::failed("down"));
             }
             Ok(lock(&self.files)
                 .iter()
@@ -1126,7 +1125,7 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
         },
         Case {
             name: "the store fails",
-            failure: || SourceError::failed(Class::Other, "down"),
+            failure: || SourceError::failed("down"),
             want: "degraded",
         },
     ];

@@ -144,11 +144,13 @@ pub enum InitError {
     /// A command that the segments need is not available to the user.
     #[error("the command {0} is not available")]
     Command(&'static str),
-    /// `atomic: true` and the user may not run `MULTI` or `EXEC`.
-    #[error(
-        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)"
-    )]
-    Transaction,
+    /// Lookups were asked to run as one transaction and the user may not run it. The adapter's text says what is not
+    /// available and what to change.
+    #[error("{0}")]
+    Transaction(&'static str),
+    /// The store has no connection yet, so nothing was asked (semaphore `ErrNotConnected`).
+    #[error("the segment store is not connected")]
+    NotConnected,
     /// The store did not answer the check.
     #[error("store unavailable")]
     Unanswered,
@@ -178,9 +180,10 @@ impl InitError {
     #[must_use]
     pub fn log_text(&self, store: &str) -> String {
         match self {
-            Self::Command(_) | Self::Transaction => {
+            Self::Command(_) | Self::Transaction(_) => {
                 format!("{self}: {store} segment: store returned an error")
             }
+            Self::NotConnected => self.to_string(),
             Self::Unanswered => format!("{store} segment: {self}"),
         }
     }

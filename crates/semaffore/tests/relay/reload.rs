@@ -70,7 +70,7 @@ impl Source for Mem {
                 return Err(SourceError::Throttled);
             }
             if self.fail_prefix.lock().unwrap().as_deref() == Some(prefix) {
-                return Err(SourceError::failed(Class::Other, "service"));
+                return Err(SourceError::failed("service"));
             }
             Ok(self
                 .files
@@ -93,7 +93,7 @@ impl Source for Mem {
             self.gets.fetch_add(1, Ordering::SeqCst);
             let down = self.down.lock().unwrap().contains(key);
             if down {
-                return Err(SourceError::failed(Class::Other, "service"));
+                return Err(SourceError::failed("service"));
             }
             let found = self.files.lock().unwrap().get(key).cloned();
             let (stamp, body) = found.ok_or(SourceError::NotFound)?;
