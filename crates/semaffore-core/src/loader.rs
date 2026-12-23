@@ -769,6 +769,21 @@ struct SetDef {
     cached: bool,
 }
 
+/// Why semaphore refuses the flag set file for the number of its entries; the `flags` block of the bootstrap is no flag
+/// set file.
+fn over_entries(def: &SetDef) -> Option<String> {
+    def.file.as_ref()?;
+    let all = || def.entries.iter().chain(&def.segment_entries);
+    if all().count() > MAX_SET_ENTRIES {
+        return Some(format!(
+            "the file lists more than {MAX_SET_ENTRIES} flag files and segments files"
+        ));
+    }
+    let prefixes = all().filter(|e| e.key.is_none() && e.prefix.is_some());
+    (prefixes.count() > MAX_PREFIX_ENTRIES)
+        .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"))
+}
+
 /// What a flag set file is now, for what its definition may serve and claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
@@ -850,6 +865,10 @@ struct Lacks {
 
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
 const MAX_PREFIX_KEYS: usize = 1000;
+/// The flag files and segments files one flag set file may list, and its `prefix` entries (semaphore `MaxEntries`,
+/// `MaxPrefixEntries`).
+const MAX_SET_ENTRIES: usize = 1000;
+const MAX_PREFIX_ENTRIES: usize = 16;
 
 /// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
 const DEFAULT_MAX_OBJECTS: usize = 20_000;
@@ -2950,6 +2969,24 @@ impl Loader {
         state
     }
 
+    /// Does the flag set file list more than it may (semaphore `resolveAll`), or does a prefix of it hold more keys
+    /// than it may? Either is told as a problem of the flag set file.
+    async fn note_over_bounds(&mut self, def: &SetDef) -> bool {
+        let Some(reason) = over_entries(def) else {
+            return self.note_over_cap(def).await;
+        };
+        let problem = Problem {
+            kind: ProblemKind::Invalid,
+            reason,
+            child: false,
+            kept: self.served.contains_key(&def.name),
+            flag_set: Some(def.name.clone()),
+            owner: Some(def.label.clone()),
+        };
+        self.note(def.label.clone(), problem);
+        true
+    }
+
     /// Is there a prefix in the flag set file with more keys than it may hold (semaphore `resolvePrefix`)? It is told
     /// as a problem of the flag set file. A listing that fails is judged where the entry is read.
     async fn note_over_cap(&mut self, def: &SetDef) -> bool {
@@ -2968,7 +3005,10 @@ impl Loader {
             if !self.sources.contains_key(connection) {
                 continue;
             }
+            let refused = self.round.refused();
             let listed = self.list_counted(connection, None, Some(prefix)).await;
+            // a refused listing is counted once, by the build that asks for it again
+            self.round.uncount(refused);
             if listed.is_ok_and(|(_, keys)| keys > MAX_PREFIX_KEYS) {
                 let id = (connection.clone(), prefix.clone());
                 let problem = Problem {
@@ -3442,7 +3482,8 @@ impl Loader {
         // the lane of the `flags` block has no source: semaphore never calls it degraded
         // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
         // refused read
-        let limit_only = self.round.refused() > 0 && !self.round.hard();
+        let limit_only =
+            self.round.refused() > 0 && !self.round.hard() && !self.round.listing_failed();
         let degraded = !self.cfg.set_sources.is_empty()
             && (self.listing == Listing::Failed || failures > self.refusal_failures && !limit_only);
         (unread, degraded)
@@ -3738,7 +3779,7 @@ impl Loader {
     async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
         if def.cached {
             self.serve_cached(def, entries);
-        } else if self.note_over_cap(def).await {
+        } else if self.note_over_bounds(def).await {
             self.touch_held(&def.name);
             self.keep_held(def, entries);
         } else {

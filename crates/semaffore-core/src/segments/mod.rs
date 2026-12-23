@@ -331,6 +331,8 @@ struct LookupSegment {
     epoch: AtomicU64,
     /// `None` with `noBreaker`.
     breaker: Option<Breaker>,
+    /// The reconnects of the store when the breaker last looked while open.
+    recovered: AtomicU64,
     flights: Arc<Flights>,
 }
 
@@ -1047,6 +1049,7 @@ impl Segments {
             name.to_owned(),
             LookupSegment {
                 breaker: self.call.breaker().map(Breaker::new),
+                recovered: AtomicU64::new(0),
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
                 spec,
@@ -1740,6 +1743,24 @@ impl Segments {
         out
     }
 
+    /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last
+    /// looked while open (semaphore `reviveBreaker`).
+    fn revive(&self, seg: &LookupSegment) {
+        let Some(breaker) = &seg.breaker else {
+            return;
+        };
+        if breaker.state() != BreakerState::Open {
+            return;
+        }
+        let Some(store) = self.stores.get(&seg.spec.connection) else {
+            return;
+        };
+        let done = store.reconnects();
+        if seg.recovered.swap(done, Ordering::Relaxed) != done {
+            breaker.revive();
+        }
+    }
+
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
     /// `onError` and are not sent.
     fn admit<'a>(
@@ -1756,6 +1777,7 @@ impl Segments {
             };
             if !permits.iter().any(|permit| permit.name == name) {
                 let breaker = seg.breaker.as_ref();
+                self.revive(seg);
                 permits.push(Permit {
                     name,
                     breaker,

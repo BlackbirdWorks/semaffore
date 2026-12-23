@@ -20,7 +20,7 @@ pub mod usage;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -354,12 +354,43 @@ pub struct ValkeyStore {
     reconnect: Option<glide::BackoffStrategy>,
     lookup_timeout: Duration,
     io_timeout: Duration,
+    /// The bound of one reconnect (`timeouts.connect`).
+    connect_timeout: Duration,
+    /// What the reconnect after a lost connection keeps.
+    revival: Arc<Revival>,
+    /// The task of the last reconnect; ended with the store.
+    revive: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Waits between the tries of a reconnect.
+    waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
     target: semaffore_core::poll::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
     sends: AtomicU64,
+}
+
+/// The lookups in a row that fail for a store that does not answer before a reconnect starts (semaphore
+/// `reviveAfterFailures`).
+const REVIVE_AFTER_FAILURES: u32 = 2;
+/// The wait between two tries of a reconnect, and after one before the next may start (semaphore `reviveGap`).
+const REVIVE_GAP: Duration = Duration::from_millis(250);
+
+/// The state of the reconnect of a connection (semaphore `reconnectState`).
+#[derive(Debug, Default)]
+struct Revival {
+    streak: AtomicU32,
+    running: AtomicBool,
+    succeeded: AtomicU64,
+}
+
+/// The claim on the one reconnect that runs: given back when its task ends, however it ends.
+struct Reviving(Arc<Revival>);
+
+impl Drop for Reviving {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Release);
+    }
 }
 
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
@@ -469,7 +500,7 @@ impl ValkeyStore {
     /// the connection has ended; one still dialling is cancelled.
     async fn close(&self) {
         // the reload first, so that no shard is made after the shards are closed
-        for owned in [&self.late, &self.reload] {
+        for owned in [&self.late, &self.reload, &self.revive] {
             let task = owned
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -501,13 +532,14 @@ impl Drop for ValkeyStore {
         if let Some(task) = reload {
             task.abort();
         }
-        let late = self
-            .late
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(task) = late {
-            task.abort();
+        for owned in [&mut self.late, &mut self.revive] {
+            let task = owned
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(task) = task {
+                task.abort();
+            }
         }
     }
 }
@@ -517,6 +549,14 @@ impl std::fmt::Debug for ValkeyStore {
         f.debug_struct("ValkeyStore")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+/// Did the store give no answer (semaphore `connectionFailed`)?
+const fn unanswered(error: &StoreError) -> bool {
+    match error {
+        StoreError::Unavailable | StoreError::Timeout | StoreError::Unreached(_) => true,
+        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
     }
 }
 
@@ -1101,6 +1141,10 @@ impl ValkeyStore {
             reconnect,
             lookup_timeout,
             io_timeout,
+            connect_timeout,
+            revival: Arc::default(),
+            revive: Mutex::new(None),
+            waiter: options.waiter(),
             target: target_of(conn, connect_timeout),
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
@@ -2006,8 +2050,68 @@ impl ValkeyStore {
         commands: &[Command],
         trace: &Trace,
     ) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
-        let values = self.values(commands, trace).await?;
-        decode_replies(commands, values)
+        let values = self.values(commands, trace).await;
+        self.revive_after(commands, &values);
+        decode_replies(commands, values?)
+    }
+
+    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
+    /// did not answer, one task sends the commands of the last one until the store answers or the connect timeout
+    /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
+    /// of it when the open breakers let no lookup through.
+    fn revive_after(
+        &self,
+        commands: &[Command],
+        values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
+    ) {
+        let lost = match values {
+            Ok(replies) => replies
+                .iter()
+                .any(|reply| reply.as_ref().is_err_and(unanswered)),
+            Err(err) if unanswered(err) => true,
+            Err(_) => return,
+        };
+        if !lost {
+            self.revival.streak.store(0, Ordering::Relaxed);
+            return;
+        }
+        let streak = self.revival.streak.fetch_add(1, Ordering::Relaxed);
+        if streak.saturating_add(1) < REVIVE_AFTER_FAILURES
+            || self.phases.now() != connector::Phase::Up
+            || self.revival.running.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let claim = Reviving(Arc::clone(&self.revival));
+        let pipeline = Self::batch(&commands.iter().collect::<Vec<_>>(), false);
+        let endpoint = Arc::clone(&self.endpoint);
+        let waiter = Arc::clone(&self.waiter);
+        let (name, bound) = (self.name.clone(), self.connect_timeout);
+        let task = tokio::spawn(async move {
+            tracing::info!(connection = %name, "segment store: opening the lost connection again");
+            let answered = tokio::time::timeout(bound, async {
+                loop {
+                    let client = endpoint.client.load_full();
+                    match Self::run_on(&client, &pipeline, false).await {
+                        Err(err) if unanswered(&classify(&err)) => waiter.wait(REVIVE_GAP).await,
+                        Ok(_) | Err(_) => return,
+                    }
+                }
+            })
+            .await
+            .is_ok();
+            if answered {
+                claim.0.succeeded.fetch_add(1, Ordering::Release);
+                tracing::info!(connection = %name, "segment store: the connection is open again");
+            } else {
+                tracing::info!(connection = %name, "segment store: the connection could not be opened again");
+            }
+            waiter.wait(REVIVE_GAP).await;
+        });
+        *self
+            .revive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
     }
 
     /// One send of background work with its client span under the segment pass of this task.
@@ -2128,6 +2232,10 @@ impl Store for ValkeyStore {
 
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
+    }
+
+    fn reconnects(&self) -> u64 {
+        self.revival.succeeded.load(Ordering::Acquire)
     }
 
     fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
