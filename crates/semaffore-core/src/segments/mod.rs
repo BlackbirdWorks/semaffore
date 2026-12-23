@@ -784,9 +784,9 @@ fn resolve(on_error: SegmentOnError, state: SegmentState) -> SegmentState {
 }
 
 /// The misses of one connection that its breakers let through, to be asked in one round trip.
-struct Fetch<'a> {
+struct Fetch<'a, 'w> {
     connection: &'a str,
-    misses: Vec<Miss>,
+    misses: Vec<Miss<'w>>,
     permits: Vec<Permit<'a>>,
     now: Duration,
     trace: &'a Trace,
@@ -807,9 +807,10 @@ enum Settled {
 }
 
 /// A miss that goes to the store.
-struct Miss {
+struct Miss<'w> {
     segment: String,
-    raw: String,
+    /// The id as the caller sent it, borrowed: padding that normalisation trims is not copied for each segment.
+    raw: &'w str,
     id: String,
     /// The generation of the segment when the miss was found.
     epoch: u64,
@@ -1410,7 +1411,7 @@ impl Segments {
         span.set("semaphore.segment.result", Attr::Str(result.to_owned()));
     }
 
-    async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
+    async fn prefetch_in<'w>(&self, wanted: &[(&str, &'w str)], trace: &Trace) -> Prefetched {
         let mut out = Prefetched::default();
         let mut misses = Vec::new();
         let now = self.clock.elapsed();
@@ -1465,14 +1466,14 @@ impl Segments {
     /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
     /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
     /// lookups that nobody answered.
-    async fn round(
+    async fn round<'w>(
         &self,
-        misses: Vec<Miss>,
+        misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
         trace: &Trace,
-    ) -> Vec<Miss> {
-        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+    ) -> Vec<Miss<'w>> {
+        let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
         let mut joined = Vec::new();
         for mut miss in misses {
             let Some(seg) = self.lookups.get(&miss.segment) else {
@@ -1487,7 +1488,7 @@ impl Segments {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
                         out.answers
-                            .insert(&miss.segment, &miss.raw, Answer::healthy(state));
+                            .insert(&miss.segment, miss.raw, Answer::healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -1538,7 +1539,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     failed: told.failed,
                     ..Answer::healthy(resolve(seg.spec.on_error, told.state))
@@ -1573,13 +1574,13 @@ impl Segments {
         }
     }
 
-    fn cached_or_miss(
+    fn cached_or_miss<'w>(
         &self,
         name: &str,
         seg: &LookupSegment,
-        raw: &str,
+        raw: &'w str,
         now: Duration,
-    ) -> Result<Settled, Miss> {
+    ) -> Result<Settled, Miss<'w>> {
         let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
             return Ok(Settled::TooLong); // never sent
         };
@@ -1595,7 +1596,7 @@ impl Segments {
         bump(&self.stats.misses, 1);
         Err(Miss {
             segment: name.to_owned(),
-            raw: raw.to_owned(),
+            raw,
             id,
             epoch: seg.epoch.load(Ordering::Acquire),
             lead: None,
@@ -1751,7 +1752,7 @@ impl Segments {
             mut permits,
             now,
             trace,
-        }: Fetch<'_>,
+        }: Fetch<'_, '_>,
     ) -> Prefetched {
         let mut out = Prefetched::default();
         let misses = misses.as_slice();
@@ -1844,7 +1845,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     state: resolve(seg.spec.on_error, state),
                     failed,
@@ -1876,12 +1877,12 @@ impl Segments {
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
     /// `onError` and are not sent.
-    fn admit<'a>(
+    fn admit<'a, 'w>(
         &'a self,
-        misses: Vec<Miss>,
+        misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
-    ) -> (Vec<Miss>, Vec<Permit<'a>>) {
+    ) -> (Vec<Miss<'w>>, Vec<Permit<'a>>) {
         let mut permits: Vec<Permit<'a>> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
         for miss in misses {
@@ -1918,7 +1919,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     failed: true,
                     ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
