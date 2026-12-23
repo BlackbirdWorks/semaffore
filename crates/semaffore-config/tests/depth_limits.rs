@@ -1,7 +1,7 @@
 //! The depth limits of `yaml.v3` hold for every reader, and a long run of openers is left early: no reader may take the
 //! quadratic time of a parser that scans all of it first.
 
-use semaffore_config::{Bootstrap, ConfigError, FlagSetDocument, Flags, SegmentsDocument, SetFile};
+use semaffore_config::{ConfigError, FlagSetDocument, SetFile};
 
 const TOO_DEEP: &str = "too deep";
 
@@ -25,11 +25,11 @@ const READERS: [Reader; 5] = [
 impl Reader {
     fn read(self, text: &str) -> Result<(), ConfigError> {
         match self {
-            Self::Flags => Flags::from_yaml(text).map(drop),
-            Self::Segments => SegmentsDocument::from_yaml(text).map(drop),
+            Self::Flags => semaffore_testhelpers::flags(text).map(drop),
+            Self::Segments => semaffore_testhelpers::segments_document(text).map(drop),
             Self::FlagSets => FlagSetDocument::from_yaml(text).map(drop),
             Self::SetFile => SetFile::from_yaml(text).map(drop),
-            Self::Bootstrap => Bootstrap::from_yaml(text).map(drop),
+            Self::Bootstrap => semaffore_testhelpers::bootstrap(text).map(drop),
         }
     }
 
@@ -185,7 +185,7 @@ fn a_text_both_deep_and_large_is_judged_as_yaml_v3_judges_it() {
         } else {
             payload.clone()
         };
-        let read = Flags::from_yaml(&text);
+        let read = semaffore_testhelpers::flags(&text);
         if want_ok {
             assert!(read.is_ok(), "{name}: {read:?}");
         } else {
@@ -228,7 +228,7 @@ fn implicit_pairs_in_flow_sequences_do_not_count_as_block_levels() {
     {
         let payload = format!("{}0{}", "[k: ".repeat(levels), "]".repeat(levels));
         let text = Reader::Flags.with_unknown(&payload);
-        let read = Flags::from_yaml(&text);
+        let read = semaffore_testhelpers::flags(&text);
         if want_ok {
             assert!(read.is_ok(), "{name}: {read:?}");
         } else {

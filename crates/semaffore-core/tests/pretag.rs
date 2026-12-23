@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use semaffore_config::Flags;
 use semaffore_core::segments::Segments;
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
 use semaffore_eval::Queries;
@@ -73,7 +72,7 @@ const CLEAN: &str = "clean-flag:\n  variations: {on: true}\n  defaultRule: {vari
 
 /// A flag set over `yaml`; with segments, `beta` is static and `audience` is not.
 fn set(yaml: &str, with_segments: bool) -> FlagSetState {
-    let flags = Flags::from_yaml(yaml).map_or_default(|flags| flags.0);
+    let flags = semaffore_testhelpers::flags(yaml).map_or_default(|flags| flags.0);
     assert!(!flags.is_empty(), "the flag file of the test is read");
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
@@ -89,7 +88,7 @@ fn set(yaml: &str, with_segments: bool) -> FlagSetState {
         segments.add_static("beta", ["ann".to_owned()]);
         SegmentsHandle(Arc::new(segments))
     });
-    FlagSetState::new(
+    semaffore_testhelpers::flag_set(
         "a".to_owned(),
         Vec::new(),
         (flags, queries),

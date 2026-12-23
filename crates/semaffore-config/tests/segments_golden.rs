@@ -139,7 +139,7 @@ fn members_of_more_than_four_mebibytes_are_refused() {
         },
     ];
     for case in cases {
-        let got = SegmentsDocument::from_yaml(&document(case.input));
+        let got = semaffore_testhelpers::segments_document(&document(case.input));
         match case.want {
             None => assert!(
                 matches!(got.map(|document| document.segments.len()), Ok(1)),

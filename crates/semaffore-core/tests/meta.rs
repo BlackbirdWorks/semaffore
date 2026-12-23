@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
 use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -31,7 +30,8 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
     (setup.build(&doc.segments), clock)
 }
 

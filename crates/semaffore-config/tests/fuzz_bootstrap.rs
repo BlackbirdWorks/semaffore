@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::Bootstrap;
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -18,8 +17,8 @@ const REGRESSIONS: &[(&str, &str)] = &[];
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let first = Bootstrap::from_yaml(&text);
-        let second = Bootstrap::from_yaml(&text);
+        let first = semaffore_testhelpers::bootstrap(&text);
+        let second = semaffore_testhelpers::bootstrap(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
         if let (Err(a), Err(b)) = (&first, &second) {
             assert_eq!(a.to_string(), b.to_string());

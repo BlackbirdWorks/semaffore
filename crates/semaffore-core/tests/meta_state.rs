@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::Ticker;
 use semaffore_core::segments::{
     Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
@@ -61,7 +60,8 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
     (setup.build(&doc.segments), clock)
 }
 
@@ -295,7 +295,7 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
     assert_eq!(segments.refresh().await, 0);
@@ -342,7 +342,8 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(ONE)).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(ONE))
+        .unwrap();
     let (first, second) = (setup.build(&doc.segments), setup.build(&doc.segments));
     assert_eq!(pass(&first).await, 0);
     assert_eq!(pass(&second).await, 0);

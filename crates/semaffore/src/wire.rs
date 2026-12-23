@@ -342,8 +342,9 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 /// use semaffore_config::Bootstrap;
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let bootstrap = Bootstrap::from_yaml(
+/// let bootstrap = Bootstrap::from_yaml_with(
 ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
+///     &Default::default(),
 /// )
 /// .unwrap();
 /// assert!(from_bootstrap(&bootstrap, &|_| None, None).await.is_ok());

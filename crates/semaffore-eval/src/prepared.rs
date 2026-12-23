@@ -28,7 +28,7 @@ const AHEAD: usize = 3;
 /// use semaffore_config::Flags;
 /// use semaffore_eval::{PreparedFlag, Queries};
 ///
-/// let flags = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
+/// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
 /// let queries = Queries::for_flags(flags.0.values());
 /// let flag = PreparedFlag::new(flags.0["f"].clone(), &queries);
 /// assert!(flag.variations().is_some());

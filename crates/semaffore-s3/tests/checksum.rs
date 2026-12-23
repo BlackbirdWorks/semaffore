@@ -34,7 +34,8 @@ async fn asks_for_the_checksum(setting: &str) -> bool {
          accessKeyId: {{fromFile: {secret}}}\n      secretAccessKey: {{fromFile: {secret}}}\n\
          flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: f.json}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap =
+        Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
         panic!("no S3 connection");
     };

@@ -1,7 +1,6 @@
 //! Parity of flag validation: semaphore's `flagcheck` (`tools/golden/validate`) judged each document of
 //! `golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
 
-use semaffore_config::Flags;
 use semaffore_eval::{FindingKind, validate_flag_file};
 use serde_json::Value;
 
@@ -59,7 +58,7 @@ fn validation_agrees_with_flagcheck() {
         } else {
             row["want"].as_str().unwrap()
         };
-        let loaded = Flags::from_yaml(row["body"].as_str().unwrap());
+        let loaded = semaffore_testhelpers::flags(row["body"].as_str().unwrap());
         let got = loaded.map_or_else(
             // the relay refuses NaN and infinity while reading the file (a decode error with its line, run on the Go
             // relay in `flag_file_faults`); the check of the flag model that these rows come from sees them later

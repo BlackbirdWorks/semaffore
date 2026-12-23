@@ -15,9 +15,9 @@ mod rows {
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
     use proptest::prelude::*;
-    use semaffore_config::{ApiKey, Flags, SegmentsDocument};
+    use semaffore_config::ApiKey;
     use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
-    use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+    use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
     use semaffore_core::usage::UsageLedger;
     use semaffore_eval::Queries;
     use semaffore_http::auth::Refusal;
@@ -82,11 +82,12 @@ mod rows {
             max_id: 0,
             normalize: semaffore_core::segments::Normalize::None,
         };
-        let document = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
-            "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-        ))
-        .expect("segments");
-        let flags = Flags::from_yaml(
+        let document =
+            semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
+                "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+            ))
+            .expect("segments");
+        let flags = semaffore_testhelpers::flags(
             "gated:\n  variations: {on: true, off: false}\n  targeting:\n    - name: beta\n      query: 'targetingKey in segment(\"beta\")'\n      variation: on\n  defaultRule: {variation: off}\n",
         )
         .expect("flags")
@@ -96,7 +97,7 @@ mod rows {
             .iter()
             .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
             .collect();
-        let set = FlagSetState::new(
+        let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
             vec![ApiKey::from(decoded(KEY))],
             (flags, queries),
@@ -337,12 +338,13 @@ mod rows {
 
     /// One flag set with a key of its own and a key that the admin keys may hold too.
     fn guarded(admin: &[&str]) -> (MainService<Router>, Arc<Registry>) {
-        let flags =
-            Flags::from_yaml("gated:\n  variations: {on: true}\n  defaultRule: {variation: on}\n")
-                .expect("flags")
-                .0;
+        let flags = semaffore_testhelpers::flags(
+            "gated:\n  variations: {on: true}\n  defaultRule: {variation: on}\n",
+        )
+        .expect("flags")
+        .0;
         let queries = Queries::for_flags(flags.values());
-        let set = FlagSetState::new(
+        let set = semaffore_testhelpers::flag_set(
             "keyed".to_owned(),
             [PLAIN, SHARED].map(|k| ApiKey::from(decoded(k))).to_vec(),
             (flags, queries),

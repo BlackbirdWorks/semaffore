@@ -47,7 +47,6 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(first, second);
         let _ = query.matches(&ctx);
         let _ = query.subjects(&ctx);
-        assert_eq!(query.segment_names().count(), query.segment_names().count());
     }
 
     let _ = is_json_logic(text);

@@ -1,6 +1,6 @@
 //! A Valkey connection with `sentinel` is refused at validation: the GLIDE client has no Sentinel discovery.
 
-use semaffore_config::{Bootstrap, ConfigError};
+use semaffore_config::ConfigError;
 
 #[test]
 fn sentinel_is_refused_naming_the_limit() {
@@ -31,7 +31,7 @@ fn sentinel_is_refused_naming_the_limit() {
             "version: 2\nconnections:\n  vk: {}\nflagSets:\n  sources:\n    - {{connection: vk}}\n",
             row.connection
         );
-        let got = Bootstrap::from_yaml(&yaml);
+        let got = semaffore_testhelpers::bootstrap(&yaml);
         if row.refused {
             match got {
                 Err(ConfigError::NotSupported { key }) => {
@@ -66,7 +66,7 @@ fn replica_read_settings_of_the_client_block_are_refused() {
             "version: 2\nconnections:\n  vk: {{type: valkey, addresses: ['127.0.0.1:6379'], client: {{{setting}}}}}\nflagSets:\n  sources:\n    - {{connection: vk}}\n"
         );
         let name = setting.split(':').next().unwrap_or_default();
-        match Bootstrap::from_yaml(&yaml) {
+        match semaffore_testhelpers::bootstrap(&yaml) {
             Err(ConfigError::NotSupported { key }) => assert!(
                 key.starts_with(&format!("connections.vk.client.{name}")),
                 "{setting}: {key}"

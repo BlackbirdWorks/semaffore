@@ -22,7 +22,8 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError,
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context};
-use semaffore_http::server::{AppState, Settings, router, serve};
+use semaffore_http::server::{AppState, Settings, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use std::time::Duration;
 use tokio::net::TcpListener;

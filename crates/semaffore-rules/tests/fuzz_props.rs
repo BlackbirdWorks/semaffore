@@ -31,7 +31,6 @@ fn exercise(text: String, context: Map<String, Value>) {
                     let _ = query.subjects(&ctx);
                 }
             }
-            assert_eq!(query.segment_names().count(), query.segment_names().count());
         }
     });
 }

@@ -119,7 +119,7 @@ fn listener(role: &str, extra: &str) -> Result<Bootstrap, ConfigError> {
     } else {
         ""
     };
-    Bootstrap::from_yaml(&format!(
+    semaffore_testhelpers::bootstrap(&format!(
         "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nserver:\n  listeners:\n    - {{name: a, role: {role}, address: \"127.0.0.1:8080\", {extra}}}\n{api}"
     ))
 }
@@ -183,7 +183,7 @@ fn server_keys_this_relay_does_not_serve_are_refused() {
         ),
     ];
     for (name, yaml, key) in rows {
-        let result = Bootstrap::from_yaml(&format!("version: 2\nserver:\n  {yaml}\n"));
+        let result = semaffore_testhelpers::bootstrap(&format!("version: 2\nserver:\n  {yaml}\n"));
         assert_eq!(refused_key(result).as_deref(), Some(key), "{name}");
     }
 }

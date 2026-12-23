@@ -9,7 +9,6 @@ pub mod from_bootstrap;
 use std::time::Duration;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::flush::{OnExhausted, RetrySettings};
 
 #[tokio::test(start_paused = true)]
@@ -49,7 +48,7 @@ async fn every_value_of_the_retry_block_reaches_the_flusher() {
         let yaml = format!(
             "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\nexporters:\n  usage: {{kind: valkey, connection: v, eventType: usage{retry}}}\n"
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();

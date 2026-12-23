@@ -671,9 +671,8 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
-    use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
-    use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
+    use semaffore_core::state::{SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -703,12 +702,12 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n\
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n\
          - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n\
          - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: true, maxEntries: 100, ttl: 10s, negativeTtl: 10s}, version: {key: ver-look, interval: 1s}}\n"))
     .unwrap();
     let segments = Arc::new(setup.build(&doc.segments));
-    let set_state = FlagSetState::new(
+    let set_state = semaffore_testhelpers::flag_set(
         "set0".to_owned(),
         Vec::new(),
         (BTreeMap::new(), Queries::default()),
@@ -746,7 +745,6 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
 /// Port of Go `TestRunVersions_BackgroundSpans_CutIsNoError`: dropping an in-flight segment refresh ends without error.
 #[tokio::test]
 async fn segment_background_span_cut_by_shutdown_is_no_error() {
-    use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
     use semaffore_testhelpers::ManualTicker;
     use std::collections::BTreeMap;
@@ -767,7 +765,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
     {
@@ -788,7 +786,6 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
 /// and no phantom `segments version check` span while backed off.
 #[tokio::test]
 async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off() {
-    use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, Due, MetaRead, SegmentSetup, Store, meta_key};
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -811,7 +808,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
     assert_eq!(
@@ -874,7 +871,6 @@ impl semaffore_core::poll::Waiter for Elapsed {
 
 #[tokio::test]
 async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
-    use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
     use semaffore_testhelpers::ManualTicker;
 
@@ -891,7 +887,7 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let document = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
+    let document = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
     ))
     .unwrap();
@@ -932,12 +928,9 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
         "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.display(),
     );
-    from_bootstrap::from_bootstrap(
-        &semaffore_config::Bootstrap::from_yaml(&yaml).unwrap(),
-        &|_| None,
-    )
-    .await
-    .unwrap()
+    from_bootstrap::from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
+        .await
+        .unwrap()
 }
 
 async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
@@ -1144,7 +1137,6 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
 #[tokio::test]
 async fn the_store_check_has_a_root_span_until_it_passes() {
-    use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Store};
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -1172,7 +1164,7 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
     ))
     .unwrap();

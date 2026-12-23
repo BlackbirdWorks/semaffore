@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use semaffore_config::{Flags, Layout, SegmentsDocument};
+use semaffore_config::Layout;
 use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::state::{FlagSetState, SegmentsHandle};
@@ -67,10 +67,10 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
     };
-    let document = must(SegmentsDocument::from_yaml(&segments_file(
+    let document = must(semaffore_testhelpers::segments_document(&segments_file(
         "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
     )));
-    let flags = must(Flags::from_yaml(flags_yaml)).0;
+    let flags = must(semaffore_testhelpers::flags(flags_yaml)).0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
@@ -80,7 +80,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         })
         .collect();
     let segments = Some(SegmentsHandle(Arc::new(setup.build(&document.segments))));
-    FlagSetState::new(
+    semaffore_testhelpers::flag_set(
         "bench".to_owned(),
         Vec::new(),
         (flags, queries),

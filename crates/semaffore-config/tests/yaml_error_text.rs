@@ -1,7 +1,5 @@
 //! A YAML reading error shows the position and the key, never a value of the document (it may be a secret).
 
-use semaffore_config::Bootstrap;
-
 #[test]
 fn a_reading_error_holds_no_value_of_the_document() {
     struct Case {
@@ -27,7 +25,7 @@ fn a_reading_error_holds_no_value_of_the_document() {
         },
     ];
     for case in cases {
-        let err = Bootstrap::from_yaml(case.yaml).unwrap_err();
+        let err = semaffore_testhelpers::bootstrap(case.yaml).unwrap_err();
         for text in [err.to_string(), format!("{err:?}")] {
             assert!(!text.contains(case.value), "{}: {text}", case.name);
             assert!(text.contains("line"), "{}: {text}", case.name);
@@ -37,6 +35,6 @@ fn a_reading_error_holds_no_value_of_the_document() {
 
 #[test]
 fn an_unknown_key_is_named() {
-    let err = Bootstrap::from_yaml("version: 2\nzzUnknown: 1\n").unwrap_err();
+    let err = semaffore_testhelpers::bootstrap("version: 2\nzzUnknown: 1\n").unwrap_err();
     assert!(err.to_string().contains("zzUnknown"), "{err}");
 }

@@ -7,7 +7,6 @@ use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
 use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentStatus;
@@ -33,7 +32,7 @@ fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"
     );
     setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
             .unwrap()
             .segments,
     )

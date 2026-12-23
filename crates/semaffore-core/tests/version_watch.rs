@@ -10,10 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
@@ -50,11 +49,12 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
     let built = setup.build(&doc.segments);
     built.follow_meta().await;
     let handle = SegmentsHandle(Arc::new(built));
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "set".to_owned(),
         Vec::new(),
         (BTreeMap::new(), Queries::default()),
@@ -68,7 +68,7 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
 
 /// Publish the same segments again, as the flag pass does at every pass (it stores a snapshot whether or not a set changed).
 fn republish(registry: &Registry, segments: &Arc<Segments>) {
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "set".to_owned(),
         Vec::new(),
         (BTreeMap::new(), Queries::default()),
@@ -271,8 +271,10 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     let handles: Vec<SegmentsHandle> = [FAST, SLOW]
         .iter()
         .map(|yaml| {
-            let doc =
-                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+            let doc = semaffore_testhelpers::segments_document(
+                &semaffore_testhelpers::segments_file(yaml),
+            )
+            .unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -280,7 +282,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
         .iter()
         .enumerate()
         .map(|(at, handle)| {
-            FlagSetState::new(
+            semaffore_testhelpers::flag_set(
                 format!("set{at}"),
                 Vec::new(),
                 (BTreeMap::new(), Queries::default()),

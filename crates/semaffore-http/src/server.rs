@@ -759,5 +759,3 @@ pub fn ops_service(routes: Router, state: AppState) -> Router {
         .layer(middleware::from_fn(ops_panic_catch))
         .layer(middleware::from_fn_with_state(state, ops_headers_layer))
 }
-
-pub use crate::listen::serve;

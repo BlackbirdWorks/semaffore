@@ -160,7 +160,7 @@ impl Segments {
     ///     normalize: semaffore_core::segments::Normalize::None,
     /// };
     /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
-    /// let file = Arc::new(SegmentsDocument::from_yaml(body).unwrap());
+    /// let file = Arc::new(SegmentsDocument::from_yaml_noting(body).unwrap().0);
     /// let files = [(FileId::new("audiences", "beta.yaml", body.as_bytes()), Arc::clone(&file))];
     /// let segments = setup.build(&file.segments).checked_by_object(&setup, &files);
     /// assert_eq!(segments.checks_of("a").len(), 1);
