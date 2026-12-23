@@ -1,16 +1,16 @@
 //! Usage counting: the port [`UsageSink`] and the [`UsageLedger`] the request path counts into.
 //!
-//! Mirrors semaphore `internal/relay/service/usage/ledger.go`: a request adds one to the counter of a flag (no lock,
-//! no allocation once the flag is known), a drain hands every flag that was used since the last drain over as one
-//! [`UsageRecord`] and starts its counter again from zero. Counters are keyed by flag set name and flag key, not by a
-//! flag set generation, so a count survives a reload of the flag files (as the slots of the Go ledger are shared by
-//! every generation). Nothing is kept on disk and nothing is shared between replicas: the sink adds the records up.
+//! Mirrors semaphore `internal/relay/service/usage/ledger.go`: the counters of a flag set are made when it is
+//! published ([`UsageLedger::retain`]) and held by it, a request adds to them with no lock and no allocation (one add
+//! for an answer that holds the whole flag set), a drain hands every flag that was used since the last drain over as
+//! one [`UsageRecord`] and starts its counter again from zero. Counters are keyed by flag set name and flag key, not by
+//! a flag set generation, so a count survives a reload of the flag files. The counter of a flag that no flag set holds
+//! any more is exported and then dropped. Nothing is kept on disk and nothing is shared between replicas: the sink adds
+//! the records up.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use arc_swap::ArcSwap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 
 use crate::source::BoxFuture;
@@ -102,7 +102,111 @@ struct Slot {
     last: AtomicI64,
 }
 
-type Table = HashMap<String, HashMap<String, Arc<Slot>>>;
+impl Slot {
+    fn add(&self, by: i64, now: i64) {
+        self.last.fetch_max(now, Ordering::Relaxed);
+        self.count.fetch_add(by, Ordering::Relaxed);
+    }
+}
+
+/// The counters of the flags of one flag set, made by [`UsageLedger::retain`] (semaphore `usage.Set`).
+///
+/// Immutable but for its counts: many requests read it at once, and none of them takes a lock. The flags are released by the first
+/// drain after the last holder outside the ledger has dropped it, so no count can arrive after the release.
+#[derive(Debug)]
+pub struct SetCounters {
+    flag_set: String,
+    index: HashMap<String, Arc<Slot>>,
+    /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
+    /// whole flag set does not depend on its size.
+    all: AtomicI64,
+    all_last: AtomicI64,
+}
+
+impl SetCounters {
+    /// Count one answer at `now` (Unix seconds) that held the flag; a flag the set does not hold is not usage.
+    pub fn count(&self, flag: &str, now: i64) {
+        if let Some(slot) = self.index.get(flag) {
+            slot.add(1, now);
+        }
+    }
+
+    /// Count one answer that held the listed flags, each once; the names that are not flags of the set are left out.
+    /// An empty list is the whole set: it is what a request that names no flag asks for.
+    pub fn count_list(&self, flags: &BTreeSet<String>, now: i64) {
+        if flags.is_empty() {
+            self.count_all(now);
+            return;
+        }
+        for flag in flags {
+            self.count(flag, now);
+        }
+    }
+
+    /// Count one answer that held every flag of the set: one add, whatever the number of flags.
+    pub fn count_all(&self, now: i64) {
+        self.all_last.fetch_max(now, Ordering::Relaxed);
+        self.all.fetch_add(1, Ordering::Release);
+    }
+
+    /// Whether the set holds exactly these flags (distinct names): a generation with the same flags takes it over.
+    pub(crate) fn holds_all<'a>(
+        &self,
+        size: usize,
+        mut flags: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        self.index.len() == size && flags.all(|flag| self.index.contains_key(flag))
+    }
+
+    /// Add the count of the whole answers to every flag, and start that count again.
+    fn fold(&self) {
+        let whole = self.all.swap(0, Ordering::Acquire);
+        if whole == 0 {
+            return;
+        }
+        let last = self.all_last.load(Ordering::Relaxed);
+        for slot in self.index.values() {
+            slot.add(whole, last);
+        }
+    }
+}
+
+/// The counter of one flag as the ledger keeps it.
+#[derive(Debug, Default)]
+struct Held {
+    slot: Arc<Slot>,
+    /// Number of live [`SetCounters`] that hold the slot.
+    refs: usize,
+    /// Set by a drain that found the slot unused and unheld.
+    idle: bool,
+}
+
+/// What the publishers of flag sets and the drain share; no request touches it.
+#[derive(Debug, Default)]
+struct Book {
+    slots: BTreeMap<String, BTreeMap<String, Held>>,
+    sets: Vec<Arc<SetCounters>>,
+}
+
+impl Book {
+    /// Fold every set, and give back the flags of the sets that nothing but the ledger holds.
+    fn fold_sets(&mut self) {
+        let slots = &mut self.slots;
+        self.sets.retain_mut(|set| {
+            // unique: every holder has dropped it, and `get_mut` makes their last counts visible here
+            let live = Arc::get_mut(set).is_none();
+            set.fold();
+            if !live && let Some(flags) = slots.get_mut(&set.flag_set) {
+                for flag in set.index.keys() {
+                    if let Some(held) = flags.get_mut(flag) {
+                        held.refs = held.refs.saturating_sub(1);
+                    }
+                }
+            }
+            live
+        });
+    }
+}
 
 /// The counters of the flags of the relay.
 ///
@@ -112,8 +216,9 @@ type Table = HashMap<String, HashMap<String, Arc<Slot>>>;
 /// use semaffore_core::usage::{UsageLedger, UsageRecord};
 ///
 /// let ledger = UsageLedger::new();
-/// ledger.count("default", "feature-a", 1_700_000_000);
-/// ledger.count("default", "feature-a", 1_700_000_005);
+/// let counters = ledger.retain("default", std::iter::once("feature-a"));
+/// counters.count("feature-a", 1_700_000_000);
+/// counters.count_all(1_700_000_005);
 /// assert_eq!(
 ///     ledger.drain(),
 ///     vec![UsageRecord {
@@ -127,9 +232,8 @@ type Table = HashMap<String, HashMap<String, Arc<Slot>>>;
 /// ```
 #[derive(Debug, Default)]
 pub struct UsageLedger {
-    table: ArcSwap<Table>,
-    /// Taken only to add a flag that has no counter yet, never to count.
-    grow: Mutex<()>,
+    book: Mutex<Book>,
+    registrations: AtomicU64,
 }
 
 impl UsageLedger {
@@ -139,58 +243,82 @@ impl UsageLedger {
         Self::default()
     }
 
-    /// Count one answer of a flag at `now` (Unix seconds). A known flag costs one atomic load, two lookups and two
-    /// atomic updates: no lock and no allocation.
-    pub fn count(&self, flag_set: &str, flag: &str, now: i64) {
-        let table = self.table.load();
-        let slot = table.get(flag_set).and_then(|flags| flags.get(flag));
-        match slot {
-            Some(slot) => Self::add(slot, 1, now),
-            None => self.add_flag(flag_set, flag, now),
+    fn book(&self) -> MutexGuard<'_, Book> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The counters of the named flags of a flag set (semaphore `Retain`): called when a flag set is published, never
+    /// by a request. The counter of a flag that an earlier generation held is the same one.
+    #[must_use]
+    pub fn retain<'a>(
+        &self,
+        flag_set: &str,
+        flags: impl Iterator<Item = &'a str>,
+    ) -> Arc<SetCounters> {
+        let mut book = self.book();
+        let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
+        let mut index = HashMap::with_capacity(flags.size_hint().0);
+        for flag in flags {
+            index.entry(flag.to_owned()).or_insert_with(|| {
+                let held = held_flags.entry(flag.to_owned()).or_default();
+                held.refs = held.refs.saturating_add(1);
+                held.idle = false;
+                Arc::clone(&held.slot)
+            });
         }
+        let set = Arc::new(SetCounters {
+            flag_set: flag_set.to_owned(),
+            index,
+            all: AtomicI64::new(0),
+            all_last: AtomicI64::new(0),
+        });
+        book.sets.push(Arc::clone(&set));
+        drop(book);
+        self.registrations.fetch_add(1, Ordering::Relaxed);
+        set
     }
 
-    fn add(slot: &Slot, by: i64, now: i64) {
-        slot.count.fetch_add(by, Ordering::Relaxed);
-        slot.last.fetch_max(now, Ordering::Relaxed);
+    /// Number of flags the ledger keeps a counter for: the flags of the live flag sets, and the removed ones that are
+    /// not dropped yet (semaphore `Stats.Flags`).
+    #[must_use]
+    pub fn counters(&self) -> usize {
+        self.book().slots.values().map(BTreeMap::len).sum()
     }
 
-    fn add_flag(&self, flag_set: &str, flag: &str, now: i64) {
-        let _guard = self.grow.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = self.table.load_full();
-        let existing = current.get(flag_set).and_then(|flags| flags.get(flag));
-        if let Some(slot) = existing {
-            Self::add(slot, 1, now);
-            return;
-        }
-        let mut next: Table = (*current).clone();
-        let slot = Arc::new(Slot::default());
-        Self::add(&slot, 1, now);
-        next.entry(flag_set.to_owned())
-            .or_default()
-            .insert(flag.to_owned(), slot);
-        self.table.store(Arc::new(next));
+    /// Number of times the counters of a flag set were made ([`Self::retain`]).
+    #[must_use]
+    pub fn registrations(&self) -> u64 {
+        self.registrations.load(Ordering::Relaxed)
     }
 
-    /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters again.
+    /// Hand over every flag used since the last drain, in flag set then flag order, and start the counters again. A
+    /// flag that no flag set holds keeps its counter for one whole drain without use, then it is dropped (semaphore
+    /// `retire`).
     #[must_use]
     pub fn drain(&self) -> Vec<UsageRecord> {
-        let table = self.table.load();
+        let mut book = self.book();
+        book.fold_sets();
         let mut out = Vec::new();
-        for (flag_set, flags) in table.iter() {
-            for (flag, slot) in flags {
-                let count = slot.count.swap(0, Ordering::Relaxed);
+        book.slots.retain(|flag_set, flags| {
+            flags.retain(|flag, held| {
+                let count = held.slot.count.swap(0, Ordering::Relaxed);
                 if count > 0 {
+                    held.idle = false;
                     out.push(UsageRecord {
                         flag_set: flag_set.clone(),
                         flag: flag.clone(),
                         count,
-                        last_used: slot.last.load(Ordering::Relaxed),
+                        last_used: held.slot.last.load(Ordering::Relaxed),
                     });
+                    return true;
                 }
-            }
-        }
-        out.sort_by(|a, b| (&a.flag_set, &a.flag).cmp(&(&b.flag_set, &b.flag)));
+                let gone = held.refs == 0 && held.idle;
+                held.idle = held.refs == 0;
+                !gone
+            });
+            !flags.is_empty()
+        });
+        drop(book);
         out
     }
 }

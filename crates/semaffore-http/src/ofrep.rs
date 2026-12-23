@@ -522,10 +522,10 @@ pub async fn evaluate_one(
             },
         );
     };
-    if let (Some(ledger), Some(set)) = (&state.settings.usage, &set) {
+    if let Some(counters) = set.as_deref().and_then(FlagSetState::counters) {
         // every answer that holds the flag counts, an error and a disabled flag too (Go `countUsage` runs before the
         // reason is read)
-        ledger.count(&set.name, &flag_key, state.clock.now().as_second());
+        counters.count(&flag_key, state.clock.now().as_second());
     }
     if outcome.reason == Reason::Error {
         return json_body(
@@ -577,16 +577,9 @@ pub(crate) fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
 
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
 /// and it counts as well when the client answers 304: it holds the answer and uses its flags.
-fn count_usage<'a>(
-    state: &AppState,
-    set: Option<&FlagSetState>,
-    keys: impl Iterator<Item = &'a str>,
-) {
-    if let (Some(ledger), Some(set)) = (&state.settings.usage, set) {
-        let now = state.clock.now().as_second();
-        for key in keys {
-            ledger.count(&set.name, key, now);
-        }
+fn count_usage(state: &AppState, set: Option<&FlagSetState>, wanted: &BTreeSet<String>) {
+    if let Some(counters) = set.and_then(FlagSetState::counters) {
+        counters.count_list(wanted, state.clock.now().as_second());
     }
 }
 
@@ -695,9 +688,7 @@ pub async fn evaluate_bulk(
     if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
         && let Some(response) = memo.not_modified(key, &headers)
     {
-        let held = set.flags.keys().map(String::as_str);
-        let held = held.filter(|key| wanted.is_empty() || wanted.contains(*key));
-        count_usage(&state, Some(set), held);
+        count_usage(&state, Some(set), &wanted);
         return response;
     }
     let outcomes = match &set {
@@ -711,7 +702,7 @@ pub async fn evaluate_bulk(
         Attr::Int(i64::try_from(outcomes.len()).unwrap_or(i64::MAX)),
     );
     drop(span);
-    count_usage(&state, set.as_deref(), outcomes.iter().map(|(key, _)| *key));
+    count_usage(&state, set.as_deref(), &wanted);
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
     let flags = outcomes
         .iter()

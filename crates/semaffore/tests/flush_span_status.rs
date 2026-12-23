@@ -16,6 +16,13 @@ use semaffore_core::usage::{
 };
 use semaffore_otel::{OtelTracer, Settings};
 
+/// One answer of one flag, counted as a published flag set counts it.
+fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
 struct NoWait;
 
 impl Waiter for NoWait {
@@ -113,7 +120,7 @@ async fn flush_span_of(sink: Sink) -> opentelemetry_sdk::trace::SpanData {
         FlushSettings::default(),
     ));
     flusher.set_tracer(tracer);
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     let task = Arc::clone(&flusher);
     // a spawned task, as the relay runs it: a panic ends the task, not the row
     let _ = tokio::spawn(async move { task.flush(&NoWait).await }).await;
@@ -216,7 +223,7 @@ async fn a_flush_blocked_by_an_unsettled_set_is_an_error() {
         FlushSettings::default(),
     );
     flusher.set_tracer(tracer);
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     flusher.flush(&NoWait).await;
     // nothing new is owed: the second flush only asks the store about the parked chunk
     flusher.flush(&NoWait).await;
@@ -244,7 +251,7 @@ async fn a_flush_cut_by_shutdown_is_no_error() {
         FlushSettings::default(),
     );
     flusher.set_tracer(tracer);
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     {
         let mut fut = std::pin::pin!(flusher.flush(&NoWait));
         let waker = std::task::Waker::noop();
