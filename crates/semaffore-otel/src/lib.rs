@@ -12,7 +12,7 @@ mod sampler;
 mod tracer;
 mod variables;
 
-pub use metrics::{RuntimeMetrics, metrics_enabled, parse_cpu_seconds, ticks_to_f64};
+pub use metrics::{RuntimeMetrics, metrics_enabled, ticks_to_f64};
 pub use propagator::{build_propagator, propagator_fields};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;
@@ -96,24 +96,6 @@ pub(crate) fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<St
         .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
         .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
         .map_or_default(parse_headers)
-}
-
-/// Return the sorted, deduplicated header names configured for trace exports (never values).
-///
-/// Matches Go `headerNames`: reads `OTEL_EXPORTER_OTLP_TRACES_HEADERS` if set, otherwise
-/// `OTEL_EXPORTER_OTLP_HEADERS`.
-///
-/// ```
-/// use semaffore_otel::{Variables, header_names};
-///
-/// let vars = Variables::read(|name| {
-///     (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "x-team=core,x-env=dev".to_owned())
-/// });
-/// assert_eq!(header_names(&vars), vec!["x-env", "x-team"]);
-/// ```
-#[must_use]
-pub fn header_names(variables: &Variables) -> Vec<String> {
-    export_headers("TRACES", variables).into_keys().collect()
 }
 
 /// The resource of the relay, built without reading process environment globals.

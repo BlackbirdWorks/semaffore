@@ -96,7 +96,7 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
         let yaml = format!(
             "segments:\n  - {{name: big, connection: c, mode: lookup{lru}}}\n  - {{name: other, connection: c, mode: lookup}}\n"
         );
-        let definitions = SegmentsDocument::from_yaml(&yaml)
+        let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
             .map_or_else(|_| Vec::new(), |document| document.segments);
         let store: Arc<dyn Store> = Arc::new(All);
         let setup = SegmentSetup {

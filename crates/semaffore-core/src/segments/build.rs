@@ -156,7 +156,7 @@ impl Segments {
     ///     lru: None,
     ///     max_id: 0,
     /// };
-    /// let body = "segments:\n  - {name: beta, connection: a, mode: lookup}\n";
+    /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
     /// let file = Arc::new(SegmentsDocument::from_yaml(body).unwrap());
     /// let files = [(FileId::new("audiences", "beta.yaml", body.as_bytes()), Arc::clone(&file))];
     /// let segments = setup.build(&file.segments).checked_by_object(&setup, &files);

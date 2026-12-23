@@ -702,11 +702,9 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(
-        "segments:\n\
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n\
          - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n\
-         - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: true, maxEntries: 100, ttl: 10s, negativeTtl: 10s}, version: {key: ver-look, interval: 1s}}\n",
-    )
+         - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: true, maxEntries: 100, ttl: 10s, negativeTtl: 10s}, version: {key: ver-look, interval: 1s}}\n"))
     .unwrap();
     let segments = Arc::new(setup.build(&doc.segments));
     let set_state = FlagSetState::new(
@@ -767,9 +765,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(
-        "segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n",
-    )
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
     {
@@ -812,9 +808,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(
-        "segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n",
-    )
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
     .unwrap();
     let segments = setup.build(&doc.segments);
     assert_eq!(
@@ -893,9 +887,9 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
         lru: None,
         max_id: 0,
     };
-    let document = SegmentsDocument::from_yaml(
+    let document = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
-    )
+    ))
     .unwrap();
     let segments = setup.build(&document.segments);
     let mut request = tracer.background(Component::Segments, "test");
@@ -1173,9 +1167,9 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
-    )
+    ))
     .unwrap();
     let segments = setup.build(&doc.segments);
     for _ in 0..4 {

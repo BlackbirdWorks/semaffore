@@ -375,7 +375,11 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
   - {name: flags, connection: v, mode: lookup, layout: keys, onError: unknown}
   - {name: gamma, connection: v, mode: lookup, onError: unknown}
 ";
-    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 type Seen = Vec<((&'static str, &'static str), (SegmentState, bool))>;

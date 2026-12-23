@@ -107,7 +107,11 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
             "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {}, lru: {{hold: false}}}}\n",
             case.on_error
         );
-        let segments = setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments);
+        let segments = setup.build(
+            &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+                .unwrap()
+                .segments,
+        );
         let out = segments.prefetch_traced(&[("s", "u")], &Trace::off()).await;
         let state = out.state("s", Some(&serde_json::json!("u")));
         assert_eq!(state, case.want, "{}", case.name);
@@ -194,7 +198,11 @@ async fn a_timeout_of_any_command_is_the_timeout_of_the_call() {
             max_id: 0,
         };
         let yaml = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}}\n  - {name: t, connection: a, mode: lookup, lru: {hold: false}}\n";
-        let segments = setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments);
+        let segments = setup.build(
+            &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+                .unwrap()
+                .segments,
+        );
         let tally = segments
             .prefetch_traced(&[("s", "u"), ("t", "u")], &Trace::off())
             .await

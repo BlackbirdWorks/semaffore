@@ -90,7 +90,8 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
     let handles: Vec<SegmentsHandle> = documents
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc =
+                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();

@@ -49,7 +49,11 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
   - {{name: err-unknown, connection: v, mode: lookup, onError: unknown}}
 "
     );
-    setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 fn text(line: &Value, field: &str) -> String {

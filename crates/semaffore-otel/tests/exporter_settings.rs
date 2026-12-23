@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_core::trace::{Component, Tracer};
-use semaffore_otel::{OtelTracer, Settings, Variables, header_names};
+use semaffore_otel::{OtelTracer, Settings, Variables};
 
 fn decode(text: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -83,10 +83,8 @@ fn otlp_headers_reach_collector_and_signal_headers_win() {
         name: &'static str,
         general: Option<String>,
         traces: Option<String>,
-        want_header_name: &'static str,
-        want_header_val: String,
-        absent_val: Option<String>,
-        want_names: &'static [&'static str],
+        want_headers: Vec<(&'static str, String)>,
+        absent: Vec<String>,
     }
     let general_val = decode("Z2VuZXJhbC1oZWFkZXItdmFs");
     let signal_val = decode("c2lnbmFsLWhlYWRlci12YWw=");
@@ -95,19 +93,15 @@ fn otlp_headers_reach_collector_and_signal_headers_win() {
             name: "general headers sent when signal header unset",
             general: Some(format!("x-team={general_val},x-env=dev")),
             traces: None,
-            want_header_name: "x-team",
-            want_header_val: general_val.clone(),
-            absent_val: None,
-            want_names: &["x-env", "x-team"],
+            want_headers: vec![("x-team", general_val.clone()), ("x-env", "dev".to_owned())],
+            absent: Vec::new(),
         },
         Case {
             name: "signal headers override general headers",
             general: Some(format!("x-team={general_val}")),
             traces: Some(format!("x-trace-key={signal_val}")),
-            want_header_name: "x-trace-key",
-            want_header_val: signal_val,
-            absent_val: Some(general_val),
-            want_names: &["x-trace-key"],
+            want_headers: vec![("x-trace-key", signal_val)],
+            absent: vec!["x-team:".to_owned(), general_val],
         },
     ];
     for case in cases {
@@ -119,8 +113,6 @@ fn otlp_headers_reach_collector_and_signal_headers_win() {
             pairs.push(("OTEL_EXPORTER_OTLP_TRACES_HEADERS", t));
         }
         let variables = vars(&pairs);
-        let want_names: Vec<String> = case.want_names.iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(header_names(&variables), want_names, "{}", case.name);
         let (endpoint, rx, handle) = collector_once();
         let tracer = OtelTracer::otlp(&settings(Some(endpoint), variables)).unwrap();
         drop(tracer.background(Component::FlagSource, "poll"));
@@ -128,18 +120,16 @@ fn otlp_headers_reach_collector_and_signal_headers_win() {
         let head = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle.join().unwrap();
         let lower = head.to_ascii_lowercase();
-        assert!(
-            lower.contains(&format!(
-                "{}: {}",
-                case.want_header_name,
-                case.want_header_val.to_ascii_lowercase()
-            )),
-            "{}: missing expected header in request head",
-            case.name
-        );
-        if let Some(absent) = case.absent_val {
+        for (name, value) in &case.want_headers {
             assert!(
-                !head.contains(&absent),
+                lower.contains(&format!("{name}: {}", value.to_ascii_lowercase())),
+                "{}: missing header {name} in request head",
+                case.name
+            );
+        }
+        for absent in &case.absent {
+            assert!(
+                !lower.contains(&absent.to_ascii_lowercase()),
                 "{}: general header leaked",
                 case.name
             );

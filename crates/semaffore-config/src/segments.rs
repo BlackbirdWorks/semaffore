@@ -143,19 +143,17 @@ pub struct SegmentsDocument {
 }
 
 impl SegmentsDocument {
-    /// Read and validate a YAML segments file.
+    /// Read and validate a YAML segments file as the relay reads it: `apiVersion` and `kind` must be there
+    /// (`flagspec.UnmarshalSegments`).
     ///
     /// # Errors
     /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        let (doc, _, _) = Self::read(text)?;
-        doc.validate()?;
-        Ok(doc)
+        Self::from_yaml_noting(text).map(|(doc, _)| doc)
     }
 
-    /// As [`SegmentsDocument::from_yaml`] for a file as the relay reads it: `apiVersion` and `kind` must be there
-    /// (`flagspec.UnmarshalSegments`), and the result tells the keys the document does not know ([`UnknownKeys`], as
-    /// `segments[0].onEror`, never a value). Such a key is not an error.
+    /// As [`SegmentsDocument::from_yaml`], and the result also tells the keys the document does not know
+    /// ([`UnknownKeys`], as `segments[0].onEror`, never a value). Such a key is not an error.
     ///
     /// # Errors
     /// A decode error, or [`ConfigError::Invalid`] with the path of the broken field.

@@ -89,7 +89,7 @@ fn gated() -> (Arc<Gated>, Segments) {
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
-    let definitions = SegmentsDocument::from_yaml(DOCUMENT)
+    let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
         .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     (store, segments)
@@ -242,8 +242,8 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
     let yaml = "segments:\n  - {name: s, connection: c, mode: lookup, lru: {enabled: false, hold: false}}\n  - {name: t, connection: c, mode: lookup, onError: member, lru: {enabled: false, hold: false}}\n";
-    let definitions =
-        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+    let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+        .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     let ids = [("s", "u"), ("t", "u")];
     let states = |got: &Prefetched| {
@@ -291,8 +291,8 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
     let yaml = "segments:\n  - {name: a, connection: hung, mode: lookup, lru: {hold: false}}\n  - {name: b, connection: healthy, mode: lookup, lru: {hold: false}}\n";
-    let definitions =
-        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+    let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+        .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     let ids = [("a", "alice"), ("b", "alice")];
     let healthy_ids = [("b", "alice")];

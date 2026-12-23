@@ -31,7 +31,11 @@ fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
     let yaml = format!(
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"
     );
-    setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 /// How the store and the set got to the state a row asks about.

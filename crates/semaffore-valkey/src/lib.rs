@@ -1541,27 +1541,6 @@ impl ValkeyStore {
         }
     }
 
-    /// Runs one command and returns its error classified: for writes against a replica this is
-    /// [`StoreError::ReadOnly`]. The reply is dropped. Not retried.
-    ///
-    /// # Errors
-    /// [`StoreError`] when the command fails.
-    pub async fn command(&self, args: &[&str]) -> Result<(), StoreError> {
-        let mut pipeline = pipe();
-        let Some((name, rest)) = args.split_first() else {
-            return Err(StoreError::Protocol);
-        };
-        pipeline.cmd(name);
-        for arg in rest {
-            pipeline.arg(*arg);
-        }
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(self.refusal(classify(&err))),
-            Err(_) => Err(StoreError::Unavailable),
-        }
-    }
-
     /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
     /// code of its error reply (`None` for a command that was applied): a command refused inside an applied `EXEC`
     /// (for example `WRONGTYPE`) does not fail the others. A refusal of the whole transaction is judged by its code

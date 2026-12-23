@@ -315,7 +315,8 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
-        let parsed = SegmentsDocument::from_yaml(DOCUMENT).unwrap();
+        let parsed =
+            SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT)).unwrap();
         let segments = setup.build(&parsed.segments);
         let mut now = 0;
         for (at, step) in case.steps.into_iter().enumerate() {
@@ -353,7 +354,11 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     store.down.store(true, Ordering::SeqCst);
     segments.prefetch_traced(&[("s", "bob")], &OFF).await;
     clock.advance(COOLDOWN);
@@ -450,7 +455,11 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     let ask = async || {
         let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
         (

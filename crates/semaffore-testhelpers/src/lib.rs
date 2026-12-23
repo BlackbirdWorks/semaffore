@@ -777,3 +777,14 @@ pub fn end_place(places: &Places, place: usize, failures: &[usize]) {
         refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
     }
 }
+
+/// `body`, a `segments:` block, as a segments file the relay reads: with `apiVersion` and `kind`.
+///
+/// ```
+/// let file = semaffore_testhelpers::segments_file("segments: []\n");
+/// assert!(semaffore_config::SegmentsDocument::from_yaml(&file).is_ok());
+/// ```
+#[must_use]
+pub fn segments_file(body: &str) -> String {
+    format!("apiVersion: semaphore/v1\nkind: Segments\n{body}")
+}

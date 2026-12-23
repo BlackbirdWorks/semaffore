@@ -46,7 +46,7 @@ fn segments(yaml: &str, store: &Arc<MemoryStore>) -> Segments {
 }
 
 fn file(yaml: &str) -> Arc<SegmentsDocument> {
-    Arc::new(SegmentsDocument::from_yaml(yaml).unwrap())
+    Arc::new(SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap())
 }
 
 /// The segments of a flag set that reads `files`, as the loader makes them.

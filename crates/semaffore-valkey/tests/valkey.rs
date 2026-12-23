@@ -288,7 +288,11 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
         lru: None,
         max_id: 0,
     };
-    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool) {
@@ -585,7 +589,8 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     // finding: GLIDE 0.10 sends a batch to the primary even with a replica read strategy
     let _ = replica.calls("smismember") - replica_before;
     // a write goes to the primary (never READONLY) and reaches the replica
-    assert_eq!(store.command(&["SADD", &key, "dora"]).await, Ok(()));
+    let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
+    assert_eq!(store.transaction(&[add]).await, Ok(vec![None]));
     wait_replicated(&primary, 10_000).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "dora"]), "1");
 }
@@ -1083,12 +1088,10 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retri
     assert!(store.wait_up(Duration::from_secs(20)).await);
     let before = replica.calls("sadd");
     for _ in 0..3 {
-        assert_eq!(
-            store
-                .command(&["SADD", "semaphore:segment:s", "dora"])
-                .await,
-            Err(StoreError::ReadOnly)
-        );
+        let add = ["SADD", "semaphore:segment:s", "dora"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(store.transaction(&[add]).await, Err(WriteError::ReadOnly));
     }
     // the client counted each refusal; a refused write is no call in the server stats and changes nothing
     assert_eq!(store.read_only_refusals(), 3);
@@ -3751,7 +3754,11 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         max_id: 0,
     };
     let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
-    let segments = setup.build(&SegmentsDocument::from_yaml(defs).unwrap().segments);
+    let segments = setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(defs))
+            .unwrap()
+            .segments,
+    );
     let member = (SegmentState::Member, false);
     assert_eq!(state(&segments, "s", "alice").await, member);
 

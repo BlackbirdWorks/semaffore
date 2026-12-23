@@ -49,7 +49,7 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
     let built = setup.build(&doc.segments);
     built.follow_meta().await;
     let handle = SegmentsHandle(Arc::new(built));
@@ -270,7 +270,8 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     let handles: Vec<SegmentsHandle> = [FAST, SLOW]
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc =
+                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
