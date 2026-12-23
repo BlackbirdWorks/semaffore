@@ -412,13 +412,18 @@ impl Flusher {
                 blocked.insert(flag_set);
                 continue;
             }
-            let Some(chunk) = self.unpark(attempt) else {
-                continue;
-            };
             match settlement {
-                Settlement::Applied => self.accepted(&chunk.records),
-                Settlement::Expired => self.unconfirmed(&chunk.records),
-                Settlement::NotApplied => self.keep(&chunk.records),
+                Settlement::Applied => {
+                    if let Some(chunk) = self.unpark(attempt) {
+                        self.accepted(&chunk.records);
+                    }
+                }
+                Settlement::Expired => {
+                    if let Some(chunk) = self.unpark(attempt) {
+                        self.unconfirmed(&chunk.records);
+                    }
+                }
+                Settlement::NotApplied => self.owe_parked(attempt),
                 Settlement::Unknown => {}
             }
         }
@@ -429,6 +434,15 @@ impl Flusher {
         let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
         let at = parked.iter().position(|chunk| chunk.attempt == attempt)?;
         Some(parked.remove(at))
+    }
+
+    /// A parked chunk that was not applied is owed again. It moves under the lock of `owed`, taken first as in
+    /// [`Flusher::state`], so that a concurrent reader sees its records once.
+    fn owe_parked(&self, attempt: AttemptId) {
+        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(chunk) = self.unpark(attempt) {
+            owed.extend(chunk.records);
+        }
     }
 
     fn accepted(&self, records: &[UsageRecord]) {
