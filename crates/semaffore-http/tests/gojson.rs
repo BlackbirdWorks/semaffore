@@ -103,3 +103,12 @@ fn encodes_as_go_does() {
         assert_eq!(got, case.want, "{}", case.name);
     }
 }
+
+/// The bytes that lead the line separators lead other signs too: those stay, and so does text with nothing to escape.
+#[test]
+fn text_with_nothing_to_escape_is_written_as_it_is() {
+    for text in ["plain \u{e9}", "\u{20ac} 5 \u{2030}"] {
+        let got = String::from_utf8(to_vec(&Value::from(text)).unwrap()).unwrap();
+        assert_eq!(got, format!("\"{text}\""), "{text}");
+    }
+}

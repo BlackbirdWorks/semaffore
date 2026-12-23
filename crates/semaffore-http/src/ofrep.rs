@@ -13,7 +13,6 @@ use http_body_util::LengthLimitError;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
-use sha1::{Digest, Sha1};
 
 use crate::auth::{Refusal, authenticate};
 use crate::configsync;
@@ -29,6 +28,8 @@ const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const DEFAULT_RULE: &str = "semaphore_defaultRule";
 const SEGMENT_STATUS: &str = "semaphore_segmentStatus";
 const MAX_CONVERT_DEPTH: u8 = 16;
+/// The room the buffer of a bulk answer starts with for each flag: a usual item with a little metadata.
+const BULK_ITEM_BYTES: usize = 192;
 
 #[derive(Serialize)]
 struct Single<'a> {
@@ -490,8 +491,9 @@ pub async fn evaluate_one(
 }
 
 fn tag_of(body: &[u8]) -> String {
-    let digest = Sha1::digest(body);
-    let hex = semaffore_core::text::hex(&digest);
+    // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
+    let hex = semaffore_core::text::hex(digest.as_ref());
     format!("\"{}-{hex}\"", body.len())
 }
 
@@ -522,6 +524,40 @@ async fn checked_set(
         return flag_set_of(state, headers);
     }
     Ok(set)
+}
+
+/// One flag of a bulk answer; the metadata moves out of the outcome.
+fn item<'a>(key: &'a str, outcome: &'a mut Outcome, legacy_only: bool) -> Item<'a> {
+    let held = std::mem::take(&mut outcome.metadata);
+    let failed = outcome.reason == Reason::Error;
+    let mut metadata = if failed {
+        Map::new()
+    } else {
+        document_metadata(held)
+    };
+    if outcome.reason == Reason::Default && !legacy_only {
+        metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
+    }
+    if !failed {
+        add_segment_status(&mut metadata, outcome, legacy_only);
+    }
+    Item {
+        key,
+        value: if matches!(outcome.reason, Reason::Disabled | Reason::Error) {
+            None
+        } else {
+            outcome.value.as_ref()
+        },
+        reason: if failed {
+            "ERROR"
+        } else {
+            ofrep_reason(outcome.reason)
+        },
+        variant: if failed { "" } else { &outcome.variation },
+        metadata,
+        error_code: failed.then(|| error_code(outcome)),
+        error_details: failed.then(|| details(outcome.error_code, key)),
+    }
 }
 
 /// `POST /ofrep/v1/evaluate/flags`.
@@ -584,42 +620,12 @@ pub async fn evaluate_bulk(
             ledger.count(&set.name, key, now);
         }
     }
+    let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
     let flags = outcomes
         .iter_mut()
-        .map(|(key, outcome)| {
-            let held = std::mem::take(&mut outcome.metadata);
-            let failed = outcome.reason == Reason::Error;
-            let mut metadata = if failed {
-                Map::new()
-            } else {
-                document_metadata(held)
-            };
-            if outcome.reason == Reason::Default && !legacy_only {
-                metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
-            }
-            if !failed {
-                add_segment_status(&mut metadata, outcome, legacy_only);
-            }
-            Item {
-                key,
-                value: if matches!(outcome.reason, Reason::Disabled | Reason::Error) {
-                    None
-                } else {
-                    outcome.value.as_ref()
-                },
-                reason: if failed {
-                    "ERROR"
-                } else {
-                    ofrep_reason(outcome.reason)
-                },
-                variant: if failed { "" } else { &outcome.variation },
-                metadata,
-                error_code: failed.then(|| error_code(outcome)),
-                error_details: failed.then(|| details(outcome.error_code, key)),
-            }
-        })
+        .map(|(key, outcome)| item(key, outcome, legacy_only))
         .collect();
-    let mut bytes = crate::gojson::to_vec(&Bulk { flags }).unwrap_or_default();
+    let mut bytes = crate::gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
     let tag_value =

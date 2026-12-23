@@ -13,6 +13,7 @@ mod meta;
 mod probe;
 mod store;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +22,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
+use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm, subject_of};
 use serde_json::Value;
 
 use flight::{Flights, Lead, Part, Told};
@@ -508,8 +509,37 @@ pub struct MetaStatus {
 /// The answers of one prefetch, read by the rules engine.
 #[derive(Debug, Default)]
 pub struct Prefetched {
-    answers: HashMap<(String, String), Answer>,
+    answers: Answers,
     tally: Tally,
+}
+
+/// Answers by segment name, then by id, so a lookup borrows both.
+#[derive(Debug, Default)]
+struct Answers(HashMap<String, HashMap<String, Answer>>);
+
+impl Answers {
+    fn get(&self, segment: &str, id: &str) -> Option<&Answer> {
+        self.0.get(segment)?.get(id)
+    }
+
+    fn insert(&mut self, segment: &str, id: &str, answer: Answer) {
+        if let Some(ids) = self.0.get_mut(segment) {
+            ids.insert(id.to_owned(), answer);
+        } else {
+            let ids = HashMap::from([(id.to_owned(), answer)]);
+            self.0.insert(segment.to_owned(), ids);
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        for (segment, ids) in other.0 {
+            self.0.entry(segment).or_default().extend(ids);
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Answer> {
+        self.0.values().flat_map(HashMap::values)
+    }
 }
 
 /// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
@@ -587,41 +617,37 @@ impl Answer {
     }
 }
 
+impl Prefetched {
+    /// The answer of a pair; a rule asks several times for each, so nothing is allocated.
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> Option<&Answer> {
+        let id = id_of(subject?)?;
+        self.answers.get(segment, &id)
+    }
+}
+
 impl SegmentLookup for Prefetched {
     /// An attribute that is no identifier, and a pair that was not asked (a segment nobody defines), is not a member.
     fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
-        let Some(id) = subject.and_then(segment_id) else {
-            return SegmentState::NotMember;
-        };
-        self.answers
-            .get(&(segment.to_owned(), id))
+        self.answer(segment, subject)
             .map_or(SegmentState::NotMember, |answer| answer.state)
     }
 
     fn asked(&self, segment: &str, subject: Option<&Value>) -> bool {
-        subject
-            .and_then(segment_id)
-            .is_some_and(|id| self.answers.contains_key(&(segment.to_owned(), id)))
+        self.answer(segment, subject).is_some()
     }
 
     fn failed(&self, segment: &str, subject: Option<&Value>) -> bool {
-        subject
-            .and_then(segment_id)
-            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+        self.answer(segment, subject)
             .is_some_and(|answer| answer.failed)
     }
 
     fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
-        subject
-            .and_then(segment_id)
-            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+        self.answer(segment, subject)
             .is_some_and(|answer| answer.unconfigured)
     }
 
     fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
-        subject
-            .and_then(segment_id)
-            .and_then(|id| self.answers.get(&(segment.to_owned(), id)))
+        self.answer(segment, subject)
             .is_some_and(|answer| answer.stale)
     }
 }
@@ -630,16 +656,21 @@ impl SegmentLookup for Prefetched {
 /// string, an integer, a float that holds a whole number. Anything else is no identifier.
 #[must_use]
 pub fn segment_id(value: &Value) -> Option<String> {
+    id_of(value).map(Cow::into_owned)
+}
+
+fn id_of(value: &Value) -> Option<Cow<'_, str>> {
     match value {
-        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::String(text) if !text.is_empty() => Some(Cow::Borrowed(text)),
         Value::Number(number) => {
             if let Some(int) = number.as_i64() {
-                Some(int.to_string())
+                Some(Cow::Owned(int.to_string()))
             } else if let Some(int) = number.as_u64() {
-                Some(int.to_string())
+                Some(Cow::Owned(int.to_string()))
             } else {
                 let float = number.as_f64()?;
-                (float.is_finite() && float.fract() == 0.0).then(|| format!("{float:.0}"))
+                (float.is_finite() && float.fract() == 0.0)
+                    .then(|| Cow::Owned(format!("{float:.0}")))
             }
         }
         _ => None,
@@ -1037,11 +1068,17 @@ impl Segments {
         trace: &Trace,
     ) -> Prefetched {
         let mut pairs: Vec<(&str, String)> = Vec::new();
+        // many flags name the same term: its attribute is read once
+        let mut seen: Vec<&SegmentTerm> = Vec::new();
         for term in terms {
+            if seen.contains(&term) {
+                continue;
+            }
+            seen.push(term);
             if !self.defines(&term.name) {
                 continue;
             }
-            let Some(id) = path_value(ctx, &term.path).as_ref().and_then(segment_id) else {
+            let Some(id) = subject_of(ctx, &term.path).as_ref().and_then(segment_id) else {
                 continue;
             };
             if !pairs.iter().any(|(n, i)| *n == term.name && *i == id) {
@@ -1217,8 +1254,7 @@ impl Segments {
         let mut misses = Vec::new();
         let now = self.clock.elapsed();
         for &(name, raw) in wanted {
-            let key = (name.to_owned(), raw.to_owned());
-            if out.answers.contains_key(&key) {
+            if out.answers.get(name, raw).is_some() {
                 continue;
             }
             if let Some(set) = self.statics.get(name) {
@@ -1227,25 +1263,26 @@ impl Segments {
                 } else {
                     SegmentState::NotMember
                 };
-                out.answers.insert(key, Answer::healthy(state));
+                out.answers.insert(name, raw, Answer::healthy(state));
             } else if self.rejected.contains_key(name) {
                 let answer = Answer {
                     unconfigured: true,
                     ..Answer::healthy(SegmentState::NotMember)
                 };
-                out.answers.insert(key, answer);
+                out.answers.insert(name, raw, answer);
             } else if let Some(snap) = self.snapshots.get(name) {
-                out.answers.insert(key, self.snapshot_state(snap, raw));
+                out.answers
+                    .insert(name, raw, self.snapshot_state(snap, raw));
             } else if let Some(seg) = self.lookups.get(name) {
                 match self.cached_or_miss(name, seg, raw, now) {
                     Ok(Settled::Cached(state)) => {
                         out.tally.hits = out.tally.hits.saturating_add(1);
-                        out.answers.insert(key, Answer::healthy(state));
+                        out.answers.insert(name, raw, Answer::healthy(state));
                     }
                     // an id over the limit is answered, not looked up and not cached: neither a hit nor a miss
                     Ok(Settled::TooLong) => {
                         out.answers
-                            .insert(key, Answer::healthy(SegmentState::NotMember));
+                            .insert(name, raw, Answer::healthy(SegmentState::NotMember));
                     }
                     Err(miss) => misses.push(miss),
                 }
@@ -1289,7 +1326,7 @@ impl Segments {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
                         out.answers
-                            .insert((miss.segment, miss.raw), Answer::healthy(state));
+                            .insert(&miss.segment, &miss.raw, Answer::healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -1339,7 +1376,8 @@ impl Segments {
                 out.tally.note_class(class);
             }
             out.answers.insert(
-                (miss.segment, miss.raw),
+                &miss.segment,
+                &miss.raw,
                 Answer {
                     failed: told.failed,
                     ..Answer::healthy(resolve(seg.spec.on_error, told.state))
@@ -1644,7 +1682,8 @@ impl Segments {
                 });
             }
             out.answers.insert(
-                (miss.segment.clone(), miss.raw.clone()),
+                &miss.segment,
+                &miss.raw,
                 Answer {
                     state: resolve(seg.spec.on_error, state),
                     failed,
@@ -1717,7 +1756,8 @@ impl Segments {
                 });
             }
             out.answers.insert(
-                (miss.segment, miss.raw),
+                &miss.segment,
+                &miss.raw,
                 Answer {
                     failed: true,
                     ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
@@ -1823,19 +1863,6 @@ fn set(states: &mut [SegmentState], cacheable: &mut [bool], at: usize, state: Se
     if let Some(slot) = cacheable.get_mut(at) {
         *slot = true;
     }
-}
-
-/// The value of the attribute at `path` of the context.
-fn path_value(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
-    let term = SegmentTerm {
-        path: path.to_vec(),
-        name: String::new(),
-    };
-    let query = semaffore_rules::Query {
-        root: semaffore_rules::Node::Segment(0),
-        terms: vec![term],
-    };
-    query.subjects(ctx).into_iter().next().flatten()
 }
 
 /// How a round trip of lookups ended: its own failure, or the first failed command.
