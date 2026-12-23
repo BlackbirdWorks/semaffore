@@ -76,16 +76,39 @@ fn is_entity_tag(tag: &str) -> bool {
         })
 }
 
+/// How an answer breaks the document.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Violation {
+    /// The route does not document the status.
+    #[error("the status is not documented")]
+    Status,
+    /// A documented header is missing or wrong.
+    #[error("the header {0} is missing or wrong")]
+    Header(String),
+    /// A body on 304.
+    #[error("a body on 304")]
+    BodyOn304,
+    /// The body is not sent as JSON.
+    #[error("the content type is not application/json")]
+    ContentType,
+    /// The body is not one JSON value.
+    #[error("the body is not one JSON value")]
+    NotJson,
+    /// The body breaks the schema, at these places of the body.
+    #[error("the body breaks the schema at {0:?}")]
+    Schema(Vec<String>),
+}
+
 /// What the document does not allow about `response`.
 ///
 /// # Errors
 ///
-/// The status, a header or the body is not as the document has it; the text says which.
+/// The status, a header or the body is not as the document has it.
 ///
 /// # Panics
 ///
 /// The pinned document cannot be read or one of its schemas does not compile.
-pub fn check(response: &Response<'_>) -> Result<(), String> {
+pub fn check(response: &Response<'_>) -> Result<(), Violation> {
     let path = if response.single {
         SINGLE_PATH
     } else {
@@ -94,7 +117,7 @@ pub fn check(response: &Response<'_>) -> Result<(), String> {
     let status = response.status.to_string();
     let documented = DOCUMENT["paths"][path]["post"]["responses"]
         .get(&status)
-        .ok_or_else(|| format!("{path}: status {status} is not documented"))?;
+        .ok_or(Violation::Status)?;
     for name in documented["headers"]
         .as_object()
         .into_iter()
@@ -102,15 +125,11 @@ pub fn check(response: &Response<'_>) -> Result<(), String> {
     {
         match name.as_str() {
             "ETag" if response.etag.is_some_and(is_entity_tag) => {}
-            _ => {
-                return Err(format!(
-                    "{path} {status}: header {name} is missing or wrong"
-                ));
-            }
+            _ => return Err(Violation::Header(name.clone())),
         }
     }
     if response.status == 304 && !response.body.is_empty() {
-        return Err(format!("{path}: a body on 304"));
+        return Err(Violation::BodyOn304);
     }
     let Some(schema) = documented.pointer("/content/application~1json/schema") else {
         return Ok(());
@@ -119,13 +138,9 @@ pub fn check(response: &Response<'_>) -> Result<(), String> {
         .content_type
         .and_then(|value| value.split(';').next());
     if media_type.map(str::trim) != Some("application/json") {
-        return Err(format!(
-            "{path} {status}: content type {:?}",
-            response.content_type
-        ));
+        return Err(Violation::ContentType);
     }
-    let body: Value = serde_json::from_slice(response.body)
-        .map_err(|error| format!("{path} {status}: not one JSON value: {error}"))?;
+    let body: Value = serde_json::from_slice(response.body).map_err(|_| Violation::NotJson)?;
     // the references of the schema are pointers into the components
     let mut root = schema.clone();
     root["components"] = DOCUMENT["components"].clone();
@@ -135,12 +150,12 @@ pub fn check(response: &Response<'_>) -> Result<(), String> {
         .unwrap();
     let wrong: Vec<String> = validator
         .iter_errors(&body)
-        .map(|error| format!("{}: {error}", error.instance_path()))
+        .map(|error| error.instance_path().to_string())
         .collect();
     if wrong.is_empty() {
         Ok(())
     } else {
-        Err(format!("{path} {status}: {}", wrong.join("; ")))
+        Err(Violation::Schema(wrong))
     }
 }
 

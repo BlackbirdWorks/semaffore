@@ -6,6 +6,8 @@
 
 pub mod ofrep_document;
 
+use ofrep_document::Violation;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
@@ -297,7 +299,13 @@ impl Call<'_> {
         if let Some(tag) = &self.if_none_match {
             request = request.header("if-none-match", tag);
         }
-        let response = request.send().await.unwrap();
+        Answer::read(request.send().await.unwrap(), self.single.is_some()).await
+    }
+}
+
+impl Answer {
+    /// The answer as sent, checked against the OFREP document.
+    async fn read(response: reqwest::Response, single: bool) -> Self {
         let header = |name: &str| {
             response
                 .headers()
@@ -307,13 +315,13 @@ impl Call<'_> {
         let (etag, content_type) = (header("etag"), header("content-type"));
         let status = response.status().as_u16();
         let body = response.bytes().await.unwrap().to_vec();
-        let answer = Answer {
+        let answer = Self {
             status,
             etag,
             content_type,
             body,
         };
-        let checked = ofrep_document::check(&answer.to_check(self.single.is_some()));
+        let checked = ofrep_document::check(&answer.to_check(single));
         assert_eq!(checked, Ok(()), "against the OFREP document");
         answer
     }
@@ -839,82 +847,83 @@ fn the_document_check() {
         etag: Option<&'static str>,
         content_type: &'static str,
         body: &'static str,
-        want: bool,
+        want: Result<(), Violation>,
     }
-    let ok = Case {
+    let ok = || Case {
         name: "",
         single: true,
         status: 200,
         etag: None,
         content_type: "application/json; charset=utf-8",
         body: "",
-        want: true,
+        want: Ok(()),
     };
+    let schema = |at: &str| Err(Violation::Schema(vec![at.to_owned()]));
     let cases = [
         Case {
             name: "a boolean",
             body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            ..ok
+            ..ok()
         },
         Case {
             name: "a whole number is an integer and a float",
             body: r#"{"key":"f","reason":"STATIC","value":3}"#,
-            ..ok
+            ..ok()
         },
         Case {
             name: "an array as an object value",
             body: r#"{"key":"f","reason":"STATIC","value":[1]}"#,
-            ..ok
+            ..ok()
         },
         Case {
             name: "no value",
             body: r#"{"key":"f","reason":"DISABLED"}"#,
-            ..ok
+            ..ok()
         },
         Case {
             name: "a null value",
             body: r#"{"key":"f","reason":"STATIC","value":null}"#,
-            want: false,
-            ..ok
+            want: schema(""),
+            ..ok()
         },
         Case {
             name: "a reason the document lacks",
             body: r#"{"key":"f","reason":"ERROR","value":true}"#,
-            want: false,
-            ..ok
+            want: schema("/reason"),
+            ..ok()
         },
         Case {
             name: "metadata that is an object",
             body: r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
-            want: false,
-            ..ok
+            want: schema("/metadata/a"),
+            ..ok()
         },
         Case {
             name: "not JSON by its type",
             content_type: "text/plain",
             body: r#"{"key":"f","reason":"STATIC","value":true}"#,
-            want: false,
-            ..ok
+            want: Err(Violation::ContentType),
+            ..ok()
         },
         Case {
             name: "a status the document lacks",
             status: 418,
-            want: false,
-            ..ok
+            want: Err(Violation::Status),
+            ..ok()
         },
         Case {
             name: "a bulk answer",
             single: false,
             etag: Some("\"a\""),
             body: r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#,
-            ..ok
+            ..ok()
         },
         Case {
             name: "a bulk answer without a tag",
             single: false,
             body: r#"{"flags":[]}"#,
-            want: false,
-            ..ok
+            want: Err(Violation::Header("ETag".to_owned())),
+            ..ok()
         },
     ];
     for case in cases {
@@ -925,7 +934,7 @@ fn the_document_check() {
             content_type: Some(case.content_type),
             body: case.body.as_bytes(),
         });
-        assert_eq!(got.is_ok(), case.want, "{}: {got:?}", case.name);
+        assert_eq!(got, case.want, "{}", case.name);
     }
 }
 
@@ -1040,7 +1049,8 @@ async fn every_requirement_of_the_document_is_reached() {
         .send()
         .await
         .unwrap();
-    assert_eq!(bearer.status(), StatusCode::OK, "a bearer token");
+    let bearer = Answer::read(bearer, false).await;
+    assert_eq!(bearer.status, StatusCode::OK.as_u16(), "a bearer token");
     reached.insert("security BearerAuth".to_owned());
     relay.stop().await;
 
