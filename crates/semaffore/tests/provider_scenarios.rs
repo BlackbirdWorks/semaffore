@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
-use semaffore_testhelpers::{free_port, signal_target, wait_until};
+use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -48,7 +48,7 @@ const NOT_SERVED: [&str; 4] = [
 /// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(REQUEST_BOUND)
+        .timeout(scaled(REQUEST_BOUND))
         .build()
         .unwrap()
 }
