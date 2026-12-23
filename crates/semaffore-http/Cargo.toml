@@ -32,6 +32,7 @@ tower-service = "0.3"
 tracing = "0.1"
 jiff = { workspace = true, features = ["serde"] }
 lru = "0.18"
+percent-encoding = "2"
 base64.workspace = true
 
 [lints]

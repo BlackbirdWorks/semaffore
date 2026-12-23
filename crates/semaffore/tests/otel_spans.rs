@@ -460,6 +460,23 @@ async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records(
     assert_eq!(path.len(), 2048 + "...[cut: 5001 bytes]".len());
 }
 
+// no key is needed for either, and the span queue is bounded by count only
+#[tokio::test]
+async fn a_long_user_agent_and_a_long_method_are_cut_on_the_span() {
+    let (app, exporter, _tracer) = app(false, &[]);
+    let long = "A".repeat(5000);
+    call(&app, &long, "/boom", &[("user-agent", &long)]).await;
+    let spans = exporter.get_finished_spans().unwrap();
+    let want = format!("{}...[cut: 5000 bytes]", "A".repeat(2048));
+    for name in ["user_agent.original", "http.request.method_original"] {
+        assert_eq!(
+            attr(&spans[0], name).as_deref(),
+            Some(want.as_str()),
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn health_and_skip_decisions_use_the_cleaned_path() {
     let (app, exporter, _tracer) = app(false, &["/internal/*"]);
