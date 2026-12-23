@@ -1009,6 +1009,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     // stores
     let s3_id = docker(&[
         "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
         "--rm",
         "-d",
         "-p",
@@ -1030,6 +1032,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let vp = valkey_port.to_string();
     let valkey_id = docker(&[
         "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
         "--rm",
         "-d",
         "--network",
@@ -1128,6 +1132,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         let out = Command::new("docker")
             .args([
                 "run",
+                "--label",
+                &semaffore_testhelpers::containers::owned(),
                 "-d",
                 "--network",
                 "host",

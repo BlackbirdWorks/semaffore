@@ -2,6 +2,7 @@
 
 mod body;
 pub mod conformance;
+pub mod containers;
 mod delay_proxy;
 pub mod gofuzz;
 mod logs;

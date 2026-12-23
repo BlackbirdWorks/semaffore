@@ -616,7 +616,7 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
 fn evaluate(port: u16, key: &str) -> Option<u16> {
     let body = r#"{"context":{"targetingKey":"u"}}"#;
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(
         stream,
         "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -734,7 +734,7 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
 fn body(port: u16, path: &str) -> String {
     let answer = || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
         write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
         let mut text = String::new();
         stream.read_to_string(&mut text).ok()?;

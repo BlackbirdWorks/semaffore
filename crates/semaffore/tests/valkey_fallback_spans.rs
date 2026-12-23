@@ -44,6 +44,8 @@ impl Server {
         let port_text = port.to_string();
         let id = docker(&[
             "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
             "--rm",
             "-d",
             "--network",
