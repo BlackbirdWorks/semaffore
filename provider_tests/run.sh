@@ -53,3 +53,24 @@ if have go; then
     go test -count=1 .
   )
 fi
+
+if have node && have npm; then
+  for suite in ofrep-js-web ofrep-js-server; do
+    (
+      cd "provider_tests/$suite"
+      retry npm ci --no-audit --no-fund
+      npm test
+    )
+  done
+fi
+
+if have python3; then
+  venv=$(mktemp -d)
+  trap 'rm -rf "$venv"' EXIT
+  python3 -m venv "$venv"
+  retry "$venv/bin/pip" install --require-hashes --no-deps -r provider_tests/ofrep-python/requirements.txt
+  (
+    cd provider_tests/ofrep-python
+    PYTHONDONTWRITEBYTECODE=1 "$venv/bin/python" -m pytest
+  )
+fi

@@ -427,9 +427,14 @@ fn rule_matches(
     }
 }
 
-fn rule_variation<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Option<&'a str> {
+fn rule_variation<'a>(
+    rule: &'a Rule,
+    flag_key: &str,
+    key: &str,
+    now: Option<i128>,
+) -> Option<&'a str> {
     if rule.progressive_rollout.is_some() {
-        return progressive(rule, flag_key, key, now);
+        return progressive(rule, flag_key, key, now?);
     }
     if let Some(percentages) = rule.percentage.as_ref().filter(|p| !p.is_empty()) {
         return percentage_variation(percentages, flag_key, key);
@@ -522,31 +527,33 @@ pub fn evaluate<'a>(
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
     // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
-    let now = if original.reads_date() {
-        current_date(ctx, inputs.clock)
-    } else {
-        i128::MIN
+    let Some(now) = original
+        .reads_date()
+        .then(|| current_date(ctx, inputs.clock))
+    else {
+        // no date of this flag is ever compared, so it has no scheduled step either
+        return on_stage(original, original.loaded(), flag_key, (ctx, None), inputs);
     };
     if let Some(stage) = original.at(now) {
-        return on_stage(original, stage, flag_key, (ctx, now), inputs);
+        return on_stage(original, stage, flag_key, (ctx, Some(now)), inputs);
     }
     let stepped = original.stepped(now);
-    on_stage(original, &stepped, flag_key, (ctx, now), inputs).into_owned(original.metadata())
+    on_stage(original, &stepped, flag_key, (ctx, Some(now)), inputs).into_owned(original.metadata())
 }
 
-/// The answer of the flag as `stage` has it, at the date `now`.
+/// The answer of the flag as `stage` has it, at the date `now`; no date for a flag that compares none.
 fn on_stage<'a>(
     original: &PreparedFlag,
     stage: &'a Stage,
     flag_key: &str,
-    (ctx, now): (&Context, i128),
+    (ctx, now): (&Context, Option<i128>),
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
     let flag = &stage.flag;
     let Some(key) = bucketing_key(original, ctx) else {
         return failed(stage, ErrorCode::TargetingKeyMissing, Vec::new());
     };
-    let experiment_over = flag.experimentation.is_some_and(|e| {
+    let experiment_over = flag.experimentation.zip(now).is_some_and(|(e, now)| {
         e.start.is_some_and(|s| now < s.unix_nanos())
             || e.end.is_some_and(|end| now > end.unix_nanos())
     });

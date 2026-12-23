@@ -1,0 +1,21 @@
+{
+  "name": "ofrep-js-web-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The official OFREP web provider for JavaScript against the relay, driven by the shared scenarios and sequences.",
+  "scripts": {
+    "test": "node --experimental-eventsource node_modules/jest/bin/jest.js --detectOpenHandles"
+  },
+  "devDependencies": {
+    "@jest/globals": "30.5.2",
+    "jest": "30.5.2"
+  },
+  "dependencies": {
+    "@openfeature/ofrep-web-provider": "0.4.3",
+    "@openfeature/web-sdk": "1.10.0"
+  },
+  "overrides": {
+    "glob": "^15.0.0",
+    "minimatch": "^11.0.1"
+  }
+}

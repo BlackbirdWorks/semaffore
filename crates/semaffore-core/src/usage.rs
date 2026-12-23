@@ -105,7 +105,8 @@ struct Slot {
 impl Slot {
     fn add(&self, by: i64, now: i64) {
         self.last.fetch_max(now, Ordering::Relaxed);
-        self.count.fetch_add(by, Ordering::Relaxed);
+        // `Release`, with the `Acquire` of the drain: the drain that takes this count also sees its time
+        self.count.fetch_add(by, Ordering::Release);
     }
 }
 
@@ -133,6 +134,21 @@ impl SetCounters {
 
     /// Count one answer that held the listed flags, each once; the names that are not flags of the set are left out.
     /// An empty list is the whole set: it is what a request that names no flag asks for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    ///
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let ledger = UsageLedger::new();
+    /// let counters = ledger.retain("default", ["a", "b"].into_iter());
+    /// counters.count_list(&BTreeSet::from(["a".to_owned(), "other".to_owned()]), 1_700_000_000);
+    /// assert_eq!(ledger.drain().len(), 1);
+    /// counters.count_list(&BTreeSet::new(), 1_700_000_001);
+    /// assert_eq!(ledger.drain().len(), 2);
+    /// ```
     pub fn count_list(&self, flags: &BTreeSet<String>, now: i64) {
         if flags.is_empty() {
             self.count_all(now);
@@ -191,19 +207,29 @@ struct Book {
 impl Book {
     /// Fold every set, and give back the flags of the sets that nothing but the ledger holds.
     fn fold_sets(&mut self) {
+        self.release_unheld();
+        for set in &self.sets {
+            set.fold();
+        }
+    }
+
+    /// Fold the sets that nothing but the ledger holds, give their flags back and forget them.
+    fn release_unheld(&mut self) {
         let slots = &mut self.slots;
         self.sets.retain_mut(|set| {
             // unique: every holder has dropped it, and `get_mut` makes their last counts visible here
-            let live = Arc::get_mut(set).is_none();
+            if Arc::get_mut(set).is_none() {
+                return true;
+            }
             set.fold();
-            if !live && let Some(flags) = slots.get_mut(&set.flag_set) {
+            if let Some(flags) = slots.get_mut(&set.flag_set) {
                 for flag in set.index.keys() {
                     if let Some(held) = flags.get_mut(flag) {
                         held.refs = held.refs.saturating_sub(1);
                     }
                 }
             }
-            live
+            false
         });
     }
 }
@@ -272,6 +298,8 @@ impl UsageLedger {
             all: AtomicI64::new(0),
             all_last: AtomicI64::new(0),
         });
+        // here and not only in a drain, so that reloads do not pile up sets while nothing drains
+        book.release_unheld();
         book.sets.push(Arc::clone(&set));
         drop(book);
         self.registrations.fetch_add(1, Ordering::Relaxed);
@@ -280,12 +308,53 @@ impl UsageLedger {
 
     /// Number of flags the ledger keeps a counter for: the flags of the live flag sets, and the removed ones that are
     /// not dropped yet (semaphore `Stats.Flags`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let ledger = UsageLedger::new();
+    /// let held = ledger.retain("default", ["a", "b"].into_iter());
+    /// assert_eq!(ledger.counters(), 2);
+    /// # drop(held);
+    /// ```
     #[must_use]
     pub fn counters(&self) -> usize {
         self.book().slots.values().map(BTreeMap::len).sum()
     }
 
+    /// Number of counter sets the ledger holds: those of the published flag sets, and the dropped ones that the next
+    /// [`Self::retain`] or [`Self::drain`] folds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let ledger = UsageLedger::new();
+    /// let held = ledger.retain("default", std::iter::once("feature-a"));
+    /// assert_eq!(ledger.sets(), 1);
+    /// # drop(held);
+    /// ```
+    #[must_use]
+    pub fn sets(&self) -> usize {
+        self.book().sets.len()
+    }
+
     /// Number of times the counters of a flag set were made ([`Self::retain`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::usage::UsageLedger;
+    ///
+    /// let ledger = UsageLedger::new();
+    /// assert_eq!(ledger.registrations(), 0);
+    /// let held = ledger.retain("default", std::iter::once("a"));
+    /// assert_eq!(ledger.registrations(), 1);
+    /// # drop(held);
+    /// ```
     #[must_use]
     pub fn registrations(&self) -> u64 {
         self.registrations.load(Ordering::Relaxed)
@@ -301,7 +370,7 @@ impl UsageLedger {
         let mut out = Vec::new();
         book.slots.retain(|flag_set, flags| {
             flags.retain(|flag, held| {
-                let count = held.slot.count.swap(0, Ordering::Relaxed);
+                let count = held.slot.count.swap(0, Ordering::Acquire);
                 if count > 0 {
                     held.idle = false;
                     out.push(UsageRecord {

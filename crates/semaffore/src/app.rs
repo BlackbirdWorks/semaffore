@@ -1096,7 +1096,9 @@ pub async fn start_watchdog(
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
                 // semaphore `Consumer.noteTimeout`: the one line of the bound
+                // the bound in force, so that an operator sees which value ended the start
                 tracing::error!(
+                    startTimeout = ?deadline,
                     "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
                 );
                 return Err(RunError::StartTimeout);

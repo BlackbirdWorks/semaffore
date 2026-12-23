@@ -102,3 +102,43 @@ fn a_counter_is_dropped_only_when_no_generation_holds_it_and_a_drain_found_it_un
     }
     assert_eq!(ledger.counters(), 0);
 }
+
+#[test]
+fn reloads_with_no_drain_hold_no_more_counter_sets_and_lose_no_count() {
+    let ledger = UsageLedger::new();
+    let mut held = ledger.retain("s", ["a", "b"].into_iter());
+    for _ in 0..100 {
+        held.count_all(1);
+        held = ledger.retain("s", ["a", "b"].into_iter());
+    }
+    // the published set and the one it replaced, which was still held when it was published
+    assert_eq!(ledger.sets(), 2);
+    assert_eq!(
+        ledger.drain(),
+        [record("s", "a", 100, 1), record("s", "b", 100, 1)]
+    );
+    assert_eq!(ledger.sets(), 1);
+}
+
+/// A drain that takes a count also sees its time, also for the first count of a counter.
+#[test]
+fn a_drain_beside_a_first_count_never_reads_a_zero_time() {
+    let ledger = UsageLedger::new();
+    let flags: Vec<String> = (0..2000).map(|at| format!("f{at:04}")).collect();
+    let set = ledger.retain("s", flags.iter().map(String::as_str));
+    let records = std::thread::scope(|scope| {
+        let counting = scope.spawn(|| flags.iter().for_each(|flag| set.count(flag, 7)));
+        let mut records = Vec::new();
+        while !counting.is_finished() {
+            records.extend(ledger.drain());
+        }
+        records.extend(ledger.drain());
+        records
+    });
+    assert_eq!(records.len(), flags.len());
+    assert!(
+        records
+            .iter()
+            .all(|one| (one.count, one.last_used) == (1, 7))
+    );
+}

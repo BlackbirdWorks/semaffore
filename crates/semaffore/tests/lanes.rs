@@ -1904,3 +1904,51 @@ async fn a_taken_over_segments_file_stays_listed() {
     assert_eq!(listed(), before);
     rig.stopped().await;
 }
+
+/// `/info` keeps naming the segments file of a set after a build that drops it is not served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
+    const SEGMENTED: &str = "name: x\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+    struct Case {
+        name: &'static str,
+        // the edit that drops the segments file
+        edit: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the flags are not usable",
+            edit: "name: x\nflags:\n  - key: gone.yaml\n",
+        },
+        Case {
+            name: "the API keys are not valid",
+            edit: "name: x\napiKeys: ['']\nflags:\n  - key: f.yaml\n",
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SEGMENTED, ONE);
+        double.put("seg/s.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        let listed = || {
+            rig.status
+                .report()
+                .place
+                .objects
+                .iter()
+                .map(|object| (object.kind.word(), object.key.clone()))
+                .filter(|(kind, _)| *kind == "segments")
+                .collect::<Vec<_>>()
+        };
+        let before = listed();
+        assert_eq!(before.len(), 1, "{}: first load", case.name);
+        double.put("sets/x.yaml", case.edit);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        double.put("sets/x.yaml", SEGMENTED);
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+        rig.schedule.tick();
+        rig.passes(3).await;
+        assert_eq!(listed(), before, "{}: the listing fails", case.name);
+        rig.stopped().await;
+    }
+}

@@ -1737,3 +1737,67 @@ async fn a_restart_serves_from_the_copy_what_was_served_live() {
         assert_eq!(restored.served, case.want, "{}", case.name);
     }
 }
+
+/// A build that is not served drops nothing of the saved copy of a restored flag set: when the listing fails later,
+/// the restored flags still stand in.
+#[tokio::test]
+async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set() {
+    let (files, cache) = source(false);
+    {
+        let mut all = lock(&files.files);
+        let set = "apiKeys: [set-a]\nflags:\n  - prefix: p/\n";
+        all.insert("one/a.yaml".to_owned(), set.to_owned());
+        all.insert("p/f.yaml".to_owned(), FLAG.to_owned());
+    }
+    run(&files, &cache, "").await;
+    lock(&files.files).remove("p/f.yaml");
+
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, places) = loader(&files, &cache, "", &registry, &status);
+    let places = u64::try_from(places).unwrap_or_default();
+    let (stop, stopped) = watch::channel(false);
+    let schedule = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::<ManualWaiter>::clone(&schedule),
+        Arc::new(ManualWaiter::new()),
+    );
+    let task = tokio::spawn(run_lanes(
+        loader,
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
+        stopped,
+        None,
+        None,
+    ));
+    let mut seen = status.subscribe();
+    let looked = tokio::time::timeout(
+        GUARD,
+        seen.wait_for(|passes| *passes >= places && status.flag_sources_read()),
+    )
+    .await
+    .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "not every place was looked at");
+    let flags = || {
+        let sets = registry.load();
+        sets.sets().map(|set| set.flags.len()).collect::<Vec<_>>()
+    };
+    assert_eq!(flags(), [1], "the emptied prefix is refused");
+
+    lock(&files.down).push("p/");
+    // a tick lets the lane of one place pass, the one that has waited longest: two rounds reach both
+    for _ in 0..places.saturating_mul(2) {
+        let next = status.passes().saturating_add(1);
+        schedule.tick();
+        let looked = tokio::time::timeout(GUARD, seen.wait_for(|passes| *passes >= next))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(looked, "no further pass");
+    }
+    assert_eq!(flags(), [1], "the listing fails");
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+}

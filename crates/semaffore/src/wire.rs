@@ -982,7 +982,6 @@ fn pem_secret(
     key: &'static str,
     var: &Lookup,
 ) -> Result<Vec<u8>, WireError> {
-    use base64::Engine;
     let fail = |why: String| WireError::TlsSecret { index, key, why };
     let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
         (Some(name), _) => (name, false),
@@ -991,11 +990,9 @@ fn pem_secret(
     };
     let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
     let text = if encoded {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(value.trim())
-            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?;
-        String::from_utf8(raw)
-            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?
+        // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
+        semaffore_core::secret::decode_base64(&value)
+            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
     } else {
         value
     };

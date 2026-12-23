@@ -127,14 +127,14 @@ fn request_of(stream: &mut impl Read) -> Vec<u8> {
 }
 
 /// A listener that answers every connection with `reply` after reading what the client sent; says so on `seen`.
-fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
+fn listener(reply: impl AsRef<[u8]> + Send + 'static, seen: mpsc::Sender<Vec<u8>>) -> String {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         for stream in socket.incoming() {
             let Ok(mut stream) = stream else { break };
             let request = request_of(&mut stream);
-            let _ = stream.write_all(reply);
+            let _ = stream.write_all(reply.as_ref());
             let _ = seen.send(request);
         }
     });
@@ -144,7 +144,7 @@ fn listener(reply: &'static [u8], seen: mpsc::Sender<Vec<u8>>) -> String {
 /// An OTLP/HTTP answer of a collector: 200, protobuf (the exporter of this build has `http-proto` only, and it is the
 /// default protocol), one rejected span with `text` as the message. Encoded by hand: `ExportTraceServiceResponse`
 /// field 1 is the partial success, whose field 1 is the rejected span count and field 2 the message.
-fn partial_success_reply(text: &str) -> &'static [u8] {
+fn partial_success_reply(text: &str) -> Vec<u8> {
     let mut partial = vec![0x08, 0x01, 0x12, u8::try_from(text.len()).unwrap()];
     partial.extend_from_slice(text.as_bytes());
     let mut body = vec![0x0a, u8::try_from(partial.len()).unwrap()];
@@ -155,7 +155,7 @@ fn partial_success_reply(text: &str) -> &'static [u8] {
     )
     .into_bytes();
     reply.extend_from_slice(&body);
-    Box::leak(reply.into_boxed_slice())
+    reply
 }
 
 /// Copy what a pipe of the child says into `sink` until it closes.
@@ -376,7 +376,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
 }
 
 /// The answer of STS to a caller that may not assume the role, quoting the role and the external id.
-fn sts_refusal() -> &'static [u8] {
+fn sts_refusal() -> Vec<u8> {
     let body = format!(
         "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized to assume {} with external id {}</Message></Error><RequestId>r</RequestId></ErrorResponse>",
         decode(ROLE_ARN),
@@ -386,7 +386,7 @@ fn sts_refusal() -> &'static [u8] {
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    Box::leak(reply.into_bytes().into_boxed_slice())
+    reply.into_bytes()
 }
 
 /// A collector that answers an export with a partial success: the exporter library logs the text of
