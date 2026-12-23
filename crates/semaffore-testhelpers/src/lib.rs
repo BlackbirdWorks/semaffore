@@ -179,6 +179,10 @@ impl MemoryStore {
 }
 
 impl Store for MemoryStore {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     /// The stand-in of a Valkey store: its calls get client spans.
     fn span_names(&self) -> Option<SpanNames> {
         Some(SpanNames {

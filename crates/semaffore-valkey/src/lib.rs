@@ -2073,6 +2073,10 @@ fn span_names(transaction: bool) -> SpanNames {
 }
 
 impl Store for ValkeyStore {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn dialing(&self) -> bool {
         self.phases.now() == connector::Phase::Dialing
     }

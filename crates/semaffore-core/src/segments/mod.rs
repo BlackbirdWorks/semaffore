@@ -435,8 +435,8 @@ impl Class {
 /// the state of the whole connection then.
 #[derive(Debug)]
 pub(crate) enum PassLine {
-    /// The check of the store failed.
-    Check(InitError),
+    /// The check of the store of this [`Store::kind`] failed.
+    Check(&'static str, InitError),
     /// The version keys of lookup segments could not be read.
     Versions { failed: usize, error: String },
     /// The metadata of the segment writer could not be read.
@@ -459,9 +459,10 @@ impl PassLine {
             };
         }
         match self {
-            Self::Check(error) => {
+            Self::Check(store, error) => {
                 let error = format!(
-                    "connection {connection:?}: the segment store check: valkey segment: init failed: {error}"
+                    "connection {connection:?}: the segment store check: {store} segment: init failed: {}",
+                    error.log_text(store)
                 );
                 line!(down, error = %error, "a segment could not be refreshed");
             }
@@ -891,6 +892,13 @@ impl Segments {
             total = total.saturating_add(1);
         }
         (lookups, failing, total)
+    }
+
+    /// The [`Store::kind`] of the store of `connection`.
+    pub(crate) fn store_kind(&self, connection: &str) -> &'static str {
+        self.stores
+            .get(connection)
+            .map_or("custom", |store| store.kind())
     }
 
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures

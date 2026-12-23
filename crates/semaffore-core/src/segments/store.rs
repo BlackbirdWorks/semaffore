@@ -136,22 +136,43 @@ impl StoreError {
     }
 }
 
-/// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). The text is the one
-/// semaphore logs; it names a command, never a key, id or credential.
+/// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). It names a command,
+/// never a key, id or credential; [`InitError::log_text`] is the text of the log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum InitError {
     /// A command that the segments need is not available to the user.
-    #[error("the command {0} is not available: valkey segment: store returned an error")]
+    #[error("the command {0} is not available")]
     Command(&'static str),
     /// `atomic: true` and the user may not run `MULTI` or `EXEC`.
     #[error(
-        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false): valkey segment: store returned an error"
+        "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)"
     )]
     Transaction,
     /// The store did not answer the check.
-    #[error("valkey segment: store unavailable")]
+    #[error("store unavailable")]
     Unanswered,
+}
+
+impl InitError {
+    /// The text semaphore logs, with the [`Store::kind`] of the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::segments::InitError;
+    ///
+    /// assert_eq!(InitError::Unanswered.log_text("valkey"), "valkey segment: store unavailable");
+    /// ```
+    #[must_use]
+    pub fn log_text(&self, store: &str) -> String {
+        match self {
+            Self::Command(_) | Self::Transaction => {
+                format!("{self}: {store} segment: store returned an error")
+            }
+            Self::Unanswered => format!("{store} segment: {self}"),
+        }
+    }
 }
 
 /// A store of segment members.
@@ -160,6 +181,11 @@ pub trait Store: Send + Sync {
     /// for a primary goes on beside it.
     fn read_only(&self) -> bool {
         false
+    }
+
+    /// The kind of the store, as the log lines name it (`valkey`).
+    fn kind(&self) -> &'static str {
+        "custom"
     }
 
     /// How the client spans of a call name what this store sends; `None`: no client span.
