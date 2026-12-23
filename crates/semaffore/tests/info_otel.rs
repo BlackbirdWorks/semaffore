@@ -256,72 +256,6 @@ fn the_endpoint_is_host_and_port_only_for_every_source() {
             want: ("collector", "environment"),
         },
         Case {
-            name: "a slash in the password",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:12/@TOKEN@@collector:4318",
-            )],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "a user name with a slash",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://@TOKEN@/x@collector:4318",
-            )],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "a question mark in the password",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:12?@TOKEN@@collector:4318",
-            )],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "a number sign in the password",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:12#@TOKEN@@collector:4318",
-            )],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "an at sign and a slash in the password",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:p@@TOKEN@/x@collector:4318",
-            )],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "an at sign in the password",
-            file: "",
-            env: &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "http://user:@TOKEN@@@TOKEN@@collector:4318",
-            )],
-            want: ("collector:4318", "environment"),
-        },
-        Case {
-            name: "an endpoint that does not parse",
-            file: "",
-            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:@TOKEN@")],
-            want: ("invalid", "environment"),
-        },
-        Case {
-            name: "the case of the host and a default port stay",
-            file: "",
-            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://Collector:80/x")],
-            want: ("Collector:80", "environment"),
-        },
-        Case {
             name: "the file wins over the variables",
             file: "http://file:1",
             env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://env:2")],
@@ -376,6 +310,64 @@ fn the_endpoint_is_host_and_port_only_for_every_source() {
             "{}",
             case.name
         );
+    }
+}
+
+/// A password with an unencoded `/`, `?` or `#` ends the authority early: no piece of the user info is shown as the host.
+#[test]
+fn an_endpoint_whose_host_cannot_be_told_apart_is_not_shown() {
+    let cases = [
+        (
+            "a slash in the password",
+            "http://user:12/@TOKEN@@collector:4318",
+            "invalid",
+        ),
+        (
+            "a user name with a slash",
+            "http://@TOKEN@/x@collector:4318",
+            "invalid",
+        ),
+        (
+            "a question mark in the password",
+            "http://user:12?@TOKEN@@collector:4318",
+            "invalid",
+        ),
+        (
+            "a number sign in the password",
+            "http://user:12#@TOKEN@@collector:4318",
+            "invalid",
+        ),
+        (
+            "an at sign and a slash in the password",
+            "http://user:p@@TOKEN@/x@collector:4318",
+            "invalid",
+        ),
+        (
+            "an at sign in the password",
+            "http://user:@TOKEN@@@TOKEN@@collector:4318",
+            "collector:4318",
+        ),
+        (
+            "an endpoint that does not parse",
+            "http://collector:@TOKEN@",
+            "invalid",
+        ),
+        (
+            "the case of the host and a default port stay",
+            "http://Collector:80/x",
+            "Collector:80",
+        ),
+    ];
+    let token = token();
+    for (name, endpoint, want) in cases {
+        let endpoint = endpoint.replace("@TOKEN@", &token);
+        let variables = variables(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]);
+        let info = describe(None, (true, true), &variables);
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(!text.contains(&token), "{name}: the token is shown");
+        assert!(!text.contains("user"), "{name}: the user is shown");
+        let traces = info.traces().expect("traces are on");
+        assert_eq!(traces.endpoint(), want, "{name}");
     }
 }
 
