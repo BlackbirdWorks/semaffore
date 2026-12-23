@@ -3589,6 +3589,7 @@ dependencies = [
  "jiff",
  "reqwest",
  "rustix 1.1.6",
+ "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "serde",

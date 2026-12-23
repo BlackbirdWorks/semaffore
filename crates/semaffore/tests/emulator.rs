@@ -3,6 +3,10 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
@@ -12,10 +16,10 @@ use std::time::Duration;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
-use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
+use semaffore_core::ratelimit::{Elapsed, Limit};
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
@@ -608,7 +612,7 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     let source = source_for(&emulator.endpoint, "bucket-limit", "").await;
     let stats = source.stats();
     let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
-    let limited = Limited::new(source, 3, Stepped(Arc::clone(&now)));
+    let limited = limited(source, 3, Stepped(Arc::clone(&now)));
     // 8 polls at one instant: the burst of one second's worth (3) goes out, the rest is refused
     for _ in 0..8 {
         let _ = limited.list("sets/").await;

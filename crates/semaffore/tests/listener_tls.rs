@@ -1,14 +1,18 @@
 //! The wiring of the `tls` block and the protocol `h2` of a listener: which listeners get a certificate, and what a
 //! certificate that cannot be loaded says at the start.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use from_bootstrap::from_bootstrap;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
-use semaffore::wire::{WireError, from_bootstrap};
+use semaffore::wire::WireError;
 use semaffore_config::Bootstrap;
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, TlsListener, serve_tls};
 use semaffore_http::tls::TlsError;

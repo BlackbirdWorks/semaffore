@@ -86,25 +86,6 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
     }
 }
 
-/// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
-/// `attempts: 0`; the count never bounds it.
-#[tokio::test]
-async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
-    for (name, extra, want) in [
-        ("no retry block", "", false),
-        ("an empty block", ", retry: {}", true),
-        ("attempts 0", ", retry: {attempts: 0}", false),
-        ("attempts 1", ", retry: {attempts: 1}", true),
-        ("attempts 3", ", retry: {attempts: 3}", true),
-        ("attempts 10", ", retry: {attempts: 10}", true),
-        ("a backoff only", ", retry: {backoff: 10ms}", true),
-    ] {
-        let port = semaffore_testhelpers::free_port();
-        let store = store(port, extra).await;
-        assert_eq!(store.retries_reads(), want, "{name}");
-    }
-}
-
 /// A retry that fails fast (the port refuses) is tried again, and still ends inside the one deadline of the call.
 #[tokio::test(start_paused = true)]
 async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {

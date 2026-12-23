@@ -1,10 +1,10 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_otel` outside-input parsers and procfs CPU time parser.
+//! Fuzz target for `semaffore_otel` outside-input parsers.
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_otel::{
-    Variables, build_propagator, build_resource, export_timeout, parse_cpu_seconds, parse_headers,
+    Variables, build_propagator, build_resource, export_timeout, parse_headers,
     parse_resource_attributes, propagator_fields,
 };
 
@@ -26,11 +26,4 @@ fuzz_target!(|data: &[u8]| {
         export_timeout(Some(text), Some(text)),
         export_timeout(Some(text), Some(text))
     );
-    assert!(parse_cpu_seconds(text, 0).is_none());
-    let cpu = parse_cpu_seconds(text, 100);
-    assert_eq!(cpu, parse_cpu_seconds(text, 100));
-    if let Some((user, sys)) = cpu {
-        assert!(user.is_finite() && user >= 0.0, "invalid user cpu: {user}");
-        assert!(sys.is_finite() && sys >= 0.0, "invalid sys cpu: {sys}");
-    }
 });

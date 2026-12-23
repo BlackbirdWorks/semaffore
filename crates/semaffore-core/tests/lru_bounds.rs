@@ -10,6 +10,7 @@ use semaffore_core::segments::{
     CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::Member;
 use semaffore_testhelpers::ManualTicker;
@@ -95,7 +96,7 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
         let yaml = format!(
             "segments:\n  - {{name: big, connection: c, mode: lookup{lru}}}\n  - {{name: other, connection: c, mode: lookup}}\n"
         );
-        let definitions = SegmentsDocument::from_yaml(&yaml)
+        let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
             .map_or_else(|_| Vec::new(), |document| document.segments);
         let store: Arc<dyn Store> = Arc::new(All);
         let setup = SegmentSetup {
@@ -111,7 +112,9 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
             call: CallBound::new(None, Arc::new(TimerWaiter)),
         };
         let segments = setup.build(&definitions);
-        let got = segments.prefetch(&[("big", "u"), ("other", "u")]).await;
+        let got = segments
+            .prefetch_traced(&[("big", "u"), ("other", "u")], &Trace::off())
+            .await;
         let id = serde_json::json!("u");
         assert_eq!(
             [got.state("big", Some(&id)), got.state("other", Some(&id))],
