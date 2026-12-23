@@ -23,6 +23,7 @@ use offload::Offload;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
@@ -575,20 +576,27 @@ pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut 
     }
 }
 
-/// The span of a pass while the pass runs. A pass that is dropped before its end was cut by the stop of the relay,
-/// which is no error (semaphore `resultCancelled`).
-struct OpenPass(Option<BackgroundSpan>);
+/// The span of a pass while the pass runs. A pass that is dropped before its end was abandoned at its bound when
+/// `abandoned` is set, which is an error (semaphore `resultFailed`), and else cut by the stop of the relay, which is
+/// none (`resultCancelled`).
+struct OpenPass<'a> {
+    span: Option<BackgroundSpan>,
+    abandoned: &'a AtomicBool,
+}
 
-impl Drop for OpenPass {
+impl Drop for OpenPass<'_> {
     fn drop(&mut self) {
-        if let Some(mut span) = self.0.take()
+        if let Some(mut span) = self.span.take()
             && !std::thread::panicking()
         {
-            span.set(
-                "semaphore.flagsource.result",
-                Attr::Str("cancelled".to_owned()),
-            );
-            span.finish(false);
+            let abandoned = self.abandoned.load(Ordering::SeqCst);
+            let result = if abandoned { "failed" } else { "cancelled" };
+            span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+            if abandoned {
+                span.finish_failed("failed");
+            } else {
+                span.finish(false);
+            }
         }
     }
 }
@@ -3634,6 +3642,15 @@ impl Loader {
     /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
+        self.marked_pass(only, &AtomicBool::new(false)).await
+    }
+
+    /// [`Loader::pass_place`] under a bound: whoever drops it at the bound sets `abandoned` first, for the span.
+    pub(crate) async fn marked_pass(
+        &mut self,
+        only: Option<usize>,
+        abandoned: &AtomicBool,
+    ) -> PassReport {
         let causes = std::mem::take(&mut self.causes);
         let mut span = BackgroundSpan::start_linked(
             self.tracer.as_ref(),
@@ -3646,9 +3663,12 @@ impl Loader {
         if span.is_recording() {
             self.describe_places(&mut span, only);
         }
-        let mut open = OpenPass(Some(span));
+        let mut open = OpenPass {
+            span: Some(span),
+            abandoned,
+        };
         let report = Box::pin(self.pass_once(only)).await;
-        if let Some(mut span) = open.0.take() {
+        if let Some(mut span) = open.span.take() {
             if span.is_recording() {
                 self.describe_pass(&mut span, report.failures > 0);
             }

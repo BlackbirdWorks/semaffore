@@ -655,6 +655,21 @@ impl BackgroundSpan {
         }
     }
 
+    /// End the span with an error status of its own, for a failure that the description of the start does not name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::trace::{BackgroundSpan, Component};
+    ///
+    /// let span = BackgroundSpan::start(None, Component::FlagSource, "poll", "incomplete");
+    /// span.finish_failed("failed");
+    /// ```
+    pub fn finish_failed(mut self, description: &'static str) {
+        self.error_description = description;
+        self.finish(true);
+    }
+
     /// End the span explicitly; when `failed` is true, sets error status with `error_description`.
     pub fn finish(mut self, failed: bool) {
         if let Some(mut span) = self.span.take() {

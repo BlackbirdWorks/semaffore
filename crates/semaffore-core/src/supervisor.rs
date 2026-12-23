@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -82,15 +82,22 @@ fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
 /// lane, so the flag sets it served stay served.
 async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let limit = tools.env.settings.pass_timeout();
+    let abandoned = AtomicBool::new(false);
+    let bound = tools.env.bound.wait(limit);
+    let pass = Box::pin(lane.marked_pass(None, &abandoned));
     tokio::select! {
-        done = AssertUnwindSafe(Box::pin(lane.pass())).catch_unwind() => done.map_or_else(
+        done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
             |_| {
                 tracing::error!("a flag source pass panicked; the previous state stays");
                 Ended::Failed
             },
             Ended::Done,
         ),
-        () = tools.env.bound.wait(limit) => {
+        // the mark is set before the pass is dropped
+        () = async {
+            bound.await;
+            abandoned.store(true, Ordering::SeqCst);
+        } => {
             tracing::warn!("a flag source pass was abandoned at its bound; the previous state stays");
             Ended::Failed
         }

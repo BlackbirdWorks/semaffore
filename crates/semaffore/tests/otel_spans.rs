@@ -1035,6 +1035,61 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
     assert_eq!(seg_attrs(poll)["semaphore.flagsource.result"], "cancelled");
 }
 
+/// Semaphore `lane.endPass` of a pass abandoned at its bound (`lane.readPass`): the result is `failed`, an error.
+#[tokio::test]
+async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
+    use semaffore_core::poll::{PollSettings, Waiter};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let exporter = InMemorySpanExporter::default();
+    let mut parts = one_set_parts(dir.path()).await;
+    parts
+        .sources
+        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+    let loader = semaffore_core::loader::Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(semaffore_core::state::Status::new()),
+    )
+    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    )));
+    let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, bound.clone());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let lanes = tokio::spawn(semaffore_core::supervisor::run_lanes(
+        loader,
+        PollSettings::default(),
+        waits,
+        semaffore_core::poll::Spread::new(1),
+        stopped,
+        None,
+        None,
+    ));
+    asked.notified().await;
+    bound.tick();
+    let ended = || {
+        exporter
+            .get_finished_spans()
+            .unwrap()
+            .into_iter()
+            .find(|span| span.name == "flagsource poll")
+    };
+    let finished = async || ended().is_some();
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), finished).await);
+    let poll = ended().unwrap();
+    assert_eq!(poll.status, opentelemetry::trace::Status::error("failed"));
+    assert_eq!(seg_attrs(&poll)["semaphore.flagsource.result"], "failed");
+    stop.send(true).unwrap();
+    bound.tick();
+    lanes.await.unwrap();
+}
+
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
 #[tokio::test]
 async fn the_store_check_has_a_root_span_until_it_passes() {
