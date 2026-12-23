@@ -191,8 +191,6 @@ fn ready(relay: &mut Relay, port: u16) -> bool {
 /// Each accepted form of a listen address, from the file and from the variables, through a real start of the relay.
 #[test]
 fn every_form_of_a_listen_address_serves() {
-    // a machine without IPv6 has no `::1` to ask
-    let ipv6 = TcpListener::bind("[::1]:0").is_ok();
     struct Case {
         name: &'static str,
         /// The host of the address, as written.
@@ -204,6 +202,8 @@ fn every_form_of_a_listen_address_serves() {
         silent: &'static [&'static str],
         needs_ipv6: bool,
     }
+    // a machine without IPv6 has no `::1` to ask
+    let ipv6 = TcpListener::bind("[::1]:0").is_ok();
     let case = |name, host, variable| Case {
         name,
         host,
