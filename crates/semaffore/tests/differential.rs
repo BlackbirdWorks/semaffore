@@ -54,7 +54,7 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     ),
     (
         &["limit/context-depth"],
-        &["status", "headers", "body"],
+        &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
 ];
