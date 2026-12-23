@@ -2675,6 +2675,53 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     rig.stopped().await;
 }
 
+impl Rig {
+    /// Tick until the pass of the place of `double` is inside its listing, and hold it there.
+    async fn hold_pass(&self, double: &Double) {
+        double.block.store(true, Ordering::SeqCst);
+        loop {
+            let before = self.status.passes();
+            self.schedule.tick();
+            tokio::select! {
+                () = double.parked() => break,
+                () = self.passes(before.saturating_add(1)) => {}
+            }
+        }
+    }
+
+    /// Let the held pass of `double` end.
+    async fn end_pass(&self, double: &Double) {
+        let before = self.status.passes();
+        double.let_go();
+        self.passes(before.saturating_add(1)).await;
+    }
+
+    /// Ticks enough for every place to be read again.
+    async fn all_read(&self) {
+        let before = self.status.passes();
+        self.tick_until("every place read", || {
+            self.status.passes() >= before.saturating_add(4)
+        })
+        .await;
+    }
+}
+
+/// A flag set `name` with the key `key` (in base64) and the one flag file `file`.
+fn with_key(name: &str, key: &str, file: &str) -> String {
+    format!(
+        "name: {name}\napiKeys: [{}]\nflags:\n  - key: {file}\n",
+        decoded(key)
+    )
+}
+
+/// A place whose winner `z` has the name, three flags and the key `SERVED_KEY`.
+fn winner_of_z() -> Arc<Double> {
+    let winner = Double::new(&with_key("z", SERVED_KEY, "w.yaml"), ONE);
+    let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+    winner.put("w.yaml", &three);
+    winner
+}
+
 /// Two flag set files of one place may name one flag set and one child file. What one of them was served with never
 /// stands in for a child file that the other cannot use: its API keys would get the flags or segments of the first.
 #[tokio::test(flavor = "multi_thread")]
@@ -2722,4 +2769,40 @@ async fn a_child_file_never_stands_in_for_another_flag_set_file() {
         assert_eq!(rig.serves("z"), case.want, "{}", case.name);
         rig.stopped().await;
     }
+}
+
+/// A build that loses a claim keeps its own segment provider: once it is served, a later listing that fails keeps that
+/// one, not one that an overlapping pass made and never served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_build_keeps_its_own_segment_provider() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\nsegments:\n  - prefix: seg/\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [winner_of_z(), Double::new(&z, ONE)];
+    doubles[1].files().remove("sets/x.yaml");
+    doubles[1].put("seg/s.yaml", SEGMENTS);
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("sets/x.yaml", &z);
+    rig.all_read().await;
+    rig.hold_pass(&doubles[1]).await;
+    doubles[1].put("f.yaml", "{");
+    doubles[1].put("seg/s.yaml", &SEGMENTS.replace("name: s", "name: before"));
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.segmented("z"))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    *doubles[1]
+        .denied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
+        .await;
+    assert!(
+        rig.segmented("z"),
+        "the segments of the build that was served"
+    );
+    rig.stopped().await;
 }

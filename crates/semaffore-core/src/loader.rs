@@ -4169,15 +4169,25 @@ impl Loader {
         self.commit_segments(set);
     }
 
-    /// Keep the segment provider of the build and the names of its files. A flag set that serves nothing keeps them
-    /// too, so that its provider is not made again on every pass; its listings are not kept, as a listing that stands
-    /// in would bring what only that build read.
+    /// Keep the segment provider of a served build and the names of its files.
     fn commit_segments(&mut self, set: &str) {
         if let Some(segments) = self.made.segments.take() {
             self.built_segments.insert(set.to_owned(), segments);
         }
         if let Some(ids) = self.made.segment_ids.take() {
             self.segment_ids.insert(set.to_owned(), ids);
+        }
+    }
+
+    /// Cache the segment provider of a flag set that was never served, and the names of its files, so that the
+    /// provider is not made again on every pass. The build keeps its own: should it be served after a later build
+    /// was cached here, it is kept with the provider it was made with.
+    fn cache_segments(&mut self, set: &str) {
+        if let Some(segments) = &self.made.segments {
+            self.built_segments.insert(set.to_owned(), segments.clone());
+        }
+        if let Some(ids) = &self.made.segment_ids {
+            self.segment_ids.insert(set.to_owned(), ids.clone());
         }
     }
 
@@ -4331,7 +4341,7 @@ impl Loader {
             touched,
         } = built;
         if !self.served.contains_key(&def.name) {
-            self.commit_segments(&def.name);
+            self.cache_segments(&def.name);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
