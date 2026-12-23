@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ratelimit::REFUSED;
 use crate::source::{ObjectInfo, SourceError, Version};
 
 /// A round that needs more passes than this is told to the operator, once.
@@ -129,7 +128,8 @@ impl Round {
             SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
-            | SourceError::Failed(_) => return,
+            | SourceError::Throttled
+            | SourceError::Failed { .. } => return,
         };
         self.answers
             .insert((connection.to_owned(), key.to_owned()), found);
@@ -189,11 +189,13 @@ impl Round {
             ) => {
                 self.paid = true;
             }
-            Err(SourceError::Failed(text)) if text == REFUSED => {
+            Err(SourceError::Throttled) => {
                 self.refused = self.refused.saturating_add(1);
                 self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
-            Err(SourceError::Failed(_) | SourceError::BadKey | SourceError::RootUnavailable) => {
+            Err(
+                SourceError::Failed { .. } | SourceError::BadKey | SourceError::RootUnavailable,
+            ) => {
                 self.hard = true;
             }
         }
@@ -234,7 +236,7 @@ impl Round {
     pub fn listing_failed(&self) -> bool {
         self.failed
             .values()
-            .any(|error| !matches!(error, SourceError::Failed(text) if text == REFUSED))
+            .any(|error| !matches!(error, SourceError::Throttled))
     }
 
     /// Take back the refusals counted since there were `count`: the caller only looked, and whoever reads what was

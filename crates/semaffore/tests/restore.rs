@@ -1,6 +1,7 @@
 //! What a restart does with the flag sets of the cache directory (semaphore `Consumer.Seed` and `Consumer.ghosts`),
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
+use semaffore_core::poll::Class;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +13,6 @@ use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::REFUSED;
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -65,7 +65,7 @@ impl Source for Bucket {
                 return Err(SourceError::RootUnavailable);
             }
             if lock(&self.down).iter().any(|down| prefix.starts_with(down)) {
-                return Err(SourceError::Failed("down".to_owned()));
+                return Err(SourceError::failed(Class::Other, "down"));
             }
             Ok(lock(&self.files)
                 .iter()
@@ -613,7 +613,7 @@ fn refused(files: &Bucket) {
 }
 
 fn over_the_request_limit(files: &Bucket) {
-    lock(&files.fails).insert("one/a.yaml", || SourceError::Failed(REFUSED.to_owned()));
+    lock(&files.fails).insert("one/a.yaml", || SourceError::Throttled);
 }
 
 fn not_listed(files: &Bucket) {
@@ -822,7 +822,7 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
         Case {
             name: "the request limit cuts the flag file",
             break_it: |files| {
-                lock(&files.fails).insert("f.yaml", || SourceError::Failed(REFUSED.to_owned()));
+                lock(&files.fails).insert("f.yaml", || SourceError::Throttled);
             },
         },
         Case {
@@ -1126,7 +1126,7 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
         },
         Case {
             name: "the store fails",
-            failure: || SourceError::Failed("down".to_owned()),
+            failure: || SourceError::failed(Class::Other, "down"),
             want: "degraded",
         },
     ];

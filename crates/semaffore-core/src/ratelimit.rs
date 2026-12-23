@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::poll::Class;
 use crate::source::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
 
 /// The text of the failure of a refused request.
@@ -93,12 +94,12 @@ impl Limit {
     /// Use one request of the limit.
     ///
     /// # Errors
-    /// [`SourceError::Failed`] with [`REFUSED`] when none is left.
+    /// [`SourceError::Throttled`] when none is left.
     pub fn take(&self) -> Result<(), SourceError> {
         let mut bucket = self
             .bucket
             .lock()
-            .map_err(|_| SourceError::Failed("limit".to_owned()))?;
+            .map_err(|_| SourceError::failed(Class::Other, "limit"))?;
         // read under the lock: a caller with a later reading never moves `last` back for one with an earlier one
         let now = self.clock.elapsed();
         // a clock that steps backward adds nothing and takes nothing
@@ -110,7 +111,7 @@ impl Limit {
         bucket.last = now;
         if bucket.tokens < 1.0 {
             self.refused.fetch_add(1, Ordering::AcqRel);
-            return Err(SourceError::Failed(REFUSED.to_owned()));
+            return Err(SourceError::Throttled);
         }
         bucket.tokens -= 1.0;
         drop(bucket);
@@ -149,6 +150,31 @@ impl<S: Source> Source for Limited<S> {
         Box::pin(async move {
             self.limit.take()?;
             self.inner.list(prefix).await
+        })
+    }
+
+    fn list_paged<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.list_paged(prefix).await
+        })
+    }
+
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.list_bounded(prefix, max_keys).await
         })
     }
 

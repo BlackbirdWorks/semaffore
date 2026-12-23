@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, check_span_header, require_yaml, valid_name,
+    UnknownKeys, check_span_header, require_yaml, semaphore_serves, valid_name,
 };
 use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
@@ -38,7 +38,7 @@ use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache,
 use crate::lanes::{
     self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
 };
-use crate::ratelimit::REFUSED;
+use crate::poll::Class;
 use crate::refresh::PlaceMap;
 use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
 use crate::round::{Long, Round};
@@ -1788,7 +1788,7 @@ impl Loader {
     }
 
     fn judge_read_error(&mut self, err: &SourceError, limit: u64) -> (ProblemKind, String) {
-        if matches!(err, SourceError::Failed(text) if text == REFUSED) {
+        if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
             self.incomplete = true;
         }
@@ -1799,7 +1799,8 @@ impl Loader {
             | SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
-            | SourceError::Failed(_) => ProblemKind::Unreadable,
+            | SourceError::Throttled
+            | SourceError::Failed { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
@@ -1809,7 +1810,8 @@ impl Loader {
             | SourceError::Empty
             | SourceError::RootUnavailable
             | SourceError::Denied
-            | SourceError::Failed(_) => err.to_string(),
+            | SourceError::Throttled
+            | SourceError::Failed { .. } => err.to_string(),
         };
         (kind, reason)
     }
@@ -1844,8 +1846,8 @@ impl Loader {
         self.incomplete = true;
         let code = match err {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
-            SourceError::Failed(text) if text == REFUSED => "refused",
-            SourceError::Failed(_)
+            SourceError::Throttled => "refused",
+            SourceError::Failed { .. }
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Empty
@@ -2170,7 +2172,7 @@ impl Loader {
         let source = self
             .sources
             .get(connection)
-            .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
+            .ok_or_else(|| SourceError::failed(Class::Other, "unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
         let (outcome, paged) = if exact {
             source.head(prefix).await
@@ -4135,20 +4137,6 @@ fn read_set_file(body: &[u8], key: &str) -> SetParsed {
         Ok(()) => (Ok(file), None),
         Err(SetFault::Name(reason)) => (Err(Refusal::SetFile(reason)), None),
         Err(SetFault::Keys(reason)) => (Err(Refusal::SetFile(reason)), Some(Arc::new(file))),
-    }
-}
-
-/// Would semaphore answer `definition` from a connection of `kind` (its `StoreCapabilities`)? `mongodb` serves only
-/// snapshots, `dynamodb` refuses a `key`, and the other kinds serve no segments.
-fn semaphore_serves(kind: &str, definition: &SegmentDefinition) -> bool {
-    match kind {
-        "redis" => true,
-        "dynamodb" => definition.key.is_none(),
-        "mongodb" => {
-            definition.mode.unwrap_or(semaffore_config::Mode::Snapshot)
-                == semaffore_config::Mode::Snapshot
-        }
-        _ => false,
     }
 }
 

@@ -37,13 +37,29 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs`: run and shutdown order).
   Its `tests/` hold the end-to-end tests; test doubles of the ports live in the tests of the crate that owns the port.
 
-Add an adapter in five steps:
-1. New crate `semaffore-<name>` depending on `semaffore-core` (and `semaffore-config` for its settings), nothing else
-   from the workspace; the client library stays inside it.
-2. Implement the port trait of the core (`Source` for flags, `Store` for segment membership).
-3. Make its errors one `thiserror` enum; logs and errors never carry keys, ids or credentials.
-4. Add its connection kind to `semaffore-config`, and one arm in `crates/semaffore/src/wire.rs`.
-5. Test the adapter alone against the real service or an emulator (feature `emulator`), and through `wire` end to end.
+Add an adapter in five steps (a name such as `foo` stands for the new one):
+1. New crate `crates/semaffore-foo`, listed in `members` of the root `Cargo.toml`, depending on `semaffore-core` (and
+   `semaffore-config` for its settings), nothing else from the workspace; the client library stays inside it.
+2. Implement the port: `Source` (`semaffore-core/src/source.rs`, flags), `Store` (`core/src/segments/store.rs`,
+   segment membership) or `UsageSink` (`core/src/usage.rs`, usage exporters). `crates/semaffore-core/tests/
+   new_adapter.rs` is a source and a store written from the public API alone.
+3. Make its errors one `thiserror` enum and map them into the port's error at the edge; logs and errors never carry
+   keys, ids or credentials. A source answers `SourceError::failed(class, words)`; a used-up request limit is
+   `SourceError::Throttled`, which `ratelimit::Limit::take` returns.
+4. Plug it in:
+   - Its settings and rules: `semaffore-config/src/connection/foo.rs` (struct, `SERVES`, `check` and the rules it
+     needs; `connection/file.rs` is the smallest).
+   - `semaffore-config/src/connection.rs`: the `Connection` variant and its arm in `serves`, `check_declared`, `check`,
+     `check_source`, `ignored_keys` and `client_block` (the compiler names each); re-export the struct in `lib.rs`.
+   - If semaphore has the type: take its name out of the `serde` aliases of `Connection::Unsupported`, and out of
+     `NOT_YET_TYPES` and `semaphore_serves` (`connection/unsupported.rs`). The compiler does not name these.
+   - `crates/semaffore/src/wire.rs`: `build_foo`, which returns `Built`, and its arm in `build`; the arm in
+     `usage_exporter` that refuses or takes it as an exporter's connection; a `WireError` variant for its build error.
+     Add the crate to `crates/semaffore/Cargo.toml`.
+   - An exporter adds an `ExporterKind` (`semaffore-config/src/bootstrap.rs`), takes its name out of
+     `UNSERVED_EXPORTERS` (`ignored.rs`), and adds `build_foo_usage_sink` and its arm in `usage_exporter` (`wire.rs`).
+5. Test the adapter alone against the real service or an emulator (feature `emulator`), with the port rows of
+   `semaffore_testhelpers::conformance` (`source`, `store` or `usage_sink`), and through `wire` end to end.
 
 Public items are `pub` inside private modules where `unreachable_pub` and `clippy::redundant_pub_crate` clash; no allow.
 

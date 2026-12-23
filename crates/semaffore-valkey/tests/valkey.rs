@@ -19,7 +19,7 @@ use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::{capture_logs, install_logs};
+use semaffore_testhelpers::{capture_logs, conformance, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
 use serde_json::Value;
@@ -1299,6 +1299,17 @@ fn record(set: &str, flag: &str, count: i64, last_used: i64) -> UsageRecord {
     }
 }
 
+#[tokio::test]
+async fn the_usage_sink_passes_the_rows_of_the_port() {
+    let server = Server::start("usage-port").await;
+    let sink = usage_sink(server.store().await, Retention::default());
+    conformance::usage_sink(&sink, |flag_set, flag| {
+        let key = format!("semaphore:usage:v1:{{{flag_set}}}:d:2099-12-31");
+        server.cli(&["HGET", &key, flag]).parse().ok()
+    })
+    .await;
+}
+
 /// `ZADD ... GT`: an older record that arrives later never lowers the last use, and still counts in its own buckets.
 #[tokio::test]
 async fn an_older_record_arriving_later_never_lowers_the_last_use_and_counts_in_its_own_hour() {
@@ -1397,6 +1408,10 @@ struct Gate {
 }
 
 impl UsageSink for Gate {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         records: &'a [UsageRecord],
@@ -3453,6 +3468,18 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
         "{} sends after the loss",
         store.lookup_sends().saturating_sub(before)
     );
+}
+
+#[tokio::test]
+async fn the_valkey_store_passes_the_store_rows() {
+    let server = Server::start("conformance").await;
+    let mut add = vec!["SADD", conformance::SET];
+    add.extend(conformance::MEMBERS);
+    server.cli(&add);
+    server.cli(&["SET", conformance::PLAIN_KEY, "1"]);
+    let (key, value) = conformance::VERSION_KEY;
+    server.cli(&["SET", key, value]);
+    conformance::store(server.store().await.as_ref()).await;
 }
 
 /// A TCP proxy to `target` that can be cut: it then ends every connection and closes each new one at once.

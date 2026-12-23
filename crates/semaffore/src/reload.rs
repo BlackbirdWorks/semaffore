@@ -6,7 +6,7 @@
 use semaffore_core::secret::Lookup;
 use std::path::Path;
 
-use semaffore_config::{Bootstrap, ConfigError, Connection, FlagSets, IgnoredKey, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
 use semaffore_core::loader::SetSource;
 
 use crate::app::RunError;
@@ -71,9 +71,11 @@ pub async fn read_again(
         },
     };
     for name in connections_named(&next) {
-        let held = running.connections.get(name);
-        if held.is_none() || matches!(held, Some(Connection::Valkey(_))) && flag_source(&next, name)
-        {
+        // no source was built at the start for a kind that serves no flags
+        let cannot_serve = running.connections.get(name).is_none_or(|running| {
+            running.serves().is_some_and(|serves| !serves.flags) && flag_source(&next, name)
+        });
+        if cannot_serve {
             return Err(RunError::Config(ConfigError::Invalid {
                 path: "flagSets.sources".to_owned(),
                 reason: "unknown connection: a reload cannot add a connection".to_owned(),

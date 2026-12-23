@@ -15,7 +15,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
-use semaffore_core::ratelimit::{Elapsed, Limit, Limited, REFUSED};
+use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
@@ -697,10 +697,7 @@ async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     let stats = source.stats();
     // the limit allows two requests: two pages are listed, the third is refused
     let first = source.list("sets/").await;
-    assert!(
-        matches!(&first, Err(SourceError::Failed(text)) if text == REFUSED),
-        "{first:?}"
-    );
+    assert!(matches!(&first, Err(SourceError::Throttled)), "{first:?}");
     assert_eq!((stats.lists(), limit.refused()), (2, 1));
     // a second later: one page is left, not three
     *now.lock().unwrap() = Duration::from_secs(1);
@@ -711,7 +708,7 @@ async fn the_request_limit_counts_pages_and_a_stopped_listing_resumes() {
     assert!(source.read("sets/s0.yaml").await.is_ok());
     let refused = source.read("sets/s1.yaml").await;
     assert!(
-        matches!(&refused, Err(SourceError::Failed(text)) if text == REFUSED),
+        matches!(&refused, Err(SourceError::Throttled)),
         "{refused:?}"
     );
     assert_eq!(limit.refused(), 2);
@@ -1024,4 +1021,17 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         *at = at.saturating_add(Duration::from_secs(1));
     }
     assert_eq!(made, [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3]);
+}
+
+#[tokio::test]
+async fn the_s3_source_passes_the_source_rows() {
+    let emulator = Emulator::start("conformance").await;
+    emulator.create_bucket("bucket-conformance").await;
+    for (key, body) in semaffore_testhelpers::conformance::SOURCE_OBJECTS {
+        emulator
+            .put("bucket-conformance", key, body.as_bytes().to_vec())
+            .await;
+    }
+    let source = source_for(&emulator.endpoint, "bucket-conformance", "").await;
+    semaffore_testhelpers::conformance::source(&source).await;
 }

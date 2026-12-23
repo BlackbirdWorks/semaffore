@@ -8,29 +8,17 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
 
 use crate::bootstrap::{
-    Bootstrap, Connection, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FileConnection,
-    FlagEntry, Role, S3Connection, Secret, ValkeyConnection,
+    Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
 };
 use crate::error::ConfigError;
-use crate::scalar::{ByteSize, Duration};
+use crate::scalar::ByteSize;
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
-const MIN_ATTEMPTS: i64 = 1;
-const MAX_ATTEMPTS: i64 = 20;
+pub(crate) const MIN_ATTEMPTS: i64 = 1;
+pub(crate) const MAX_ATTEMPTS: i64 = 20;
 
 /// The smallest cache size, shard count, overdue limit, id length and breaker threshold of `segments`.
 const MIN_SEGMENT_COUNT: i64 = 1;
-
-/// The range of a Valkey `timeouts.io` (`redisproto.MinConnWriteTimeout`, `MaxConnWriteTimeout`).
-const MIN_IO_TIMEOUT: time::Duration = time::Duration::from_secs(1);
-const MAX_IO_TIMEOUT: time::Duration = time::Duration::from_secs(60);
-
-/// The default of `lookupTimeout` (`lookupTimeoutOf`).
-const DEFAULT_LOOKUP_TIMEOUT: time::Duration = time::Duration::from_millis(100);
-
-/// The most `retry.attempts` and the longest `retry.backoff` of a store connection (`StoreRetry`).
-const MAX_STORE_ATTEMPTS: i64 = 10;
-const MAX_STORE_BACKOFF: time::Duration = time::Duration::from_secs(10);
 
 /// The largest `server.evaluation.maxBodySize` (16 MiB) and the longest shutdown delay (`server_settings.go`).
 const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
@@ -47,9 +35,9 @@ const MAX_EXPORTER_BACKOFF: time::Duration = time::Duration::from_secs(600);
 const MAX_EXPORTER_ELAPSED: time::Duration = time::Duration::from_secs(3600);
 const MAX_BATCH_BYTES: u64 = 1024 * 1024 * 1024;
 
-const MISSING: &str = "required value missing";
+pub(crate) const MISSING: &str = "required value missing";
 
-fn invalid(path: impl Into<String>, reason: impl Into<String>) -> ConfigError {
+pub(crate) fn invalid(path: impl Into<String>, reason: impl Into<String>) -> ConfigError {
     ConfigError::invalid(path, reason)
 }
 
@@ -236,7 +224,7 @@ where
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
-fn filled(text: Option<&str>) -> bool {
+pub(crate) fn filled(text: Option<&str>) -> bool {
     text.is_some_and(|t| !t.trim().is_empty())
 }
 
@@ -250,7 +238,7 @@ impl Secret {
 }
 
 /// `httpURL` (`validate.go`): an absolute http or https URL with a host and without credentials.
-fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) {
+pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) {
     if value.is_empty() {
         return;
     }
@@ -281,7 +269,7 @@ fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) {
     }
 }
 
-fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {
+pub(crate) fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {
     if !present {
         errs.push(invalid(path, MISSING));
     }
@@ -294,7 +282,7 @@ fn check_secret(path: &str, secret: &Secret, errs: &mut Vec<ConfigError>) {
 }
 
 /// `credentials` (`validate.go`): the keys a type allows and requires, and one source for each secret.
-fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigError>) {
+pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigError>) {
     let kind = cred.kind.unwrap_or(CredentialsKind::Chain);
     let (allowed, required): (&[&str], &[&str]) = match kind {
         CredentialsKind::Chain => (&[], &[]),
@@ -364,41 +352,8 @@ fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigError>) {
     }
 }
 
-fn s3(name: &str, conn: &S3Connection, errs: &mut Vec<ConfigError>) {
-    let base = format!("connections.{name}");
-    if let Some(cred) = &conn.credentials {
-        credentials(&format!("{base}.credentials"), cred, errs);
-    }
-    http_url(
-        &format!("{base}.endpoint"),
-        conn.endpoint.as_deref().unwrap_or(""),
-        errs,
-    );
-    require(
-        format!("{base}.region"),
-        !conn.region.trim().is_empty(),
-        errs,
-    );
-    if let Some(attempts) = conn.retry.and_then(|r| r.max_attempts)
-        && !(MIN_ATTEMPTS..=MAX_ATTEMPTS).contains(&attempts)
-    {
-        errs.push(invalid(
-            format!("{base}.retry.maxAttempts"),
-            "invalid value: expected an integer from 1 to 20",
-        ));
-    }
-}
-
-fn file(name: &str, conn: &FileConnection, errs: &mut Vec<ConfigError>) {
-    require(
-        format!("connections.{name}.path"),
-        filled(conn.path.as_deref()),
-        errs,
-    );
-}
-
 /// `hostport` of the validator library with `nospace` and `excludes=@`: a host or IP, a port from 1 to 65535.
-fn address_problem(address: &str) -> Option<&'static str> {
+pub(crate) fn address_problem(address: &str) -> Option<&'static str> {
     if address.chars().any(char::is_whitespace) {
         return Some("expected no white space");
     }
@@ -414,7 +369,7 @@ fn address_problem(address: &str) -> Option<&'static str> {
     (!ok).then_some("expected host:port")
 }
 
-fn duplicates<'a>(
+pub(crate) fn duplicates<'a>(
     path: &str,
     items: impl Iterator<Item = &'a str>,
     same: &str,
@@ -435,125 +390,8 @@ fn duplicates<'a>(
     }
 }
 
-/// `min=0` of `db` and `blockingPipeline`.
-fn non_negative(base: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
-    for (key, value) in [
-        ("db", conn.db),
-        ("blockingPipeline", conn.blocking_pipeline),
-    ] {
-        if value.is_some_and(|v| v < 0) {
-            errs.push(invalid(
-                format!("{base}.{key}"),
-                "invalid value: expected at least 0",
-            ));
-        }
-    }
-}
-
-fn valkey(name: &str, conn: &ValkeyConnection, errs: &mut Vec<ConfigError>) {
-    let base = format!("connections.{name}");
-    for (index, address) in conn.addresses.iter().enumerate() {
-        if let Some(reason) = address_problem(address) {
-            errs.push(invalid(
-                format!("{base}.addresses[{index}]"),
-                format!("invalid value: {reason}"),
-            ));
-        }
-    }
-    duplicates(
-        &format!("{base}.addresses"),
-        conn.addresses.iter().map(String::as_str),
-        "address as addresses",
-        false,
-        errs,
-    );
-    let lookup = conn
-        .lookup_timeout
-        .map_or(DEFAULT_LOOKUP_TIMEOUT, Duration::get);
-    if let Some(io) = conn.timeouts.and_then(|t| t.io).map(Duration::get) {
-        if io < MIN_IO_TIMEOUT || io > MAX_IO_TIMEOUT {
-            errs.push(invalid(
-                format!("{base}.timeouts.io"),
-                "invalid value: expected a duration from 1s to 1m",
-            ));
-        } else if io < lookup {
-            errs.push(invalid(
-                format!("{base}.timeouts.io"),
-                "invalid value: expected at least lookupTimeout: a connection deadline below it cuts healthy replies",
-            ));
-        }
-    }
-    if let Some(retry) = conn.retry {
-        if retry
-            .attempts
-            .is_some_and(|a| !(0..=MAX_STORE_ATTEMPTS).contains(&a))
-        {
-            errs.push(invalid(
-                format!("{base}.retry.attempts"),
-                "invalid value: expected an integer from 0 to 10",
-            ));
-        }
-        if retry.backoff.is_some_and(|b| b.get() > MAX_STORE_BACKOFF) {
-            errs.push(invalid(
-                format!("{base}.retry.backoff"),
-                "invalid value: expected a duration of at most 10s",
-            ));
-        }
-    }
-    if conn
-        .key_prefix
-        .as_deref()
-        .is_some_and(|p| p.chars().any(char::is_whitespace))
-    {
-        errs.push(invalid(
-            format!("{base}.keyPrefix"),
-            "invalid value: expected no white space",
-        ));
-    }
-    for (index, file) in conn.flag_files.iter().enumerate() {
-        let path = format!("{base}.flagFiles[{index}].key");
-        if file.key.is_empty() {
-            errs.push(invalid(path, MISSING));
-        } else if !clean_json_key(&file.key) {
-            errs.push(invalid(
-                path,
-                "invalid value: expected a clean relative key that ends in .json",
-            ));
-        }
-    }
-    duplicates(
-        &format!("{base}.flagFiles"),
-        conn.flag_files.iter().map(|f| f.key.as_str()),
-        "key as flagFiles",
-        true,
-        errs,
-    );
-    non_negative(&base, conn, errs);
-    if conn.db.is_some_and(|d| d != 0) && conn.addresses.len() > 1 {
-        errs.push(invalid(
-            format!("{base}.db"),
-            "key not allowed here: a cluster has no database number",
-        ));
-    }
-    if conn.force_single_client && conn.addresses.len() > 1 {
-        errs.push(invalid(
-            format!("{base}.forceSingleClient"),
-            "key not allowed here: one address only",
-        ));
-    }
-    if let Some(tls) = &conn.tls
-        && !tls.enable
-        && tls.ca_bundle_file.as_deref().is_some_and(|f| !f.is_empty())
-    {
-        errs.push(invalid(
-            format!("{base}.tls.caBundleFile"),
-            "key not allowed here: tls.enable is false",
-        ));
-    }
-}
-
 /// `cloudKeyJSON`: a clean relative key (`storekit.ValidCloudKey`) that ends in `.json`.
-fn clean_json_key(key: &str) -> bool {
+pub(crate) fn clean_json_key(key: &str) -> bool {
     clean_key(key) && key.to_ascii_lowercase().ends_with(".json")
 }
 
@@ -959,16 +797,40 @@ fn server_limits(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     }
 }
 
+/// An entry of `flagSets.sources`, as the rules of its connection see it.
+pub(crate) struct SourceEntry<'a> {
+    /// The path of the entry.
+    pub(crate) base: &'a str,
+    /// The name of the connection.
+    pub(crate) connection: &'a str,
+    /// `key`, when set and not empty.
+    pub(crate) key: Option<&'a str>,
+    /// `prefix`, when set and not empty.
+    pub(crate) prefix: Option<&'a str>,
+}
+
+impl SourceEntry<'_> {
+    /// A source that reads by prefix takes no `key`.
+    pub(crate) fn refuse_key(&self, errs: &mut Vec<ConfigError>) {
+        let Self {
+            base, connection, ..
+        } = *self;
+        if self.key.is_some() {
+            errs.push(ConfigError::invalid(
+                format!("{base}.key"),
+                format!(
+                    "connection {connection:?} is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix"
+                ),
+            ));
+        }
+    }
+}
+
 impl Bootstrap {
     /// The sections that are checked by value, after the typed read.
     pub(crate) fn validate_sections(&self, errs: &mut Vec<ConfigError>) {
         for (name, connection) in &self.connections {
-            match connection {
-                Connection::S3(conn) => s3(name, conn, errs),
-                Connection::Valkey(conn) => valkey(name, conn, errs),
-                Connection::File(conn) => file(name, conn, errs),
-                Connection::Unsupported => {}
-            }
+            connection.check(name, errs);
         }
         if let Some(flags) = &self.flags {
             default_flag_set(flags, errs);

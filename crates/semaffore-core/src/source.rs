@@ -8,6 +8,8 @@ use std::pin::Pin;
 
 use thiserror::Error;
 
+use crate::poll::Class;
+
 /// A boxed future, so that a source can be used as `dyn Source`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -96,9 +98,38 @@ pub enum SourceError {
     /// (semaphore `ReasonDenied`).
     #[error("the store refuses the object (denied)")]
     Denied,
-    /// The store failed; the text is the kind of the failure.
-    #[error("source failed: {0}")]
-    Failed(String),
+    /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
+    #[error("source failed: {reason}", reason = crate::ratelimit::REFUSED)]
+    Throttled,
+    /// The store failed.
+    #[error("source failed: {detail}")]
+    Failed {
+        /// The class of the failure.
+        class: Class,
+        /// The kind of the failure in words, never a key, an id or a host.
+        detail: String,
+    },
+}
+
+impl SourceError {
+    /// A failure of the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::poll::Class;
+    /// use semaffore_core::source::SourceError;
+    ///
+    /// let error = SourceError::failed(Class::Timeout, "timeout");
+    /// assert_eq!(error.to_string(), "source failed: timeout");
+    /// ```
+    #[must_use]
+    pub fn failed(class: Class, detail: impl Into<String>) -> Self {
+        Self::Failed {
+            class,
+            detail: detail.into(),
+        }
+    }
 }
 
 /// A place that holds flag set files and flag files.
@@ -153,7 +184,7 @@ pub trait Source: Send + Sync {
         _folder: &'a str,
         _token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
-        Box::pin(async { Err(SourceError::Failed("unsupported".to_owned())) })
+        Box::pin(async { Err(SourceError::failed(Class::Other, "unsupported")) })
     }
 
     /// One object with the stamp of the bytes that were read.
