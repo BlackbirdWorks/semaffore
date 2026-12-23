@@ -3459,7 +3459,6 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
     );
 }
 
-<<<<<<< HEAD
 #[tokio::test]
 async fn the_valkey_store_passes_the_store_rows() {
     let server = Server::start("conformance").await;
@@ -3470,7 +3469,8 @@ async fn the_valkey_store_passes_the_store_rows() {
     let (key, value) = conformance::VERSION_KEY;
     server.cli(&["SET", key, value]);
     conformance::store(server.store().await.as_ref()).await;
-=======
+}
+
 /// A TCP proxy to `target` that can be cut: it then ends every connection and closes each new one at once.
 struct Cut {
     port: u16,
@@ -3567,5 +3567,4 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     .await;
     assert!(reconnected, "the store never told its reconnect");
     assert_eq!(state(&segments, "s", "alice").await, member);
->>>>>>> origin/main
 }

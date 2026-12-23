@@ -20,11 +20,7 @@ pub mod usage;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex;
-<<<<<<< HEAD
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-=======
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
->>>>>>> origin/main
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
