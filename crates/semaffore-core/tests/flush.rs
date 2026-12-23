@@ -729,8 +729,8 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
         Case {
             name: "a parked chunk and the chunk handed back behind it are queued once",
             sets: &[("held", 2), ("lost", FLAGS_PER_CHUNK + 1)],
-            during: FLAGS_PER_CHUNK as u64 + 3,
-            after: FLAGS_PER_CHUNK as u64 + 1,
+            during: 503,
+            after: 501,
         },
         Case {
             name: "a dropped chunk is not queued",

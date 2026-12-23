@@ -773,6 +773,7 @@ impl BoundedCheck {
                 &causes,
                 "check failed",
             );
+            drop(causes);
             CheckSpan {
                 span: Some(span),
                 bound_passed: false,
