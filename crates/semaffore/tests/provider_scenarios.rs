@@ -22,6 +22,9 @@ use sha2::{Digest, Sha256};
 /// The public test key of the scenario files, which hold [`PLACEHOLDER`] in its place.
 const SCENARIO_KEY_B64: &str = "YXV0aG9yaXplZF90b2tlbg==";
 const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
+/// What the relay logs when a listener cannot bind because the port is in use.
+const PORT_TAKEN: &str = "Address already in use";
+const START_ATTEMPTS: u32 = 3;
 const BOUND: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(50);
 /// Ends a request a stalled relay never answers: a guard against a hang, not an expectation.
@@ -128,7 +131,21 @@ struct Relay {
 
 impl Relay {
     /// Start the relay with `provider_tests/bootstrap.yaml` over the file store `store`, and wait until it is ready.
+    /// The relay listens on every address and `free_port` looks at loopback only: a port that another address holds is
+    /// worth another start, with other ports.
     async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Self {
+        let mut attempt = 1;
+        loop {
+            match Self::start_once(store, poll, admin_keys).await {
+                Ok(relay) => return relay,
+                Err(log) if attempt < START_ATTEMPTS && log.contains(PORT_TAKEN) => attempt += 1,
+                Err(log) => panic!("relay not ready:\n{log}"),
+            }
+        }
+    }
+
+    /// One start; the error is the log of a relay that did not get ready.
+    async fn start_once(store: &Path, poll: &str, admin_keys: &[String]) -> Result<Self, String> {
         let dir = tempfile::tempdir().unwrap();
         let (api, ops) = (format!(":{}", free_port()), format!(":{}", free_port()));
         let mut config = read("bootstrap.yaml");
@@ -192,12 +209,11 @@ impl Relay {
                     .is_ok_and(|response| response.status() == StatusCode::OK)
         })
         .await;
-        assert!(
-            ready && relay.child.try_wait().unwrap().is_none(),
-            "relay not ready:\n{}",
-            std::fs::read_to_string(&relay.log).unwrap()
-        );
-        relay
+        if ready && relay.child.try_wait().unwrap().is_none() {
+            Ok(relay)
+        } else {
+            Err(std::fs::read_to_string(&relay.log).unwrap())
+        }
     }
 
     /// SIGTERM, and the relay must end by itself.

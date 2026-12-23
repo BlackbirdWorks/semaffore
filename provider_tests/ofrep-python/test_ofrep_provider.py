@@ -79,11 +79,11 @@ def expected(scenario, fallback):
 @pytest.fixture(scope="module")
 def client():
     relay = harness.start_fixture_relay()
-    api.set_provider(
-        OFREPProvider(relay.url, headers_factory=lambda: {"X-API-Key": harness.API_KEY}), domain="ofrep"
-    )
-    client = api.get_client("ofrep")
     try:
+        api.set_provider(
+            OFREPProvider(relay.url, headers_factory=lambda: {"X-API-Key": harness.API_KEY}), domain="ofrep"
+        )
+        client = api.get_client("ofrep")
         # the provider answers only once it is READY: wait for that state, with a failure bound
         deadline = time.monotonic() + READY_TIMEOUT_S
         while client.get_provider_status() != ProviderStatus.READY:

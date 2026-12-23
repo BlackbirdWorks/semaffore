@@ -208,7 +208,6 @@ function assertState(probe, step, vars) {
   const want = step.expect;
   const names = step.single ? [step.single] : [];
   const answer = probe.answers.at(-1);
-  const items = Object.fromEntries(answer.body.flags.map((flag) => [flag.key, flag]));
   let made = 0;
   const count = (fn) => {
     fn();
@@ -218,6 +217,17 @@ function assertState(probe, step, vars) {
   if (want.status === 200) {
     count(() => expect(answer.status).toBe(200));
   }
+  assertFlags(probe, want, names, count);
+  assertAnswer(probe, want, vars, count);
+  if (made === 0) {
+    throw Object.assign(new Error(`nothing is asserted for ${JSON.stringify(step)}`), { fatal: true });
+  }
+}
+
+// assertFlags asserts what the step expects of each flag it names, of the provider and of the answer it holds.
+function assertFlags(probe, want, names, count) {
+  const answer = probe.answers.at(-1);
+  const items = Object.fromEntries(answer.body.flags.map((flag) => [flag.key, flag]));
   for (const [flag, value] of Object.entries(want.values || {})) {
     count(() => {
       const got = probe.details(flag, value);
@@ -249,12 +259,6 @@ function assertState(probe, step, vars) {
       expect(items[flag].metadata).toMatchObject(metadata);
     });
   }
-  if (want.metadata === 'absent') {
-    count(() => {
-      expect(answer.body).not.toHaveProperty('metadata');
-      expect(probe.details('no-such-flag-key').flagMetadata).toEqual({});
-    });
-  }
   if (want.errorCode) {
     // a single evaluation that answers 404 is, in the bulk answer, an item the answer does not have
     for (const flag of names) {
@@ -263,6 +267,17 @@ function assertState(probe, step, vars) {
         expect(items).not.toHaveProperty(flag);
       });
     }
+  }
+}
+
+// assertAnswer asserts what the step expects of the answer as a whole: metadata, event streams and tag.
+function assertAnswer(probe, want, vars, count) {
+  const answer = probe.answers.at(-1);
+  if (want.metadata === 'absent') {
+    count(() => {
+      expect(answer.body).not.toHaveProperty('metadata');
+      expect(probe.details('no-such-flag-key').flagMetadata).toEqual({});
+    });
   }
   if (want.eventStreams === 'url') {
     count(() => {
@@ -276,9 +291,6 @@ function assertState(probe, step, vars) {
   } else if (want.etag) {
     const [relation, name] = want.etag.split(':');
     count(() => (relation === 'same' ? expect(probe.held).toBe(vars[name]) : expect(probe.held).not.toBe(vars[name])));
-  }
-  if (made === 0) {
-    throw Object.assign(new Error(`nothing is asserted for ${JSON.stringify(step)}`), { fatal: true });
   }
 }
 
@@ -318,7 +330,8 @@ describe('sequences', () => {
     const specs = Object.entries(seq.relays || { a: {} });
     let store;
     let published = false;
-    let primary = null;
+    // the failure of the steps comes first, those of the cleanup after it
+    const failures = [];
 
     try {
       store = new LiveStore(sequenceFile.documents);
@@ -351,17 +364,14 @@ describe('sequences', () => {
         await settle(probe);
       }
     } catch (err) {
-      primary = err;
-      throw err;
-    } finally {
-      const failures = [];
-      await OpenFeature.clearProviders().catch((err) => failures.push(err));
-      for (const cleanup of cleanups.reverse()) {
-        await Promise.resolve().then(cleanup).catch((err) => failures.push(err));
-      }
-      if (primary === null && failures.length > 0) {
-        throw failures[0];
-      }
+      failures.push(err);
+    }
+    await OpenFeature.clearProviders().catch((err) => failures.push(err));
+    for (const cleanup of cleanups.reverse()) {
+      await Promise.resolve().then(cleanup).catch((err) => failures.push(err));
+    }
+    if (failures.length > 0) {
+      throw failures[0];
     }
 
     async function probeFor(step) {
