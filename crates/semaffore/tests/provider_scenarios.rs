@@ -138,7 +138,9 @@ impl Relay {
         loop {
             match Self::start_once(store, poll, admin_keys).await {
                 Ok(relay) => return relay,
-                Err(log) if attempt < START_ATTEMPTS && log.contains(PORT_TAKEN) => attempt += 1,
+                Err(log) if attempt < START_ATTEMPTS && log.contains(PORT_TAKEN) => {
+                    attempt = attempt.saturating_add(1);
+                }
                 Err(log) => panic!("relay not ready:\n{log}"),
             }
         }
