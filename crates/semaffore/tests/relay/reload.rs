@@ -1334,6 +1334,58 @@ async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
     }
 }
 
+/// The flag set files, segment providers and entry listings the loader holds.
+fn held(rig: &Rig) -> (usize, usize, usize) {
+    let stats = rig.loader.stats();
+    (
+        stats.set_files_held,
+        stats.segment_providers_held,
+        stats.entry_lists_held,
+    )
+}
+
+/// A removed or renamed flag set, and one that names no segments file any more, leaves nothing behind (semaphore
+/// keeps only what the last listing named); while the listing fails, what is held stays.
+#[tokio::test]
+async fn a_flag_set_that_left_is_not_held() {
+    const PLAIN: &str = "apiKeys: [reload-key]\nflags:\n  - key: f.yaml\n";
+    let with_segments = SEGMENTS_SET.replace("name: s\n", "");
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    mem.put("sets/a.yaml", &with_segments);
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 1, 1), "first load");
+    for (old, new) in [
+        ("sets/a.yaml", "sets/b.yaml"),
+        ("sets/b.yaml", "sets/c.yaml"),
+    ] {
+        mem.delete(old);
+        mem.put(new, &with_segments);
+        rig.loader.pass().await;
+        assert_eq!(held(&rig), (1, 1, 1), "renamed to {new}");
+    }
+    *mem.fail_prefix.lock().unwrap() = Some("sets/".to_owned());
+    mem.delete("sets/c.yaml");
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 1, 1), "the listing fails");
+    assert!(defines_beta(&rig), "the listing fails");
+    *mem.fail_prefix.lock().unwrap() = None;
+    mem.put("sets/d.yaml", PLAIN);
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 0, 1), "another set, without segments");
+    mem.put("sets/d.yaml", &with_segments);
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 1, 1), "it names segments");
+    mem.put("sets/d.yaml", PLAIN);
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (1, 0, 1), "it names segments no more");
+    mem.delete("sets/d.yaml");
+    rig.loader.pass().await;
+    assert_eq!(held(&rig), (0, 0, 0), "no flag set is left");
+}
+
 /// `pass.go` (`strings.HasSuffix(item.Key, "/")`): a prefix listing skips a key that ends in `/` (the folder marker
 /// that S3 lists), for flag set files and for flag files. The file connection cannot hold such a key, so the bucket is in
 /// memory; the dot rule has its own row in `loader.rs`.

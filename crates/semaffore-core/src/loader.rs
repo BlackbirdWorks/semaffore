@@ -1003,6 +1003,12 @@ pub struct LoaderStats {
     pub documents_parsed: usize,
     /// Parses of flag files that some object refers to now: a content that two objects hold is one.
     pub flag_parses_held: usize,
+    /// Flag set files held now, the last good content of a listed one.
+    pub set_files_held: usize,
+    /// Flag sets whose segment provider is held now.
+    pub segment_providers_held: usize,
+    /// Listings of flag file entries held now, to stand in while a listing fails.
+    pub entry_lists_held: usize,
 }
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
@@ -1048,6 +1054,8 @@ pub struct Loader {
     registry: Arc<Registry>,
     status: Arc<Status>,
     set_files: HashMap<ObjectId, CachedSetFile>,
+    // what the last listing that worked named at each place: `set_files` holds nothing else
+    place_files: HashMap<usize, BTreeSet<ObjectId>>,
     flag_files: HashMap<ObjectId, CachedFlags>,
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
@@ -1210,6 +1218,7 @@ impl Loader {
             registry,
             status,
             set_files: HashMap::new(),
+            place_files: HashMap::new(),
             flag_files: HashMap::new(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -2247,6 +2256,9 @@ impl Loader {
                 .saturating_add(self.flags_parsing.started())
                 .saturating_add(self.segments_parsing.started()),
             flag_parses_held: self.registry.parses().len(),
+            set_files_held: self.set_files.len(),
+            segment_providers_held: self.built_segments.len(),
+            entry_lists_held: self.entry_objects.len(),
             ..self.stats
         }
     }
@@ -2898,10 +2910,12 @@ impl Loader {
                     // a readable one
                     found.sort_by_key(|def| def.standing == Standing::Unreadable);
                     self.note_set_files(&objects, &spec.connection);
+                    self.forget_set_files(index, &spec.connection, &objects);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
                     self.note_set_files(&[], &spec.connection);
+                    self.forget_set_files(index, &spec.connection, &[]);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
                     }
@@ -2918,6 +2932,17 @@ impl Loader {
             defs.extend(self.listed.get(&index).into_iter().flatten().cloned());
         }
         defs
+    }
+
+    /// A flag set file that no place lists any more is forgotten. A place whose listing fails keeps what it named.
+    fn forget_set_files(&mut self, place: usize, connection: &str, listed: &[ObjectInfo]) {
+        let ids = listed
+            .iter()
+            .map(|info| (connection.to_owned(), info.key.clone()));
+        self.place_files.insert(place, ids.collect());
+        let named = &self.place_files;
+        self.set_files
+            .retain(|id, _| named.values().any(|files| files.contains(id)));
     }
 
     /// A flag file that a flag set names by its key and the listing does not give: told as a problem, and its last good
@@ -3426,6 +3451,10 @@ impl Loader {
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
         if versions.is_empty() {
+            // a file that could not be read says nothing: the provider of the last build stays for a failed listing
+            if !self.lacks.segments && !self.build_partial {
+                self.built_segments.remove(&def.name);
+            }
             return None;
         }
         let key = versions.join("\n");
@@ -3692,6 +3721,8 @@ impl Loader {
         self.served_objects.retain(|name, _| stays(name));
         self.served_files.retain(|name, _| stays(name));
         self.segment_ids.retain(|name, _| names.contains(name));
+        self.built_segments.retain(|name, _| stays(name));
+        self.entry_objects.retain(|(name, _), _| stays(name));
     }
 
     /// Tell of the flag sets whose version changed.
