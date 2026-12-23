@@ -555,5 +555,67 @@
   "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - query: 'x eq 1 and or pr'\n      variation: on\n",
   "want": "validating the flag: invalid query: parsing the query: invalid rule \"x eq 1 and or pr\": line 1:11 extraneous input 'or' expecting {'(', NOT, ATTRNAME, SP}",
   "flag": "flag-a"
+ },
+ {
+  "name": "progressive initial percentage negative",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: -1, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid percentage: initial step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive end percentage negative",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: -1, date: 2025-02-01T00:00:00Z}\n",
+  "want": "validating the flag: invalid percentage: end step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive default rule initial percentage negative",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {progressiveRollout: {initial: {variation: off, percentage: -1, date: 2025-01-01T00:00:00Z}, end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}}}\n",
+  "want": "validating the flag: invalid percentage: initial step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "progressive initial 100 end 100",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 100, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n",
+  "want": "valid"
+ },
+ {
+  "name": "progressive end above 100",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 150, date: 2025-02-01T00:00:00Z}\n",
+  "want": "valid"
+ },
+ {
+  "name": "step negative initial percentage",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            initial: {percentage: -1}\n",
+  "want": "validating the flag: scheduledRollout[0]: targeting rule \"r\" (index 0): invalid percentage: initial step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "step negative end percentage",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            end: {percentage: -1}\n",
+  "want": "validating the flag: scheduledRollout[0]: targeting rule \"r\" (index 0): invalid percentage: end step percentage has a negative or non-finite percentage (-1)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "step end below initial",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            initial: {percentage: 60}\n            end: {percentage: 40}\n",
+  "want": "validating the flag: scheduledRollout[0]: targeting rule \"r\" (index 0): invalid progressive rollout, initial percentage should be lower than end percentage: 60/40",
+  "flag": "flag-a"
+ },
+ {
+  "name": "step end equal to initial",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            initial: {percentage: 60}\n            end: {percentage: 60}\n",
+  "want": "valid"
+ },
+ {
+  "name": "step initial percentage above 100 alone",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            initial: {percentage: 120}\n",
+  "want": "validating the flag: scheduledRollout[0]: targeting rule \"r\" (index 0): invalid percentage: initial step percentage is above 100 (120)",
+  "flag": "flag-a"
+ },
+ {
+  "name": "step end below the initial of the rule",
+  "body": "flag-a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n  targeting:\n    - name: r\n      query: 'a eq 1'\n      progressiveRollout:\n        initial: {variation: off, percentage: 0, date: 2025-01-01T00:00:00Z}\n        end: {variation: on, percentage: 100, date: 2025-02-01T00:00:00Z}\n  scheduledRollout:\n    - date: 2025-03-01T00:00:00Z\n      targeting:\n        - name: r\n          progressiveRollout:\n            initial: {percentage: 90}\n",
+  "want": "valid"
  }
 ]

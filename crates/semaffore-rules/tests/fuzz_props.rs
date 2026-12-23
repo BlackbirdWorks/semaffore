@@ -233,3 +233,26 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
         }
     }
 }
+
+/// The text seeds of the `rule_expression` fuzz target are rules that the parser accepts, so a run starts past it.
+#[test]
+fn the_text_seeds_of_the_fuzz_target_parse() {
+    macro_rules! seed {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../../fuzz/corpus/rule_expression/", $name)),
+            )
+        };
+    }
+    let seeds = [
+        seed!("simple"),
+        seed!("jsonlogic"),
+        seed!("jsonlogic_array_ops"),
+        seed!("jsonlogic_segment"),
+    ];
+    for (name, text) in seeds {
+        let parsed = Query::parse(text).map(|_| ());
+        assert_eq!(parsed, Ok(()), "{name}");
+    }
+}
