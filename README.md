@@ -30,6 +30,11 @@ ported and tested against semaphore's own documents. There is no server yet.
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Known differences
+
+- An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
+  `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+
 ## Build, test, lint
 
 Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the repository.
