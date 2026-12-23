@@ -2112,7 +2112,7 @@ fn requests_are_answered_while_a_slow_document_is_parsed() {
             let mem = segments_bucket();
             let mut rig = segments_rig(&mem);
             rig.loader.pass().await;
-            let parsed = rig.loader.stats().documents_parsed;
+            let before = rig.loader.stats().documents_parsed;
             mem.put(input.0, &input.1);
             let held = hold_parses(None).await;
             {
@@ -2132,7 +2132,7 @@ fn requests_are_answered_while_a_slow_document_is_parsed() {
             }
             let got = (value(&rig, "f").await, defines_beta(&rig));
             assert_eq!(got, want, "{name}");
-            let parses = rig.loader.stats().documents_parsed - parsed;
+            let parses = rig.loader.stats().documents_parsed.saturating_sub(before);
             assert_eq!(
                 parses, 1,
                 "{name}: the held parse is of the changed document"
@@ -2200,7 +2200,11 @@ async fn drop_during_the_parse(rig: &mut Rig, mem: &Mem, name: &str) {
         let pass = std::pin::pin!(rig.loader.pass());
         assert!(still_waits(pass).await, "{name}: no parse to hold");
     }
-    assert_eq!(mem.gets.load(Ordering::SeqCst), asked + 1, "{name}");
+    assert_eq!(
+        mem.gets.load(Ordering::SeqCst),
+        asked.saturating_add(1),
+        "{name}"
+    );
     drop(held);
 }
 
