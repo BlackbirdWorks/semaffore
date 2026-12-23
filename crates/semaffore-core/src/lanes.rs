@@ -403,6 +403,33 @@ impl Gather {
         drop(slots);
     }
 
+    /// The names among `entries`, what the lane `key` is about to publish, that lose a claim to what the places
+    /// serve now.
+    pub(crate) fn lost(&self, key: &LaneKey, entries: &[LaneEntry]) -> BTreeSet<String> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let placed =
+            slots
+                .outs
+                .iter()
+                .zip(&slots.held)
+                .enumerate()
+                .flat_map(|(at, (slot, held))| {
+                    let answered: &[LaneEntry] = if Some(at) == index {
+                        entries
+                    } else {
+                        slot.as_ref().map_or(&[], |out| out.entries.as_slice())
+                    };
+                    let standing = held.iter().filter_map(move |(entry, _)| {
+                        let listed = answered.iter().any(|e| e.name == entry.name);
+                        (!listed).then_some((entry, ()))
+                    });
+                    answered.iter().map(|entry| (entry, ())).chain(standing)
+                });
+        let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, ()));
+        resolve(placed, unconfirmed).1
+    }
+
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
     /// still hold: every one of them has listed its flag set files.
     fn confirm(slots: &mut Slots) {

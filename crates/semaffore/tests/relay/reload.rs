@@ -1861,6 +1861,75 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     assert_eq!(told(), served, "reverted");
 }
 
+/// A flag set file that loses its API key to an earlier one is not served: what it holds meanwhile is not kept as
+/// served content (semaphore `choose`: only a chosen version becomes the last good one).
+#[tokio::test]
+async fn what_a_set_holds_while_it_loses_a_claim_never_stands_in() {
+    let set = |name: &str, file: &str| {
+        format!("name: {name}\napiKeys: [{KEY}]\nflags:\n  - key: {file}\n")
+    };
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/b.yaml", &set("b", "f.yaml"));
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "served");
+
+    mem.put("sets/a.yaml", &set("a", "g.yaml"));
+    mem.put("g.yaml", &flag_file(7));
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(7), "the earlier file wins");
+
+    mem.delete("sets/a.yaml");
+    mem.put("f.yaml", BROKEN);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "the last served content");
+}
+
+/// The stores are told no command of a flag set that loses a claim: they would replace the winner's.
+#[tokio::test]
+async fn a_set_that_loses_a_claim_tells_the_stores_nothing() {
+    let lookup = |key: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, connection: mem, key: {key}}}\n"
+        )
+    };
+    let set = |name: &str, segments: &str| {
+        format!(
+            "name: {name}\napiKeys: [{KEY}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}\n"
+        )
+    };
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/a.yaml", &set("a", "won.yaml"));
+    mem.put("sets/b.yaml", &set("b", "lost.yaml"));
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("won.yaml", &lookup("won"));
+    mem.put("lost.yaml", &lookup("lost"));
+    let store = Arc::new(MemoryStore::new());
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    stores.insert("mem".to_owned(), store.clone());
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    rig.loader.pass().await;
+    let plans = store.declared_plans();
+    let told: Vec<&String> = plans
+        .iter()
+        .flat_map(|plan| &plan.sets)
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told.iter().all(|key| key.contains("won")), "{told:?}");
+}
+
 /// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
 #[tokio::test]
 async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() {

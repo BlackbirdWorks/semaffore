@@ -1621,6 +1621,36 @@ fn keyed(name: &str) -> String {
     )
 }
 
+/// A flag set that loses its API key to a flag set of another place keeps what it served, not what it holds while it
+/// loses.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_in() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    // a comment makes the file another size, which is the version of this double
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(1), "the last served content");
+    rig.stopped().await;
+}
+
 /// What was taken over yields its claims while the new place cannot use its flag set file (semaphore `assignClaims`,
 /// phase two), and is served, and told as served, while nobody else claims them.
 #[tokio::test(flavor = "multi_thread")]

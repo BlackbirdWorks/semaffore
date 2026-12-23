@@ -432,7 +432,9 @@ impl Supervisor {
         self.gather.reshape(order);
         for (key, place) in added {
             let held = self.gather.held_for(&key);
-            let mut lane = template.lane_of(key, place);
+            let mut lane = template
+                .lane_of(key, place)
+                .with_gather(Arc::clone(&self.gather));
             lane.take_held(held);
             self.spawn_lane(lane);
         }

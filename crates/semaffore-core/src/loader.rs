@@ -788,6 +788,15 @@ struct Made {
     provider: Option<(String, usize, SegmentsHandle)>,
 }
 
+/// A build that is served unless its flag set loses a claim.
+struct Pending {
+    state: FlagSetState,
+    made: Made,
+    touched: BTreeSet<ObjectId>,
+    clean: bool,
+    partial: bool,
+}
+
 /// The content of the files of a flag set as it was last served: what stands in for a file that is not usable
 /// (semaphore: `unit.good`).
 #[derive(Debug, Clone, Default)]
@@ -1161,6 +1170,8 @@ pub struct Loader {
     // what the flag set that is being built read fresh, and whether a segments file never loaded
     build_fresh: usize,
     lacks: Lacks,
+    /// Where a lane asks which of its flag sets lose a claim.
+    gather: Option<Arc<Gather>>,
     // an entry of the flag set that is being built could not be listed: the files it names are not all known
     build_partial: bool,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
@@ -1324,6 +1335,7 @@ impl Loader {
             telling: Box::default(),
             build_fresh: 0,
             lacks: Lacks::default(),
+            gather: None,
             build_partial: false,
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
@@ -1388,7 +1400,7 @@ impl Loader {
         );
         let lanes = configs
             .into_iter()
-            .map(|(place, key)| self.lane_of(key, place))
+            .map(|(place, key)| self.lane_of(key, place).with_gather(Arc::clone(&gather)))
             .collect();
         (gather, lanes)
     }
@@ -1423,6 +1435,12 @@ impl Loader {
         lane.lane = Some(LaneLink::new(key, place));
         lane.recording = self.recording;
         lane
+    }
+
+    /// Ask `gather` which flag sets of this lane lose a claim, before what they made is kept.
+    pub(crate) fn with_gather(mut self, gather: Arc<Gather>) -> Self {
+        self.gather = Some(gather);
+        self
     }
 
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
@@ -4093,7 +4111,12 @@ impl Loader {
     }
 
     /// Serve what was just built for `def`, or what it served before, or nothing.
-    fn settle(&mut self, def: &SetDef, built: Built<'_>, entries: &mut Vec<LaneEntry>) {
+    fn settle(
+        &mut self,
+        def: &SetDef,
+        built: Built<'_>,
+        entries: &mut Vec<LaneEntry>,
+    ) -> Option<Pending> {
         let Built {
             state,
             cut,
@@ -4109,7 +4132,7 @@ impl Loader {
         if cut {
             self.touch_held(&def.name);
             self.keep_held(def, entries);
-            return;
+            return None;
         }
         let unusable = self.judge_whole(def, had_problem);
         match def.standing {
@@ -4117,7 +4140,7 @@ impl Loader {
                 self.touch_held(&def.name);
                 entries
                     .push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
-                return;
+                return None;
             }
             Standing::Current if !unusable => {
                 let was_served = self
@@ -4159,16 +4182,6 @@ impl Loader {
             // the keys stay claimed: the flag set must not turn public, nor give its keys to another
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
         }
-    }
-
-    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
-    /// and nothing of it is read (semaphore `fileWants`).
-    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
-        if def.cached {
-            self.serve_cached(def, entries);
-        } else if self.note_over_bounds(def).await {
-            self.touch_held(&def.name);
-            self.keep_held(def, entries);
         None
     }
 
@@ -4197,6 +4210,16 @@ impl Loader {
         self.commit_made(&def.name);
         let content = std::mem::take(&mut self.made.content);
         self.good.insert(def.name.clone(), content);
+    }
+
+    /// A restored flag set serves what was restored; one whose file has a problem of its own keeps what it served,
+    /// and nothing of it is read (semaphore `fileWants`).
+    async fn served_without_reading(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
+        if def.cached {
+            self.serve_cached(def, entries);
+        } else if self.note_over_bounds(def).await {
+            self.touch_held(&def.name);
+            self.keep_held(def, entries);
         self.tell_served(&def.name);
         self.release_left(def, without_segments, was_served);
         let built = self.built_objects(def);
@@ -4372,7 +4395,12 @@ impl Loader {
     }
 
     /// Build one flag set of a place that this pass reads and add its entry.
-    async fn load_set(&mut self, def: &SetDef, failures: &mut usize, entries: &mut Vec<LaneEntry>) {
+    async fn load_set(
+        &mut self,
+        def: &SetDef,
+        failures: &mut usize,
+        entries: &mut Vec<LaneEntry>,
+    ) -> Option<Pending> {
         let events = self.problem_events;
         self.build_fresh = 0;
         self.lacks = Lacks::default();
@@ -4396,10 +4424,11 @@ impl Loader {
             state,
             cut,
             had_problem,
+        pending
             clean,
             touched: &files,
         };
-        self.settle(def, built, entries);
+        let pending = self.settle(def, built, entries);
         // every way of settling a flag set pushes exactly one entry
         if let Some(entry) = entries.last_mut() {
             // what stands in names its own unknown fields, not those of content that is not served
@@ -4455,6 +4484,7 @@ impl Loader {
         self.incomplete = false;
         self.round.begin(only);
         let defs = Box::pin(self.discover(&mut failures, only)).await;
+        let mut pending: Vec<(&SetDef, Pending)> = Vec::new();
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
             return report;
@@ -4479,6 +4509,17 @@ impl Loader {
             names.push(def.name.clone());
             places.insert(def.name.clone(), def.place);
             if only.is_some_and(|place| place != def.place) {
+        let lost = self.lost_claims(&entries);
+        for (def, made) in pending {
+            if lost.contains(&def.name) {
+                continue;
+            }
+            self.commit_served(def, made);
+            let entry = entries.iter_mut().find(|entry| entry.name == def.name);
+            if let (Some(entry), Some(good)) = (entry, self.good.get(&def.name)) {
+                entry.unknown = good.unknown();
+            }
+        }
                 // another place: the flag set serves what it served, nothing of it is read
                 self.serve_unread(def, &mut entries);
                 continue;
@@ -4487,7 +4528,8 @@ impl Loader {
             if self.served_without_reading(def, &mut entries).await {
                 continue;
             }
-            Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
+            let made = Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
+            pending.extend(made.map(|made| (def, made)));
         }
         self.end_round();
         self.attach_objects(&mut entries);
