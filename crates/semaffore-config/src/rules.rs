@@ -290,9 +290,12 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
             &["accessKeyId", "secretAccessKey", "sessionToken"],
             &["accessKeyId", "secretAccessKey"],
         ),
-        CredentialsKind::AssumeRole => (&["roleArn", "sessionName", "externalId"], &["roleArn"]),
+        CredentialsKind::AssumeRole => (
+            &["roleArn", "sessionName", "externalId", "stsEndpoint"],
+            &["roleArn"],
+        ),
         CredentialsKind::WebIdentity => (
-            &["roleArn", "tokenFile", "sessionName"],
+            &["roleArn", "tokenFile", "sessionName", "stsEndpoint"],
             &["roleArn", "tokenFile"],
         ),
     };
@@ -312,6 +315,7 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
         ("roleArn", cred.role_arn.as_deref()),
         ("sessionName", cred.session_name.as_deref()),
         ("tokenFile", cred.token_file.as_deref()),
+        ("stsEndpoint", cred.sts_endpoint.as_deref()),
     ];
     for (key, secret) in secrets {
         if secret.is_some() && !allowed.contains(&key) {
@@ -329,6 +333,11 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
             ));
         }
     }
+    http_url(
+        &format!("{base}.stsEndpoint"),
+        cred.sts_endpoint.as_deref().unwrap_or(""),
+        errs,
+    );
     for key in required {
         let set = secrets
             .iter()

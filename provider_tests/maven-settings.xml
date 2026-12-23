@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Settings of the Maven runs of the provider suites (passed with -s by run.sh).
+
+  Maven Central answers 429 (Too Many Requests) for long stretches to the shared IP addresses of the GitHub runners: the
+  jackson-bom download failed on every attempt, retries of the transport included, before any test ran. Google's
+  official mirror of Central serves the same artifacts (same coordinates and checksums) from cloud storage without that
+  throttling. Every version in the pom.xml files is pinned, so a mirror that lags behind Central for brand-new releases
+  does not matter.
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+    <mirrors>
+        <mirror>
+            <id>google-maven-central</id>
+            <name>Google Cloud Storage mirror of Maven Central</name>
+            <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+            <mirrorOf>central</mirrorOf>
+        </mirror>
+    </mirrors>
+</settings>
