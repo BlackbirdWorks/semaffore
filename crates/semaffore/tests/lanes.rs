@@ -2561,6 +2561,66 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
     }
 }
 
+/// A flag set file that is refused while its set loses a claim publishes nothing that was read while losing: once the
+/// winner goes, the set serves what it served before the loss, and a set that was never served serves nothing
+/// (semaphore `assignClaims`: a refused file has no current version, so only its last good one stands).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_file_of_a_losing_set_serves_nothing_read_while_losing() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "a set that was served",
+            served: true,
+            want: Some(1),
+        },
+        Case {
+            name: "a set that was never served",
+            served: false,
+            want: None,
+        },
+    ];
+    for case in cases {
+        let z = format!(
+            "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+            decoded(OTHER_KEY)
+        );
+        let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+        let winner = format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml"));
+        let first = if case.served {
+            keyed("x")
+        } else {
+            winner.clone()
+        };
+        let doubles = [Double::new(&first, ONE), Double::new(&z, ONE)];
+        doubles[0].put("w.yaml", &three);
+        // the set that was never served comes only once the winner has the name
+        if !case.served {
+            doubles[1].files().remove("sets/x.yaml");
+        }
+        let rig = Rig::start(&doubles);
+        rig.all_read(&doubles).await;
+        doubles[0].put("sets/x.yaml", &winner);
+        rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+            .await;
+        doubles[1].put("sets/x.yaml", &z);
+        rig.all_read(&doubles).await;
+        doubles[1].put("f.yaml", TWO);
+        rig.all_read(&doubles).await;
+        // a leading slash is refused
+        doubles[1].put("sets/x.yaml", &z.replace("key: f.yaml", "key: /f.yaml"));
+        rig.all_read(&doubles).await;
+        doubles[0].files().remove("sets/x.yaml");
+        rig.all_read(&doubles).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
 /// A failed pass says again what its lane delivered last. A build that was served and committed since is not told as
 /// one that no merge has served: a new place takes over that build, not what was served before it.
 #[tokio::test(flavor = "multi_thread")]

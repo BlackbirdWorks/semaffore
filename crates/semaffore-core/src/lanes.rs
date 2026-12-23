@@ -52,6 +52,15 @@ pub struct LaneEntry {
 }
 
 /// A build that no merge has served yet.
+///
+/// ```
+/// use semaffore_core::lanes::{LaneEntry, Unkept};
+///
+/// let mut entry = LaneEntry::claim("checkout", &[]);
+/// entry.unkept = Some(Unkept { token: 1, kept: None });
+/// // the merge that serves the build takes the mark off
+/// assert!(entry.unkept.take_if(|unkept| unkept.token == 1).is_some());
+/// ```
 #[derive(Debug, Clone)]
 pub struct Unkept {
     /// Names the build for the lane that made it.

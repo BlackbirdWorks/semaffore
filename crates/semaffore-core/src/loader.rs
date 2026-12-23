@@ -4214,6 +4214,27 @@ impl Loader {
 
     /// Keep what the lanes' merge serves of what this lane built: content, date, segment provider, listings, files and
     /// the commands the stores are told. Nothing for a loader that is not a lane.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig};
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::default(),
+    ///     set_sources: Vec::new(),
+    ///     default_set: None,
+    /// };
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(cfg, BTreeMap::new(), registry, status);
+    /// let (gather, lanes) = loader.into_lanes();
+    /// // after a pass of a lane was published: keep what the merge serves of it
+    /// for mut lane in lanes {
+    ///     lane.keep(&gather);
+    /// }
+    /// ```
     pub fn keep(&mut self, gather: &Gather) {
         if let Some(place) = self.lane_place() {
             self.commit_stood(gather.take_stood(place));
@@ -4349,7 +4370,10 @@ impl Loader {
         // one the request limit cut keeps what it served
         if cut {
             self.touch_held(&def.name);
-            self.keep_held(def, entries);
+            match self.last_read(def) {
+                Some(entry) => entries.push(entry),
+                None => self.keep_held(def, entries),
+            }
             return;
         }
         let unusable = self.judge_whole(def, had_problem);
@@ -4405,9 +4429,7 @@ impl Loader {
 
     /// The flag set keeps what it served; one that never served claims its keys.
     fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
-        if let Some(entry) = self.last_read(def) {
-            entries.push(entry);
-        } else if let Some(held) = self.held_of(def) {
+        if let Some(held) = self.held_of(def) {
             let held = rekeyed(held, &def.api_keys);
             self.served.insert(def.name.clone(), held.clone());
             serve_state(def, held, entries);
@@ -4418,9 +4440,10 @@ impl Loader {
 
     /// The build of `def` that was published last and that no merge serves: the last full read of a set that loses a
     /// claim, which is what is served should the claim be released (semaphore: the source keeps the last version it
-    /// read in full).
+    /// read in full). Only a cut pass asks for it: a flag set file that is refused or cannot be read has no current
+    /// content, so only what was served stands for it.
     fn last_read(&mut self, def: &SetDef) -> Option<LaneEntry> {
-        if def.standing == Standing::BadKeys {
+        if matches!(def.standing, Standing::BadKeys | Standing::Unreadable) {
             return None;
         }
         let published = self.published.as_ref()?.entries.iter();
@@ -4433,7 +4456,7 @@ impl Loader {
             return None;
         }
         entry.state = Some(rekeyed(&pending.state, &def.api_keys));
-        entry.yields = def.standing == Standing::Unreadable;
+        entry.yields = false;
         self.touched.extend(pending.touched.iter().cloned());
         Some(entry)
     }

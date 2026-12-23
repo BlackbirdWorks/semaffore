@@ -171,13 +171,22 @@ async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Optio
     }
 }
 
+/// Keep what the merge serves of what the lane built. The answer held for a failed pass drops the content from
+/// before those builds with it.
+fn keep(lane: &mut Loader, gather: &Gather, last: &mut Option<LaneOut>) {
+    lane.keep(gather);
+    if let Some(last) = last {
+        lane.forget_committed(last);
+    }
+}
+
 /// A pass of the lane told to its place. `None` when the lane stopped, else whether the pass had failures.
 async fn gated_pass(
     lane: &mut Loader,
     tools: &mut Tools,
     gate: Option<&Refresher>,
 ) -> Option<bool> {
-    lane.keep(&tools.gather);
+    keep(lane, &tools.gather, &mut tools.last);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
         if asked {
@@ -193,7 +202,7 @@ async fn gated_pass(
                 }
                 return None;
             }
-            lane.keep(&tools.gather);
+            keep(lane, &tools.gather, &mut tools.last);
             report.failures > 0
         }
         Ended::Failed => {
@@ -249,7 +258,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                         Some(notice) => notice.notified().await,
                         None => std::future::pending().await,
                     }
-                } => lane.keep(&tools.gather),
+                } => keep(&mut lane, &tools.gather, &mut tools.last),
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
