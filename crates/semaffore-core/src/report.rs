@@ -331,6 +331,19 @@ pub struct LoadReport {
     pub public_sets: Vec<String>,
     /// The flags served without a key.
     pub public_flags: usize,
+    /// The unknown fields of the files served, by kind.
+    pub unknown: Vec<UnknownSummary>,
+}
+
+/// The unknown fields of the served files of one kind (semaphore `UnknownFieldsInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownSummary {
+    /// `flags` or `segments`.
+    pub kind: &'static str,
+    /// The first ten paths, sorted; never a value.
+    pub fields: Vec<String>,
+    /// All the unknown fields of the kind.
+    pub count: usize,
 }
 
 /// The request limit of one connection.

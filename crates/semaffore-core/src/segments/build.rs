@@ -1,6 +1,6 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use crate::poll::{TimerWaiter, Waiter};
 
 use super::lru::DEFAULT_SHARDS;
 use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, LookupSpec, Normalize, Segments, SnapshotSpec,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, Segments, SnapshotSpec,
     SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
@@ -136,14 +136,38 @@ impl std::fmt::Debug for SegmentSetup {
 
 impl Segments {
     /// Check the store once for each segments file and connection, shared with every flag set that holds the same
-    /// document (semaphore binds, and checks, a segments object once), not once for each flag set.
+    /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
+    /// order of their definitions: a later one defines a name that an earlier one has too.
     #[must_use]
     pub fn checked_by_file<'a>(
-        mut self,
+        self,
         setup: &SegmentSetup,
         files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
     ) -> Self {
-        for file in files {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (FileId::Document(Arc::as_ptr(file).addr()), Arc::clone(file)))
+            .collect();
+        self.checked_by_object(setup, &files)
+    }
+
+    /// [`Segments::checked_by_file`] for files whose object is known: the same object and content is one file wherever
+    /// it was parsed, which is what `/info` counts.
+    pub(crate) fn checked_by_object(
+        mut self,
+        setup: &SegmentSetup,
+        files: &[(FileId, Arc<SegmentsDocument>)],
+    ) -> Self {
+        let mut checked: HashSet<&FileId> = HashSet::new();
+        for (id, file) in files {
+            for def in &file.segments {
+                if let Some(snap) = self.snapshots.get_mut(&def.name) {
+                    snap.file = Some(id.clone());
+                }
+            }
+            if !checked.insert(id) {
+                continue;
+            }
             let checks = self.states.file_checks(file, || {
                 let own = setup.build(&file.segments);
                 own.plans()
@@ -152,10 +176,15 @@ impl Segments {
                         connection: connection.to_owned(),
                         plan,
                         probe: Arc::default(),
+                        file: None,
                     })
                     .collect()
             });
-            self.checks.extend(checks);
+            self.checks
+                .extend(checks.into_iter().map(|check| StoreCheck {
+                    file: Some(id.clone()),
+                    ..check
+                }));
         }
         self
     }

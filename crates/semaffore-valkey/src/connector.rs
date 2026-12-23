@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use semaffore_core::poll::{Class, Waiter};
+use semaffore_core::trace::{Attr, Span};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -152,6 +153,7 @@ pub(super) struct Dial {
     pub(super) bound: Duration,
     pub(super) retry: Duration,
     pub(super) waiter: Arc<dyn Waiter>,
+    pub(super) tracer: Option<crate::DialTracer>,
     pub(super) endpoint: Arc<Endpoint>,
     pub(super) phases: Arc<Phases>,
 }
@@ -236,8 +238,35 @@ impl Dial {
         self.phases.classed(Some(class));
     }
 
+    /// The span of one try (Go `valkeyotel` `trackDialing`: kind client, the server address, a root when the dial is
+    /// background work). The address is the first of the connection, which the try starts with.
+    fn span(&self) -> Option<Box<dyn Span>> {
+        let mut span = self.tracer.as_ref()?.0.dial("valkey.dial")?;
+        span.set("db.system", Attr::Str("valkey".to_owned()));
+        if let Some((host, port)) = self.link.addresses.first() {
+            span.set("server.address", Attr::Str(host.clone()));
+            span.set("server.port", Attr::Int(i64::from(*port)));
+        }
+        Some(span)
+    }
+
+    /// Ends the span of a try; a failed one carries the class of the failure, never the text of the client.
+    fn ended(span: Option<Box<dyn Span>>, class: Option<Class>) {
+        let Some(mut span) = span else {
+            return;
+        };
+        match class {
+            Some(class) => {
+                span.set("error.type", Attr::Str(class.word().to_owned()));
+                span.fail(class.word());
+            }
+            None => span.ok(),
+        }
+    }
+
     /// One try and, after a failure, the wait for the next; true when the connection is made.
     async fn step(&self) -> bool {
+        let span = self.span();
         let mut told = false;
         let made = self.attempt(&mut told).await;
         let err = match made {
@@ -249,6 +278,7 @@ impl Dial {
                         .load(&self.link, &client, self.bound)
                         .await;
                 }
+                Self::ended(span, None);
                 self.endpoint.client.store(Arc::new(client));
                 self.phases.set(Phase::Up);
                 return true;
@@ -259,6 +289,7 @@ impl Dial {
                     && self.link.addresses.len() == 1
                     && self.static_up().await =>
             {
+                Self::ended(span, None);
                 self.phases.set(Phase::Up);
                 return true;
             }
@@ -267,6 +298,7 @@ impl Dial {
         };
         // the cluster client connects every node or none: a node that hangs must not keep the others out
         if self.node_by_node().await {
+            Self::ended(span, None);
             self.phases.set(Phase::Up);
             return true;
         }
@@ -274,6 +306,7 @@ impl Dial {
         if !told {
             self.class_the_failure(&err).await;
         }
+        Self::ended(span, Some(self.phases.class()));
         self.waiter.wait(self.retry).await;
         false
     }

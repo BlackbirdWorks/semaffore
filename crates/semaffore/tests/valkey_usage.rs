@@ -4,6 +4,7 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -17,7 +18,9 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs, install_logs, wait_until};
+use semaffore_testhelpers::{
+    FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -351,7 +354,7 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     let held = markers(&server);
     assert_eq!(held.len(), 1, "one delivery marker");
     let marker_ttl: i64 = server.cli(&["TTL", held.first().unwrap()]).parse().unwrap();
-    assert!((1..=7200).contains(&marker_ttl));
+    assert!((1..=7200).contains(&marker_ttl), "marker ttl {marker_ttl}");
     // a second flush with nothing counted is no transaction
     relay.flusher.flush(&waiter).await;
     assert_eq!(server.calls("multi"), 1);
@@ -806,4 +809,270 @@ async fn more_than_500_flags_of_one_set_are_two_transactions_with_two_markers() 
     let (first, second) = (names.first().unwrap(), names.get(1).unwrap());
     assert_eq!(*second, format!("{first}-1"));
     relay.stop().await;
+}
+
+/// The fields of `/info` that tell of the segments, the exporter and the unknown fields.
+fn segment_fields(info: &serde_json::Value) -> serde_json::Value {
+    let config = &info["config"];
+    let mut got = serde_json::Map::new();
+    for field in [
+        "segmentStores",
+        "segmentBindings",
+        "exporters",
+        "unknownFields",
+    ] {
+        got.insert(field.to_owned(), config[field].clone());
+    }
+    got.insert(
+        "dynamicStates".to_owned(),
+        config["flagSets"][0]["segments"]["dynamicStates"].clone(),
+    );
+    got.into()
+}
+
+/// An OTLP collector double: keeps every byte it is sent and answers each request with 200.
+fn collector() -> (u16, Arc<std::sync::Mutex<Vec<u8>>>) {
+    use std::io::{Read as _, Write as _};
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut buf = vec![0_u8; 64 * 1024];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if whole(&request) {
+                    break;
+                }
+            }
+            kept.lock().unwrap().extend_from_slice(&request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (port, seen)
+}
+
+/// Is the request here with all of its body?
+fn whole(request: &[u8]) -> bool {
+    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    request.len() >= end.saturating_add(4).saturating_add(length)
+}
+
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const SNAP_SET: &str = "semaphore:segment:{snap}";
+const ALWAYS_SET: &str = "semaphore:segment:{always}";
+const ALWAYS_META: &str = "semaphore:segment:{always}:meta";
+
+/// The version key of one set, and the members and the writer's metadata of another.
+fn seed_the_sets(server: &Server) {
+    server.cli(&["SET", "semaphore:segment:snap:version", "1"]);
+    server.cli(&["SADD", ALWAYS_SET, "z"]);
+    server.cli(&[
+        "HSET",
+        ALWAYS_META,
+        "version",
+        "4",
+        "updatedAt",
+        "2026-12-20T10:00:00.5+02:00",
+        "members",
+        "7",
+        "layout",
+        "set",
+        "mode",
+        "snapshot",
+    ]);
+}
+
+/// The flag file, the segments file and the flag set file of the rows.
+fn segment_files() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+    for (file, text) in [
+        (
+            "f.yaml",
+            "f:\n  colour: blue\n  variations: {on: true, off: false}\n  targeting:\n    - query: targetingKey in segment(\"look\")\n      variation: on\n    - query: targetingKey in segment(\"snap\")\n      variation: on\n    - query: targetingKey in segment(\"always\")\n      variation: on\n  defaultRule: {variation: off}\n",
+        ),
+        (
+            "segs.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nflavour: x\nsegments:\n  - {name: snap, connection: v, mode: snapshot, key: \"semaphore:segment:{snap}\", version: {key: \"semaphore:segment:snap:version\", interval: 1s}}\n  - {name: always, connection: v, mode: snapshot, key: \"semaphore:segment:{always}\"}\n  - {name: look, connection: v, mode: lookup, key: \"semaphore:segment:{look}\", version: {key: \"semaphore:segment:look:version\", interval: 1s}}\n",
+        ),
+        (
+            "flagsets/s.yaml",
+            "name: s\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+    dir
+}
+
+/// The names of spans and commands that no export holds yet.
+fn not_exported(exported: &std::sync::Mutex<Vec<u8>>) -> Vec<&'static str> {
+    let text = String::from_utf8_lossy(&exported.lock().unwrap()).into_owned();
+    [
+        "segments snapshot refresh",
+        "segments version check",
+        "segments hold refresh",
+        "SSCAN",
+        "HMGET",
+    ]
+    .into_iter()
+    .filter(|name| !text.contains(name))
+    .collect()
+}
+
+// the `want` of each row is what semaphore served for the same files and the same store
+#[tokio::test]
+async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does() {
+    struct Case {
+        name: &'static str,
+        break_the_set: bool,
+        /// Restart while the flag set files cannot be listed: what is served comes from `cacheDir`.
+        restart: bool,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "every set held",
+            break_the_set: false,
+            restart: false,
+            want: include_str!("fixtures/info_config/segments.json"),
+        },
+        Case {
+            name: "a set of the wrong type",
+            break_the_set: true,
+            restart: false,
+            want: include_str!("fixtures/info_config/segments_broken.json"),
+        },
+        Case {
+            name: "restored from cacheDir",
+            break_the_set: false,
+            restart: true,
+            want: include_str!("fixtures/info_config/segments.json"),
+        },
+    ];
+    for case in cases {
+        let server = Server::start("info", None).await;
+        if case.break_the_set {
+            server.cli(&["SET", SNAP_SET, "text"]);
+        } else {
+            server.cli(&["SADD", SNAP_SET, "a", "b", "c"]);
+        }
+        seed_the_sets(&server);
+        let dir = segment_files();
+        // a second flag set of the same segments file: one binding for both
+        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        std::fs::write(
+            dir.path().join("flagsets/t.yaml"),
+            format!("name: t\napiKeys: [{key}]\nflags: [{{key: f.yaml}}]\nsegments: [{{key: segs.yaml}}]\n"),
+        )
+        .unwrap();
+        let (api, ops, gone) = (free_port(), free_port(), free_port());
+        let (otlp, exported) = collector();
+        let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
+        let yaml = format!(
+            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
+            v = valkey(server.port),
+            other = valkey(gone),
+            path = dir.path().display(),
+        );
+        let config = dir.path().join("bootstrap.yaml");
+        std::fs::write(&config, yaml).unwrap();
+        let mut running = Running(relay_process(&config));
+        let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
+        let got = info_when(ops, segment_fields, &want).await;
+        assert_eq!(got, want, "{}", case.name);
+        // the background work of the segments is traced by the running relay, not only by its parts
+        let mut missing = Vec::new();
+        let _ = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || {
+                missing = not_exported(&exported);
+                missing.is_empty()
+            },
+        )
+        .await;
+        assert_eq!(missing, Vec::<&str>::new(), "{}", case.name);
+        if case.restart {
+            // SIGTERM: the copy is written by the time the relay is gone
+            let target = signal_target(running.0.id()).unwrap();
+            let stopped = Process::new("kill").arg(target.to_string()).status();
+            assert!(stopped.unwrap().success(), "{}", case.name);
+            running.0.wait().unwrap();
+            let flagsets = dir.path().join("flagsets");
+            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let listed = std::fs::read_dir(&flagsets).is_ok();
+            let restarted = Running(relay_process(&config));
+            let bindings = |info: &serde_json::Value| info["config"]["segmentBindings"].clone();
+            let got = info_when(ops, bindings, &want["segmentBindings"]).await;
+            drop(restarted);
+            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!listed, "{}: the modes are not enforced", case.name);
+            assert_eq!(got, want["segmentBindings"], "{}", case.name);
+        }
+    }
+}
+
+fn relay_process(config: &std::path::Path) -> std::process::Child {
+    Process::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env_remove("SEMAPHORE_CACHE_DIR")
+        .env("SEMAPHORE_CONFIG", config)
+        .env("OTEL_BSP_SCHEDULE_DELAY", "100")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// The `part` of `GET /info` once it is `want`, or the last one seen: the first pulls run beside the start.
+async fn info_when(
+    ops: u16,
+    part: fn(&serde_json::Value) -> serde_json::Value,
+    want: &serde_json::Value,
+) -> serde_json::Value {
+    let mut got = serde_json::Value::Null;
+    let http = reqwest::Client::new();
+    let _ = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        async || {
+            if let Ok(answer) = http
+                .get(format!("http://127.0.0.1:{ops}/info"))
+                .send()
+                .await
+                && let Ok(body) = answer.text().await
+                && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
+            {
+                got = part(&info);
+            }
+            got == *want
+        },
+    )
+    .await;
+    got
 }

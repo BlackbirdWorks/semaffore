@@ -1,0 +1,82 @@
+{
+  "segmentStores": [
+    {
+      "name": "gone",
+      "kind": "valkey",
+      "state": "idle"
+    },
+    {
+      "name": "spare",
+      "kind": "valkey",
+      "state": "idle"
+    },
+    {
+      "name": "v",
+      "kind": "valkey",
+      "state": "connected"
+    }
+  ],
+  "segmentBindings": {
+    "snapshots": [
+      {
+        "connection": "v",
+        "loaded": 2,
+        "stale": 0,
+        "missing": 0,
+        "neverLoaded": 0,
+        "members": 4
+      }
+    ],
+    "live": 1
+  },
+  "exporters": [
+    {
+      "name": "counts",
+      "kind": "valkey",
+      "state": "running",
+      "lastError": "none",
+      "queued": 0,
+      "usageLost": 0,
+      "readOnly": false
+    }
+  ],
+  "unknownFields": [
+    {
+      "kind": "flags",
+      "fields": [
+        "f-9646d8b9dc59-744c9cfc/f.colour"
+      ],
+      "count": 1
+    },
+    {
+      "kind": "segments",
+      "fields": [
+        "f-68154c208dd4-4c02e03a/flavour"
+      ],
+      "count": 1
+    }
+  ],
+  "dynamicStates": {
+    "snapshots": [
+      {
+        "name": "always",
+        "versionSource": "sdk",
+        "sdk": {
+          "updatedAt": "2026-12-20T08:00:00.5Z",
+          "members": 7,
+          "version": 4,
+          "pending": false,
+          "stale": false
+        }
+      },
+      {
+        "name": "snap",
+        "versionSource": "key"
+      }
+    ],
+    "valid": 3,
+    "rejected": 0,
+    "storeError": 0,
+    "healthy": 3
+  }
+}

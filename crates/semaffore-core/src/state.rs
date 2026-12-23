@@ -17,11 +17,12 @@ use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::flush::Flusher;
 use crate::loader::Refusal;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
-use crate::segments::Segments;
+use crate::segments::{Segments, Stores};
 use tokio::sync::watch;
 
 /// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
@@ -593,12 +594,35 @@ pub struct Status {
     passes_tx: watch::Sender<u64>,
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
+    segment_stores: OnceLock<Stores>,
+    exporter: OnceLock<Arc<Flusher>>,
     cache_dir: AtomicBool,
     saves: AtomicU64,
     save_errors: AtomicU64,
     save_failed: AtomicBool,
     pending_restart: ArcSwap<Vec<&'static str>>,
     ignored_reloads: ArcSwap<IgnoredReloads>,
+    rejected_reloads: ArcSwap<RejectedReloads>,
+}
+
+/// The reloads of the bootstrap file that were rejected.
+///
+/// ```
+/// use semaffore_core::state::RejectedReloads;
+///
+/// assert_eq!(RejectedReloads::default().count, 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RejectedReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
+    /// The rounds that had changed nothing when the last one ended: more of them now tells that one came after it.
+    pub ignored_before: u64,
 }
 
 /// The reloads of the bootstrap file that changed nothing that is applied.
@@ -640,12 +664,15 @@ impl Default for Status {
             passes_tx: watch::channel(0).0,
             report: ArcSwap::default(),
             limits: OnceLock::new(),
+            segment_stores: OnceLock::new(),
+            exporter: OnceLock::new(),
             cache_dir: AtomicBool::new(false),
             saves: AtomicU64::new(0),
             save_errors: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
             pending_restart: ArcSwap::default(),
             ignored_reloads: ArcSwap::default(),
+            rejected_reloads: ArcSwap::default(),
         }
     }
 }
@@ -685,6 +712,35 @@ impl Status {
         self.limits.get().map_or(&[], Vec::as_slice)
     }
 
+    /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
+    ///
+    /// ```
+    /// use semaffore_core::segments::Stores;
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.set_adapters(Stores::default(), None);
+    /// assert!(status.exporter().is_none());
+    /// ```
+    pub fn set_adapters(&self, stores: Stores, exporter: Option<Arc<Flusher>>) {
+        let _ = self.segment_stores.set(stores);
+        if let Some(exporter) = exporter {
+            let _ = self.exporter.set(exporter);
+        }
+    }
+
+    /// The segment stores, by connection.
+    #[must_use]
+    pub fn segment_stores(&self) -> Option<&Stores> {
+        self.segment_stores.get()
+    }
+
+    /// The usage flusher of the exporter, when there is one.
+    #[must_use]
+    pub fn exporter(&self) -> Option<&Flusher> {
+        self.exporter.get().map(Arc::as_ref)
+    }
+
     /// The reloads that changed nothing.
     #[must_use]
     pub fn ignored_reloads(&self) -> IgnoredReloads {
@@ -698,6 +754,24 @@ impl Status {
             count: before.count.saturating_add(1),
             last: Some(now),
             generation,
+        });
+    }
+
+    /// The reloads that were rejected.
+    #[must_use]
+    pub fn rejected_reloads(&self) -> RejectedReloads {
+        **self.rejected_reloads.load()
+    }
+
+    /// Count a reload that was rejected, ended at `now`.
+    pub fn count_rejected_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
+        let ignored_before = self.ignored_reloads().count;
+        self.rejected_reloads.rcu(|before| RejectedReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+            generation,
+            ignored_before,
         });
     }
 

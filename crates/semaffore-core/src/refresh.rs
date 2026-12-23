@@ -23,6 +23,7 @@ use tokio::sync::{Notify, OnceCell, watch};
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
 use crate::source::BoxFuture;
+use crate::trace::{BackgroundSpan, Component, SharedTracer, SpanLink};
 
 /// Why a requested check gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +46,8 @@ struct State {
     asked_at: Option<Duration>,
     /// The number of the pass that answers the call of `asked_at`.
     asked_need: u64,
+    /// The checks that asked for the next pass, which links to them (`lane.causes`).
+    causes: Vec<SpanLink>,
     /// Passes begun.
     started: u64,
     /// Passes ended.
@@ -132,8 +135,36 @@ impl Refresher {
     /// # Errors
     /// [`RefreshError::Pass`] when the pass had failures, [`RefreshError::Stopped`] when the poll loop stopped.
     pub async fn refresh(&self) -> Result<(), RefreshError> {
-        if self.state().idle {
-            return Ok(());
+        self.refresh_for(None).await
+    }
+
+    /// [`Refresher::refresh`] on behalf of the span `cause` (`wakeFor`): the pass that answers links to it.
+    ///
+    /// # Errors
+    /// As [`Refresher::refresh`].
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::{TimerWaiter, Waiter};
+    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    /// use semaffore_core::refresh::Refresher;
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let gate = Refresher::new(Duration::ZERO, clock, waiter);
+    /// gate.stop();
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(gate.refresh_for(None).await.is_err());
+    /// # });
+    /// ```
+    pub async fn refresh_for(&self, cause: Option<SpanLink>) -> Result<(), RefreshError> {
+        {
+            let mut state = self.state();
+            if state.idle {
+                return Ok(());
+            }
+            keep_cause(&mut state.causes, cause);
         }
         let Some(need) = self.ask_in_turn().await? else {
             return Ok(());
@@ -238,6 +269,11 @@ impl Refresher {
     pub fn is_asked(&self) -> bool {
         let state = self.state();
         state.asked_need > state.started
+    }
+
+    /// The causes of the pass that begins, forgotten here (`takeCauses`).
+    pub(crate) fn take_causes(&self) -> Vec<SpanLink> {
+        std::mem::take(&mut self.state().causes)
     }
 
     /// The poll loop begins a pass.
@@ -452,6 +488,18 @@ impl Places {
     /// # Errors
     /// The error of the first place whose pass failed or that stopped.
     pub async fn refresh(&self, flag_sets: &[String]) -> Result<(), RefreshError> {
+        self.refresh_for(flag_sets, None).await
+    }
+
+    /// [`Places::refresh`] on behalf of the span `cause`: the passes it asks for link to it.
+    ///
+    /// # Errors
+    /// As [`Places::refresh`].
+    pub async fn refresh_for(
+        &self,
+        flag_sets: &[String],
+        cause: Option<SpanLink>,
+    ) -> Result<(), RefreshError> {
         let mut places = self.map.of(flag_sets);
         if places.is_empty() {
             places = self.refreshers.load().keys().copied().collect();
@@ -459,7 +507,7 @@ impl Places {
         let mut calls = tokio::task::JoinSet::new();
         for place in places {
             if let Some(refresher) = self.get(place) {
-                calls.spawn(async move { refresher.refresh().await });
+                calls.spawn(async move { refresher.refresh_for(cause).await });
             }
         }
         let mut result = Ok(());
@@ -483,6 +531,28 @@ pub trait ConfigCheck: std::fmt::Debug + Send + Sync {
     /// or the check failed. The caller answers with what the relay holds then, whatever this says (semaphore never
     /// answers an error for it).
     fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool>;
+
+    /// [`ConfigCheck::check_now`] for a request whose span is `cause`: the check links to it (`Gate.cause`).
+    fn check_for(
+        &self,
+        slot: &str,
+        flag_sets: &[String],
+        cause: Option<SpanLink>,
+    ) -> BoxFuture<'_, bool> {
+        let _ = cause;
+        self.check_now(slot, flag_sets)
+    }
+}
+
+/// The most requests one check or one pass links to (`maxCauseLinks`).
+const MAX_CAUSE_LINKS: usize = 8;
+
+fn keep_cause(causes: &mut Vec<SpanLink>, cause: Option<SpanLink>) {
+    if let Some(cause) = cause
+        && causes.len() < MAX_CAUSE_LINKS
+    {
+        causes.push(cause);
+    }
 }
 
 /// The slot of one flag set in the gate: the end of its last check's interval and the check that waits for it
@@ -500,6 +570,44 @@ struct Round {
     at: Duration,
     claimed: AtomicBool,
     result: OnceCell<bool>,
+    /// The requests that joined before the check started.
+    causes: Mutex<Vec<SpanLink>>,
+    /// The span of the check, which stays with the round when another request takes the check over. None with
+    /// tracing off: there is no lock for a request to take.
+    span: Option<Mutex<Option<CheckSpan>>>,
+}
+
+/// The span of a check. A round that every request left before the check ended is a failed check when one of them left
+/// at its bound, as semaphore marks a check cut at its bound (`Gate.check`). A request that only went away (its client
+/// closed the connection) is no failure of the check.
+#[derive(Debug)]
+struct CheckSpan {
+    span: Option<BackgroundSpan>,
+    bound_passed: bool,
+}
+
+impl Drop for CheckSpan {
+    fn drop(&mut self) {
+        // during a panic the drop of the span itself records it
+        if let Some(span) = self.span.take()
+            && !std::thread::panicking()
+        {
+            span.finish(self.bound_passed);
+        }
+    }
+}
+
+impl Round {
+    /// A request of the round leaves at its bound.
+    fn bound_passed(&self) {
+        let Some(span) = &self.span else {
+            return;
+        };
+        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(check) = held.as_mut() {
+            check.bound_passed = true;
+        }
+    }
 }
 
 /// The [`Places`] behind the gate of the flag sets (`configsync.Gate`).
@@ -516,6 +624,7 @@ pub struct BoundedCheck {
     interval: Duration,
     // requests write it: sharded, and no guard of it is held across a wait
     slots: DashMap<String, Slot>,
+    tracer: Option<SharedTracer>,
 }
 
 impl BoundedCheck {
@@ -537,7 +646,30 @@ impl BoundedCheck {
             clock,
             interval,
             slots: DashMap::new(),
+            tracer: None,
         }
+    }
+
+    /// Start a `configsync check` root span for each check that runs.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::{TimerWaiter, Waiter};
+    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    /// use semaffore_core::refresh::{BoundedCheck, Places};
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    /// let second = Duration::from_secs(1);
+    /// let check = BoundedCheck::new(places, second, (waiter.clone(), waiter), clock, second);
+    /// let _untraced = check.with_tracer(None);
+    /// ```
+    #[must_use]
+    pub fn with_tracer(mut self, tracer: Option<SharedTracer>) -> Self {
+        self.tracer = tracer;
+        self
     }
 
     /// `join`: the check the request waits for, and how long until its slot. A check that has not started is shared.
@@ -566,6 +698,8 @@ impl BoundedCheck {
                     at,
                     claimed: AtomicBool::new(false),
                     result: OnceCell::new(),
+                    causes: Mutex::new(Vec::new()),
+                    span: self.tracer.as_ref().map(|_| Mutex::new(None)),
                 })
             }))
         };
@@ -593,16 +727,70 @@ impl BoundedCheck {
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
     /// the slot, claim the round, and wait for its check.
-    async fn check_flag_set(&self, slot: &str, names: &[String]) -> bool {
-        let (round, delay) = self.join(slot);
+    async fn check_flag_set(
+        &self,
+        (slot, names): (&str, &[String]),
+        (round, delay): (&Arc<Round>, Duration),
+        cause: Option<SpanLink>,
+    ) -> bool {
+        // no lock for a request with no span; `claimed` is read under the lock, so that the check that takes the
+        // links after its claim has every link that was kept
+        if let Some(cause) = cause {
+            let mut causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
+            if !round.claimed.load(Ordering::SeqCst) {
+                keep_cause(&mut causes, Some(cause));
+            }
+        }
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
         }
-        self.claim(slot, &round);
+        self.claim(slot, round);
         *round
             .result
-            .get_or_init(|| async { self.places.refresh(names).await.is_ok() })
+            .get_or_init(|| self.run_check(round, names))
             .await
+    }
+}
+
+impl BoundedCheck {
+    /// One check, a root span that links the requests which wait for it (`Gate.check`).
+    async fn run_check(&self, round: &Round, names: &[String]) -> bool {
+        let traced = self.tracer.as_ref().zip(round.span.as_ref());
+        let cause = traced.and_then(|(tracer, span)| Self::check_span(tracer, round, span));
+        let ok = self.places.refresh_for(names, cause).await.is_ok();
+        let done =
+            traced.and_then(|(_, span)| span.lock().unwrap_or_else(PoisonError::into_inner).take());
+        if let Some(span) = done.and_then(|mut check| check.span.take()) {
+            span.finish(!ok);
+        }
+        ok
+    }
+
+    /// The span of the check of `round`, started by the first request that runs it; the link of the pass to it.
+    fn check_span(
+        tracer: &SharedTracer,
+        round: &Round,
+        span: &Mutex<Option<CheckSpan>>,
+    ) -> Option<SpanLink> {
+        let mut held = span.lock().unwrap_or_else(PoisonError::into_inner);
+        let check = held.get_or_insert_with(|| {
+            let causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
+            let span = BackgroundSpan::start_linked(
+                Some(tracer),
+                Component::ConfigSync,
+                "check",
+                &causes,
+                "check failed",
+            );
+            drop(causes);
+            CheckSpan {
+                span: Some(span),
+                bound_passed: false,
+            }
+        });
+        let link = check.span.as_ref().and_then(|span| span.trace().link());
+        drop(held);
+        link
     }
 }
 
@@ -617,12 +805,27 @@ impl std::fmt::Debug for BoundedCheck {
 
 impl ConfigCheck for BoundedCheck {
     fn check_now(&self, slot: &str, flag_sets: &[String]) -> BoxFuture<'_, bool> {
+        self.check_for(slot, flag_sets, None)
+    }
+
+    fn check_for(
+        &self,
+        slot: &str,
+        flag_sets: &[String],
+        cause: Option<SpanLink>,
+    ) -> BoxFuture<'_, bool> {
         let slot = slot.to_owned();
         let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
+            let (round, delay) = self.join(&slot);
+            let bound = self.timer.wait(self.bound);
             tokio::select! {
-                ok = self.check_flag_set(&slot, &flag_sets) => ok,
-                () = self.timer.wait(self.bound) => false,
+                ok = self.check_flag_set((&slot, &flag_sets), (&round, delay), cause) => ok,
+                // the mark is set before this request drops its part of the check
+                () = async {
+                    bound.await;
+                    round.bound_passed();
+                } => false,
             }
         })
     }
