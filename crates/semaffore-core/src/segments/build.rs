@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
-    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru,
-    SegmentOnError as OnError, SegmentsDocument,
+    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError,
+    SegmentsDocument,
 };
 
 use crate::poll::{TimerWaiter, Waiter};
@@ -198,7 +198,7 @@ impl SegmentSetup {
             .clone()
             .unwrap_or_else(|| default_key(prefix, &def.name, layout));
         let missing = def.missing_key.unwrap_or(MissingKey::NotMember);
-        let on_error = def.on_error.unwrap_or(OnError::NotMember);
+        let on_error = def.on_error.unwrap_or(SegmentOnError::NotMember);
         // a segment that declares no interval gets the default; the document reader checked the bounds
         let interval = def
             .version

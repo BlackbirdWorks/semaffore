@@ -31,7 +31,7 @@ use semaffore_http::listen::{Limits, TlsListener, serve_any};
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Settings as OtelSettings, Variables};
+use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -1323,7 +1323,8 @@ impl Telemetry {
                 metrics: None,
             });
         }
-        let mut settings = OtelSettings::from_bootstrap(tracing, version, variables.clone());
+        let mut settings =
+            semaffore_otel::Settings::from_bootstrap(tracing, version, variables.clone());
         settings.ca_pem = ca_pem(variables).await?;
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();

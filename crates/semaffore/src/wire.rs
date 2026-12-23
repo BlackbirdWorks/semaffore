@@ -10,9 +10,7 @@ use semaffore_config::{
 };
 use thiserror::Error;
 
-use semaffore_core::flush::{
-    FlushSettings, Flusher, OnExhausted as FlushOnExhausted, RetrySettings,
-};
+use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
@@ -587,8 +585,12 @@ fn flush_settings(
                 .max_elapsed
                 .map_or(base.max_elapsed, semaffore_config::Duration::get),
             on_exhausted: match retry.on_exhausted {
-                Some(semaffore_config::OnExhausted::Drop) => FlushOnExhausted::Drop,
-                Some(semaffore_config::OnExhausted::Keep) | None => FlushOnExhausted::Keep,
+                Some(semaffore_config::OnExhausted::Drop) => {
+                    semaffore_core::flush::OnExhausted::Drop
+                }
+                Some(semaffore_config::OnExhausted::Keep) | None => {
+                    semaffore_core::flush::OnExhausted::Keep
+                }
             },
         };
     }
