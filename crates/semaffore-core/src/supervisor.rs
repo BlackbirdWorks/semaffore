@@ -43,7 +43,7 @@ struct Env {
 struct Sent {
     key: LaneKey,
     out: LaneOut,
-    merged: oneshot::Sender<()>,
+    merged: oneshot::Sender<Option<LaneOut>>,
 }
 
 /// What one lane task owns.
@@ -113,7 +113,14 @@ async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
     };
     tools.last = Some(out.clone());
     tools.failed_sent = false;
-    send_out(key, out, tools).await
+    let Some(answer) = send_out(key, out, tools).await else {
+        return false;
+    };
+    if let Some(merged) = answer {
+        lane.answered(&merged);
+        tools.last = Some(merged);
+    }
+    true
 }
 
 /// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
@@ -145,19 +152,20 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             ..last
         },
     );
-    send_out(key, out, tools).await
+    send_out(key, out, tools).await.is_some()
 }
 
-async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> bool {
+/// Send `out` and wait for the merge; none when the lane stops meanwhile.
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Option<LaneOut>> {
     let (merged, wait) = oneshot::channel();
     let sent = Sent { key, out, merged };
     tokio::select! {
-        sent = tools.out.send(sent) => { if sent.is_err() { return false; } }
-        () = halted(&mut tools.stop) => return false,
+        sent = tools.out.send(sent) => { if sent.is_err() { return None; } }
+        () = halted(&mut tools.stop) => return None,
     }
     tokio::select! {
-        _ = wait => true,
-        () = halted(&mut tools.stop) => false,
+        answer = wait => Some(answer.ok().flatten()),
+        () = halted(&mut tools.stop) => None,
     }
 }
 
@@ -634,8 +642,7 @@ async fn supervise(
             },
             sent = merged.recv() => {
                 if let Some(Sent { key, out, merged }) = sent {
-                    supervisor.gather.publish(&key, out);
-                    let _ = merged.send(());
+                    let _ = merged.send(supervisor.gather.publish(&key, out));
                 }
             }
             ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {

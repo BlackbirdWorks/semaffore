@@ -1261,6 +1261,8 @@ impl std::fmt::Debug for Loader {
 struct Pending {
     name: String,
     place: usize,
+    // what is kept stands in only for the flag set file it was built from: two files of one place may name one set
+    file: Option<ObjectId>,
     entries: usize,
     state: FlagSetState,
     made: Made,
@@ -1924,6 +1926,11 @@ impl Loader {
     /// What the last pass of a lane ended with, to be delivered to the [`Gather`] (once).
     pub const fn take_out(&mut self) -> Option<LaneOut> {
         self.outbox.take()
+    }
+
+    /// What the merge took in place of the last answer: it stands for what this lane published.
+    pub(crate) fn answered(&mut self, merged: &LaneOut) {
+        self.published = Some(merged.clone());
     }
 
     /// The places that have no lane: the flag set `default` when the bootstrap file defines none.
@@ -4008,7 +4015,7 @@ impl Loader {
             return None;
         }
         match self.served_place.get(&def.name) {
-            // what was taken over stands in only for the flag set file it came from
+            // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
             Some((place, from)) if *place == def.place && (from.is_none() || *from == def.file) => {
                 self.served.get(&def.name)
             }
@@ -4208,6 +4215,7 @@ impl Loader {
         let Pending {
             name,
             place,
+            file,
             entries,
             state,
             made,
@@ -4220,7 +4228,7 @@ impl Loader {
         self.made = made;
         let without_segments = state.segments.is_none();
         let was_served = self.served.insert(name.clone(), state).is_some();
-        self.served_place.insert(name.clone(), (place, None));
+        self.served_place.insert(name.clone(), (place, file));
         match date {
             Some(date) => self.modified.insert(name.clone(), date),
             None => self.modified.remove(&name),
@@ -4279,6 +4287,7 @@ impl Loader {
         let pending = Pending {
             name: def.name.clone(),
             place: def.place,
+            file: def.file.clone(),
             entries: def.entries.len(),
             state,
             made,

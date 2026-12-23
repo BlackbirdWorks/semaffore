@@ -2225,3 +2225,203 @@ async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
     assert_eq!(rig.serves("z"), None, "nothing was ever served for z");
     rig.stopped().await;
 }
+
+/// A claim that is released while the losing lane is in a pass, with a flag file that it cannot use, serves the build
+/// that had lost, and the pass does not take it back: what was served is what stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    doubles[1].block.store(true, Ordering::SeqCst);
+    // tick until it was the later place, which then is inside a pass and has read no flag file
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "the build that had lost");
+    let before = rig.status.passes();
+    doubles[1].let_go();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.serves("z"), Some(2), "the pass does not take it back");
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(rig.serves("z"), Some(2), "and it is what was served");
+    rig.stopped().await;
+}
+
+/// A lost name or public flag key is a lost claim like a lost API key, also between two flag sets of one place: once the
+/// winner is gone and the flag file cannot be used, the loser serves what it served before the loss, whatever its
+/// definition said while it lost (semaphore `choose`, `serveLastGood`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loser_serves_the_content_from_before_the_loss() {
+    struct Case {
+        name: &'static str,
+        /// The losing flag set and the winner; `{key}` is the loser's own API key, `{other}` another one.
+        loser: &'static str,
+        winner: &'static str,
+        /// The flag files of the loser while it loses, when its definition changes then.
+        losing: Option<&'static str>,
+        same_place: bool,
+        /// The flags of the loser once the winner is gone; none when it serves nothing.
+        want: Option<usize>,
+    }
+    const PRIVATE: &str = "name: z\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const PUBLIC: &str = "name: z\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    let cases = [
+        Case {
+            name: "a name, to another place",
+            loser: PRIVATE,
+            winner: "name: z\napiKeys: [{other}]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: false,
+            want: Some(2),
+        },
+        Case {
+            name: "a name, in one place",
+            loser: PRIVATE,
+            winner: "name: z\napiKeys: [{other}]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: true,
+            // semaphore serves 2 here; a place keeps one content for a name, which the winner had: nothing is served,
+            // never the winner's flags under the loser's key
+            want: None,
+        },
+        Case {
+            name: "an API key, in one place",
+            loser: PRIVATE,
+            winner: "name: w\napiKeys: [{key}]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: true,
+            want: Some(2),
+        },
+        Case {
+            name: "a public flag key, to another place",
+            loser: PUBLIC,
+            winner: "name: w\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: false,
+            want: Some(2),
+        },
+        Case {
+            name: "a file that the losing definition leaves out",
+            loser: PRIVATE,
+            winner: "name: w\napiKeys: [{key}]\nflags:\n  - key: w.yaml\n",
+            losing: Some("name: z\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n"),
+            same_place: false,
+            // the whole content from before the loss, the file that was left out included
+            want: Some(2),
+        },
+    ];
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("{key}", &decoded(SERVED_KEY))
+                .replace("{other}", &decoded(OTHER_KEY))
+        };
+        let other = ONE.replace("one", "other");
+        let loser = Double::new(&text(case.loser), ONE);
+        loser.put("g.yaml", &other);
+        let first = Double::new("name: y\nflags:\n  - key: y.yaml\n", ONE);
+        first.put("y.yaml", &ONE.replace("one", "y"));
+        let doubles = if case.same_place {
+            vec![Arc::clone(&loser)]
+        } else {
+            vec![Arc::clone(&first), Arc::clone(&loser)]
+        };
+        let winner = Arc::clone(&doubles[0]);
+        let rig = Rig::start(&doubles);
+        rig.passes(u64::try_from(doubles.len()).unwrap_or_default())
+            .await;
+        assert_eq!(rig.serves("z"), Some(2), "{}: served", case.name);
+        let both_read = async || {
+            let before = rig.status.passes();
+            rig.tick_until("every place read", || {
+                rig.status.passes() >= before.saturating_add(4)
+            })
+            .await;
+        };
+        // the winner is the smaller object key, for a winner in the same place
+        // its flag key is one of the loser's, which two public flag sets claim
+        winner.put("w.yaml", ONE);
+        winner.put("sets/a.yaml", &text(case.winner));
+        // the claim is taken before the loser changes: what it holds from here on is never served
+        both_read().await;
+        loser.put("g.yaml", &other.replace("other", "changed"));
+        loser.put("f.yaml", TWO);
+        if let Some(losing) = case.losing {
+            loser.put("sets/x.yaml", &text(losing));
+        }
+        both_read().await;
+        loser.put("f.yaml", "{");
+        loser.put("g.yaml", "{");
+        both_read().await;
+        winner.files().remove("sets/a.yaml");
+        both_read().await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A lane that finishes before an earlier place has published its claim is served until it does, so what it served then
+/// is what it keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_served_before_an_earlier_place_claims_is_kept() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    // the earlier place is inside a pass that will find the claim
+    doubles[0].block.store(true, Ordering::SeqCst);
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[0].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place serves", || rig.serves("z") == Some(2))
+        .await;
+    doubles[0].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[0].let_go();
+    rig.tick_until("the earlier place has the name", || {
+        rig.serves("z") == Some(1)
+    })
+    .await;
+    doubles[1].put("f.yaml", "{");
+    let both_read = async || {
+        let before = rig.status.passes();
+        rig.tick_until("both places read", || {
+            rig.status.passes() >= before.saturating_add(4)
+        })
+        .await;
+    };
+    both_read().await;
+    doubles[0].files().remove("sets/x.yaml");
+    both_read().await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served before the loss");
+    rig.stopped().await;
+}
