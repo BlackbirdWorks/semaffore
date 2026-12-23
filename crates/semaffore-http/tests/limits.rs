@@ -695,6 +695,44 @@ mod rows {
         }
     }
 
+    /// The handler moves the paused clock on before it waits, so the limit inside the stream cannot take its deadline
+    /// from the time it is first polled: the stream task would then end it first, and `h2` would send `CANCEL`.
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_handler_still_running_at_the_write_time_is_reset_with_internal_error() {
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                pending::<&'static str>().await
+            }),
+        );
+        let server = start_with(router, Limits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (send, connection) = h2::client::Builder::new()
+            .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        let request = axum::http::Request::get("http://x/slow")
+            .body(())
+            .expect("request");
+        let (response, _) = send
+            .ready()
+            .await
+            .expect("ready")
+            .send_request(request, true)
+            .expect("send");
+        let error = response.await.expect_err("no answer");
+        assert_eq!(
+            (error.is_reset(), error.reason()),
+            (true, Some(h2::Reason::INTERNAL_ERROR))
+        );
+        assert!(began.elapsed() >= WRITE_TIMEOUT, "not before the limit");
+        connection.abort();
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_slow_h2_client_that_keeps_giving_window_gets_the_whole_answer() {
         let server = start_with(words(), Limits::api(true, DEFAULT_DRAIN)).await;

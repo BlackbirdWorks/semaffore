@@ -1215,20 +1215,27 @@ async fn idle_h2(requests: &Requests, limit: Duration) {
     }
 }
 
-/// The request under the read and write limits of the listener.
-async fn within<F>(call: F, done: &AtomicBool, limits: Limits) -> Result<Response, Cut>
+/// The request under the read limit, and under the write limit that ends at `until`. That instant is the one the
+/// stream task takes before it starts, or an earlier one: this cut then comes first, and `hyper` resets the stream
+/// with `INTERNAL_ERROR`, as Go does.
+async fn within<F>(
+    call: F,
+    done: &AtomicBool,
+    read_limit: Duration,
+    until: Option<tokio::time::Instant>,
+) -> Result<Response, Cut>
 where
     F: Future<Output = Response>,
 {
     let read = async {
-        tokio::time::sleep(limits.read).await;
+        tokio::time::sleep(read_limit).await;
         if done.load(Ordering::Acquire) {
             std::future::pending::<()>().await;
         }
     };
     let write = async {
-        match limits.write {
-            Some(limit) => tokio::time::sleep(limit).await,
+        match until {
+            Some(until) => tokio::time::sleep_until(until).await,
             None => std::future::pending::<()>().await,
         }
     };
@@ -1316,10 +1323,8 @@ where
                         .unwrap_or_else(|never: Infallible| match never {})
                 },
                 &done,
-                Limits {
-                    read: read_left,
-                    ..limits
-                },
+                read_left,
+                until,
             )
             .await?;
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until, h2)))
