@@ -547,6 +547,12 @@ async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
             want_dropped: 0,
         },
         Case {
+            name: "one over the floor",
+            max_in_memory: 1,
+            records: 50_001,
+            want_dropped: 1,
+        },
+        Case {
             name: "over four times the setting",
             max_in_memory: 12_501,
             records: 50_005,

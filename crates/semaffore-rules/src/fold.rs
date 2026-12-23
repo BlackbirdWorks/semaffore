@@ -1,4 +1,4 @@
-//! Case folding of the string operators: semaphore lower-cases rune by rune (`strings.ToLower`).
+//! Case folding of the string operators and segment ids: semaphore lower-cases rune by rune (`strings.ToLower`).
 //!
 //! That differs from `str::to_lowercase` for U+0130 and for a capital sigma at the end of a word.
 
@@ -6,7 +6,15 @@ use std::borrow::Cow;
 
 /// The simple lower case of one character: a character whose full lower case is several characters keeps its simple
 /// mapping, which is `i` for U+0130.
-fn lower_char(c: char) -> char {
+///
+/// ```
+/// use semaffore_rules::fold::lower_char;
+///
+/// assert_eq!(lower_char('A'), 'a');
+/// assert_eq!(lower_char('\u{130}'), 'i');
+/// ```
+#[must_use]
+pub fn lower_char(c: char) -> char {
     if c == '\u{130}' {
         return 'i';
     }
