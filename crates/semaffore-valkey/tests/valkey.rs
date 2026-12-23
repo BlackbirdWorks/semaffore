@@ -3502,8 +3502,8 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
 }
 
 /// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
-/// `attempts: 0`; the count never bounds it. Each row makes its connection, loses the server and counts the sends of
-/// one more read.
+/// `attempts: 0`; the count never bounds it. Each row makes its connection to a server of its own, loses the server and
+/// counts the sends of the next read, made at once.
 #[tokio::test]
 async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
     struct Row {
@@ -3524,11 +3524,10 @@ async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
         row("attempts 10", ", retry: {attempts: 10}", true),
         row("a backoff only", ", retry: {backoff: 10ms}", true),
     ];
-    let server = Server::start("retry-block").await;
-    let mut made = Vec::new();
     for row in rows {
+        let server = Server::start("retry-block").await;
         let yaml = format!(
-            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 500ms, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 2s, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
             server.address(),
             row.extra
         );
@@ -3548,10 +3547,7 @@ async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
             "{}",
             row.name
         );
-        made.push((row, store, segments));
-    }
-    drop(server);
-    for (row, store, segments) in made {
+        drop(server);
         let before = store.lookup_sends();
         assert_eq!(
             state(&segments, "s", "bob").await,
