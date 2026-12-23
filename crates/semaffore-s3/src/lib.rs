@@ -77,9 +77,6 @@ pub enum S3BuildError {
     /// `retry.maxAttempts` is outside what the client takes.
     #[error("S3 connection `{0}`: retry.maxAttempts is out of range")]
     Attempts(String),
-    /// The credential provider cannot be built.
-    #[error("S3 connection `{0}`: the credential provider cannot be built")]
-    Provider(String),
 }
 
 /// Request counters, for tests and operators.
