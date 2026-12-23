@@ -24,6 +24,7 @@ use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
 use crate::segments::{Segments, Stores};
+use crate::usage::{SetCounters, UsageLedger};
 use tokio::sync::watch;
 
 /// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
@@ -61,6 +62,24 @@ pub struct FlagSetState {
     pub record: Option<Arc<SetRecord>>,
     /// What [`Self::pre_tag`] computed for this flag set.
     pub(crate) pre_tags: PreTags,
+    /// Set when the flag set is published by a registry that counts usage.
+    counters: Counted,
+}
+
+/// The usage counters of a published flag set. A copy of a flag set has none: publishing it gives it its own.
+#[derive(Debug, Default)]
+struct Counted(OnceLock<Arc<SetCounters>>);
+
+impl Clone for Counted {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
@@ -127,6 +146,7 @@ impl FlagSetState {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            counters: Counted::default(),
         }
     }
 
@@ -151,6 +171,24 @@ impl FlagSetState {
             && self.segments == other.segments
             && self.flag_segments == other.flag_segments
             && self.version == other.version
+    }
+
+    /// The usage counters of the flags, when the registry that published the flag set counts usage.
+    #[must_use]
+    pub fn counters(&self) -> Option<&SetCounters> {
+        self.counters.0.get().map(AsRef::as_ref)
+    }
+
+    /// Give the flag set its counters: those of `before` when it held the same flags, so that a reload which adds and
+    /// removes no flag registers nothing (semaphore `attachUsage`).
+    fn attach_counters(&self, ledger: &UsageLedger, before: Option<&Self>) {
+        self.counters.0.get_or_init(|| {
+            let keys = || self.flags.keys().map(String::as_str);
+            before
+                .and_then(|old| old.counters.0.get())
+                .filter(|held| held.holds_all(self.flags.len(), keys()))
+                .map_or_else(|| ledger.retain(&self.name, keys()), Arc::clone)
+        });
     }
 
     /// The segments that serve a flag, none for a flag without segment terms.
@@ -279,6 +317,7 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            counters: Counted::default(),
         }
     }
 
@@ -319,6 +358,7 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            counters: Counted::default(),
         }
     }
 
@@ -333,6 +373,17 @@ impl Snapshot {
     #[must_use]
     pub const fn modified(&self) -> &BTreeMap<String, jiff::Timestamp> {
         &self.modified
+    }
+
+    /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
+    fn attach_counters(&self, ledger: &UsageLedger, before: &Self) {
+        let routed = self.by_key.values().flatten().map(|(_, set)| set);
+        for set in self.sets.values().chain(routed).chain(&self.keyless) {
+            set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));
+        }
+        if let Some(public) = &self.public {
+            public.attach_counters(ledger, before.public.as_deref());
+        }
     }
 
     /// The flag set of an API key.
@@ -401,6 +452,8 @@ struct Writer {
     admin: Arc<Vec<ApiKey>>,
     /// The collisions that were told.
     told: (BTreeSet<String>, usize),
+    /// Where the answers are counted, when a usage exporter is configured.
+    usage: Option<Arc<UsageLedger>>,
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
@@ -492,6 +545,7 @@ impl Registry {
             writer: Mutex::new(Writer {
                 admin: Arc::new(admin),
                 told: (BTreeSet::new(), 0),
+                usage: None,
             }),
             ..Self::default()
         }
@@ -507,6 +561,15 @@ impl Registry {
         let running = Snapshot::clone(&self.load());
         self.publish(&mut writer, running);
         drop(writer);
+    }
+
+    /// Count the usage of the served flags into `ledger`: the running flag sets get their counters now, and every
+    /// later one when it is published, never on a request.
+    pub fn count_into(&self, ledger: Arc<UsageLedger>) {
+        let mut writer = self.writer();
+        let running = self.load();
+        running.attach_counters(&ledger, &running);
+        writer.usage = Some(ledger);
     }
 
     pub(crate) const fn parses(&self) -> &Parses {
@@ -546,6 +609,9 @@ impl Registry {
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
         snapshot.admin = Arc::clone(&writer.admin);
         self.tell_collisions(&mut writer.told, &snapshot);
+        if let Some(ledger) = &writer.usage {
+            snapshot.attach_counters(ledger, &self.load());
+        }
         self.current.store(Arc::new(snapshot));
         self.published
             .send_modify(|count| *count = count.saturating_add(1));
