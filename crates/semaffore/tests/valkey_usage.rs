@@ -349,7 +349,7 @@ async fn evaluations_are_written_as_semaphores_keys_and_the_request_path_writes_
     let held = markers(&server);
     assert_eq!(held.len(), 1, "one delivery marker");
     let marker_ttl: i64 = server.cli(&["TTL", held.first().unwrap()]).parse().unwrap();
-    assert!((1..=7200).contains(&marker_ttl));
+    assert!((1..=7200).contains(&marker_ttl), "marker ttl {marker_ttl}");
     // a second flush with nothing counted is no transaction
     relay.flusher.flush(&waiter).await;
     assert_eq!(server.calls("multi"), 1);

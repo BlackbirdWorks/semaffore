@@ -575,6 +575,24 @@ pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut 
     }
 }
 
+/// The span of a pass while the pass runs. A pass that is dropped before its end was cut by the stop of the relay,
+/// which is no error (semaphore `resultCancelled`).
+struct OpenPass(Option<BackgroundSpan>);
+
+impl Drop for OpenPass {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.0.take()
+            && !std::thread::panicking()
+        {
+            span.set(
+                "semaphore.flagsource.result",
+                Attr::Str("cancelled".to_owned()),
+            );
+            span.finish(false);
+        }
+    }
+}
+
 /// What the log has told (boxed: the loader is held by value in the futures of its callers).
 #[derive(Debug, Default)]
 struct Telling {
@@ -3584,17 +3602,22 @@ impl Loader {
             "incomplete",
         );
         (self.listed_keys, self.changed_sets) = (0, 0);
-        let report = Box::pin(self.pass_once(only)).await;
         if span.is_recording() {
-            self.describe_pass(&mut span, only, report.failures > 0);
+            self.describe_places(&mut span, only);
         }
-        span.finish(report.failures > 0);
+        let mut open = OpenPass(Some(span));
+        let report = Box::pin(self.pass_once(only)).await;
+        if let Some(mut span) = open.0.take() {
+            if span.is_recording() {
+                self.describe_pass(&mut span, report.failures > 0);
+            }
+            span.finish(report.failures > 0);
+        }
         report
     }
 
-    /// What semaphore puts on the span of a pass (`lane.endPass`): the configured places it looked at, how many it
-    /// could not list and the result.
-    fn describe_pass(&self, span: &mut BackgroundSpan, only: Option<usize>, failed: bool) {
+    /// The configured places that a pass looks at, on its span before it starts: a pass that is cut has them too.
+    fn describe_places(&self, span: &mut BackgroundSpan, only: Option<usize>) {
         let looked = self
             .cfg
             .set_sources
@@ -3609,9 +3632,14 @@ impl Loader {
             }
             prefixes.push(span_place(spec));
         }
-        let result = if failed { "incomplete" } else { "ok" };
         span.set("semaphore.flagsource.connections", Attr::Strs(connections));
         span.set("semaphore.flagsource.prefixes", Attr::Strs(prefixes));
+    }
+
+    /// What semaphore puts on the span of a pass that ended (`lane.endPass`): the result, how many places it could not
+    /// list and what it counted.
+    fn describe_pass(&self, span: &mut BackgroundSpan, failed: bool) {
+        let result = if failed { "incomplete" } else { "ok" };
         span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
         let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));

@@ -11,7 +11,8 @@ use base64::Engine;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
-use semaffore_core::source::BoxFuture;
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
+use semaffore_core::state::Registry;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, Settings};
@@ -256,7 +257,7 @@ async fn background_span_is_a_new_root_with_its_component() {
 
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
-    use semaffore_core::state::{Registry, Status as Readiness};
+    use semaffore_core::state::Status as Readiness;
     use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
@@ -668,7 +669,7 @@ async fn run_one_meta_pass(registry: Arc<semaffore_core::state::Registry>, trace
 async fn segment_background_spans_are_roots_with_connection_attribute() {
     use semaffore_config::SegmentsDocument;
     use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
-    use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+    use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -923,9 +924,7 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
     clippy::unwrap_used,
     reason = "a fixture of tests: a failure ends the test"
 )]
-async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
-    use semaffore_core::state::{Registry, Status};
-
+async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     std::fs::create_dir_all(dir.join("sets")).unwrap();
     std::fs::write(
         dir.join("sets/a.yaml"),
@@ -942,15 +941,18 @@ async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader
         "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.display(),
     );
-    let parts =
-        semaffore::wire::from_bootstrap(&semaffore_config::Bootstrap::from_yaml(&yaml).unwrap())
-            .await
-            .unwrap();
+    semaffore::wire::from_bootstrap(&semaffore_config::Bootstrap::from_yaml(&yaml).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
+    let parts = one_set_parts(dir).await;
     semaffore_core::loader::Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::new()),
-        Arc::new(Status::new()),
+        Arc::new(semaffore_core::state::Status::new()),
     )
 }
 
@@ -983,6 +985,54 @@ async fn the_poll_span_counts_what_was_listed_and_what_changed() {
         .collect();
     let want = [("1", "1"), ("1", "0")].map(|(l, c)| (l.to_owned(), c.to_owned()));
     assert_eq!(got, want);
+}
+
+/// A source whose listing never answers; it says when it was asked.
+struct Hanging(Arc<tokio::sync::Notify>);
+
+impl semaffore_core::source::Source for Hanging {
+    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        self.0.notify_one();
+        Box::pin(std::future::pending())
+    }
+
+    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Semaphore `lane.endPass`: a pass that the stop of the relay cuts is `cancelled`, which is not an error.
+#[tokio::test]
+async fn a_pass_that_is_cut_has_the_cancelled_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let exporter = InMemorySpanExporter::default();
+    let mut parts = one_set_parts(dir.path()).await;
+    parts
+        .sources
+        .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
+    let mut loader = semaffore_core::loader::Loader::new(
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(semaffore_core::state::Status::new()),
+    )
+    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    )));
+    tokio::select! {
+        biased;
+        _ = loader.pass() => unreachable!("the listing never answers"),
+        () = asked.notified() => {}
+    }
+    let spans = exporter.get_finished_spans().unwrap();
+    let poll = spans
+        .iter()
+        .find(|span| span.name == "flagsource poll")
+        .unwrap();
+    assert_eq!(poll.status, opentelemetry::trace::Status::Unset);
+    assert_eq!(seg_attrs(poll)["semaphore.flagsource.result"], "cancelled");
 }
 
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
