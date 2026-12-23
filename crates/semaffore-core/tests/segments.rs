@@ -9,6 +9,7 @@ use semaffore_core::segments::{
     LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key,
 };
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnError) -> LookupSpec {
@@ -32,8 +33,8 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnErro
 
 fn rig(store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
-    let mut segments = Segments::new(clock.clone(), 0);
-    segments.add_store("v", store.clone());
+    let mut segments = Segments::new(Arc::<ManualTicker>::clone(&clock), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(store));
     (segments, clock)
 }
 
@@ -325,7 +326,7 @@ async fn static_snapshot_normalisation_and_undefined() {
 async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
     let store = populated();
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 8);
-    segments.add_store("v", store.clone());
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     segments.add_lookup(
         "s",
         spec(
@@ -452,7 +453,8 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
             .await;
         let subject = serde_json::Value::String("alice".to_owned());
         assert_eq!(
-            semaffore_rules::SegmentLookup::failed(&got, "gone", Some(&subject)),
+            semaffore_rules::SegmentLookup::answer(&got, "gone", Some(&subject)).status
+                == SegmentStatus::StoreError,
             want_failed,
             "{name}"
         );

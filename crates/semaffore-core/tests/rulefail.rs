@@ -242,3 +242,25 @@ b:
         "{told}"
     );
 }
+
+#[tokio::test]
+async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
+    let flag = "variations: {on: true, off: false}\n  defaultRule: {variation: on}";
+    let yaml = format!("a:\n  {flag}\nb:\n  {flag}\nc:\n  {flag}\n");
+    let set = load("main", &yaml, &relay_log(&Arc::default()));
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("no list", &[], &["a", "b", "c"]),
+        ("unordered", &["c", "a"], &["a", "c"]),
+        ("unknown names", &["d", "b", "0"], &["b"]),
+        ("nothing known", &["d"], &[]),
+    ];
+    for (name, list, want) in cases {
+        let wanted = list.iter().map(|&key| key.to_owned()).collect();
+        let got: Vec<&str> = evaluate_many(&set, &wanted, &context(), &Fixed)
+            .await
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
+}

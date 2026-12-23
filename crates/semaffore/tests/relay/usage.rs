@@ -91,7 +91,7 @@ async fn single_bulk_and_not_modified_answers_count_as_semaphore_does() {
     let flusher = Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        sink.clone(),
+        Arc::<MemoryUsageSink>::clone(&sink),
         FlushSettings::default(),
     );
     flusher.flush(&ManualWaiter::new()).await;
@@ -133,7 +133,7 @@ fn flusher_of(ledger: &Arc<UsageLedger>) -> (Flusher, Arc<MemoryUsageSink>) {
     let flusher = Flusher::new(
         "usage",
         Arc::clone(ledger),
-        sink.clone(),
+        Arc::<MemoryUsageSink>::clone(&sink),
         FlushSettings::default(),
     );
     (flusher, sink)

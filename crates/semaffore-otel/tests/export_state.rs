@@ -23,7 +23,10 @@ struct Log(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Log {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -72,10 +75,7 @@ struct FlakyExporter {
 }
 
 impl SpanExporter for FlakyExporter {
-    fn export(
-        &self,
-        _batch: Vec<SpanData>,
-    ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+    fn export(&self, _batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
         let result = if self.down.load(Ordering::SeqCst) {
             Err(OTelSdkError::InternalFailure("collector down".to_owned()))
         } else {
@@ -86,10 +86,7 @@ impl SpanExporter for FlakyExporter {
 }
 
 impl PushMetricExporter for FlakyExporter {
-    fn export(
-        &self,
-        _metrics: &ResourceMetrics,
-    ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+    fn export(&self, _metrics: &ResourceMetrics) -> impl Future<Output = OTelSdkResult> + Send {
         let result = if self.down.load(Ordering::SeqCst) {
             Err(OTelSdkError::InternalFailure("collector down".to_owned()))
         } else {
@@ -205,7 +202,7 @@ async fn run_state_case(
     let name = case.name;
     let down = Arc::new(AtomicBool::new(false));
     let clock = Arc::new(ManualClock::default());
-    let clock_port: Arc<dyn Elapsed> = clock.clone();
+    let clock_port: Arc<dyn Elapsed> = Arc::<ManualClock>::clone(&clock);
     let spans = StateSpanExporter::with_clock(
         FlakyExporter {
             down: Arc::clone(&down),

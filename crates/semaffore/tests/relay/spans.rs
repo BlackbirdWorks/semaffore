@@ -11,7 +11,7 @@ use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+    Command, DialState, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
@@ -80,7 +80,7 @@ async fn run(
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     prepared.loader = prepared.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
         stores,
@@ -106,7 +106,7 @@ async fn run(
         &settings,
         exporter.clone(),
     ));
-    let shared: SharedTracer = otel.clone();
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
     let app = Traced::new(router(prepared.state.clone()), shared);
     let send = |app: Traced<_>| {
         let request = Request::builder()
@@ -371,7 +371,7 @@ async fn span_attributes_of_the_bootstrap_and_the_flag() {
             },
             exporter.clone(),
         ));
-        let shared: SharedTracer = otel.clone();
+        let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
         let app = Traced::new(router(prepared.state.clone()), shared);
         let request = Request::builder()
             .method("POST")
@@ -406,8 +406,12 @@ struct Undialled {
 }
 
 impl Store for Undialled {
-    fn dialing(&self) -> bool {
-        self.dialing.load(Ordering::SeqCst)
+    fn dial_state(&self) -> DialState {
+        if self.dialing.load(Ordering::SeqCst) {
+            DialState::Connecting
+        } else {
+            DialState::Connected
+        }
     }
 
     fn round_trip<'a>(
@@ -495,7 +499,7 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         ];
         let mut prepared = Rig::prepare(&files, "").await;
         let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
-        stores.insert("mem".to_owned(), store.clone());
+        stores.insert("mem".to_owned(), Arc::<Undialled>::clone(&store));
         prepared.loader = prepared.loader.with_segments(SegmentSetup {
             call: semaffore_core::segments::CallBound::default(),
             stores,
@@ -508,7 +512,7 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         prepared.loader.pass().await;
         let clock = Arc::new(ManualTicker::default());
         prepared.state.settings = Arc::new(ServerSettings {
-            store_wait: Arc::new((case.wait)(clock.clone())),
+            store_wait: Arc::new((case.wait)(Arc::<ManualTicker>::clone(&clock))),
             ..ServerSettings::default()
         });
         clock.advance(case.passed);

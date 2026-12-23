@@ -73,7 +73,7 @@ impl Server {
         // ahead of the logger of the Valkey client, which would take the place of the capture
         install_logs();
         let port = free_port();
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("semaffore-us-{}-{n}-{tag}", std::process::id());
         let port_text = port.to_string();
         let mut args = vec![
@@ -195,7 +195,7 @@ impl Relay {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, text).unwrap();
         }
-        let api_port = semaffore_testhelpers::free_port();
+        let api_port = free_port();
         let yaml = format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             dir.path().display()

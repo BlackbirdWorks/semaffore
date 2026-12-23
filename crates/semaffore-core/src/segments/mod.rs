@@ -24,7 +24,7 @@ use arc_swap::ArcSwap;
 use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_rules::{
-    EvalContext, SegmentLookup, SegmentReport, SegmentState, SegmentTerm, subject_of,
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, subject_of,
 };
 use serde_json::Value;
 
@@ -602,14 +602,14 @@ pub struct Prefetched {
 /// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
 /// however many segments are asked about it.
 #[derive(Debug, Default)]
-struct Answers(HashMap<String, HashMap<String, Answer>>);
+struct Answers(HashMap<String, HashMap<String, SegmentAnswer>>);
 
 impl Answers {
-    fn get(&self, segment: &str, id: &str) -> Option<&Answer> {
+    fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {
         self.0.get(id)?.get(segment)
     }
 
-    fn insert(&mut self, segment: &str, id: &str, answer: Answer) {
+    fn insert(&mut self, segment: &str, id: &str, answer: SegmentAnswer) {
         if let Some(segments) = self.0.get_mut(id) {
             segments.insert(segment.to_owned(), answer);
         } else {
@@ -624,7 +624,7 @@ impl Answers {
         }
     }
 
-    fn values(&self) -> impl Iterator<Item = &Answer> {
+    fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
         self.0.values().flat_map(HashMap::values)
     }
 }
@@ -682,31 +682,28 @@ impl Prefetched {
     }
 }
 
-/// One answer: the state, and whether it comes from a store that could not answer (semaphore `StatusStoreError`).
-#[derive(Debug, Clone, Copy)]
-struct Answer {
-    state: SegmentState,
-    failed: bool,
-    /// The answer comes from a set that is older than it should be (semaphore `StatusStale`).
-    stale: bool,
-    /// The definition was rejected (semaphore `StatusNotConfigured`).
-    unconfigured: bool,
+const fn healthy(state: SegmentState) -> SegmentAnswer {
+    SegmentAnswer {
+        state,
+        status: SegmentStatus::Healthy,
+    }
 }
 
-impl Answer {
-    const fn healthy(state: SegmentState) -> Self {
-        Self {
-            state,
-            failed: false,
-            stale: false,
-            unconfigured: false,
-        }
+/// The answer after a call to the store: its state, or a store error when it could not answer.
+const fn after_call(state: SegmentState, failed: bool) -> SegmentAnswer {
+    SegmentAnswer {
+        state,
+        status: if failed {
+            SegmentStatus::StoreError
+        } else {
+            SegmentStatus::Healthy
+        },
     }
 }
 
 impl Prefetched {
     /// The answer of a pair; a rule asks several times for each, so nothing is allocated.
-    fn answer(&self, segment: &str, subject: Option<&Value>) -> Option<&Answer> {
+    fn held(&self, segment: &str, subject: Option<&Value>) -> Option<&SegmentAnswer> {
         let id = id_of(subject?)?;
         self.answers.get(segment, &id)
     }
@@ -714,36 +711,13 @@ impl Prefetched {
 
 impl SegmentLookup for Prefetched {
     /// An attribute that is no identifier, and a pair that was not asked (a segment nobody defines), is not a member.
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
-        self.answer(segment, subject)
-            .map_or(SegmentState::NotMember, |answer| answer.state)
-    }
-
-    fn asked(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject).is_some()
-    }
-
-    fn failed(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.failed)
-    }
-
-    fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.unconfigured)
-    }
-
-    fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.stale)
-    }
-
-    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
-        self.answer(segment, subject).map(|answer| SegmentReport {
-            failed: answer.failed,
-            stale: answer.stale,
-            unconfigured: answer.unconfigured,
-        })
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        self.held(segment, subject)
+            .copied()
+            .unwrap_or(SegmentAnswer {
+                state: SegmentState::NotMember,
+                status: SegmentStatus::None,
+            })
     }
 }
 
@@ -877,9 +851,11 @@ impl Segments {
     /// Has a store that these segments need no outcome of its first dial yet?
     #[must_use]
     pub fn awaiting_first_dial(&self) -> bool {
-        self.plans()
-            .keys()
-            .any(|connection| self.stores.get(*connection).is_some_and(|s| s.dialing()))
+        self.plans().keys().any(|connection| {
+            self.stores
+                .get(*connection)
+                .is_some_and(|s| s.dial_state() == DialState::Connecting)
+        })
     }
 
     /// Give a connection its store.
@@ -1425,11 +1401,11 @@ impl Segments {
                 } else {
                     SegmentState::NotMember
                 };
-                out.answers.insert(name, raw, Answer::healthy(state));
+                out.answers.insert(name, raw, healthy(state));
             } else if self.rejected.contains_key(name) {
-                let answer = Answer {
-                    unconfigured: true,
-                    ..Answer::healthy(SegmentState::NotMember)
+                let answer = SegmentAnswer {
+                    state: SegmentState::NotMember,
+                    status: SegmentStatus::NotConfigured,
                 };
                 out.answers.insert(name, raw, answer);
             } else if let Some(snap) = self.snapshots.get(name) {
@@ -1439,12 +1415,12 @@ impl Segments {
                 match self.cached_or_miss(name, seg, raw, now) {
                     Ok(Settled::Cached(state)) => {
                         out.tally.hits = out.tally.hits.saturating_add(1);
-                        out.answers.insert(name, raw, Answer::healthy(state));
+                        out.answers.insert(name, raw, healthy(state));
                     }
                     // an id over the limit is answered, not looked up and not cached: neither a hit nor a miss
                     Ok(Settled::TooLong) => {
                         out.answers
-                            .insert(name, raw, Answer::healthy(SegmentState::NotMember));
+                            .insert(name, raw, healthy(SegmentState::NotMember));
                     }
                     Err(miss) => misses.push(miss),
                 }
@@ -1487,8 +1463,7 @@ impl Segments {
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
-                        out.answers
-                            .insert(&miss.segment, miss.raw, Answer::healthy(state));
+                        out.answers.insert(&miss.segment, miss.raw, healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -1540,18 +1515,15 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    failed: told.failed,
-                    ..Answer::healthy(resolve(seg.spec.on_error, told.state))
-                },
+                after_call(resolve(seg.spec.on_error, told.state), told.failed),
             );
         }
         left
     }
 
-    fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> Answer {
+    fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> SegmentAnswer {
         let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
-            return Answer::healthy(SegmentState::NotMember);
+            return healthy(SegmentState::NotMember);
         };
         let held = snap.members.load();
         let state = match &**held {
@@ -1566,11 +1538,15 @@ impl Segments {
             && (!snap.loaded.load(Ordering::Acquire) || snap.failing.load(Ordering::Acquire));
         let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
-        Answer {
+        SegmentAnswer {
             state: resolve(snap.spec.on_error, state),
-            failed,
-            stale: old,
-            unconfigured: false,
+            status: if failed {
+                SegmentStatus::StoreError
+            } else if old {
+                SegmentStatus::Stale
+            } else {
+                SegmentStatus::Healthy
+            },
         }
     }
 
@@ -1846,12 +1822,7 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    state: resolve(seg.spec.on_error, state),
-                    failed,
-                    stale: false,
-                    unconfigured: false,
-                },
+                after_call(resolve(seg.spec.on_error, state), failed),
             );
         }
         out
@@ -1920,10 +1891,7 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    failed: true,
-                    ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
-                },
+                after_call(resolve(seg.spec.on_error, SegmentState::Unknown), true),
             );
         }
         (admitted, permits)

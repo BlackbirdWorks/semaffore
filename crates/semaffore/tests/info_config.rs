@@ -171,7 +171,7 @@ impl Relay {
         let clock = Arc::new(Stepping::default());
         let lanes = u64::try_from(set_sources.len()).unwrap();
         let config = LoaderConfig {
-            unusable: std::collections::BTreeMap::new(),
+            unusable: BTreeMap::new(),
             set_sources,
             default_set: None,
         };
@@ -852,7 +852,7 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
         }
     }
     let store = Arc::new(MemoryStore::new());
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     store.put_set("a", &["1", "2", "3"]);
     store.put_set("b", &["1", "2"]);
     let setup = SegmentSetup {

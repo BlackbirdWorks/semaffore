@@ -100,7 +100,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         release: Notify::new(),
         calls: AtomicUsize::new(0),
     });
-    let shared: Arc<dyn Store> = gated.clone();
+    let shared: Arc<dyn Store> = Arc::<Gated>::clone(&gated);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
@@ -165,7 +165,7 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
-async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(

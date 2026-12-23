@@ -139,7 +139,7 @@ fn relay_with(yaml: &str, size: usize) -> Relay {
         state: AppState {
             registry,
             status: Arc::new(Status::new()),
-            clock: clock.clone(),
+            clock: Arc::<StepClock>::clone(&clock),
             settings: Arc::new(settings),
         },
         memo,

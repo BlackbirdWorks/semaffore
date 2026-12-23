@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
-    store.clone()
+    Arc::<MemoryStore>::clone(store)
 }
 
 fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
@@ -187,8 +188,8 @@ async fn a_snapshot_answers_by_what_the_store_last_said() {
         let subject = serde_json::Value::String(row.id.to_owned());
         let have = (
             got.state("sa", Some(&subject)),
-            got.failed("sa", Some(&subject)),
-            got.stale("sa", Some(&subject)),
+            got.answer("sa", Some(&subject)).status == SegmentStatus::StoreError,
+            got.answer("sa", Some(&subject)).status == SegmentStatus::Stale,
         );
         assert_eq!(have, row.want, "{}", row.name);
     }
