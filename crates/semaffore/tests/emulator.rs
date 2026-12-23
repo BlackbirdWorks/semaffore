@@ -64,6 +64,8 @@ impl Emulator {
         let name = format!("semaffore-gs-{}-{tag}", std::process::id());
         let id = docker(&[
             "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
             "--rm",
             "-d",
             "-p",

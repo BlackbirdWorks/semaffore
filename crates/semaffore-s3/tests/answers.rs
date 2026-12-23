@@ -76,7 +76,7 @@ async fn an_object_is_read_up_to_the_size_limit_and_no_further() {
             // an S3 store always sends one; semaphore takes the object without it
             name: "no ETag",
             answer: answer(200, "", "{}"),
-            want: Err(SourceError::failed("no ETag")),
+            want: Ok(2),
         },
     ];
     for case in cases {
@@ -85,6 +85,22 @@ async fn an_object_is_read_up_to_the_size_limit_and_no_further() {
         let got = got.map(|o| u64::try_from(o.body.len()).unwrap());
         assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+// Go `s3store`: the marker is `ETag/size`, the same for a listing and a read, with or without an `ETag`.
+#[tokio::test]
+async fn without_an_etag_a_listing_and_a_read_of_the_same_bytes_have_the_same_version() {
+    let listing =
+        "<ListBucketResult><Contents><Key>f.json</Key><Size>2</Size></Contents></ListBucketResult>";
+    let steps = vec![answer(200, "", listing), answer(200, "", "{}")];
+    let (endpoint, _requests) = server(steps).await;
+    let source = source(&endpoint, "").await;
+    let listed = source.list("f.json").await.unwrap();
+    let read = source.read("f.json").await.unwrap();
+    assert_eq!(
+        (listed[0].version.as_str(), read.version.as_str()),
+        ("/2", "/2")
+    );
 }
 
 #[tokio::test]
@@ -185,7 +201,7 @@ async fn a_request_without_a_usable_answer_is_a_failure_of_its_kind() {
             want: SourceError::failed("service"),
         },
         Case {
-            // the input of the row: the server takes the request and never answers it
+            // the input of the row: the connection opens and no answer ever comes
             name: "no answer within the request timeout",
             answers: Vec::new(),
             want: SourceError::failed("timeout"),
