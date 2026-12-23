@@ -86,9 +86,9 @@ if have java && have mvn; then
     maven() {
       mvn -B -s ../maven-settings.xml "$@"
     }
-    # everything is downloaded first: a compile run with no test, and the surefire provider that only a test run asks for
-    retry maven -q test -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false
-    retry maven -q dependency:get -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.6.1
+    # everything is downloaded first, by a test run that selects no test (no test has this tag): surefire resolves
+    # what a run needs only when it starts one
+    retry maven -q test -Dgroups=no-such-tag -DfailIfNoTests=false
     maven -o test
   )
 fi
