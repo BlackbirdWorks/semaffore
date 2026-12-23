@@ -1305,6 +1305,28 @@ async fn a_new_prefix_that_cannot_be_listed_keeps_what_was_served() {
     }
 }
 
+/// semaphore keeps no listing of a prefix: one that cannot be listed keeps the last good version also when it held
+/// nothing, so a changed file named by key is not taken until the prefix lists.
+#[tokio::test]
+async fn an_empty_prefix_that_cannot_be_listed_keeps_what_was_served() {
+    let mem = Arc::new(Mem::default());
+    mem.put(
+        "sets/s.yaml",
+        "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n",
+    );
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "good");
+    mem.put("f.yaml", &flag_file(2));
+    *mem.fail_prefix.lock().unwrap() = Some("extra/".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "not listed");
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "listed");
+}
+
 /// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
 /// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
 /// set is not versioned by the new object, so the pass that reads it gives another version.
@@ -3243,11 +3265,25 @@ async fn a_set_file_gone_after_it_was_refused_for_its_keys() {
 #[tokio::test]
 async fn a_set_file_that_cannot_be_read_after_it_was_refused_for_its_keys() {
     let rows = [
-        ("no answer, named by key", None, Some("sets/s.yaml"), false),
-        ("no answer, listed", Some("sets/"), None, false),
-        ("denied, named by key", None, Some("sets/s.yaml"), true),
+        (
+            "no answer, named by key",
+            None,
+            Some("sets/s.yaml"),
+            false,
+            None,
+        ),
+        ("no answer, listed", Some("sets/"), None, false, None),
+        (
+            "denied, named by key",
+            None,
+            Some("sets/s.yaml"),
+            true,
+            None,
+        ),
+        // a refused listed file loses its claims, so the last good version serves
+        ("denied, listed", Some("sets/"), None, true, Some(1)),
     ];
-    for (name, prefix, key, denied) in rows {
+    for (name, prefix, key, denied, unread) in rows {
         let mem = Arc::new(Mem::default());
         mem.put("f.yaml", &flag_file(1));
         mem.put("sets/s.yaml", SET);
@@ -3268,11 +3304,61 @@ async fn a_set_file_that_cannot_be_read_after_it_was_refused_for_its_keys() {
         }
         for pass in ["first", "second"] {
             rig.loader.pass().await;
-            assert_eq!(value(&rig, "f").await, None, "{name}: {pass}");
+            assert_eq!(value(&rig, "f").await, unread, "{name}: {pass}");
         }
         *mem.denied.lock().unwrap() = None;
         mem.down.lock().unwrap().clear();
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{name}: read again");
+    }
+}
+
+/// Claims that were given up do not come back with a read that gets no answer: after a version refused for its API keys
+/// and then one that is empty, not found or denied, the last good version goes on serving through a store error
+/// (semaphore `onUnreadable`, `assignClaims`). The refused version listed again is read and refused again.
+#[tokio::test]
+async fn claims_that_were_given_up_stay_given_up() {
+    // the read between: empty (`Some(true)`), not found (`Some(false)`) or denied (`None`)
+    let rows = [
+        ("empty, named by key", None, Some("sets/s.yaml"), Some(true)),
+        ("empty, listed", Some("sets/"), None, Some(true)),
+        ("not found, listed", Some("sets/"), None, Some(false)),
+        ("denied, listed", Some("sets/"), None, None),
+    ];
+    for (name, prefix, key, between) in rows {
+        let mem = Arc::new(Mem::default());
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("sets/s.yaml", SET);
+        let mut rig = rig_at(&mem, prefix, key);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
+        mem.put(
+            "sets/s.yaml",
+            &SET.replace("[reload-key]", "[reload-key, reload-key]"),
+        );
+        let refused = mem.files.lock().unwrap().get("sets/s.yaml").cloned();
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{name}: bad keys");
+        mem.put("sets/s.yaml", SET);
+        match between {
+            Some(empty) => *mem.vanished.lock().unwrap() = Some(("sets/s.yaml", empty)),
+            None => *mem.denied.lock().unwrap() = Some("sets/s.yaml"),
+        }
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{name}: given up");
+        *mem.vanished.lock().unwrap() = None;
+        *mem.denied.lock().unwrap() = None;
+        mem.down.lock().unwrap().insert("sets/s.yaml".to_owned());
+        for pass in ["first", "second"] {
+            rig.loader.pass().await;
+            assert_eq!(value(&rig, "f").await, Some(1), "{name}: {pass} error");
+        }
+        mem.down.lock().unwrap().clear();
+        mem.files
+            .lock()
+            .unwrap()
+            .extend(refused.map(|file| ("sets/s.yaml".to_owned(), file)));
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{name}: refused again");
     }
 }

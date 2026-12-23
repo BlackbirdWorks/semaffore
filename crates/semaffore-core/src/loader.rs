@@ -765,7 +765,8 @@ fn identified(
 
 #[derive(Debug, Clone)]
 struct CachedSetFile {
-    version: Version,
+    /// The listed version that this answers for; none after its claims were given up, so that it is read again.
+    version: Option<Version>,
     file: Option<Arc<SetFile>>,
     refused: Option<Version>,
     /// The checksum of the last good content.
@@ -1074,8 +1075,11 @@ struct Lacks {
 enum PrefixMiss {
     #[default]
     None,
-    /// The last listing of it stands in.
+    /// The files that the last listing of it named stand in.
     StoodIn,
+    /// No file stands in: it was never listed, or its last listing named none. semaphore keeps no listing and keeps the
+    /// last good version for any prefix it cannot list (`resolvePrefix`, `failPrefix`), so an empty one is not told
+    /// apart.
     Bare,
 }
 
@@ -2031,7 +2035,7 @@ impl Loader {
         self.set_files.insert(
             id,
             CachedSetFile {
-                version: listed.clone(),
+                version: Some(listed.clone()),
                 file,
                 claims_only,
                 refused: Some(refused),
@@ -2582,12 +2586,23 @@ impl Loader {
         (kind, reason): (ProblemKind, &str),
         previous: Option<Arc<SetFile>>,
     ) -> Option<Arc<SetFile>> {
+        self.give_up_claims(id);
         let kept = previous.is_some();
         self.note_set(id, kind, reason.to_owned(), kept);
         if kept {
             self.set_read = SetRead::Held;
         }
         previous
+    }
+
+    /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
+    /// a later read with no answer does not bring them back. The refused version is read again if it is listed again.
+    fn give_up_claims(&mut self, id: &ObjectId) {
+        if let Some(cached) = self.set_files.get_mut(id)
+            && cached.claims_only.take().is_some()
+        {
+            cached.version = None;
+        }
     }
 
     async fn set_file(
@@ -2602,7 +2617,7 @@ impl Loader {
         if let Some(cached) = self
             .set_files
             .get(&id)
-            .filter(|c| c.version == info.version)
+            .filter(|c| c.version.as_ref() == Some(&info.version))
         {
             if let Some(claimed) = cached.claims_only.clone() {
                 self.set_read = SetRead::BadKeys;
@@ -2653,6 +2668,9 @@ impl Loader {
                 // semaphore: a read with no answer keeps the claims (`Reason.Transient`), and so does a refusal of a
                 // file named by its key (`keepNamed`); a refused listed file loses them
                 let refusal_drops = err == SourceError::Denied && spec.key.is_none();
+                if refusal_drops {
+                    self.give_up_claims(&id);
+                }
                 if let Some(claimed) = claimed.filter(|_| !refusal_drops) {
                     self.set_read = SetRead::BadKeys;
                     self.note_set(&id, kind, reason, false);
@@ -2679,7 +2697,7 @@ impl Loader {
                 self.set_files.insert(
                     id,
                     CachedSetFile {
-                        version: object.version,
+                        version: Some(object.version),
                         file: Some(Arc::clone(&file)),
                         claims_only: None,
                         refused: None,
