@@ -25,7 +25,7 @@ struct Table {
 /// when the content is the same: every pass publishes new flag sets, and a new generation for
 /// each would drop all that is remembered.
 #[derive(Debug, Default)]
-pub struct PreTags(Arc<OnceLock<Table>>);
+pub(crate) struct PreTags(Arc<OnceLock<Table>>);
 
 impl PreTags {
     /// The same table, for a flag set of the same content.

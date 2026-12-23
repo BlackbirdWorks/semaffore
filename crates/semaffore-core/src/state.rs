@@ -59,7 +59,7 @@ pub struct FlagSetState {
     /// What it was built from, kept only when the relay has a cache directory.
     pub record: Option<Arc<SetRecord>>,
     /// What [`Self::pre_tag`] computed for this flag set.
-    pub pre_tags: PreTags,
+    pub(crate) pre_tags: PreTags,
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).

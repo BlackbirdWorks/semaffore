@@ -23,6 +23,12 @@ use semaffore_core::state::FlagSetState;
 use semaffore_eval::Context;
 
 /// The number of answers whose tag is remembered (semaphore `DefaultBulkTagMemo`).
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(semaffore_http::pretag::DEFAULT_BULK_TAG_MEMO, 8192);
+/// ```
 pub const DEFAULT_BULK_TAG_MEMO: usize = 8192;
 
 const SHARD_ENTRIES: usize = 512;
@@ -30,7 +36,7 @@ const MAX_SHARDS: usize = 16;
 
 /// The 128-bit hash of everything that decides the body of a bulk answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Key([u64; 2]);
+pub(crate) struct Key([u64; 2]);
 
 /// The tags of the last bulk answers, by the hash of their inputs.
 ///
@@ -81,6 +87,15 @@ impl TagMemo {
     }
 
     /// The number of requests answered 304 from the memo, with no flag evaluated.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_http::pretag::TagMemo;
+    ///
+    /// let memo = TagMemo::default();
+    /// assert_eq!(memo.hits(), 0);
+    /// ```
     #[must_use]
     pub fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
@@ -89,7 +104,7 @@ impl TagMemo {
     /// The key of a bulk request: the hash of the JSON text of the generation of the flag set, the context as the
     /// evaluation reads it (whole numbers as integers, the keys of an object in order) and the list of flags. None when the request has no flag set, a flag of it is not pre-taggable or the memo holds nothing.
     #[must_use]
-    pub fn key(
+    pub(crate) fn key(
         &self,
         set: Option<&FlagSetState>,
         ctx: &Context,
@@ -121,7 +136,7 @@ impl TagMemo {
 
     /// The 304 answer of a request that holds, in `If-None-Match`, the tag remembered for its key.
     #[must_use]
-    pub fn not_modified(&self, key: Key, headers: &HeaderMap) -> Option<Response> {
+    pub(crate) fn not_modified(&self, key: Key, headers: &HeaderMap) -> Option<Response> {
         if !headers.contains_key(header::IF_NONE_MATCH) {
             return None;
         }
@@ -135,7 +150,7 @@ impl TagMemo {
     }
 
     /// Remember the tag of the answer of `key`; it replaces the one the key had.
-    pub fn put(&self, key: Key, tag: &HeaderValue) {
+    pub(crate) fn put(&self, key: Key, tag: &HeaderValue) {
         if self.get(key).as_ref() == Some(tag) {
             return;
         }
