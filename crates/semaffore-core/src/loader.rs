@@ -754,6 +754,8 @@ type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 /// The saved flag sets built so far, by record id; none for one that does not load.
 pub(crate) struct RebuiltSets {
     built: HashMap<String, Option<Rebuilt>>,
+    /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
+    documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
     /// True once the restore is not to wait for a segment store any more.
     give_up: watch::Receiver<bool>,
 }
@@ -762,8 +764,22 @@ impl RebuiltSets {
     pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
         Self {
             built: HashMap::new(),
+            documents: HashMap::new(),
             give_up,
         }
+    }
+
+    /// The document of a saved segments file, parsed once; none when it does not load.
+    fn document(&mut self, id: &ObjectId, body: &[u8]) -> Option<Arc<SegmentsDocument>> {
+        let held = (id.clone(), ContentDigest::of(body));
+        if let Some(doc) = self.documents.get(&held) {
+            return Some(Arc::clone(doc));
+        }
+        let text = crate::text::document(body)?;
+        let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
+        let doc = Arc::new(doc);
+        self.documents.insert(held, Arc::clone(&doc));
+        Some(doc)
     }
 }
 
@@ -1320,7 +1336,7 @@ impl Loader {
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             if !built.built.contains_key(&record.id) {
-                let rebuilt = self.rebuild(record, &mut built.give_up).await;
+                let rebuilt = self.rebuild(record, built).await;
                 built.built.insert(record.id.clone(), rebuilt);
             }
             let Some(rebuilt) = built.built.get(&record.id).and_then(Option::as_ref) else {
@@ -1568,7 +1584,7 @@ impl Loader {
     async fn rebuild(
         &self,
         record: &Arc<SetRecord>,
-        give_up: &mut watch::Receiver<bool>,
+        restoring: &mut RebuiltSets,
     ) -> Option<Rebuilt> {
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
@@ -1580,16 +1596,11 @@ impl Loader {
         for object in &record.objects {
             let id = (object.connection.clone(), object.key.clone());
             if object.segments {
-                let text = crate::text::document(&object.body)?;
-                let (doc, _) = SegmentsDocument::from_yaml_noting(&text).ok()?;
+                let doc = restoring.document(&id, &object.body)?;
                 definitions.extend(doc.segments.iter().cloned());
                 segment_keys.push(format!("{}:restored", object.key));
                 segment_ids.insert(id.clone());
-                segment_files.push((
-                    id,
-                    (Arc::clone(&object.body), object.modified),
-                    Arc::new(doc),
-                ));
+                segment_files.push((id, (Arc::clone(&object.body), object.modified), doc));
                 continue;
             }
             let (flags, unknown, queries, left_out) =
@@ -1636,12 +1647,13 @@ impl Loader {
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
             Some(setup) => {
-                let built = setup.build(&definitions);
+                let documents = segment_files.iter().map(|(_, _, doc)| doc);
+                let built = setup.build(&definitions).checked_by_file(&setup, documents);
                 built.declare_uses();
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {
                     biased;
-                    _ = give_up.wait_for(|give_up| *give_up) => {}
+                    _ = restoring.give_up.wait_for(|give_up| *give_up) => {}
                     () = async {
                         Box::pin(built.follow_meta()).await;
                         Box::pin(built.refresh()).await;

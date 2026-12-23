@@ -4,6 +4,7 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -17,7 +18,9 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, ManualWaiter, capture_logs, install_logs, wait_until};
+use semaffore_testhelpers::{
+    FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -948,18 +951,28 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
     struct Case {
         name: &'static str,
         break_the_set: bool,
+        /// Restart while the flag set files cannot be listed: what is served comes from `cacheDir`.
+        restart: bool,
         want: &'static str,
     }
     let cases = [
         Case {
             name: "every set held",
             break_the_set: false,
+            restart: false,
             want: include_str!("fixtures/info_config/segments.json"),
         },
         Case {
             name: "a set of the wrong type",
             break_the_set: true,
+            restart: false,
             want: include_str!("fixtures/info_config/segments_broken.json"),
+        },
+        Case {
+            name: "restored from cacheDir",
+            break_the_set: false,
+            restart: true,
+            want: include_str!("fixtures/info_config/segments.json"),
         },
     ];
     for case in cases {
@@ -971,46 +984,27 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         }
         seed_the_sets(&server);
         let dir = segment_files();
+        // a second flag set of the same segments file: one binding for both
+        let key = String::from_utf8(base64_decode(TENANT)).unwrap();
+        std::fs::write(
+            dir.path().join("flagsets/t.yaml"),
+            format!("name: t\napiKeys: [{key}]\nflags: [{{key: f.yaml}}]\nsegments: [{{key: segs.yaml}}]\n"),
+        )
+        .unwrap();
         let (api, ops, gone) = (free_port(), free_port(), free_port());
         let (otlp, exported) = collector();
         let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
         let yaml = format!(
-            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\n",
+            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:{otlp}\"}}\ncacheDir: {path}/cache\n",
             v = valkey(server.port),
             other = valkey(gone),
             path = dir.path().display(),
         );
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(&config, yaml).unwrap();
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env("SEMAPHORE_CONFIG", &config)
-            .env("OTEL_BSP_SCHEDULE_DELAY", "100")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let _running = Running(child);
+        let mut running = Running(relay_process(&config));
         let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        let mut got = serde_json::Value::Null;
-        let http = reqwest::Client::new();
-        // the first pulls run beside the start: the answer is waited for until it is the wanted one
-        let _ = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(60),
-            async || {
-                if let Ok(answer) = http
-                    .get(format!("http://127.0.0.1:{ops}/info"))
-                    .send()
-                    .await
-                    && let Ok(body) = answer.text().await
-                    && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
-                {
-                    got = segment_fields(&info);
-                }
-                got == want
-            },
-        )
-        .await;
+        let got = info_when(ops, segment_fields, &want).await;
         assert_eq!(got, want, "{}", case.name);
         // the background work of the segments is traced by the running relay, not only by its parts
         let mut missing = Vec::new();
@@ -1024,5 +1018,61 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         )
         .await;
         assert_eq!(missing, Vec::<&str>::new(), "{}", case.name);
+        if case.restart {
+            // SIGTERM: the copy is written by the time the relay is gone
+            let target = signal_target(running.0.id()).unwrap();
+            let stopped = Process::new("kill").arg(target.to_string()).status();
+            assert!(stopped.unwrap().success(), "{}", case.name);
+            running.0.wait().unwrap();
+            let flagsets = dir.path().join("flagsets");
+            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let listed = std::fs::read_dir(&flagsets).is_ok();
+            let restarted = Running(relay_process(&config));
+            let bindings = |info: &serde_json::Value| info["config"]["segmentBindings"].clone();
+            let got = info_when(ops, bindings, &want["segmentBindings"]).await;
+            drop(restarted);
+            std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!listed, "{}: the modes are not enforced", case.name);
+            assert_eq!(got, want["segmentBindings"], "{}", case.name);
+        }
     }
+}
+
+fn relay_process(config: &std::path::Path) -> std::process::Child {
+    Process::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env_remove("SEMAPHORE_CACHE_DIR")
+        .env("SEMAPHORE_CONFIG", config)
+        .env("OTEL_BSP_SCHEDULE_DELAY", "100")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// The `part` of `GET /info` once it is `want`, or the last one seen: the first pulls run beside the start.
+async fn info_when(
+    ops: u16,
+    part: fn(&serde_json::Value) -> serde_json::Value,
+    want: &serde_json::Value,
+) -> serde_json::Value {
+    let mut got = serde_json::Value::Null;
+    let http = reqwest::Client::new();
+    let _ = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(60),
+        async || {
+            if let Ok(answer) = http
+                .get(format!("http://127.0.0.1:{ops}/info"))
+                .send()
+                .await
+                && let Ok(body) = answer.text().await
+                && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
+            {
+                got = part(&info);
+            }
+            got == *want
+        },
+    )
+    .await;
+    got
 }
