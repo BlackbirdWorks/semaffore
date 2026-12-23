@@ -1667,6 +1667,26 @@ fn members(member: &str) -> String {
     )
 }
 
+/// A build that the request limit cut does not lose the served segments file: new flags are served when the file
+/// cannot be read after the edit is taken back.
+#[tokio::test]
+async fn a_cut_build_keeps_the_served_segments_file() {
+    let mem = segments_bucket();
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    mem.put("sets/s.yaml", SET);
+    mem.put("f.yaml", &flag_file(2));
+    *mem.throttled.lock().unwrap() = Some("f.yaml".to_owned());
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "cut");
+    *mem.throttled.lock().unwrap() = None;
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.down.lock().unwrap().insert("segs.yaml".to_owned());
+    rig.loader.pass_place(Some(0)).await;
+    assert_eq!(value(&rig, "f").await, Some(2), "the read fails");
+    assert!(defines_beta(&rig), "the segment is still defined");
+}
+
 /// The stores are told the commands of what is served: a refused build does not replace them.
 #[tokio::test]
 async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
