@@ -59,6 +59,8 @@ struct Double {
     dropping: watch::Sender<u64>,
     /// What every read of a flag file answers instead of the file.
     read_fails: Mutex<Option<fn() -> SourceError>>,
+    /// A file whose next read never ends.
+    hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
     unreadable: Mutex<Vec<&'static str>>,
     /// What the listing of the flag set files answers instead of the files.
@@ -96,6 +98,7 @@ impl Double {
             dropping: watch::channel(0).0,
             read_fails: Mutex::new(None),
             unreadable: Mutex::new(Vec::new()),
+            hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
             files: Mutex::new(files),
             lists: watch::channel(0).0,
@@ -222,6 +225,15 @@ impl Source for Double {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            let hangs = self
+                .hang_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_if(|name| *name == key);
+            if hangs.is_some() {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                std::future::pending::<()>().await;
+            }
             let fails = *self
                 .read_fails
                 .lock()
@@ -292,8 +304,9 @@ impl Rig {
                 .collect(),
             default_set: None,
         };
-        Loader::new(cfg, sources, Arc::clone(registry), Arc::clone(status)).with_segments(
-            SegmentSetup {
+        Loader::new(cfg, sources, Arc::clone(registry), Arc::clone(status))
+            .with_refused_span_headers(&["x-team".to_owned()])
+            .with_segments(SegmentSetup {
                 states: ConnStates::default(),
                 call: CallBound::default(),
                 stores: BTreeMap::new(),
@@ -301,8 +314,7 @@ impl Rig {
                 clock: Arc::new(ManualTicker::default()),
                 lru: None,
                 max_id: 0,
-            },
-        )
+            })
     }
 
     fn start(doubles: &[Arc<Double>]) -> Self {
@@ -1749,4 +1761,66 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told() {
         );
         rig.stopped().await;
     }
+}
+
+/// The count of the rejected flags is of one build: what an abandoned pass had counted is not added to the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_pass_leaves_no_rejected_count_behind() {
+    let asks = format!(
+        "{ONE}asks:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  spanAttributes: {{requestHeaders: [x-team]}}\n"
+    );
+    let double = Double::new("name: x\nflags:\n  - key: f.yaml\n  - key: g.yaml\n", &asks);
+    double.put("g.yaml", &ONE.replace("one:", "g:"));
+    *double
+        .hang_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    double.parked().await;
+    rig.bound.tick();
+    rig.passes(1).await;
+    rig.tick_until("the place is read", || rig.serves("x") == Some(2))
+        .await;
+    let rejected: Vec<_> = rig
+        .status
+        .report()
+        .sets
+        .iter()
+        .map(|set| set.rejected)
+        .collect();
+    assert_eq!(rejected, [1]);
+    rig.stopped().await;
+}
+
+/// A segments file that a taken-over flag set serves and that has not changed stays listed on `/info`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_segments_file_stays_listed() {
+    let double = Double::new(
+        "name: x\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+        ONE,
+    );
+    double.put("seg/s.yaml", SEGMENTS);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let listed = || {
+        rig.status
+            .report()
+            .place
+            .objects
+            .iter()
+            .map(|object| object.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = listed();
+    assert!(
+        before.iter().any(|name| name.starts_with("s-")),
+        "{before:?}"
+    );
+    let passes = rig.status.passes();
+    rig.respell();
+    rig.passes(passes.saturating_add(2)).await;
+    rig.schedule.tick();
+    rig.passes(passes.saturating_add(3)).await;
+    assert_eq!(listed(), before);
+    rig.stopped().await;
 }

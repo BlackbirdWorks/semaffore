@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
@@ -194,9 +194,14 @@ struct Switched {
     down: AtomicBool,
     hang: AtomicBool,
     calls: AtomicUsize,
+    reconnects: AtomicU64,
 }
 
 impl Store for Switched {
+    fn reconnects(&self) -> u64 {
+        self.reconnects.load(Ordering::SeqCst)
+    }
+
     fn round_trip<'a>(
         &'a self,
         commands: &'a [Command],
@@ -361,4 +366,97 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
         ),
         (NotMember, 3)
     );
+}
+
+/// semaphore `TestBreaker_Revive`: a revived open breaker probes before its cool-down, once; a failed probe opens it
+/// for a whole cool-down again.
+#[test]
+fn a_revived_breaker_probes_at_once_and_once() {
+    struct Case {
+        name: &'static str,
+        revive: bool,
+        probe: Outcome,
+        /// Allowed while open, the state after, and allowed again a second later.
+        want: (bool, BreakerState, bool),
+    }
+    let case = |name, revive, probe, want| Case {
+        name,
+        revive,
+        probe,
+        want,
+    };
+    let cases = [
+        case("not revived", false, Failure, (false, Open, false)),
+        case(
+            "revived, the probe fails",
+            true,
+            Failure,
+            (true, Open, false),
+        ),
+        case(
+            "revived, the probe succeeds",
+            true,
+            Success,
+            (true, Closed, true),
+        ),
+    ];
+    let second = Duration::from_secs(1);
+    for case in cases {
+        let breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
+        for _ in 0..2 {
+            let generation = breaker.allow(Duration::ZERO).unwrap();
+            breaker.record(generation, Failure, Duration::ZERO);
+        }
+        if case.revive {
+            breaker.revive();
+        }
+        let probe = breaker.allow(second);
+        if let Some(generation) = probe {
+            breaker.record(generation, case.probe, second);
+        }
+        let got = (
+            probe.is_some(),
+            breaker.state(),
+            breaker.allow(second * 2).is_some(),
+        );
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+    let closed = Breaker::new(BreakerTuning::default());
+    closed.revive();
+    assert_eq!(closed.state(), Closed);
+}
+
+/// semaphore `reviveBreaker`: the store opened its lost connection again, so the next lookup asks it, however long the
+/// cool-down is. A store that did not reconnect keeps the breaker open.
+#[tokio::test]
+async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
+    let clock = Arc::new(ManualTicker::default());
+    let store = Arc::new(Switched::default());
+    let dynamic: Arc<dyn Store> = store.clone();
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+        prefixes: BTreeMap::new(),
+        clock,
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::new(None, Arc::new(TimerWaiter))
+            .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
+    };
+    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let ask = async || {
+        let got = segments.prefetch(&[("s", "bob")]).await;
+        (
+            got.state("s", Some(&serde_json::json!("bob"))),
+            store.calls.load(Ordering::SeqCst),
+        )
+    };
+    store.down.store(true, Ordering::SeqCst);
+    for _ in 0..5 {
+        ask().await;
+    }
+    store.down.store(false, Ordering::SeqCst);
+    assert_eq!(ask().await, (Member, 5), "no reconnect: still open");
+    store.reconnects.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(ask().await, (NotMember, 6), "the reconnect: the probe");
 }

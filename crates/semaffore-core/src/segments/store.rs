@@ -227,6 +227,12 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// How many times the store has opened a lost connection again (semaphore `Reconnects().Succeeded`): an open
+    /// circuit breaker that sees a new count probes at once. A store that does not tell keeps it at zero.
+    fn reconnects(&self) -> u64 {
+        0
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,
