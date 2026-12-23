@@ -65,6 +65,11 @@ if have node && have npm; then
 fi
 
 if have python3; then
+  # the hashed lock is made for the Python of the CI job: an older one needs packages the lock does not hold
+  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 14))'; then
+    echo "the Python suite needs Python 3.14 or newer, python3 is $(python3 --version)" >&2
+    exit 1
+  fi
   venv=$(mktemp -d)
   trap 'rm -rf "$venv"' EXIT
   python3 -m venv "$venv"
@@ -73,4 +78,28 @@ if have python3; then
     cd provider_tests/ofrep-python
     PYTHONDONTWRITEBYTECODE=1 "$venv/bin/python" -m pytest
   )
+fi
+
+if have java && have mvn; then
+  (
+    cd provider_tests/ofrep-java-tests
+    maven() {
+      mvn -B -s ../maven-settings.xml "$@"
+    }
+    # everything is downloaded first, by a test run that selects no test (no test has this tag): surefire resolves
+    # what a run needs only when it starts one
+    retry maven -q test -Dgroups=no-such-tag -DfailIfNoTests=false
+    maven -o test
+  )
+fi
+
+if have dotnet; then
+  for suite in ofrep-dotnet-tests dotnet-integration-tests; do
+    (
+      cd "provider_tests/$suite"
+      export DOTNET_CLI_TELEMETRY_OPTOUT=1
+      retry dotnet restore --locked-mode
+      dotnet test --no-restore
+    )
+  done
 fi

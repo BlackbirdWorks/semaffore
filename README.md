@@ -15,6 +15,7 @@ ported and tested against semaphore's own documents. There is no server yet.
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP only (single and bulk evaluation, API keys, flag sets, ETag, probes).
+- The GO Feature Flag providers need remote mode: their default, in-process mode, reads routes this relay does not have.
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
