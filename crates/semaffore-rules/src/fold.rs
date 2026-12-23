@@ -2,6 +2,8 @@
 //!
 //! That differs from `str::to_lowercase` for U+0130 and for a capital sigma at the end of a word.
 
+use std::borrow::Cow;
+
 /// The simple lower case of one character: a character whose full lower case is several characters keeps its simple
 /// mapping, which is `i` for U+0130.
 fn lower_char(c: char) -> char {
@@ -12,6 +14,17 @@ fn lower_char(c: char) -> char {
     match (lower.next(), lower.next()) {
         (Some(one), None) => one,
         _ => c,
+    }
+}
+
+/// [`lower`] for one comparison: ASCII that is already in lower case, the usual attribute, is not copied.
+pub(crate) fn lowered(text: &str) -> Cow<'_, str> {
+    if !text.is_ascii() {
+        Cow::Owned(lower(text))
+    } else if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

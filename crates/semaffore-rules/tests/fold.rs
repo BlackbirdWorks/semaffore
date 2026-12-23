@@ -72,6 +72,24 @@ fn folds_per_character_as_go_does() {
             x: "\u{212a}",
             want: true,
         },
+        Case {
+            name: "ascii capitals in the context",
+            rule: r#"x ew "@corp.example""#,
+            x: "Seven@CORP.Example",
+            want: true,
+        },
+        Case {
+            name: "ascii capitals in the rule",
+            rule: r#"x eq "PRO""#,
+            x: "pro",
+            want: true,
+        },
+        Case {
+            name: "ascii in lower case",
+            rule: r#"x sw "pro""#,
+            x: "professional",
+            want: true,
+        },
     ];
     for case in cases {
         let attrs: Map<String, Value> = json!({"x": case.x})

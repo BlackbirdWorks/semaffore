@@ -15,7 +15,18 @@ use serde_json::ser::{CompactFormatter, Formatter};
 /// # Errors
 /// [`serde_json::Error`] when the value cannot be serialised (a map with a key that is not a string).
 pub fn to_vec(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
-    let mut out = Vec::new();
+    to_vec_sized(value, 256)
+}
+
+/// [`to_vec`] into a buffer of `capacity` bytes to start with, so a large body is not copied while it grows.
+///
+/// # Errors
+/// As [`to_vec`].
+pub(crate) fn to_vec_sized(
+    value: &impl Serialize,
+    capacity: usize,
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut out = Vec::with_capacity(capacity);
     let mut serializer = Serializer::with_formatter(&mut out, GoFormatter);
     value.serialize(&mut serializer)?;
     Ok(out)
@@ -57,6 +68,13 @@ impl Formatter for GoFormatter {
     where
         W: ?Sized + Write,
     {
+        // none of the escaped characters can be in a text without these bytes (0xE2 leads U+2028 and U+2029)
+        if !fragment
+            .bytes()
+            .any(|b| matches!(b, b'<' | b'>' | b'&' | 0xE2))
+        {
+            return CompactFormatter.write_string_fragment(writer, fragment);
+        }
         let mut start = 0;
         for (at, c) in fragment.char_indices() {
             let escape = match c {
