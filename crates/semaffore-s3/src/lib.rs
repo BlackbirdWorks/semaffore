@@ -557,6 +557,8 @@ fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
 fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
     SourceError::failed(match err {
         SdkError::TimeoutError(_) => "timeout",
+        // the read timeout and the attempt timeout have the same length: the first ends as a failed dispatch
+        SdkError::DispatchFailure(failure) if failure.is_timeout() => "timeout",
         SdkError::DispatchFailure(_) => "connect",
         SdkError::ConstructionFailure(_) => "request",
         SdkError::ResponseError(_) => "response",

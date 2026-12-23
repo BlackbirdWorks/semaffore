@@ -201,7 +201,7 @@ async fn a_request_without_a_usable_answer_is_a_failure_of_its_kind() {
             want: SourceError::failed("service"),
         },
         Case {
-            // the input of the row: the server takes the request and never answers it
+            // the input of the row: the connection opens and no answer ever comes
             name: "no answer within the request timeout",
             answers: Vec::new(),
             want: SourceError::failed("timeout"),
