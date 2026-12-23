@@ -1,6 +1,7 @@
-//! The lifetime of the containers of the emulator tests. A test removes its container when it ends; one that is killed
-//! removes nothing, so every container names the process that owns it and the next suite removes those whose owner
-//! is gone.
+//! The lifetime of the containers of the emulator tests.
+//!
+//! A test removes its container when it ends; one that is killed removes nothing, so every container names the
+//! process that owns it and the next suite removes those whose owner is gone.
 
 use std::process::Command;
 use std::sync::OnceLock;
@@ -23,9 +24,11 @@ pub fn owned() -> String {
         .clone()
 }
 
-/// Whether the owner that `label` names (`pid space|pid|start time`) has ended, as seen from the pid space `here`,
-/// where `start_of` gives the start time of a running process. An owner of another pid space (another machine or
-/// container on the same daemon), and a label that cannot be read, are never called gone.
+/// Whether the owner that `label` names (`pid space|pid|start time`) has ended.
+///
+/// It is seen from the pid space `here`, where `start_of` gives the start time of a running process.
+/// An owner of another pid space (another machine or container on the same daemon), and a label that cannot be
+/// read, are never called gone.
 #[must_use]
 pub fn owner_is_gone(label: &str, here: &str, start_of: impl Fn(u32) -> Option<String>) -> bool {
     let mut parts = label.split('|');
@@ -58,8 +61,8 @@ fn started(pid: u32) -> Option<String> {
     // the name before the last `)` may hold spaces
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     let state = fields.next()?;
-    let start = fields.nth(18)?;
-    (state != "Z").then(|| start.to_owned())
+    let since_boot = fields.nth(18)?;
+    (state != "Z").then(|| since_boot.to_owned())
 }
 
 /// Remove the containers whose owner process is gone. A Docker that does not answer is left to the test that needs it.

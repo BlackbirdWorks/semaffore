@@ -12,12 +12,15 @@
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
 //! names it, however many attempts it takes. It carries no bucket, key or error text.
 
-mod sts;
-
+use aws_config::SdkConfig;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_credential_types::provider::{ProvideCredentials, future};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::SystemTime;
 
 use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
@@ -328,9 +331,9 @@ impl S3Source {
                     .session_name
                     .clone()
                     .unwrap_or_else(|| "semaffore".to_owned());
-                let config = sts::config(base, block.sts_endpoint.as_deref());
+                let config = sts_config(base, block.sts_endpoint.as_deref());
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
-                    sts::WebIdentity {
+                    WebIdentity {
                         sts: aws_sdk_sts::Client::new(&config),
                         role,
                         token_file: file.into(),
@@ -347,7 +350,7 @@ impl S3Source {
                             .clone()
                             .unwrap_or_else(|| "semaffore".to_owned()),
                     )
-                    .configure(&sts::config(base, block.sts_endpoint.as_deref()));
+                    .configure(&sts_config(base, block.sts_endpoint.as_deref()));
                 if let Some(id) =
                     Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
                 {
@@ -563,6 +566,74 @@ fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
 
 fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Option<u16> {
     err.raw_response().map(|r| r.status().as_u16())
+}
+
+/// The settings of the token service client of `assumeRole` and `webIdentity`.
+///
+/// `base` without the endpoints of the process environment and the shared files, which semaphore never gives its
+/// clients: the token service is the one of the region, or `endpoint`.
+fn sts_config(base: &SdkConfig, endpoint: Option<&str>) -> SdkConfig {
+    let mut builder = base.to_builder();
+    builder.set_endpoint_url(endpoint.filter(|e| !e.is_empty()).map(str::to_owned));
+    builder.set_service_config(None::<NoServiceConfig>);
+    builder.build()
+}
+
+/// The type of the absent service configuration.
+#[derive(Debug)]
+struct NoServiceConfig;
+
+impl aws_types::service_config::LoadServiceConfig for NoServiceConfig {
+    fn load_config(&self, _: aws_types::service_config::ServiceConfigKey<'_>) -> Option<String> {
+        None
+    }
+}
+
+/// The web identity provider of the SDK reads its endpoint from the environment and takes no other, so this one
+/// asks the token service through a client of this relay's settings.
+#[derive(Debug)]
+struct WebIdentity {
+    sts: aws_sdk_sts::Client,
+    role: String,
+    token_file: PathBuf,
+    session: String,
+}
+
+impl WebIdentity {
+    async fn assume(&self) -> Result<Credentials, CredentialsError> {
+        let token = tokio::fs::read_to_string(&self.token_file)
+            .await
+            .map_err(CredentialsError::provider_error)?;
+        let issued = self
+            .sts
+            .assume_role_with_web_identity()
+            .role_arn(&self.role)
+            .role_session_name(&self.session)
+            .web_identity_token(token)
+            .send()
+            .await
+            .map_err(CredentialsError::provider_error)?
+            .credentials
+            .ok_or_else(|| CredentialsError::unhandled("the answer has no credentials"))?;
+        let expiry =
+            SystemTime::try_from(issued.expiration).map_err(CredentialsError::unhandled)?;
+        Ok(Credentials::new(
+            issued.access_key_id,
+            issued.secret_access_key,
+            Some(issued.session_token),
+            Some(expiry),
+            "semaffore",
+        ))
+    }
+}
+
+impl ProvideCredentials for WebIdentity {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        future::ProvideCredentials::new(self.assume())
+    }
 }
 
 /// The `ETag` without its quotes. A store that sends none is told apart by the size, as in semaphore's marker

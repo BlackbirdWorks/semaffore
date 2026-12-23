@@ -76,10 +76,11 @@ impl Server {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-us-{}-{n}-{tag}", std::process::id());
         let port_text = port.to_string();
+        let owner = semaffore_testhelpers::containers::owned();
         let mut args = vec![
             "run",
             "--label",
-            &semaffore_testhelpers::containers::owned(),
+            &owner,
             "--rm",
             "-d",
             "--network",

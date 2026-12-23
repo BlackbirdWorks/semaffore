@@ -131,6 +131,23 @@ async fn listen(state: AppState) -> (String, oneshot::Sender<()>) {
     (api, answered)
 }
 
+/// [`listen`] for the ops port.
+async fn listen_ops(state: AppState) -> (String, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (served, ended) = oneshot::channel::<()>();
+    tokio::spawn(serve_any(
+        listener,
+        ops_router(state),
+        None,
+        limits(),
+        async move {
+            let _ = ended.await;
+        },
+    ));
+    (base, served)
+}
+
 struct Setup {
     two: bool,
     limit: Option<u32>,
@@ -214,18 +231,7 @@ impl Relay {
             settings: Arc::new(Settings::default()),
         };
         let (api, answered) = listen(state.clone()).await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let (served, ended) = oneshot::channel::<()>();
-        tokio::spawn(serve_any(
-            listener,
-            ops_router(state),
-            None,
-            limits(),
-            async move {
-                let _ = ended.await;
-            },
-        ));
+        let (base, served) = listen_ops(state).await;
         let relay = Self {
             dir,
             status,
