@@ -237,6 +237,10 @@ enum Inm {
     Around(&'static str, &'static str),
     /// A value that names no tag, sent as written.
     Text(&'static str),
+    /// The fresh tag without its quotes.
+    Unquoted,
+    /// The tag the same relay gave for this body in place of the body of the case.
+    OfBody(&'static str),
 }
 
 struct Case {
@@ -784,6 +788,7 @@ fn corpus() -> Vec<Case> {
             .json(r#"{"context":{"targetingKey":"alice"}}"#),
         );
     }
+    v.extend(wire_cases(&k, one, bulk));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
     let context = r#"{"context":{"targetingKey":"u1"}}"#;
@@ -818,6 +823,102 @@ fn corpus() -> Vec<Case> {
             &format!("{{\"targetingKey\":\"user-{i:02}\"}}"),
         ));
     }
+    v
+}
+
+/// The rows of the wire and bulk `ETag` tables of semaphore's OFREP conformance suite that the corpus above did not
+/// have.
+fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
+    const CTX: &str = r#"{"context":{"targetingKey":"alice"}}"#;
+    let single = format!("{one}bool-flag");
+    let body = r#"{"context":{"targetingKey":"u1"}}"#;
+    let mut v = vec![];
+    for (route, path) in [("single", single.as_str()), ("bulk", bulk)] {
+        for (name, text) in [
+            (
+                "unknown-top-level-member",
+                r#"{"context":{"targetingKey":"u"},"extra":{"a":1}}"#,
+            ),
+            ("context-string", r#"{"context":"x"}"#),
+            ("context-array", r#"{"context":[]}"#),
+        ] {
+            v.push(
+                case(&format!("wire/{route}-{name}"), "POST", path)
+                    .key(k)
+                    .json(text),
+            );
+        }
+    }
+    v.extend([
+        case("wire/bulk-content-type-charset", "POST", bulk)
+            .key(k)
+            .raw(Some("application/json; charset=utf-8"), body),
+        case("wire/bulk-content-type-text", "POST", bulk)
+            .key(k)
+            .raw(Some("text/plain"), body),
+        case("wire/bulk-empty-body", "POST", bulk).key(k).json(""),
+        case("wire/bulk-null-context", "POST", bulk)
+            .key(k)
+            .json(r#"{"context":null}"#),
+        case("wire/bulk-too-large", "POST", bulk)
+            .key(k)
+            .json(&format!(
+                "{{\"context\":{{\"targetingKey\":\"{}\"}}}}",
+                "x".repeat(70_000)
+            )),
+        case(
+            "wire/key-with-escapes",
+            "POST",
+            &format!("{one}no%20such%2Fflag%3F"),
+        )
+        .key(k)
+        .json(body),
+        case("wire/put-single", "PUT", &single).key(k).json(body),
+        case("wire/delete-single", "DELETE", &single).key(k),
+        case("wire/bearer-lower-case", "POST", &single)
+            .header("Authorization", &format!("bearer {k}"))
+            .json(body),
+        case("wire/authorization-without-bearer", "POST", &single)
+            .header("Authorization", k)
+            .json(body),
+        case("wire/flag-list-with-an-unknown-flag", "POST", bulk)
+            .key(k)
+            .json(r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["no_such_flag","bool-flag"]}}}"#),
+        case("wire/flag-list-of-no-flag", "POST", bulk)
+            .key(k)
+            .json(r#"{"context":{"targetingKey":"u","gofeatureflag":{"flagList":["no_such_flag"]}}}"#),
+        case("wire/sync-iso-date", "POST", &format!("{bulk}?flagConfigLastModified=2026-02-20T21%3A28%3A18Z"))
+            .key(k)
+            .json(CTX),
+    ]);
+    for (name, inm) in [
+        ("weak", Inm::Around("W/", "")),
+        ("list-tag-last", Inm::Around("\"a\", ", "")),
+        ("list-tag-in-the-middle", Inm::Around("\"a\",", ",\"b\"")),
+        ("list-weak-tag", Inm::Around("\"a\" , W/", "")),
+        ("list-without-the-tag", Inm::Text("\"a\", \"b\"")),
+        (
+            "tag-of-another-context",
+            Inm::OfBody(
+                r#"{"context":{"targetingKey":"alice","gofeatureflag":{"flagList":["string-flag"]}}}"#,
+            ),
+        ),
+        ("tag-without-quotes", Inm::Unquoted),
+    ] {
+        v.push(
+            case(&format!("wire/if-none-match-{name}"), "POST", bulk)
+                .key(k)
+                .json(CTX)
+                .inm(inm),
+        );
+    }
+    v.push(
+        case("wire/if-none-match-on-the-second-line", "POST", bulk)
+            .key(k)
+            .header("If-None-Match", "\"a\"")
+            .json(CTX)
+            .inm(Inm::Fresh),
+    );
     v
 }
 
@@ -922,6 +1023,16 @@ async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
             Some(format!("{before}{}{after}", fresh_tag(http, base, c).await))
         }
         Inm::Text(text) => Some(text.to_owned()),
+        Inm::Unquoted => Some(fresh_tag(http, base, c).await.trim_matches('"').to_owned()),
+        Inm::OfBody(body) => {
+            let other = case(&c.name, c.method, &c.path);
+            let other = Case {
+                headers: c.headers.clone(),
+                body: Some(body.as_bytes().to_vec()),
+                ..other
+            };
+            Some(fresh_tag(http, base, &other).await)
+        }
     };
     send(http, base, c, tag.as_deref()).await
 }
@@ -1009,6 +1120,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     // stores
     let s3_id = docker(&[
         "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
         "--rm",
         "-d",
         "-p",
@@ -1030,6 +1143,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let vp = valkey_port.to_string();
     let valkey_id = docker(&[
         "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
         "--rm",
         "-d",
         "--network",
@@ -1128,6 +1243,8 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         let out = Command::new("docker")
             .args([
                 "run",
+                "--label",
+                &semaffore_testhelpers::containers::owned(),
                 "-d",
                 "--network",
                 "host",

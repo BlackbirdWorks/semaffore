@@ -12,6 +12,7 @@ key=$(printf 'YXV0aG9yaXplZF90b2tlbg==' | base64 -d)
 placeholder=__SCENARIO_API_KEY__
 files=(
   bootstrap.yaml
+  flags.yaml
   ofrep-scenarios/README.md
   ofrep-scenarios/flags.yaml
   ofrep-scenarios/provider-answers.json
@@ -28,11 +29,18 @@ if [ -n "$(git -C "$source_dir" status --porcelain -- openfeature/provider_tests
 fi
 
 hashes=()
+# copy <path below the suites> <path here>
+copy() {
+  mkdir -p "$target_dir/$(dirname "$2")"
+  sed "s/$key/$placeholder/g" "$suites/$1" >"$target_dir/$2"
+  hashes+=("$(cd "$target_dir" && sha256sum "$2")")
+}
 for file in "${files[@]}"; do
-  mkdir -p "$target_dir/$(dirname "$file")"
-  sed "s/$key/$placeholder/g" "$suites/$file" >"$target_dir/$file"
-  hashes+=("$(cd "$target_dir" && sha256sum "$file")")
+  copy "$file" "$file"
 done
+# the pinned OFREP document, under names that a secret scanner does not take for a key beside their hashes
+copy ofrep-conformance/testdata/openapi.yaml ofrep-document/document.yaml
+copy ofrep-conformance/testdata/openapi.pin.json ofrep-document/pin.json
 
 printf '%s\n' "${hashes[@]}" | jq -R -s --arg commit "$commit" --arg placeholder "$placeholder" '{
   repository: "BlackbirdWorks/semaphore",
