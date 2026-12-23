@@ -975,6 +975,8 @@ impl Segments {
             }
             span.get_or_insert_with(|| meta::segment_span(tracer, "store check", connection));
             let Some(answer) = store.init(&plan).await else {
+                // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
+                failed = true;
                 continue;
             };
             self.states.of(connection).record(answer.is_ok());

@@ -1049,7 +1049,8 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
         exporter.clone(),
     ));
     let store = Arc::new(MemoryStore::new());
-    store.script_init([Some(Err(InitError::Transaction)), Some(Ok(()))]);
+    // not connected, then refused, then passed
+    store.script_init([None, Some(Err(InitError::Transaction)), Some(Ok(()))]);
     let shared: Arc<dyn Store> = store;
     let setup = SegmentSetup {
         states: ConnStates::default(),
@@ -1065,15 +1066,17 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     )
     .unwrap();
     let segments = setup.build(&doc.segments);
-    for _ in 0..3 {
+    for _ in 0..4 {
         segments
             .probe_store_traced("audiences", Some(&tracer))
             .await;
     }
     let spans = exporter.get_finished_spans().unwrap();
-    assert_eq!(spans.len(), 2, "a check that passed is not run again");
+    assert_eq!(spans.len(), 3, "a check that passed is not run again");
+    // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
     assert_segment_span(&spans[0], "segments store check", true);
-    assert_segment_span(&spans[1], "segments store check", false);
+    assert_segment_span(&spans[1], "segments store check", true);
+    assert_segment_span(&spans[2], "segments store check", false);
 }
 
 /// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
