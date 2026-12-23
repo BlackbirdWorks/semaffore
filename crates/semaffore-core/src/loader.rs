@@ -560,7 +560,7 @@ struct Owner<'a> {
     set_label: &'a str,
     set_name: &'a str,
     // two files of one place may name one flag set: what one was served with stands in for no other
-    set_file: Option<&'a ObjectId>,
+    file: Option<&'a ObjectId>,
 }
 
 fn child_label(owner: &Owner<'_>, kind: &str, id: &ObjectId) -> String {
@@ -2377,7 +2377,7 @@ impl Loader {
     fn good_of(&self, owner: &Owner<'_>) -> Option<&Good> {
         let served = self.served_place.get(owner.set_name);
         let from = served.and_then(|(_, file)| file.as_ref());
-        if from.is_some_and(|file| Some(file) != owner.set_file) {
+        if from.is_some_and(|file| Some(file) != owner.file) {
             return None;
         }
         self.good.get(owner.set_name)
@@ -3273,7 +3273,7 @@ impl Loader {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
-            set_file: def.file.as_ref(),
+            file: def.file.as_ref(),
         };
         self.begin_build(def);
         let mut parts: Vec<FlagFile> = Vec::new();
@@ -3405,7 +3405,7 @@ impl Loader {
         let owner = &Owner {
             set_label: &def.label,
             set_name: &def.name,
-            set_file: def.file.as_ref(),
+            file: def.file.as_ref(),
         };
         let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
         let flags = def.entries.iter().map(|entry| ("flags", entry));
