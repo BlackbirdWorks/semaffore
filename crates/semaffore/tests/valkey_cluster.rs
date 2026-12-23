@@ -80,6 +80,8 @@ impl Server {
             let (port, bus) = (free_port().to_string(), free_port().to_string());
             let mut args = vec![
                 "run",
+                "--label",
+                &semaffore_testhelpers::containers::owned(),
                 "-d",
                 "--network",
                 "host",

@@ -40,6 +40,8 @@ impl Server {
         let port_text = port.to_string();
         let mut args = vec![
             "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
             "--rm",
             "-d",
             "--network",
