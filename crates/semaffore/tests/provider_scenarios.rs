@@ -4,7 +4,9 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+pub mod ofrep_document;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -103,7 +105,8 @@ fn copied_files_are_as_source_json_records_them() {
     let source: Source = parsed("SOURCE.json");
     assert_eq!(source.commit.len(), 40, "commit");
 
-    let mut copied = vec!["bootstrap.yaml".to_owned()];
+    let mut copied = vec!["bootstrap.yaml".to_owned(), "flags.yaml".to_owned()];
+    files_below("ofrep-document", &mut copied);
     files_below("ofrep-scenarios", &mut copied);
     copied.sort();
     let listed: Vec<String> = source.files.keys().cloned().collect();
@@ -244,10 +247,21 @@ impl Drop for Relay {
 struct Answer {
     status: u16,
     etag: Option<String>,
+    content_type: Option<String>,
     body: Vec<u8>,
 }
 
 impl Answer {
+    fn to_check(&self, single: bool) -> ofrep_document::Response<'_> {
+        ofrep_document::Response {
+            single,
+            status: self.status,
+            etag: self.etag.as_deref(),
+            content_type: self.content_type.as_deref(),
+            body: &self.body,
+        }
+    }
+
     fn object(&self) -> Map<String, Value> {
         serde_json::from_slice(&self.body).unwrap()
     }
@@ -284,14 +298,24 @@ impl Call<'_> {
             request = request.header("if-none-match", tag);
         }
         let response = request.send().await.unwrap();
-        Answer {
-            status: response.status().as_u16(),
-            etag: response
+        let header = |name: &str| {
+            response
                 .headers()
-                .get("etag")
-                .map(|tag| tag.to_str().unwrap().to_owned()),
-            body: response.bytes().await.unwrap().to_vec(),
-        }
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let (etag, content_type) = (header("etag"), header("content-type"));
+        let status = response.status().as_u16();
+        let body = response.bytes().await.unwrap().to_vec();
+        let answer = Answer {
+            status,
+            etag,
+            content_type,
+            body,
+        };
+        let checked = ofrep_document::check(&answer.to_check(self.single.is_some()));
+        assert_eq!(checked, Ok(()), "against the OFREP document");
+        answer
     }
 }
 
@@ -798,11 +822,240 @@ fn an_empty_body_passes_only_a_step_that_expects_one() {
         let answer = Answer {
             status: 200,
             etag: None,
+            content_type: None,
             body: Vec::new(),
         };
         let got = step_failures(&answer, &step, None, &Saved::new());
         assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+#[test]
+fn the_document_check() {
+    struct Case {
+        name: &'static str,
+        single: bool,
+        status: u16,
+        etag: Option<&'static str>,
+        content_type: &'static str,
+        body: &'static str,
+        want: bool,
+    }
+    let ok = Case {
+        name: "",
+        single: true,
+        status: 200,
+        etag: None,
+        content_type: "application/json; charset=utf-8",
+        body: "",
+        want: true,
+    };
+    let cases = [
+        Case {
+            name: "a boolean",
+            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
+            ..ok
+        },
+        Case {
+            name: "a whole number is an integer and a float",
+            body: r#"{"key":"f","reason":"STATIC","value":3}"#,
+            ..ok
+        },
+        Case {
+            name: "an array as an object value",
+            body: r#"{"key":"f","reason":"STATIC","value":[1]}"#,
+            ..ok
+        },
+        Case {
+            name: "no value",
+            body: r#"{"key":"f","reason":"DISABLED"}"#,
+            ..ok
+        },
+        Case {
+            name: "a null value",
+            body: r#"{"key":"f","reason":"STATIC","value":null}"#,
+            want: false,
+            ..ok
+        },
+        Case {
+            name: "a reason the document lacks",
+            body: r#"{"key":"f","reason":"ERROR","value":true}"#,
+            want: false,
+            ..ok
+        },
+        Case {
+            name: "metadata that is an object",
+            body: r#"{"key":"f","reason":"STATIC","value":1,"metadata":{"a":{}}}"#,
+            want: false,
+            ..ok
+        },
+        Case {
+            name: "not JSON by its type",
+            content_type: "text/plain",
+            body: r#"{"key":"f","reason":"STATIC","value":true}"#,
+            want: false,
+            ..ok
+        },
+        Case {
+            name: "a status the document lacks",
+            status: 418,
+            want: false,
+            ..ok
+        },
+        Case {
+            name: "a bulk answer",
+            single: false,
+            etag: Some("\"a\""),
+            body: r#"{"flags":[{"key":"f","errorCode":"GENERAL"}]}"#,
+            ..ok
+        },
+        Case {
+            name: "a bulk answer without a tag",
+            single: false,
+            body: r#"{"flags":[]}"#,
+            want: false,
+            ..ok
+        },
+    ];
+    for case in cases {
+        let got = ofrep_document::check(&ofrep_document::Response {
+            single: case.single,
+            status: case.status,
+            etag: case.etag,
+            content_type: Some(case.content_type),
+            body: case.body.as_bytes(),
+        });
+        assert_eq!(got.is_ok(), case.want, "{}: {got:?}", case.name);
+    }
+}
+
+/// What no request of a test can make this relay answer, with the reason. Port of the Go list of exempt requirements.
+const EXEMPT: [(&str, &str); 11] = [
+    ("response /ofrep/v1/evaluate/flags/{key} 429", NO_RATE_LIMIT),
+    ("response /ofrep/v1/evaluate/flags 429", NO_RATE_LIMIT),
+    (
+        "header /ofrep/v1/evaluate/flags/{key} 429 Retry-After",
+        NO_RATE_LIMIT,
+    ),
+    (
+        "header /ofrep/v1/evaluate/flags 429 Retry-After",
+        NO_RATE_LIMIT,
+    ),
+    ("response /ofrep/v1/evaluate/flags/{key} 403", NO_FORBIDDEN),
+    ("response /ofrep/v1/evaluate/flags 403", NO_FORBIDDEN),
+    ("response /ofrep/v1/evaluate/flags/{key} 500", NO_FAULT),
+    ("response /ofrep/v1/evaluate/flags 500", NO_FAULT),
+    (
+        "reason UNKNOWN",
+        "no evaluation of a running relay ends with the reason UNKNOWN or OFFLINE",
+    ),
+    (
+        "errorCode PARSE_ERROR",
+        "flags that cannot be parsed are refused at the load, a body that cannot be parsed is INVALID_CONTEXT",
+    ),
+    (
+        "errorCode GENERAL",
+        "the router refuses a request without a flag key before the handler",
+    ),
+];
+const NO_RATE_LIMIT: &str = "the relay has no rate limit";
+const NO_FORBIDDEN: &str =
+    "an admin key on a client route is answered as an unknown key (401), never 403";
+const NO_FAULT: &str = "500 is for a fault of the relay, which no request provokes";
+
+/// Every requirement of the pinned document is reached by a request here or is in [`EXEMPT`], so that a new version of
+/// the document cannot be taken with silent gaps. Every answer is checked against the document by [`Call::send`].
+#[tokio::test]
+async fn every_requirement_of_the_document_is_reached() {
+    let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
+    let store = scenario_store();
+    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let client = http_client();
+    let key = scenario_key();
+    let mut reached = BTreeSet::from(["param key".to_owned()]);
+
+    let mut calls = Vec::new();
+    for scenario in &file.scenarios {
+        calls.push((Some(scenario.flag.as_str()), &scenario.context));
+        calls.push((None, &scenario.context));
+    }
+    for (single, context) in calls {
+        let answer = Call {
+            base: &relay.api,
+            single,
+            key: &key,
+            context,
+            if_none_match: None,
+            query: Vec::new(),
+        }
+        .send(&client)
+        .await;
+        reached.extend(ofrep_document::reached(&answer.to_check(single.is_some())));
+        reached.insert("security ApiKeyAuth".to_owned());
+    }
+
+    // what the scenarios do not send: a context that is none, no key, a bearer token, the tag and the sync parameters
+    let user = json!({"targetingKey": "user-1"});
+    let none = json!("x");
+    let flag = Some(file.scenarios[0].flag.as_str());
+    for single in [flag, None] {
+        let mut call = Call {
+            base: &relay.api,
+            single,
+            key: &key,
+            context: &none,
+            if_none_match: None,
+            query: Vec::new(),
+        };
+        let invalid = call.send(&client).await;
+        call.context = &user;
+        call.key = "";
+        let refused = call.send(&client).await;
+        for answer in [invalid, refused] {
+            reached.extend(ofrep_document::reached(&answer.to_check(single.is_some())));
+        }
+    }
+    let mut bulk = Call {
+        base: &relay.api,
+        single: None,
+        key: &key,
+        context: &user,
+        if_none_match: None,
+        query: vec![
+            ("flagConfigEtag".to_owned(), "stale".to_owned()),
+            ("flagConfigLastModified".to_owned(), "1".to_owned()),
+        ],
+    };
+    let first = bulk.send(&client).await;
+    reached.extend(["param flagConfigEtag", "param flagConfigLastModified"].map(str::to_owned));
+    bulk.if_none_match = first.etag.clone();
+    let unchanged = bulk.send(&client).await;
+    reached.insert("param If-None-Match".to_owned());
+    reached.extend(ofrep_document::reached(&unchanged.to_check(false)));
+    let bearer = client
+        .post(format!("{}/ofrep/v1/evaluate/flags", relay.api))
+        .header("content-type", "application/json")
+        .bearer_auth(&key)
+        .body(json!({ "context": user }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), StatusCode::OK, "a bearer token");
+    reached.insert("security BearerAuth".to_owned());
+    relay.stop().await;
+
+    let exempt: BTreeSet<String> = EXEMPT.iter().map(|(id, _)| (*id).to_owned()).collect();
+    let defined = ofrep_document::requirements();
+    let missed: Vec<&String> = defined
+        .iter()
+        .filter(|id| !reached.contains(*id) && !exempt.contains(*id))
+        .collect();
+    assert_eq!(missed, Vec::<&String>::new(), "not reached");
+    let stale: Vec<&String> = exempt
+        .iter()
+        .filter(|id| reached.contains(*id) || !defined.contains(*id))
+        .collect();
+    assert_eq!(stale, Vec::<&String>::new(), "exempt for nothing");
 }
 
 /// The steps of a run by kind: requests, publishes, stream steps.
