@@ -231,6 +231,15 @@ impl Node for GlideNode {
     }
 }
 
+/// Clears the mark of a slot read however it ends, a panic included: a mark that stays would stop every later read.
+struct Loading<'a>(&'a AtomicBool);
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Which primary owns which slots, and the shard of each.
 struct Table {
     ranges: Vec<(u16, u16, Address)>,
@@ -301,9 +310,9 @@ impl Shards {
     /// shards of new primaries; those of known ones are kept, with their connections. No answer leaves the table as it
     /// was. Each send and each connect is bounded by `bound`.
     pub(super) async fn load(&self, link: &Link, cluster: &Client, bound: Duration) {
+        let _loading = Loading(&self.loading);
         if !matches!(link.read_from, ReadFrom::Primary) {
             self.stale.store(false, Ordering::Relaxed);
-            self.loading.store(false, Ordering::Release);
             return;
         }
         let previous = self.table.load_full();
@@ -313,7 +322,6 @@ impl Shards {
             self.stale.store(false, Ordering::Relaxed);
         }
         *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-        self.loading.store(false, Ordering::Release);
     }
 
     /// Makes the table from the first seed that says the slots, all seeds asked at once, each within `bound`; false
