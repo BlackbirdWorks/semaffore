@@ -91,7 +91,7 @@ fn sweep() {
         .args(["rm", "-f", "-v"])
         .args(&gone)
         .output();
-    if removed.is_ok() {
+    if removed.is_ok_and(|out| out.status.success()) {
         tracing::warn!(
             count = gone.len(),
             "removed test containers of a killed run"
