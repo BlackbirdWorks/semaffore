@@ -468,8 +468,9 @@ impl Places {
         self.all().iter().for_each(|(_, gate)| gate.stop());
     }
 
-    /// Ask the places that hold `flag_sets` for a pass each and wait for them, on behalf of the span `cause`: the
-    /// passes it asks for link to it.
+    /// Ask the places that hold `flag_sets` for a pass each and wait for all of them (`RefreshFiles`); every place when
+    /// none of the flag sets has a place. The places wait for their own intervals, none for another. The call is on
+    /// behalf of the span `cause`: the passes it asks for link to it.
     ///
     /// # Errors
     /// The error of the first place whose pass failed or that stopped.

@@ -1324,7 +1324,8 @@ impl Segments {
         Ok(())
     }
 
-    /// Answer the memberships of `(segment, id)` pairs.
+    /// Answer the memberships of `(segment, id)` pairs. All cache misses of all lookup segments of one connection go out
+    /// as ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
     ///
     /// Inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client span for each call to a store below it. No span when nothing is asked.
     pub async fn prefetch_traced(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
