@@ -234,25 +234,36 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
     }
 }
 
-/// The text seeds of the `rule_expression` fuzz target are rules that the parser accepts, so a run starts past it.
+/// Every seed of the `rule_expression` fuzz target, read as the target reads it (the text before the first NUL), is a
+/// rule that the parser accepts, so a run starts past it. The one that is refused is named with its reason.
 #[test]
+#[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
 fn the_text_seeds_of_the_fuzz_target_parse() {
-    macro_rules! seed {
-        ($name:literal) => {
-            (
-                $name,
-                include_str!(concat!("../../../fuzz/corpus/rule_expression/", $name)),
-            )
-        };
+    // the Go corpus entry of `FuzzNewEvaluator` as written: a text that the parser must refuse without a panic
+    const REFUSED: &str = "go_new_evaluator";
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fuzz/corpus/rule_expression"
+    );
+    let go = gofuzz::bytes(include_str!("fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"));
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        // libFuzzer names what a local run finds by its SHA-1: not a seed of the repository
+        if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let data = std::fs::read(entry.path()).unwrap();
+        let head = data.split(|b| *b == 0).next().unwrap_or_default();
+        let parsed = Query::parse(&String::from_utf8_lossy(head)).map(|_| ());
+        if name == REFUSED {
+            assert_eq!(go, [data], "{name} is the Go entry");
+            assert!(parsed.is_err(), "{name}");
+        } else {
+            assert_eq!(parsed, Ok(()), "{name}");
+        }
+        seen += 1;
     }
-    let seeds = [
-        seed!("simple"),
-        seed!("jsonlogic"),
-        seed!("jsonlogic_array_ops"),
-        seed!("jsonlogic_segment"),
-    ];
-    for (name, text) in seeds {
-        let parsed = Query::parse(text).map(|_| ());
-        assert_eq!(parsed, Ok(()), "{name}");
-    }
+    assert_eq!(seen, 5, "a new seed is read by this row: update the count");
 }
