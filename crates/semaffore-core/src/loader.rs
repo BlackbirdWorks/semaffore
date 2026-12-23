@@ -894,9 +894,27 @@ struct SetDef {
     cached: bool,
 }
 
-/// Why semaphore refuses the flag set file for the number of its entries; the `flags` block of the bootstrap is no flag
-/// set file.
-fn over_entries(def: &SetDef) -> Option<String> {
+/// The longest key or prefix of a flag set file, in bytes (`polling.MaxKeyBytes`).
+const MAX_KEY_BYTES: usize = 1024;
+
+/// Why a key or a prefix of a flag set file cannot be asked of a store (`keyProblem`).
+fn key_problem(text: &str) -> Option<&'static str> {
+    if text.starts_with('/') {
+        Some("a key or prefix must not start with a slash")
+    } else if text.len() > MAX_KEY_BYTES {
+        Some("a key or prefix is longer than 1024 bytes")
+    } else if text.contains('\0') || text.contains("//") {
+        Some("a key or prefix must not hold a NUL byte or an empty element")
+    } else {
+        text.split('/')
+            .any(|element| element == "." || element == "..")
+            .then_some("a key or prefix must not hold a . or .. element")
+    }
+}
+
+/// Why semaphore refuses the flag set file for what its entries are, before anything of them is asked for; the `flags`
+/// block of the bootstrap is no flag set file.
+fn refused_entries(def: &SetDef) -> Option<String> {
     def.file.as_ref()?;
     let all = || def.entries.iter().chain(&def.segment_entries);
     if all().count() > MAX_SET_ENTRIES {
@@ -904,9 +922,21 @@ fn over_entries(def: &SetDef) -> Option<String> {
             "the file lists more than {MAX_SET_ENTRIES} flag files and segments files"
         ));
     }
-    let prefixes = all().filter(|e| e.key.is_none() && e.prefix.is_some());
-    (prefixes.count() > MAX_PREFIX_ENTRIES)
-        .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"))
+    let prefixes = all().filter(|e| e.prefix.is_some());
+    if prefixes.count() > MAX_PREFIX_ENTRIES {
+        return Some(format!(
+            "the file has more than {MAX_PREFIX_ENTRIES} prefix entries"
+        ));
+    }
+    let flags = def.entries.iter().map(|entry| ("flags", entry));
+    let segments = def.segment_entries.iter().map(|e| ("segments", e));
+    flags.chain(segments).find_map(|(kind, entry)| {
+        let problem = match (&entry.key, &entry.prefix) {
+            (Some(text), None) | (None, Some(text)) => key_problem(text)?,
+            (Some(_), Some(_)) | (None, None) => "each entry sets exactly one of key and prefix",
+        };
+        Some(format!("{kind}: {problem}"))
+    })
 }
 
 /// What a flag set file is now, for what its definition may serve and claim.
@@ -2232,9 +2262,13 @@ impl Loader {
             return Ok(found);
         }
         if let Some(error) = self.round.failure(connection, prefix, exact) {
-            // asked for in this pass already: the same answer, with no request
+            // asked for already: the same answer, with no request
+            let replayed_refusal = matches!(error, SourceError::Denied);
             let outcome = Err(error);
-            self.round.note(connection, prefix, &outcome);
+            // a refusal of the store was paid for by the pass that asked
+            if !replayed_refusal {
+                self.round.note(connection, prefix, &outcome);
+            }
             return outcome;
         }
         if let Some(found) = self.over_bound(connection, prefix, exact) {
@@ -3107,7 +3141,7 @@ impl Loader {
     /// Does the flag set file list more than it may (semaphore `resolveAll`), or does a prefix of it hold more keys
     /// than it may? Either is told as a problem of the flag set file.
     async fn note_over_bounds(&mut self, def: &SetDef) -> bool {
-        let Some(reason) = over_entries(def) else {
+        let Some(reason) = refused_entries(def) else {
             return self.note_over_cap(def).await;
         };
         let problem = Problem {
@@ -3778,6 +3812,12 @@ impl Loader {
     /// every place.
     pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
         self.marked_pass(only, &AtomicBool::new(false)).await
+    }
+
+    /// The next pass asks for the missing files again, whatever their wait says: a caller asked for it (semaphore
+    /// `clearMisses` of a nudge).
+    pub(crate) fn forget_missing(&mut self) {
+        self.folders.forget_missing();
     }
 
     /// [`Loader::pass_place`] under a bound: whoever drops it at the bound sets `abandoned` first, for the span.

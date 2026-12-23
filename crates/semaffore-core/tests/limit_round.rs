@@ -1,7 +1,7 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,6 +33,9 @@ struct Files {
     requests: AtomicU64,
     fail_next: AtomicBool,
     bounds: Mutex<Vec<usize>>,
+    /// Keys whose read and prefixes whose listing are refused.
+    denied: Mutex<BTreeSet<String>>,
+    set_listings: AtomicU64,
 }
 
 #[cfg(test)]
@@ -41,6 +44,13 @@ impl Files {
         let mut objects = self.objects.lock().unwrap();
         let version = objects.get(key).map_or(1, |(v, _)| v.saturating_add(1));
         objects.insert(key.to_owned(), (version, body.to_owned()));
+    }
+
+    fn refuses(&self, what: &str) -> Result<(), SourceError> {
+        if self.denied.lock().unwrap().contains(what) {
+            return Err(SourceError::Denied);
+        }
+        Ok(())
     }
 
     fn request(&self) -> Result<(), SourceError> {
@@ -68,6 +78,10 @@ impl Source for Shared {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
+            self.0.refuses(prefix)?;
+            if prefix == "flagsets/" {
+                self.0.set_listings.fetch_add(1, Ordering::SeqCst);
+            }
             Ok(self
                 .0
                 .objects
@@ -88,6 +102,7 @@ impl Source for Shared {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
+            self.0.refuses(key)?;
             let found = self.0.objects.lock().unwrap().get(key).cloned();
             let (version, body) = found.ok_or(SourceError::NotFound)?;
             Ok(Object {
@@ -755,4 +770,101 @@ async fn a_denied_listing_is_degraded_beside_a_read_that_the_limit_refused() {
     let entries = ["[{key: f.yaml}]", "[{prefix: denied/}]", "[{key: g.yaml}]"];
     let (_, readiness) = first_pass_of(8, &entries).await;
     assert_eq!(readiness, Readiness::Ready("degraded"));
+}
+
+#[cfg(test)]
+impl Rig {
+    /// Passes until the flag set files were listed `listings` times in all.
+    async fn passes_until_listed(&mut self, listings: u64) -> u32 {
+        for passes in 1..=100 {
+            self.pass().await;
+            if self.files.set_listings.load(Ordering::SeqCst) == listings {
+                return passes;
+            }
+        }
+        0
+    }
+
+    fn versions_of(&self, prefix: &str) -> Vec<(String, String)> {
+        let snapshot = self.registry.load();
+        let mut found: Vec<(String, String)> = snapshot
+            .sets()
+            .filter(|set| set.name.starts_with(prefix))
+            .map(|set| (set.name.clone(), set.version.clone()))
+            .collect();
+        found.sort();
+        found
+    }
+}
+
+#[tokio::test]
+async fn a_round_with_more_refused_requests_than_the_limit_ends() {
+    #[derive(Clone, Copy)]
+    enum Refused {
+        Files,
+        Folders,
+    }
+    struct Case {
+        name: &'static str,
+        what: Refused,
+        refused: usize,
+        /// Passes of the first round at one request each, the pass that lists again included: the listing, a set file
+        /// of each flag set, one request for each refused entry, two for each good one.
+        want: u32,
+    }
+    let cases = [
+        Case {
+            name: "two refused flag files",
+            what: Refused::Files,
+            refused: 2,
+            want: 12,
+        },
+        Case {
+            name: "five refused flag files",
+            what: Refused::Files,
+            refused: 5,
+            want: 18,
+        },
+        Case {
+            name: "two refused folder listings",
+            what: Refused::Folders,
+            refused: 2,
+            want: 12,
+        },
+        Case {
+            name: "five refused folder listings",
+            what: Refused::Folders,
+            refused: 5,
+            want: 18,
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(1, 0);
+        for i in 0..case.refused {
+            let (entry, denied) = match case.what {
+                Refused::Files => (format!("key: d{i}.yaml"), format!("d{i}.yaml")),
+                Refused::Folders => (format!("prefix: d{i}/"), format!("d{i}/")),
+            };
+            rig.files.put(
+                &format!("flagsets/a{i}.yaml"),
+                &format!("name: a{i}\napiKeys: [bad-{i}]\nflags:\n  - {entry}\n"),
+            );
+            rig.files.put(&format!("d{i}.yaml"), FLAGS);
+            rig.files.denied.lock().unwrap().insert(denied);
+        }
+        for i in 0..2 {
+            rig.files.put(&format!("g{i}.yaml"), FLAGS);
+            rig.files.put(
+                &format!("flagsets/g{i}.yaml"),
+                &format!("name: g{i}\napiKeys: [good-{i}]\nflags:\n  - key: g{i}.yaml\n"),
+            );
+        }
+        let passes = rig.passes_until_listed(2).await;
+        assert_eq!(passes, case.want, "{}", case.name);
+        let before = rig.versions_of("g");
+        assert_eq!(before.len(), 2, "{}: the good files are read", case.name);
+        rig.files.put("g1.yaml", &FLAGS.replace("f1:", "f2:"));
+        assert_ne!(rig.passes_until_listed(4).await, 0, "{}", case.name);
+        assert_ne!(rig.versions_of("g")[1], before[1], "{}", case.name);
+    }
 }

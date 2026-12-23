@@ -17,6 +17,7 @@ enum Unusable {
     Missing,
     Empty,
     TooLarge,
+    Denied,
 }
 
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
@@ -29,7 +30,7 @@ pub struct Round {
     // the listings that were stopped at their bound: no listing of the prefix, but the answer for that bound
     over: BTreeMap<(String, String, usize), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
-    // the listings that failed in this pass
+    // the listings that failed in this pass, and the ones the store refused in this round
     failed: BTreeMap<(String, String, bool), SourceError>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
@@ -60,7 +61,8 @@ impl Round {
         self.scope = scope;
         self.refused = 0;
         self.wanted.clear();
-        self.failed.clear();
+        self.failed
+            .retain(|_, error| matches!(error, SourceError::Denied));
         self.paid = false;
         self.hard = false;
     }
@@ -90,7 +92,7 @@ impl Round {
             .max_by_key(Vec::len)
     }
 
-    /// How this listing failed in this pass.
+    /// How this listing failed in this pass, or that the store refused it in this round.
     #[must_use]
     pub fn failure(&self, connection: &str, prefix: &str, exact: bool) -> Option<SourceError> {
         self.failed
@@ -98,7 +100,7 @@ impl Round {
             .cloned()
     }
 
-    /// Keep how a listing failed until the pass ends.
+    /// Keep how a listing failed until the pass ends; a refusal of the store until the round ends.
     pub fn fail(&mut self, connection: &str, prefix: &str, exact: bool, error: &SourceError) {
         self.failed.insert(
             (connection.to_owned(), prefix.to_owned(), exact),
@@ -114,20 +116,22 @@ impl Round {
             Unusable::Missing => SourceError::NotFound,
             Unusable::Empty => SourceError::Empty,
             Unusable::TooLarge => SourceError::TooLarge,
+            Unusable::Denied => SourceError::Denied,
         })
     }
 
     /// Keep an answer that gave no content: the reads of this relay come one after another, so an object asked again at
     /// each cut pass would take the requests of the ones behind it for good (semaphore asks again, but with several
-    /// readers at once, so each object gets its turn).
+    /// readers at once, so each object gets its turn). A refusal of the store is one: asked at every pass, more refused
+    /// objects than the limit allows would keep the round, and so the listings, for good.
     pub fn keep_answer(&mut self, connection: &str, key: &str, error: &SourceError) {
         let found = match error {
             SourceError::NotFound => Unusable::Missing,
             SourceError::Empty => Unusable::Empty,
             SourceError::TooLarge => Unusable::TooLarge,
+            SourceError::Denied => Unusable::Denied,
             SourceError::BadKey
             | SourceError::RootUnavailable
-            | SourceError::Denied
             | SourceError::Throttled
             | SourceError::Failed { .. } => return,
         };
@@ -270,6 +274,7 @@ impl Round {
         self.prefixes.clear();
         self.over.clear();
         self.answers.clear();
+        self.failed.clear();
         self.passes = 0;
         self.warned = false;
     }

@@ -12,9 +12,16 @@ pub struct Entry {
     /// Connection of the bootstrap file; empty means the one of the flag set file.
     pub connection: Option<String>,
     /// One object.
+    #[serde(default, deserialize_with = "set_text")]
     pub key: Option<String>,
     /// Every object below a directory.
+    #[serde(default, deserialize_with = "set_text")]
     pub prefix: Option<String>,
+}
+
+// semaphore tells a key or prefix that is not set by the empty string
+fn set_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
 }
 
 /// A flag set file as the relay reads it from a source: strict, one document.
