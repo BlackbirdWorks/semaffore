@@ -24,6 +24,8 @@ const SCENARIO_KEY_B64: &str = "YXV0aG9yaXplZF90b2tlbg==";
 const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
 const BOUND: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(50);
+/// Ends a request a stalled relay never answers: a guard against a hang, not an expectation.
+const REQUEST_BOUND: Duration = Duration::from_secs(30);
 
 const SCENARIOS: usize = 36;
 const SEQUENCES: usize = 14;
@@ -39,6 +41,14 @@ const NOT_SERVED: [&str; 4] = [
     "the event stream loop: connect, change, notification, refetch",
     "a keyless flag set follows the same loop",
 ];
+
+/// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(REQUEST_BOUND)
+        .build()
+        .unwrap()
+}
 
 fn shared(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -169,7 +179,7 @@ impl Relay {
             _dir: dir,
         };
 
-        let client = reqwest::Client::new();
+        let client = http_client();
         let ready = wait_until(TICK, BOUND, async || {
             if relay.child.try_wait().unwrap().is_some() {
                 return true;
@@ -408,7 +418,7 @@ async fn every_scenario_single_and_bulk() {
     let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
     let store = scenario_store();
     let relay = Relay::start(store.path(), "1h", &[]).await;
-    let client = reqwest::Client::new();
+    let client = http_client();
     let key = scenario_key();
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -690,6 +700,10 @@ fn step_failures(
         failures.extend(etag_failure(answer.etag.as_deref(), tag, vars));
     }
     if answer.body.is_empty() {
+        // no field of the step can be checked: only a step that expects no body passes so
+        if !want.empty_body {
+            failures.push("the body is empty".to_owned());
+        }
         return failures;
     }
     let body = answer.object();
@@ -746,6 +760,37 @@ fn step_failures(
     failures
 }
 
+#[test]
+fn an_empty_body_passes_only_a_step_that_expects_one() {
+    struct Case {
+        name: &'static str,
+        step: Value,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "flag metadata expected",
+            step: json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
+            want: &["the body is empty"],
+        },
+        Case {
+            name: "empty body expected",
+            step: json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
+            want: &[],
+        },
+    ];
+    for case in cases {
+        let step: Step = serde_json::from_value(case.step).unwrap();
+        let answer = Answer {
+            status: 200,
+            etag: None,
+            body: Vec::new(),
+        };
+        let got = step_failures(&answer, &step, None, &Saved::new());
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
 /// The steps of a run by kind: requests, publishes, stream steps.
 #[derive(Default)]
 struct Ran {
@@ -756,7 +801,7 @@ struct Ran {
 
 async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -> Vec<String> {
     let not_served = NOT_SERVED.contains(&sequence.name.as_str());
-    let client = reqwest::Client::new();
+    let client = http_client();
     let mut store = LiveStore::new();
     store.publish(&sequence.store, &file.documents);
     let default = BTreeMap::from([("a".to_owned(), RelayOptions::default())]);

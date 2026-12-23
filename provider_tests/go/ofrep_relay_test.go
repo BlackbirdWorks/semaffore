@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +29,8 @@ const (
 	ofrepStartTries   = 3
 	ofrepDirMode      = 0o750
 	ofrepFileMode     = 0o600
+	// what the relay logs when a listener cannot bind because the port is in use
+	ofrepPortTaken = "Address already in use"
 )
 
 type ofrepRelayExitError struct{ output string }
@@ -124,6 +127,11 @@ func startOFREPRelay(t *testing.T, flagsYAML string) string {
 		if lastErr == nil {
 			return baseURL
 		}
+
+		// only a port taken between the probe and the bind is worth another start
+		if !strings.Contains(lastErr.Error(), ofrepPortTaken) {
+			break
+		}
 	}
 
 	require.NoError(t, lastErr)
@@ -131,8 +139,18 @@ func startOFREPRelay(t *testing.T, flagsYAML string) string {
 	return ""
 }
 
+// ofrepRelayEnv is the environment of the relay: that of the test without the variables that would override the
+// bootstrap file or export traces, and the file.
+func ofrepRelayEnv(cfgPath string) []string {
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "SEMAPHORE_") || strings.HasPrefix(entry, "OTEL_")
+	})
+
+	return append(env, "SEMAPHORE_CONFIG="+cfgPath)
+}
+
 // runOFREPRelay starts the process and waits for /readyz, which the ops listener at opsURL serves; it stops the process
-// with the test. It returns an error when the process exits first (the port was taken after the probe).
+// with the test. It returns an error when the process exits first.
 func runOFREPRelay(t *testing.T, cfgPath, baseURL, opsURL string) error {
 	t.Helper()
 
@@ -140,7 +158,7 @@ func runOFREPRelay(t *testing.T, cfgPath, baseURL, opsURL string) error {
 
 	// the relay has no command line: the variable names the file, as semaphore reads it too
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), ofrepRelayBinary(t))
-	cmd.Env = append(os.Environ(), "SEMAPHORE_CONFIG="+cfgPath)
+	cmd.Env = ofrepRelayEnv(cfgPath)
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	require.NoError(t, cmd.Start())

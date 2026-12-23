@@ -94,6 +94,7 @@ tasks:
       - task: doc
       - task: test
       - task: test-emulator
+      - task: provider-tests
       - task: deny
       - task: secrets-check
       - task: build-release

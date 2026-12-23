@@ -5,6 +5,11 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# the suites run from their own directories: a relative RELAY_BIN is from the caller's
+if [ -n "${RELAY_BIN:-}" ]; then
+  bin_dir=$(cd "$(dirname "$RELAY_BIN")" && pwd)
+  RELAY_BIN=$bin_dir/$(basename "$RELAY_BIN")
+fi
 cd "$root"
 
 # true when the command of a suite is there

@@ -2,6 +2,9 @@ package integrationtests_test
 
 import (
 	jsonv2 "encoding/json/v2"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,14 +75,15 @@ func loadOFREPScenarios(t *testing.T) []ofrepScenario {
 	return file.Scenarios
 }
 
-// ofrepEvaluationContext builds the OpenFeature context of a scenario: a string targeting key is the targeting key,
-// every other entry (a targeting key that is not a string too) is an attribute.
+// ofrepEvaluationContext builds the OpenFeature context of a scenario: a non-empty string targeting key is the
+// targeting key, every other entry is an attribute. The SDK leaves an empty targeting key out of the request, but sends
+// an attribute of that name, so an empty one (and one that is not a string) is sent as the scenario has it.
 func ofrepEvaluationContext(scenarioCtx map[string]any) openfeature.EvaluationContext {
 	attrs := map[string]any{}
 	targetingKey := ""
 
 	for key, value := range scenarioCtx {
-		if text, isString := value.(string); isString && key == "targetingKey" {
+		if text, isString := value.(string); isString && key == "targetingKey" && text != "" {
 			targetingKey = text
 
 			continue
@@ -235,4 +239,29 @@ func TestOFREPProviderScenarios(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The scenario "rollout with an empty targeting key" answers as the one without a key: only the request tells them apart.
+func TestOFREPEmptyTargetingKeyIsSent(t *testing.T) {
+	t.Parallel()
+
+	bodies := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+
+		bodies <- string(body)
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+
+	const domain = "ofrep-empty-targeting-key"
+
+	require.NoError(t, openfeature.SetNamedProviderAndWait(domain, ofrep.NewProvider(server.URL)))
+
+	_, _ = openfeature.NewClient(domain).BooleanValueDetails(t.Context(), "flag", false,
+		ofrepEvaluationContext(map[string]any{"targetingKey": ""}))
+
+	assert.JSONEq(t, `{"context":{"targetingKey":""}}`, <-bodies)
 }
