@@ -226,7 +226,7 @@ pub struct Flusher {
     parked: Mutex<Vec<Parked>>,
     stats: Arc<FlushStats>,
     read_only: AtomicBool,
-    /// True while the owed records are over `max_in_memory`: the warning is told once for each such episode.
+    /// True while more records are owed than are kept: the warning is told once for each such episode.
     over_bound: AtomicBool,
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
     /// by the drain window leaves here what it had not finished, so [`Flusher::owed_count`] still tells of it.

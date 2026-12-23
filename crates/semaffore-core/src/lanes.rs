@@ -132,6 +132,13 @@ pub struct RestoredLane {
     pub ghosts: Vec<Ghost>,
 }
 
+/// Tell of each definition of a name that an earlier one has.
+pub(crate) fn tell_twice(twice: usize) {
+    for _ in 0..twice {
+        tracing::warn!("a flag set name is defined twice, the first definition wins");
+    }
+}
+
 /// semaphore `msgLostClaim`.
 const MSG_LOST_CLAIM: &str =
     "flag data: a flag set file lost a name, API key or public flag key to another file";
@@ -180,12 +187,13 @@ type Merged = (
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
-/// no place has confirmed. Returns the entries that stand, in the order they were given, and the names of the flag sets
-/// that lost a claim.
+/// no place has confirmed. Returns the entries that stand, in the order they were given, the names of the flag sets
+/// that lost a claim and how many definitions repeat a name. It logs nothing: a preview asks it too, and only the merge
+/// that is served tells them ([`tell_twice`]).
 pub(crate) fn resolve<'a, T>(
     placed: impl Iterator<Item = (&'a LaneEntry, T)>,
     unconfirmed: impl Iterator<Item = (&'a LaneEntry, T)>,
-) -> (Placed<'a, T>, BTreeSet<String>) {
+) -> (Placed<'a, T>, BTreeSet<String>, usize) {
     let mut entries: Vec<(u8, &LaneEntry, T)> = placed
         .map(|(entry, with)| (u8::from(entry.yields), entry, with))
         .collect();
@@ -194,13 +202,14 @@ pub(crate) fn resolve<'a, T>(
     let mut claims = Claims::default();
     let mut stands = vec![false; entries.len()];
     let mut lost = BTreeSet::new();
+    let mut twice = 0_usize;
     for turn in 0..=2 {
         for ((of, entry, _), stands) in entries.iter().zip(&mut stands) {
             if *of != turn {
                 continue;
             }
             if names.contains(entry.name.as_str()) {
-                tracing::warn!("a flag set name is defined twice, the first definition wins");
+                twice = twice.saturating_add(1);
                 continue;
             }
             if !claims.take(entry) {
@@ -216,7 +225,7 @@ pub(crate) fn resolve<'a, T>(
         .zip(stands)
         .filter_map(|((_, entry, with), stands)| stands.then_some((entry, with)))
         .collect();
-    (kept, lost)
+    (kept, lost, twice)
 }
 
 /// Tell each flag set that lost a claim once, until it stops losing (semaphore `tellProblem`).
@@ -431,7 +440,7 @@ impl Gather {
                         .chain(waiting)
                 });
         let unconfirmed = slots.ghosts.iter().map(|ghost| (&ghost.entry, false));
-        let (kept, _) = resolve(placed, unconfirmed);
+        let (kept, ..) = resolve(placed, unconfirmed);
         let standing = kept
             .into_iter()
             .filter(|(_, own)| *own)
@@ -694,7 +703,8 @@ impl Gather {
             })?;
             Some((&ghost.entry, (ghost.modified, place)))
         });
-        let (kept, lost) = resolve(placed, unconfirmed);
+        let (kept, lost, twice) = resolve(placed, unconfirmed);
+        tell_twice(twice);
         let mut served = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();

@@ -1908,7 +1908,7 @@ async fn a_set_that_loses_a_claim_tells_the_stores_nothing() {
     mem.put("lost.yaml", &lookup("lost"));
     let store = Arc::new(MemoryStore::new());
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
@@ -1949,7 +1949,7 @@ async fn a_served_set_that_loses_a_claim_makes_its_segments_once() {
     mem.put("segs.yaml", &lookup("one"));
     let store = Arc::new(MemoryStore::new());
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
@@ -1966,13 +1966,21 @@ async fn a_served_set_that_loses_a_claim_makes_its_segments_once() {
         &format!("name: a\napiKeys: [{KEY}]\nflags:\n  - key: g.yaml\n"),
     );
     mem.put("g.yaml", &flag_file(7));
+    mem.put("f.yaml", &flag_file(2));
     mem.put("segs.yaml", &lookup("two"));
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(7), "the earlier file wins");
     let read = store.meta_calls();
+    let merged = rig.loader.stats().flag_sets_merged;
     rig.loader.pass().await;
     rig.loader.pass().await;
     assert_eq!(store.meta_calls(), read, "no new provider");
+    assert_eq!(rig.loader.stats().flag_sets_merged, merged, "no new merge");
+    assert_eq!(
+        rig.loader.stats().segment_providers_held,
+        2,
+        "the served one and the one of the losing build"
+    );
 }
 
 /// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
@@ -1997,8 +2005,8 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
         default_set: None,
     };
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
-    sources.insert("mem".to_owned(), mem.clone());
-    sources.insert("other".to_owned(), other.clone());
+    sources.insert("mem".to_owned(), Arc::<Mem>::clone(&mem));
+    sources.insert("other".to_owned(), Arc::<Mem>::clone(&other));
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
