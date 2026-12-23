@@ -79,3 +79,27 @@ if have python3; then
     PYTHONDONTWRITEBYTECODE=1 "$venv/bin/python" -m pytest
   )
 fi
+
+if have java && have mvn; then
+  (
+    cd provider_tests/ofrep-java-tests
+    maven() {
+      mvn -B -s ../maven-settings.xml "$@"
+    }
+    # everything is downloaded first: a compile run with no test, and the surefire provider that only a test run asks for
+    retry maven -q test -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false
+    retry maven -q dependency:get -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.6.1
+    maven -o test
+  )
+fi
+
+if have dotnet; then
+  for suite in ofrep-dotnet-tests dotnet-integration-tests; do
+    (
+      cd "provider_tests/$suite"
+      export DOTNET_CLI_TELEMETRY_OPTOUT=1
+      retry dotnet restore --locked-mode
+      dotnet test --no-restore
+    )
+  done
+fi
