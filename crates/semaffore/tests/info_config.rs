@@ -26,13 +26,15 @@ use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::read_json;
+use semaffore_testhelpers::scaled;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-/// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
+/// The longest a test waits for something that has to happen, before the factor of a sanitized build
+/// (`SEMAFFORE_TEST_SLOW`) is applied: a guard against a hang, never a pause.
 const GUARD: Duration = Duration::from_secs(60);
 const FLAG_A: &str = "on:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n";
 const FLAG_B: &str = "on:\n  variations: {a: true, b: false}\n  defaultRule: {variation: b}\n";
@@ -226,7 +228,7 @@ impl Relay {
 
     async fn passed(&self, count: u64) {
         let mut seen = self.status.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the pass did not end");
@@ -265,7 +267,7 @@ impl Relay {
 
     async fn stop(self) {
         self.stop.send(true).unwrap();
-        tokio::time::timeout(GUARD, self.task)
+        tokio::time::timeout(scaled(GUARD), self.task)
             .await
             .unwrap()
             .unwrap();
@@ -890,7 +892,7 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
     };
     tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
     let mut seen = status.subscribe();
-    let passed = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= lanes))
+    let passed = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= lanes))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(passed, "the pass did not end");
