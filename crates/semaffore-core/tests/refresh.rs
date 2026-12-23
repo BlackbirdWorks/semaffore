@@ -172,6 +172,24 @@ impl Rig {
     }
 }
 
+/// The loop learns whether a call asked for the pass in the step that begins it: a call in between would else have the
+/// pass as its answer without the loop knowing.
+#[tokio::test]
+async fn begin_tells_whether_a_call_asked_for_the_pass() {
+    let rig = rig(SECOND);
+    assert!(!rig.refresher.begin(), "a pass of the schedule");
+    rig.refresher.end(true);
+    let call = rig.call();
+    while !rig.pending_ask().await {
+        tokio::task::yield_now().await;
+    }
+    assert!(rig.refresher.begin(), "the pass that answers the call");
+    assert!(!rig.refresher.is_asked());
+    rig.refresher.end(true);
+    assert_eq!(call.await.unwrap(), Ok(()));
+    assert!(!rig.refresher.begin(), "the ask was taken");
+}
+
 #[tokio::test]
 async fn a_failed_pass_is_the_error_of_the_call() {
     let rig = rig(SECOND);

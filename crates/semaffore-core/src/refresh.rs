@@ -279,10 +279,17 @@ impl Refresher {
         std::mem::take(&mut self.state().causes)
     }
 
-    /// The poll loop begins a pass.
-    pub fn begin(&self) {
+    /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
+    /// later asks for the one after.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the look at the ask and the start of the pass are one step under the lock"
+    )]
+    pub fn begin(&self) -> bool {
         let mut state = self.state();
+        let asked = state.asked_need > state.started;
         state.started = state.started.saturating_add(1);
+        asked
     }
 
     /// The poll loop ended a pass; `ok` tells that it had no failure.
@@ -456,7 +463,9 @@ impl Places {
 
     /// A pass of every place begins.
     pub fn begin_all(&self) {
-        self.all().iter().for_each(|(_, gate)| gate.begin());
+        self.all().iter().for_each(|(_, gate)| {
+            gate.begin();
+        });
     }
 
     /// A pass of every place ended; `failures` is the failures of each place.
