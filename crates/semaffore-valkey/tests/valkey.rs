@@ -3566,7 +3566,11 @@ async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
             row.name
         );
         let sends = store.lookup_sends().saturating_sub(before);
-        assert_eq!(sends > 1, row.retried, "{}: {sends} sends", row.name);
+        if row.retried {
+            assert!(sends > 1, "{}: {sends} sends", row.name);
+        } else {
+            assert_eq!(sends, 1, "{}: sends", row.name);
+        }
     }
 }
 
