@@ -50,6 +50,8 @@ struct Script {
     get: Option<String>,
     /// How many `GET`s arrived.
     gets: Arc<AtomicUsize>,
+    /// The reply to `SSCAN`, as bytes: a member need not be UTF-8.
+    scan: Option<Vec<u8>>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -181,18 +183,24 @@ fn scripted(script: &Script, words: &[String]) -> bool {
 /// What the rows of a lost answer make of a command.
 enum LostAnswer {
     Close,
-    Reply(String),
+    Reply(Vec<u8>),
 }
 
 fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
     if script.drop_at_exec && name == "EXEC" {
         return Some(LostAnswer::Close);
     }
+    if name == "SSCAN" {
+        return script.scan.clone().map(LostAnswer::Reply);
+    }
     if name != "GET" {
         return None;
     }
     script.gets.fetch_add(1, Ordering::SeqCst);
-    script.get.clone().map(LostAnswer::Reply)
+    script
+        .get
+        .clone()
+        .map(|raw| LostAnswer::Reply(raw.into_bytes()))
 }
 
 /// The answer to the handshake of a connection.
@@ -236,7 +244,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
             match lost_answer_reply(&script, &name) {
                 Some(LostAnswer::Close) => return,
                 Some(LostAnswer::Reply(raw)) => {
-                    if socket.write_all(raw.as_bytes()).await.is_err() {
+                    if socket.write_all(&raw).await.is_err() {
                         return;
                     }
                     continue;
@@ -369,6 +377,7 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let yaml = "segments:
   - {name: beta, connection: v, mode: lookup, onError: unknown}
@@ -936,4 +945,83 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
     <ValkeyStore as Awaited>::close(&store).await;
 
     assert_eq!(store.transaction_tries(), 1);
+}
+
+/// One whole page of `SSCAN` with these items, each written as RESP.
+fn one_page(items: &[&[u8]]) -> Vec<u8> {
+    let mut page = format!("*2\r\n$1\r\n0\r\n*{}\r\n", items.len()).into_bytes();
+    for item in items {
+        page.extend_from_slice(item);
+    }
+    page
+}
+
+/// Go `scanPage` and the member set: a member is its bytes, so one that is not UTF-8 matches no id (never the id
+/// U+FFFD), and an item that is not a string fails the read.
+#[tokio::test]
+async fn a_scanned_member_is_never_rewritten_and_must_be_a_string() {
+    use SegmentState::{Member, NotMember, Unknown};
+    struct Row {
+        name: &'static str,
+        items: &'static [&'static [u8]],
+        failed: usize,
+        want: [SegmentState; 2],
+    }
+    let row = |name, items, failed, want| Row {
+        name,
+        items,
+        failed,
+        want,
+    };
+    let rows = [
+        row(
+            "an invalid member beside a valid one",
+            &[b"$1\r\n\xff\r\n", b"$3\r\nada\r\n"],
+            0,
+            [NotMember, Member],
+        ),
+        row(
+            "only an invalid member: the set is there",
+            &[b"$1\r\n\xff\r\n"],
+            0,
+            [NotMember, NotMember],
+        ),
+        row("a simple string", &[b"+ada\r\n"], 0, [NotMember, Member]),
+        row(
+            "an integer",
+            &[b"$3\r\nada\r\n", b":7\r\n"],
+            1,
+            [Unknown, Unknown],
+        ),
+        row("a nil", &[b"$-1\r\n"], 1, [Unknown, Unknown]),
+        row("a list", &[b"*0\r\n"], 1, [Unknown, Unknown]),
+    ];
+    let definitions = "segments:\n  - {name: held, connection: v, mode: snapshot, missingKey: unknown, onError: unknown, version: {value: \"1\"}}\n";
+    let definitions =
+        SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(definitions))
+            .unwrap()
+            .segments;
+    for row in rows {
+        let fake = Fake::start().await;
+        fake.set(Script {
+            scan: Some(one_page(row.items)),
+            ..Script::default()
+        });
+        let client: Arc<dyn Store> = connected(store(fake.port, "").await).await;
+        let segments = SegmentSetup {
+            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::segments::CallBound::default(),
+            stores: BTreeMap::from([("v".to_owned(), client)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(SystemTicker::start()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        }
+        .build(&definitions);
+        assert_eq!(segments.refresh().await, row.failed, "{}", row.name);
+        let (seen, _) = ask(&segments, &[("held", "\u{fffd}"), ("held", "ada")]).await;
+        let got: Vec<SegmentState> = seen.into_iter().map(|(_, (state, _))| state).collect();
+        assert_eq!(got, row.want, "{}", row.name);
+    }
 }

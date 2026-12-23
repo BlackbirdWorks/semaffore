@@ -2084,6 +2084,8 @@ impl ValkeyStore {
 
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
         let mut members = HashSet::new();
+        // a member that is not kept still shows that the set is there
+        let mut seen = false;
         let mut cursor = String::from("0");
         for _ in 0..MAX_SCAN_PAGES {
             let mut pipeline = pipe();
@@ -2125,13 +2127,25 @@ impl ValkeyStore {
                 return Err(StoreError::Protocol);
             };
             for item in items {
-                if let ValkeyValue::BulkString(bytes) = item {
-                    members.insert(String::from_utf8_lossy(&bytes).into_owned());
+                seen = true;
+                // Go `scanPage`: an item that is not a string fails the read. A member is its bytes there, and an id
+                // here is always UTF-8, so a member that is not can match none; rewriting it would let it match.
+                match item {
+                    ValkeyValue::BulkString(bytes) => {
+                        members.extend(String::from_utf8(bytes.to_vec()).ok());
+                    }
+                    ValkeyValue::SimpleString(text) | ValkeyValue::VerbatimString { text, .. } => {
+                        members.insert(text);
+                    }
+                    ValkeyValue::Okay => {
+                        members.insert("OK".to_owned());
+                    }
+                    _ => return Err(StoreError::Protocol),
                 }
             }
             if next == "0" {
                 // a set that exists is never empty in the store: nothing read means no such key
-                return Ok((!members.is_empty()).then_some(members));
+                return Ok(seen.then_some(members));
             }
             if next == cursor {
                 return Err(StoreError::Protocol);
