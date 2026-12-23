@@ -3562,11 +3562,19 @@ impl Loader {
         if def.cached {
             self.serve_cached(def, entries);
         } else if self.note_over_cap(def).await {
+            self.touch_held(&def.name);
             self.keep_held(def, entries);
         } else {
             return false;
         }
         true
+    }
+
+    /// The files of a flag set that is not read stay: their last good content stands in when it is read again.
+    fn touch_held(&mut self, set: &str) {
+        let served = self.served_files.get(set).into_iter().flatten();
+        let listed = self.segment_ids.get(set).into_iter().flatten();
+        self.touched.extend(served.chain(listed).cloned());
     }
 
     /// The flag set keeps what it served; one that never served claims its keys.

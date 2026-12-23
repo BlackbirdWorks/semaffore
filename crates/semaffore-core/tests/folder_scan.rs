@@ -492,3 +492,27 @@ async fn a_prefix_of_a_flag_set_file_holds_1000_keys_at_most() {
     let (_, _, reads) = fresh.pass().await;
     assert_eq!((fresh.flags(), reads), (0, 1), "never served");
 }
+
+#[tokio::test]
+async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
+    let store = Store::paged(1000);
+    store.put("own/a.yaml", &FLAG.replace("f:", "a:"));
+    store.put("flags/p.yaml", &FLAG.replace("f:", "p:"));
+    store.put(
+        "sets/s.yaml",
+        "apiKeys: [key-s]\nflags:\n  - {key: own/a.yaml}\n  - {prefix: flags/}\n",
+    );
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "both served");
+
+    let extra = store.flag_files("flags/", 1000);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "held over the bound");
+
+    // the prefix shrinks and the named file fails on the same pass
+    lock(&store.objects).retain(|key, _| !extra.contains(key));
+    store.put("own/a.yaml", "not: [a flag file");
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "the last good a.yaml stands in");
+}
