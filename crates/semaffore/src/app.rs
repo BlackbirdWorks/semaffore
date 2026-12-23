@@ -1429,12 +1429,9 @@ pub async fn start_failure(
     std::future::pending::<Result<(), RunError>>().await
 }
 
+/// A random seed for the spread of the poll delays: the keys of a new `RandomState`, no clock needed.
 fn seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(1, |d| {
-            u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(1)
-        })
+    std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0_u8)
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
