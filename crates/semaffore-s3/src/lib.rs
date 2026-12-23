@@ -1,7 +1,8 @@
 //! The S3 flag source: a [`Source`] over one bucket, on the official AWS SDK.
 //!
-//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` as the version stamp, a conditional `GET`
-//! (`If-None-Match`) for an object read before, objects over [`MAX_OBJECT_BYTES`] refused with a bounded read.
+//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` as the version stamp, objects over
+//! [`MAX_OBJECT_BYTES`] refused with a bounded read. No body is kept: the caller reads an object when its listed version
+//! changed, so there is no version to make a `GET` conditional on.
 //!
 //! Credentials come from the connection's `credentials.type`: `chain` (default: environment, web identity token file
 //! such as IRSA, profile, container and instance roles), `static` (secret references), `assumeRole`, `webIdentity`.
@@ -86,7 +87,6 @@ pub enum S3BuildError {
 pub struct S3Stats {
     lists: AtomicU64,
     gets: AtomicU64,
-    not_modified: AtomicU64,
     requests: AtomicU64,
 }
 
@@ -101,12 +101,6 @@ impl S3Stats {
     #[must_use]
     pub fn gets(&self) -> u64 {
         self.gets.load(Ordering::Acquire)
-    }
-
-    /// `GetObject` operations answered 304.
-    #[must_use]
-    pub fn not_modified(&self) -> u64 {
-        self.not_modified.load(Ordering::Acquire)
     }
 
     /// HTTP requests sent, retries included.
@@ -146,14 +140,11 @@ impl Intercept for CountAttempts {
 /// A listing that the request limit stopped: the pages it got and where the next one starts.
 type Partial = (Option<String>, Vec<ObjectInfo>);
 
-type BodyCache = Mutex<HashMap<String, (Version, Arc<Vec<u8>>)>>;
-
 /// A bucket as a source.
 pub struct S3Source {
     client: aws_sdk_s3::Client,
     bucket: String,
     page_size: usize,
-    cache: BodyCache,
     stats: Arc<S3Stats>,
     limit: Option<Arc<Limit>>,
     partial: Mutex<HashMap<String, Partial>>,
@@ -279,7 +270,6 @@ impl S3Source {
             client: aws_sdk_s3::Client::from_conf(config),
             bucket,
             page_size: MAX_PAGE,
-            cache: Mutex::new(HashMap::new()),
             stats,
             limit: None,
             partial: Mutex::new(HashMap::new()),
@@ -632,12 +622,6 @@ impl Source for S3Source {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            let cached = self
-                .cache
-                .lock()
-                .map_err(|_| SourceError::failed("cache"))?
-                .get(key)
-                .cloned();
             self.take()?;
             self.stats.gets.fetch_add(1, Ordering::AcqRel);
             let span = self.span("S3.GetObject", "GetObject");
@@ -646,36 +630,15 @@ impl Source for S3Source {
                 .get_object()
                 .bucket(&self.bucket)
                 .key(key)
-                .set_if_none_match(
-                    cached
-                        .as_ref()
-                        .map(|(version, _)| format!("\"{}\"", version.as_str())),
-                )
                 .send()
                 .await;
-            // as the Go SDK: every error answer, a 304 too, is an error span, and it ends before the body is read
+            // as the Go SDK: every error answer is an error span, and it ends before the body is read
             end(span, sent.is_ok());
             let mut output = match sent {
                 Ok(output) => output,
                 Err(err) => {
                     return match status_of(&err) {
-                        Some(304) => {
-                            self.stats.not_modified.fetch_add(1, Ordering::AcqRel);
-                            cached
-                                .map(|(version, body)| Object {
-                                    key: key.to_owned(),
-                                    version,
-                                    body: body.as_ref().clone(),
-                                })
-                                .ok_or_else(|| SourceError::failed("HTTP status 304"))
-                        }
-                        Some(404) if code_of(&err) != Some(NO_BUCKET) => {
-                            self.cache
-                                .lock()
-                                .map_err(|_| SourceError::failed("cache"))?
-                                .remove(key);
-                            Err(SourceError::NotFound)
-                        }
+                        Some(404) if code_of(&err) != Some(NO_BUCKET) => Err(SourceError::NotFound),
                         _ => Err(answer(&err)),
                     };
                 }
@@ -705,10 +668,6 @@ impl Source for S3Source {
                 }
                 body.extend_from_slice(&chunk);
             }
-            self.cache
-                .lock()
-                .map_err(|_| SourceError::failed("cache"))?
-                .insert(key.to_owned(), (version.clone(), Arc::new(body.clone())));
             Ok(Object {
                 key: key.to_owned(),
                 version,
