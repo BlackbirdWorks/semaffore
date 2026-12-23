@@ -581,6 +581,13 @@ impl Source for S3Source {
         self.limit.as_ref().map(|limit| limit.per_second())
     }
 
+    fn forget_listing(&self, place: &str) {
+        // a poisoned lock fails the next listing, which tells it
+        if let Ok(mut partial) = self.partial.lock() {
+            partial.remove(place);
+        }
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move { self.pages(prefix, usize::MAX, &mut false).await })
     }

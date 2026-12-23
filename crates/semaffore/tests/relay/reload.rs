@@ -35,6 +35,7 @@ struct Mem {
     refuse_list: AtomicBool,
     down: Mutex<BTreeSet<String>>,
     fail_prefix: Mutex<Option<String>>,
+    forgotten: Mutex<Vec<String>>,
 }
 
 impl Mem {
@@ -64,6 +65,10 @@ impl Mem {
 }
 
 impl Source for Mem {
+    fn forget_listing(&self, place: &str) {
+        self.forgotten.lock().unwrap().push(place.to_owned());
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             if self.refuse_list.load(Ordering::SeqCst) {
@@ -1384,6 +1389,29 @@ async fn a_flag_set_that_left_is_not_held() {
     mem.delete("sets/d.yaml");
     rig.loader.pass().await;
     assert_eq!(held(&rig), (0, 0, 0), "no flag set is left");
+}
+
+/// The source is told of a place that no flag set names any more, so it drops what it kept of a listing of it.
+#[tokio::test]
+async fn a_place_that_no_flag_set_names_is_forgotten() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("g/f.yaml", &flag_file(1));
+    mem.put(
+        "sets/s.yaml",
+        "apiKeys: [reload-key]\nflags:\n  - prefix: g/\n",
+    );
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    let told = || std::mem::take(&mut *mem.forgotten.lock().unwrap());
+    assert_eq!(told(), Vec::<String>::new(), "first load");
+    mem.put("sets/s.yaml", SET);
+    rig.loader.pass().await;
+    assert_eq!(told(), ["g/"], "the entry changed");
+    drop(rig);
+    let mut left = told();
+    left.sort();
+    assert_eq!(left, ["f.yaml", "sets/"], "the loader ends");
 }
 
 /// `pass.go` (`strings.HasSuffix(item.Key, "/")`): a prefix listing skips a key that ends in `/` (the folder marker

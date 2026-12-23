@@ -1054,6 +1054,8 @@ pub struct Loader {
     registry: Arc<Registry>,
     status: Arc<Status>,
     set_files: HashMap<ObjectId, CachedSetFile>,
+    // the prefixes and keys that the last pass of every place named, each with its connection
+    named_places: BTreeSet<(String, String)>,
     // what the last listing that worked named at each place: `set_files` holds nothing else
     place_files: HashMap<usize, BTreeSet<ObjectId>>,
     flag_files: HashMap<ObjectId, CachedFlags>,
@@ -1202,6 +1204,13 @@ fn stem(key: &str) -> String {
         .to_owned()
 }
 
+/// A lane that stops takes its places with it.
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.forget_places(BTreeSet::new());
+    }
+}
+
 impl Loader {
     /// A loader of the connections `sources` (by connection name).
     #[must_use]
@@ -1219,6 +1228,7 @@ impl Loader {
             status,
             set_files: HashMap::new(),
             place_files: HashMap::new(),
+            named_places: BTreeSet::new(),
             flag_files: HashMap::new(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -2934,6 +2944,34 @@ impl Loader {
         defs
     }
 
+    /// A source may keep where a listing that the request limit cut goes on: a place that no flag set names any more
+    /// will not be listed again.
+    fn forget_places(&mut self, named: BTreeSet<(String, String)>) {
+        for (connection, place) in self.named_places.difference(&named) {
+            if let Some(source) = self.sources.get(connection) {
+                source.forget_listing(place);
+            }
+        }
+        self.named_places = named;
+    }
+
+    /// The prefixes and keys of the set sources and of the entries of `defs`.
+    fn places_of(&self, defs: &[SetDef]) -> BTreeSet<(String, String)> {
+        let sources = self.cfg.set_sources.iter().flat_map(|spec| {
+            let places = spec.prefix.iter().chain(&spec.key);
+            places.map(|place| (spec.connection.clone(), place.clone()))
+        });
+        let entries = defs.iter().flat_map(|def| {
+            let entries = def.entries.iter().chain(&def.segment_entries);
+            entries.flat_map(|entry| {
+                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+                let places = entry.prefix.iter().chain(&entry.key);
+                places.map(move |place| (connection.clone(), place.clone()))
+            })
+        });
+        sources.chain(entries).collect()
+    }
+
     /// A flag set file that no place lists any more is forgotten. A place whose listing fails keeps what it named.
     fn forget_set_files(&mut self, place: usize, connection: &str, listed: &[ObjectInfo]) {
         let ids = listed
@@ -4249,6 +4287,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs, only)).await;
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
