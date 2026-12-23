@@ -2,6 +2,8 @@
 # Last guard of .github/workflows/release.yaml: the run must not end green without having published. Inputs from the
 # environment: DRY_RUN (plan output, true or false) and the result of each job: R_PLAN, R_DRY_RUN_JOB, R_BUILD,
 # R_CREATE_TAG, R_RELEASE, R_IMAGES, R_VERIFY, R_PUBLISH, R_CLEANUP (success, failure, cancelled or skipped).
+# PGO_ARM64_INSTRUMENT, PGO_ARM64_PROFILE, PGO_BUILD, PGO_DRY_RUN, PGO_ARM64_CHECK and PGO_RELEASE (the output `failed`
+# of pgo-report.sh in each of those jobs, usually empty) are printed as warnings and never fail the run.
 # Passes when a job failed or was cancelled (the run is red for that stated reason), when a dry run built everything
 # (job dry run succeeded), or when `publish` succeeded. Fails in every other case, in particular a real release
 # (DRY_RUN=false) where nothing failed and `publish` did not succeed.
@@ -17,6 +19,16 @@ for job in plan "dry run" build "create tag" release images verify publish clean
   summary+="$job=${result[$job]:-unknown} "
 done
 echo "results: $summary"
+
+pgo() { # job name, what its PGO steps left
+  [[ -z "$2" ]] || echo "::warning title=PGO::$1: $2"
+}
+pgo "arm64 instrumented build" "${PGO_ARM64_INSTRUMENT:-}"
+pgo "arm64 profile" "${PGO_ARM64_PROFILE:-}"
+pgo "build" "${PGO_BUILD:-}"
+pgo "dry run" "${PGO_DRY_RUN:-}"
+pgo "arm64 optimised binary check" "${PGO_ARM64_CHECK:-}"
+pgo "release" "${PGO_RELEASE:-}"
 
 for job in "${!result[@]}"; do
   case "${result[$job]}" in

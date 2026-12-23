@@ -473,6 +473,42 @@ else
   bad "install tools: both linux targets are added (got '$got')"
 fi
 
+# pgo-step.sh: an allowed failure keeps its exit status and says why in its output; so do warnings of a step that passed.
+step_case() { # name, want status, want cause, shell command
+  local status=0 got
+  : > "$work/step.output"
+  GITHUB_OUTPUT="$work/step.output" "$here/pgo-step.sh" bash -c "$4" > "$work/step.log" 2>&1 || status=$?
+  got=$(sed -n 's/^cause=//p' "$work/step.output")
+  if [[ "$status" == "$2" && "$got" == "$3" ]]; then ok "pgo step: $1"; else bad "pgo step: $1 (status $status, cause '$got')"; fi
+}
+step_case "passed, nothing to say" 0 "" "echo fine"
+step_case "failed: the first error line" 101 "exit 101: error[E0463]: can't find crate" \
+  "echo 'Compiling x'; echo \"error[E0463]: can't find crate\" >&2; echo 'error: could not compile'; exit 101"
+step_case "failed without an error line: the last line" 1 "exit 1: the relay did not get ready" \
+  "echo starting; echo 'the relay did not get ready'; echo; exit 1"
+step_case "passed with PGO warnings" 0 "a: no profile; b: no binary" \
+  "echo '::warning title=PGO::a: no profile'; echo '::warning title=PGO::b: no binary'"
+
+# pgo-report.sh: names every step that failed or left a cause, for the job and for the job `outcome`.
+: > "$work/report.output"
+GITHUB_OUTPUT="$work/report.output" GITHUB_STEP_SUMMARY="$work/report.summary" "$here/pgo-report.sh" \
+  "build it" failure "exit 101: error: x" "upload it" skipped "" "download it" failure "" "ship it" success "no profile" \
+  > "$work/report.log" 2>&1 || true
+want="build it: exit 101: error: x | download it: failure, see the step log | ship it: no profile"
+if [[ "$(sed -n 's/^failed=//p' "$work/report.output")" == "$want" ]] &&
+  grep -q '::warning title=PGO::build it: exit 101' "$work/report.log" && grep -q 'WARNING: ship it: ' "$work/report.summary"; then
+  ok "pgo report: failed steps and causes, not the skipped ones"
+else
+  bad "pgo report ($(cat "$work/report.output"))"
+fi
+
+got=$(DRY_RUN=false R_PLAN=success R_PUBLISH=success PGO_ARM64_INSTRUMENT="build it: exit 101" "$here/release-outcome.sh" 2>&1 || true)
+if [[ "$got" == *"::warning title=PGO::arm64 instrumented build: build it: exit 101"* && "$got" == *published* ]]; then
+  ok "release-outcome: a PGO cause is a warning and does not fail the run"
+else
+  bad "release-outcome: PGO cause ($got)"
+fi
+
 # pgo-train.sh adopt: an optimised binary replaces the plain one; a missing one leaves it and is said loudly.
 mkdir -p "$work/pgo/pre/a" "$work/pgo/pre/b" "$work/pgo/opt/a"
 echo plain > "$work/pgo/pre/a/semaffore"; echo plain > "$work/pgo/pre/b/semaffore"; echo fast > "$work/pgo/opt/a/semaffore"
@@ -598,6 +634,32 @@ ship_case() { # name, failing triple, shipped amd64, arm64 waiting for its check
   fi
 }
 ship_case "both build: amd64 ships, arm64 waits for its check" "" fast fast fast
+# The plain-versus-PGO pair: `ship` measures amd64 and keeps the plain arm64 binary for `check` to measure.
+cat > "$work/ship/bin/python3" <<'FAKE'
+#!/usr/bin/env bash
+if [[ -n "${LLVM_PROFILE_FILE:-}" ]]; then
+  mkdir -p "$(dirname "$LLVM_PROFILE_FILE")"
+  echo raw > "$(dirname "$LLVM_PROFILE_FILE")/x.profraw"
+fi
+# the third argument is the relay binary; its content says which build it is
+echo "single plain: 20000 x 200, $(cat "$3") req/s"
+FAKE
+ship_case "with a measured workload" "" fast fast fast
+if grep -q 'plain: single plain: .* plain req/s' "$work/ship/case/summary" && grep -q 'PGO: single plain: .* fast req/s' "$work/ship/case/summary" &&
+  [[ "$(cat "$work/ship/case/unchecked/aarch64-unknown-linux-gnu/semaffore-plain")" == plain ]]; then
+  ok "pgo measure: amd64 pair in the summary, the plain arm64 binary goes with the optimised one"
+else
+  bad "pgo measure: ship ($(cat "$work/ship/case/summary"))"
+fi
+: > "$work/ship/summary"
+PATH="$work/ship/bin:$PATH" GITHUB_STEP_SUMMARY="$work/ship/summary" "$here/pgo-train.sh" check \
+  "$work/ship/case/unchecked/aarch64-unknown-linux-gnu/semaffore" "$work/ship/case/unchecked/aarch64-unknown-linux-gnu/semaffore-plain" \
+  > "$work/ship/out" 2>&1 || true
+if grep -q 'plain: single plain: .* plain req/s' "$work/ship/summary" && grep -q 'PGO: single plain: .* fast req/s' "$work/ship/summary"; then
+  ok "pgo measure: check writes the pair"
+else
+  bad "pgo measure: check ($(tail -n 1 "$work/ship/out"))"
+fi
 ship_case "arm64 fails: amd64 ships optimised, arm64 plain" aarch64-unknown-linux-gnu fast none fast
 ship_case "amd64 fails: arm64 still waits for its check, amd64 plain" x86_64-unknown-linux-gnu plain fast plain
 

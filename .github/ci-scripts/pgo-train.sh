@@ -10,7 +10,8 @@
 #                                                      the release: both linux targets with zig; the amd64 one (built
 #                                                      and run on an amd64 machine) replaces its plain binary, the
 #                                                      cross-built arm64 one has not run and goes to <unchecked dir>
-#   pgo-train.sh check      <binary>                   the training workload against an optimised binary; no profile
+#   pgo-train.sh check      <binary> [plain binary]    the training workload against an optimised binary; no profile.
+#                                                      With the plain one, the numbers of both go to the summary
 #   pgo-train.sh adopt      <optimised dir> <prebuilt dir> [triple]
 #                                                      replace each plain binary (or that of one triple) that has an
 #                                                      optimised one and say loudly which ship without (never fails them)
@@ -79,6 +80,7 @@ ship() {
     PGO_CARGO=zigbuild "$self" optimize "$x86.2.36" "$out_dir/x86_64.profdata" "$out_dir/$x86/semaffore"; }; then
     warn "$x86: the profile-optimised build failed"
   fi
+  if [[ -s "$out_dir/$x86/semaffore" ]]; then measure "$prebuilt/$x86/semaffore" "$out_dir/$x86/semaffore"; fi
   # before arm64 starts: its failure or the step's time limit must not lose a finished amd64 binary
   adopt "$out_dir" "$prebuilt" "$x86"
   if ! compgen -G "$arm_raw/*.profraw" > /dev/null; then
@@ -89,6 +91,8 @@ ship() {
   fi
   if [[ -s "$out_dir/$arm/semaffore" ]]; then
     install -D -m 0755 "$out_dir/$arm/semaffore" "$unchecked/$arm/semaffore"
+    # for the pair of numbers of its check; it never ships from here
+    install -m 0755 "$prebuilt/$arm/semaffore" "$unchecked/$arm/semaffore-plain"
   fi
 }
 
@@ -113,13 +117,31 @@ workload() {
   PYTHONDONTWRITEBYTECODE=1 python3 bench/compare/train.py "$work/run" "$1" "$CARGO_TARGET_DIR/release/loadgen"
 }
 
+# One pair for the job summary: the same workload against the plain and the optimised binary, on this machine. It
+# reports and never gates.
+measure() {
+  local plain="$1" optimised="$2" machine label bin rows row
+  machine=$(uname -m)
+  for label in plain PGO; do
+    bin="$plain"
+    [[ "$label" == plain ]] || bin="$optimised"
+    if rows=$(GITHUB_STEP_SUMMARY='' "$self" check "$bin" 2>&1); then
+      while IFS= read -r row; do note "$machine $label: $row"; done < <(grep 'req/s' <<< "$rows")
+    else
+      note "$machine $label: not measured, the workload failed"
+    fi
+  done
+}
+
 check() {
-  local binary
+  local binary plain="${2:-}"
   binary=$(absolute "$1")
+  if [[ -n "$plain" ]]; then plain=$(absolute "$plain"); fi
   setup
   chmod +x "$binary" # an artifact download drops the bit
   workload "$binary"
   note "$host: the optimised binary answered the training workload"
+  if [[ -s "$plain" ]]; then measure "$plain" "$binary"; fi
 }
 
 instrument() {
@@ -194,7 +216,7 @@ optimize() {
 
 usage="usage: pgo-train.sh profile <out> [target] | instrument <target> <out> | train <binary> <raw dir> |
   merge <raw dir> <out> | optimize <target> <profdata> <out> | ship <arm64 raw dir> <prebuilt dir> <unchecked dir> |
-  check <binary> | adopt <optimised dir> <prebuilt dir> [triple] |
+  check <binary> [plain] | adopt <optimised dir> <prebuilt dir> [triple] |
   adopt-checked <check outcome> <unchecked dir> <prebuilt dir>"
 case "${1:-}" in
   profile) profile "${2:?$usage}" "${3:-}" ;;
@@ -203,7 +225,7 @@ case "${1:-}" in
   merge) merge "${2:?$usage}" "${3:?$usage}" ;;
   optimize) optimize "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" ;;
   ship) ship "${2:?$usage}" "${3:?$usage}" "${4:?$usage}" ;;
-  check) check "${2:?$usage}" ;;
+  check) check "${2:?$usage}" "${3:-}" ;;
   adopt) adopt "${2:?$usage}" "${3:?$usage}" "${4:-}" ;;
   # the outcome is empty when the check job did not run
   adopt-checked) adopt_checked "${2-}" "${3:?$usage}" "${4:?$usage}" ;;
