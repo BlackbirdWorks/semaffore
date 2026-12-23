@@ -281,6 +281,13 @@ impl Flusher {
         Arc::clone(&self.stats)
     }
 
+    /// The settings the flusher was built with: what the `retry` block and the other keys of the exporter entry came
+    /// to, so that an operator's values can be checked without a store that fails.
+    #[must_use]
+    pub const fn settings(&self) -> FlushSettings {
+        self.settings
+    }
+
     /// The uses that are owed: taken from the ledger and not yet written, including those of a flush that was cut off.
     #[must_use]
     pub fn owed_count(&self) -> i64 {
