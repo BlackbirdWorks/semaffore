@@ -71,11 +71,9 @@ impl fmt::Display for ApiKey {
 /// Compare two keys without stopping at the first difference (semaphore `keyindex.equal`). Only the length leaks.
 #[must_use]
 pub fn constant_time_eq(configured: &str, presented: &str) -> bool {
-    let (a, b) = (configured.as_bytes(), presented.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    // the comparison of a library: the compiler cannot make it stop at the first difference, and an accepted request
+    // pays no optimisation barrier per byte of its key
+    constant_time_eq::constant_time_eq(configured.as_bytes(), presented.as_bytes())
 }
 
 impl PartialEq for ApiKey {
