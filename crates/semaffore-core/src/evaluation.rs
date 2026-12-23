@@ -66,8 +66,13 @@ impl Batches {
         let trace = span.trace();
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
         let mut by_segments: Vec<(Arc<Segments>, Vec<&SegmentTerm>)> = Vec::new();
+        // a set with no term (the usual bulk case) must not cost a search per flag
+        let keys = keys.into_iter().take_while(|_| !set.terms.is_empty());
         for key in keys {
-            let (Some(segments), Some(terms)) = (set.segments_of(key), set.terms.get(key)) else {
+            let Some(terms) = set.terms.get(key) else {
+                continue;
+            };
+            let Some(segments) = set.segments_of(key) else {
                 continue;
             };
             match by_segments
@@ -97,6 +102,10 @@ impl Batches {
 
     fn lookup(&self, set: &FlagSetState, key: &str) -> &dyn SegmentLookup {
         let none: &dyn SegmentLookup = &Unprovided;
+        // one segments object for every flag: no search. A flag with no `segment()` term never asks its lookup
+        if set.flag_segments.is_empty() {
+            return self.groups.first().map_or(none, |(_, fetched)| fetched);
+        }
         set.segments_of(key)
             .and_then(|segments| {
                 self.groups
@@ -159,21 +168,25 @@ pub async fn evaluate_many_in<'a>(
 ) -> Vec<(&'a str, Outcome)> {
     let chosen = || {
         set.flags
-            .keys()
-            .filter(|key| wanted.is_empty() || wanted.contains(*key))
+            .iter()
+            .filter(|(key, _)| wanted.is_empty() || wanted.contains(*key))
     };
-    let batches = Batches::gather(set, chosen().map(String::as_str), ctx, span).await;
-    chosen()
-        .filter_map(|key| {
-            let flag = set.flags.get(key)?;
-            let outcome = evaluate(
-                flag,
-                key,
-                ctx,
-                EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
-            );
-            set.failures.note(&set.name, key, &outcome.rule_failures);
-            Some((key.as_str(), outcome))
-        })
-        .collect()
+    let keys = chosen().map(|(key, _)| key.as_str());
+    let batches = Batches::gather(set, keys, ctx, span).await;
+    let mut out = Vec::with_capacity(if wanted.is_empty() {
+        set.flags.len()
+    } else {
+        wanted.len().min(set.flags.len())
+    });
+    out.extend(chosen().map(|(key, flag)| {
+        let outcome = evaluate(
+            flag,
+            key,
+            ctx,
+            EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
+        );
+        set.failures.note(&set.name, key, &outcome.rule_failures);
+        (key.as_str(), outcome)
+    }));
+    out
 }

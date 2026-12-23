@@ -232,7 +232,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = crate::fold::lower(have);
+            let have = crate::fold::lowered(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
@@ -243,7 +243,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 | CompareOp::Gt
                 | CompareOp::Lt
                 | CompareOp::Ge
-                | CompareOp::Le => from_ordering(op, have.as_str().cmp(folded.as_str())),
+                | CompareOp::Le => from_ordering(op, have.as_ref().cmp(folded.as_str())),
             }
         }
         Literal::Int(want) => from_ordering(op, left.to_int()?.cmp(want)),
@@ -373,6 +373,23 @@ impl<'a> Resolved<'a> {
     }
 }
 
+/// The value of one attribute path, as [`Query::subjects`] gives it for a term.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::{EvalContext, subject_of};
+///
+/// let attributes = serde_json::Map::new();
+/// let ctx = EvalContext::new(&attributes, "user-1", false);
+/// let path = ["targetingKey".to_owned()];
+/// assert_eq!(subject_of(&ctx, &path), Some("user-1".into()));
+/// ```
+#[must_use]
+pub fn subject_of(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
+    resolve(ctx, path).ok().and_then(Resolved::json)
+}
+
 impl Query {
     /// The value of the attribute that each `segment()` term looks up, in the order of [`Query::terms`]; `None` for an
     /// attribute that is missing (or whose path fails).
@@ -380,7 +397,7 @@ impl Query {
     pub fn subjects(&self, ctx: &EvalContext<'_>) -> Vec<Option<Value>> {
         self.terms
             .iter()
-            .map(|term| resolve(ctx, &term.path).ok().and_then(Resolved::json))
+            .map(|term| subject_of(ctx, &term.path))
             .collect()
     }
 
