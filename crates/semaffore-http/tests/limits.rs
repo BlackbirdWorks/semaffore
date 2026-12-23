@@ -601,6 +601,115 @@ mod rows {
         server.task.await.expect("ends");
     }
 
+    const GOAWAY: u8 = 7;
+    const SETTINGS: u8 = 4;
+    const PING: u8 = 6;
+    const ACK: u8 = 1;
+
+    fn frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+        let length = u8::try_from(payload.len()).expect("short frame");
+        let mut frame = vec![0, 0, length, kind, flags, 0, 0, 0, stream];
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    /// How often the raw client pings.
+    const CLIENT_PING: Duration = Duration::from_millis(100);
+
+    /// A raw HTTP/2 client that pings and answers until the server closes. It sends one request once `ask_after` has
+    /// passed. When it was sent, and when the first GOAWAY arrived.
+    async fn idle_h2(
+        address: SocketAddr,
+        mut ask_after: Option<Duration>,
+    ) -> (Option<Duration>, Option<Duration>) {
+        let began = tokio::time::Instant::now();
+        let mut client = connect(address).await;
+        let mut hello = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        hello.extend(frame(SETTINGS, 0, 0, &[]));
+        client.write_all(&hello).await.expect("preface");
+        let (mut asked, mut goaway) = (None, None);
+        let mut next = CLIENT_PING;
+        let mut seen = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let mut reply = Vec::new();
+            tokio::select! {
+                () = tokio::time::sleep_until(began + next) => {
+                    reply = frame(PING, 0, 0, &[0; 8]);
+                    if ask_after.is_some_and(|after| began.elapsed() >= after) {
+                        ask_after = None;
+                        asked = Some(began.elapsed());
+                        // GET http://x/ok, from the static table of HPACK
+                        let block = [0x82, 0x86, 0x41, 1, b'x', 0x04, 3, b'/', b'o', b'k'];
+                        reply.extend(frame(1, 0x05, 1, &block));
+                    }
+                    next += CLIENT_PING;
+                }
+                read = client.read(&mut chunk) => match read {
+                    Ok(0) | Err(_) => return (asked, goaway),
+                    Ok(count) => seen.extend_from_slice(&chunk[..count]),
+                },
+            }
+            while let Some(&[a, b, c, kind, flags]) = seen.first_chunk::<5>() {
+                let end = 9 + usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+                if seen.len() < end {
+                    break;
+                }
+                if kind == SETTINGS && flags & ACK == 0 {
+                    reply.extend(frame(SETTINGS, ACK, 0, &[]));
+                } else if kind == PING && flags & ACK == 0 {
+                    reply.extend(frame(PING, ACK, 0, &seen[9..end]));
+                } else if kind == GOAWAY {
+                    goaway.get_or_insert_with(|| began.elapsed());
+                }
+                seen.drain(..end);
+            }
+            if !reply.is_empty() && client.write_all(&reply).await.is_err() {
+                return (asked, goaway);
+            }
+        }
+    }
+
+    /// Real time with a short limit, as the stalled h2 body above: the paused clock jumps over bytes that are still in
+    /// a socket. Only lower bounds on the times.
+    #[tokio::test]
+    async fn an_idle_h2_connection_gets_a_goaway_and_is_closed_at_the_idle_limit_despite_pings() {
+        struct Case {
+            name: &'static str,
+            ask_after: Option<Duration>,
+        }
+        let cases = [
+            Case {
+                name: "nothing is asked",
+                ask_after: None,
+            },
+            Case {
+                name: "a request restarts the limit",
+                ask_after: Some(Duration::from_secs(1)),
+            },
+        ];
+        let idle = Duration::from_secs(3);
+        for case in cases {
+            let server = start(Limits {
+                idle,
+                ..Limits::api(true, DEFAULT_DRAIN)
+            })
+            .await;
+            let (asked, goaway) = tokio::time::timeout(
+                Duration::from_secs(60),
+                idle_h2(server.address, case.ask_after),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{}: the connection stays open", case.name));
+            assert_eq!(asked.is_some(), case.ask_after.is_some(), "{}", case.name);
+            let goaway = goaway.unwrap_or_else(|| panic!("{}: no GOAWAY", case.name));
+            let from = asked.unwrap_or_default();
+            assert!(goaway >= from + idle, "{}: {goaway:?}", case.name);
+            drop(server.stop);
+            server.task.await.expect("ends");
+        }
+    }
+
     fn http_client(prior_knowledge: bool) -> reqwest::Client {
         let builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
         if prior_knowledge {

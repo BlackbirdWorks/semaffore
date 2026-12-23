@@ -22,7 +22,7 @@ use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
@@ -62,6 +62,8 @@ const H2_LOCAL_RESETS: usize = 1024;
 /// by default; a bounded value keeps a peer that vanished from holding a task.
 const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
+/// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
+const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
@@ -76,7 +78,8 @@ pub struct Limits {
     /// `net/http`. HTTP/2: per stream, as the `http2` server of Go, which resets the stream; here it is checked each
     /// time the body is polled, so a stream stalled on flow control is not reset by it.
     pub write: Option<Duration>,
-    /// Time a connection may stay silent between two requests.
+    /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
+    /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
@@ -622,6 +625,10 @@ struct Requests {
     /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
     /// has nothing to read.
     reader: AtomicWaker,
+    /// The connection speaks HTTP/2.
+    h2: AtomicBool,
+    /// Told when a request starts or ends and when the connection turns out to be HTTP/2.
+    changed: Notify,
 }
 
 impl Requests {
@@ -633,7 +640,14 @@ impl Requests {
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
+            h2: AtomicBool::new(false),
+            changed: Notify::new(),
         }
+    }
+
+    fn speaks_h2(&self) {
+        self.h2.store(true, Ordering::Release);
+        self.changed.notify_one();
     }
 
     fn arm_write(&self, until: tokio::time::Instant) {
@@ -681,6 +695,7 @@ impl Enter {
     fn new(connection: &Arc<Requests>, listener: &Arc<Flight>) -> Self {
         connection.active.fetch_add(1, Ordering::AcqRel);
         listener.requests.fetch_add(1, Ordering::AcqRel);
+        connection.changed.notify_one();
         Self {
             connection: Arc::clone(connection),
             listener: Arc::clone(listener),
@@ -757,6 +772,7 @@ impl Drop for Enter {
         self.connection.ended.fetch_add(1, Ordering::AcqRel);
         self.listener.requests.fetch_sub(1, Ordering::AcqRel);
         self.connection.reader.wake();
+        self.connection.changed.notify_one();
     }
 }
 
@@ -783,7 +799,7 @@ struct Guarded<S> {
     phase: Phase,
     timer: Pin<Box<Sleep>>,
     /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS, from the first four bytes otherwise. There
-    /// the idle limit holds while no stream is open, and any frame renews it.
+    /// no read deadline holds: the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
     /// The write limit being watched: the marker of its request, and its timer, until the response is flushed.
@@ -796,17 +812,9 @@ const H2_PREFACE_START: &[u8] = b"PRI ";
 
 impl<S> Guarded<S> {
     fn new(inner: S, requests: Arc<Requests>, limits: Limits, h2: Option<bool>) -> Self {
-        let phase = if h2 == Some(true) {
-            Phase::Waiting
+        if h2 == Some(true) {
+            requests.speaks_h2();
         } else {
-            Phase::Reading
-        };
-        let first = if h2 == Some(true) {
-            limits.idle
-        } else {
-            limits.read_header
-        };
-        if phase == Phase::Reading {
             requests.mark_read_from(tokio::time::Instant::now());
         }
         Self {
@@ -814,8 +822,8 @@ impl<S> Guarded<S> {
             requests,
             ended: 0,
             limits,
-            phase,
-            timer: Box::pin(tokio::time::sleep(first)),
+            phase: Phase::Reading,
+            timer: Box::pin(tokio::time::sleep(limits.read_header)),
             h2,
             sniffed: Vec::new(),
             write_seen: 0,
@@ -839,8 +847,8 @@ impl<S> Guarded<S> {
             self.h2 = Some(false);
         } else if seen == H2_PREFACE_START.len() {
             self.h2 = Some(true);
-            self.phase = Phase::Waiting;
             self.requests.read_from.store(0, Ordering::Release);
+            self.requests.speaks_h2();
         }
     }
 
@@ -873,6 +881,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        if self.h2 == Some(true) {
+            return Pin::new(&mut self.inner).poll_read(cx, buf);
+        }
         self.requests.reader.register(cx.waker());
         if self.requests.active.load(Ordering::Acquire) > 0 {
             self.phase = Phase::Busy;
@@ -893,20 +904,17 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                         let got = buf.filled().get(before..).unwrap_or_default().to_vec();
                         self.sniff(&got);
                     }
-                    if self.phase == Phase::Waiting {
-                        if self.h2 == Some(true) {
-                            let idle = self.limits.idle;
-                            self.arm(idle);
-                        } else {
-                            self.phase = Phase::Reading;
-                            self.requests.mark_read_from(tokio::time::Instant::now());
-                            let header = self.limits.read_header;
-                            self.arm(header);
-                        }
+                    if self.phase == Phase::Waiting && self.h2 != Some(true) {
+                        self.phase = Phase::Reading;
+                        self.requests.mark_read_from(tokio::time::Instant::now());
+                        let header = self.limits.read_header;
+                        self.arm(header);
                     }
                 }
                 Poll::Ready(read)
             }
+            // the preface has just arrived: the header deadline is over
+            Poll::Pending if self.h2 == Some(true) => Poll::Pending,
             Poll::Pending => match self.timer.as_mut().poll(cx) {
                 Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
                 Poll::Pending => Poll::Pending,
@@ -943,6 +951,29 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Resolves when an HTTP/2 connection has had no request for `limit`; never for HTTP/1.1. The count starts again with
+/// each request that ends, as the idle timer of the Go `http2` server.
+async fn idle_h2(requests: &Requests, limit: Duration) {
+    loop {
+        let changed = requests.changed.notified();
+        if requests.h2.load(Ordering::Acquire) && requests.active.load(Ordering::Acquire) == 0 {
+            let ended = requests.ended.load(Ordering::Acquire);
+            tokio::select! {
+                () = tokio::time::sleep(limit) => {
+                    if requests.active.load(Ordering::Acquire) == 0
+                        && requests.ended.load(Ordering::Acquire) == ended
+                    {
+                        return;
+                    }
+                }
+                () = changed => {}
+            }
+        } else {
+            changed.await;
+        }
     }
 }
 
@@ -998,6 +1029,7 @@ where
     } = served;
     let active = Arc::new(Requests::new());
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
+    let requests = Arc::clone(&active);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
         let mut service = service.clone();
         let entered = Enter::new(&active, &flight);
@@ -1059,6 +1091,18 @@ where
             connection.as_mut().graceful_shutdown();
             if let Err(error) = connection.as_mut().await {
                 tracing::debug!(error = %error, "a connection ended with an error");
+            }
+        }
+        () = idle_h2(&requests, limits.idle) => {
+            // the GOAWAY first, so a request sent at this moment is not lost; then a client that does not leave
+            connection.as_mut().graceful_shutdown();
+            tokio::select! {
+                ended = connection.as_mut() => {
+                    if let Err(error) = ended {
+                        tracing::debug!(error = %error, "a connection ended with an error");
+                    }
+                }
+                () = idle_h2(&requests, H2_GOAWAY_TIMEOUT) => {}
             }
         }
     }
