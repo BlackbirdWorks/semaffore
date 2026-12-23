@@ -223,7 +223,7 @@ pub struct Flusher {
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
     /// by the drain window leaves here what it had not finished, so [`Flusher::owed_count`] still tells of it.
     in_flight: AtomicI64,
-    /// The records of the flush that runs, for `/info`.
+    /// The records of the flush that runs that are neither settled nor kept yet, for `/info`.
     in_flight_records: AtomicU64,
     last_failed: AtomicBool,
     tracer: OnceLock<SharedTracer>,
@@ -295,19 +295,17 @@ impl Flusher {
     /// The state of the exporter, as of now.
     #[must_use]
     pub fn state(&self) -> ExporterState {
-        let owed = self
-            .owed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len();
-        let parked: usize = self
-            .parked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        // both held: a record moves from the flush to one of them under its lock, so it is seen once
+        let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = parked
             .iter()
-            .map(|chunk| chunk.records.len())
-            .sum();
-        let queued = u64::try_from(owed.saturating_add(parked)).unwrap_or(u64::MAX);
+            .fold(owed.len(), |n, chunk| n.saturating_add(chunk.records.len()));
+        let queued = u64::try_from(kept)
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.in_flight_records.load(Ordering::Relaxed));
+        drop(parked);
+        drop(owed);
         let read_only = self.read_only.load(Ordering::Relaxed);
         ExporterState {
             name: self.name.clone(),
@@ -317,7 +315,7 @@ impl Flusher {
                 (true, true) => "readOnly",
                 (true, false) => "other",
             },
-            queued: queued.saturating_add(self.in_flight_records.load(Ordering::Relaxed)),
+            queued,
             usage_lost: self.stats.lost.load(Ordering::Relaxed),
             read_only,
         }
@@ -387,6 +385,8 @@ impl Flusher {
     fn release(&self, records: &[UsageRecord]) {
         let total = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
         self.in_flight.fetch_sub(total, Ordering::Relaxed);
+        let count = u64::try_from(records.len()).unwrap_or(u64::MAX);
+        self.in_flight_records.fetch_sub(count, Ordering::Relaxed);
     }
 
     /// The chunks whose answer was lost in an earlier flush: ask the store before anything of their flag set is sent.

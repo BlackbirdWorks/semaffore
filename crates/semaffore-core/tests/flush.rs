@@ -675,3 +675,106 @@ async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledge
         assert_eq!(flusher.owed_count(), case.want, "{}", case.name);
     }
 }
+
+/// A sink that loses the answer for the flag set "lost", refuses "refused", holds "held" until `gate` has a permit and
+/// writes the others.
+struct Gated {
+    holding: tokio::sync::Notify,
+    gate: tokio::sync::Semaphore,
+}
+
+impl UsageSink for Gated {
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            match records.first().map(|r| r.flag_set.as_str()) {
+                Some("lost") => Err(UsageError::Lost(AttemptId(1))),
+                Some("refused") => Err(UsageError::Refused),
+                Some("held" | "zz-held") => {
+                    self.holding.notify_one();
+                    let _open = self.gate.acquire().await;
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async { Settlement::Unknown })
+    }
+}
+
+/// `queued` of `/info` is what the relay still owes (semaphore: handed less exported and dropped), each record once,
+/// also while a flush runs.
+#[tokio::test(start_paused = true)]
+async fn queued_counts_each_record_that_is_still_owed_once() {
+    struct Case {
+        name: &'static str,
+        // the flag sets and their numbers of flags, in the order in which they are sent
+        sets: &'static [(&'static str, usize)],
+        during: u64,
+        after: u64,
+    }
+    let cases = [
+        Case {
+            name: "a written chunk is not queued",
+            sets: &[("a", 3), ("held", 2)],
+            during: 2,
+            after: 0,
+        },
+        Case {
+            name: "a parked chunk and the chunk handed back behind it are queued once",
+            sets: &[("held", 2), ("lost", FLAGS_PER_CHUNK + 1)],
+            during: FLAGS_PER_CHUNK as u64 + 3,
+            after: FLAGS_PER_CHUNK as u64 + 1,
+        },
+        Case {
+            name: "a dropped chunk is not queued",
+            sets: &[("refused", 4), ("held", 2)],
+            during: 2,
+            after: 0,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(Gated {
+            holding: tokio::sync::Notify::new(),
+            gate: tokio::sync::Semaphore::new(0),
+        });
+        let waiter = Arc::new(ManualWaiter::new());
+        // two retries of the lost answer
+        waiter.tick();
+        waiter.tick();
+        let flusher = Arc::new(Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            sink.clone(),
+            quick_retry(),
+        ));
+        // "held" is sent after the sets that must be settled before the state is read
+        let held = if case.sets.iter().any(|(set, _)| *set > "held") {
+            "zz-held"
+        } else {
+            "held"
+        };
+        for (set, flags) in case.sets {
+            let set = if *set == "held" { held } else { set };
+            for n in 0..*flags {
+                ledger.count(set, &format!("flag-{n:05}"), 10);
+            }
+        }
+        let flush = {
+            let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
+            tokio::spawn(async move { flusher.flush(&*waiter).await })
+        };
+        sink.holding.notified().await;
+        assert_eq!(flusher.state().queued, case.during, "during: {}", case.name);
+        sink.gate.add_permits(1);
+        flush.await.unwrap();
+        assert_eq!(flusher.state().queued, case.after, "after: {}", case.name);
+    }
+}
