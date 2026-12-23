@@ -143,10 +143,12 @@ impl Lru {
             self.order.remove(&tick);
             return None;
         }
-        self.order.remove(&entry.tick);
+        // the place in the order moves with its string, so a hit allocates nothing
+        let held = self.order.remove(&entry.tick);
         self.tick = self.tick.saturating_add(1);
         entry.tick = self.tick;
-        self.order.insert(self.tick, id.to_owned());
+        self.order
+            .insert(self.tick, held.unwrap_or_else(|| id.to_owned()));
         Some(entry.state)
     }
 
