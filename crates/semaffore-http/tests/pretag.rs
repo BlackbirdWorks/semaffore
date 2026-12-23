@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Flags};
@@ -187,12 +187,13 @@ impl Relay {
             headers.insert(header::IF_NONE_MATCH, tag);
         }
         let before = self.memo.hits();
+        let mut request = Request::new(Body::from(ask.body.to_owned()));
+        *request.headers_mut() = headers;
         let response = evaluate_bulk(
             State(self.state.clone()),
             Uri::from_static("/ofrep/v1/evaluate/flags"),
             Some(Extension(trace)),
-            headers,
-            Body::from(ask.body.to_owned()),
+            request,
         )
         .await;
         let status = response.status();
