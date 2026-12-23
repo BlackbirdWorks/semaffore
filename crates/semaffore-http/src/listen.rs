@@ -2,9 +2,11 @@
 //!
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -22,7 +24,7 @@ use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
@@ -124,6 +126,7 @@ pub struct TlsListener {
     waiter: Arc<dyn Waiter>,
     interval: Duration,
     handshake_timeout: Duration,
+    max_pending: usize,
     failures: Arc<AtomicU64>,
 }
 
@@ -136,6 +139,7 @@ impl TlsListener {
             waiter,
             interval: DEFAULT_INTERVAL,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            max_pending: MAX_PENDING_HANDSHAKES,
             failures: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -147,22 +151,52 @@ impl TlsListener {
         self
     }
 
-    /// How many handshakes did not complete (a client that is not TLS, that is too slow, or that the configuration
-    /// refuses). The counter is shared: read it while the listener runs.
+    /// How many handshakes may be in progress at once, 1024 without this call. One more closes the oldest of them.
+    #[must_use]
+    pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
+        self.max_pending = count.get();
+        self
+    }
+
+    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed for a newer
+    /// one, or that the configuration refuses). The counter is shared: read it while the listener runs.
     #[must_use]
     pub fn failures(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.failures)
     }
 }
 
-/// Handshakes in progress at once on a TLS listener; the next connection waits in the accept queue of the kernel. Go has
-/// no cap and pays in memory instead; here a flood of idle connects can hold every slot for the handshake time, and a
-/// real client waits in the queue meanwhile. The cap is the bound on memory and tasks.
+/// Handshakes in progress at once on a TLS listener, the bound on their memory and tasks. Go has no cap and pays in
+/// memory instead; here the oldest handshake still waiting is closed for a new connection, so silent connections do not
+/// keep a real client out.
 const MAX_PENDING_HANDSHAKES: usize = 1024;
+
+/// The handshakes of a listener, oldest first; a sender whose handshake ended is closed.
+#[derive(Default)]
+struct Handshakes(VecDeque<oneshot::Sender<()>>);
+
+impl Handshakes {
+    /// Takes one more handshake, of `max` at once; the receiver is told when it has to make room.
+    fn admit(&mut self, max: usize) -> oneshot::Receiver<()> {
+        if self.0.len() >= max {
+            self.0.retain(|handshake| !handshake.is_closed());
+        }
+        while self.0.len() >= max {
+            let Some(oldest) = self.0.pop_front() else {
+                break;
+            };
+            // one that ended since the look needs no word
+            let _ = oldest.send(());
+        }
+        let (evict, evicted) = oneshot::channel();
+        self.0.push_back(evict);
+        evicted
+    }
+}
 
 /// How one accepted connection starts.
 struct Entry {
-    pending: Arc<Semaphore>,
+    max_pending: usize,
     acceptor: TlsAcceptor,
     timeout: Duration,
     failures: Arc<AtomicU64>,
@@ -176,8 +210,8 @@ enum Handshake {
 }
 
 impl Entry {
-    async fn accept(&self, mut stream: TcpStream) -> Handshake {
-        let outcome = tokio::time::timeout(self.timeout, async {
+    async fn accept(&self, mut stream: TcpStream, evicted: oneshot::Receiver<()>) -> Handshake {
+        let handshake = tokio::time::timeout(self.timeout, async {
             let Ok((http, seen)) = speaks_http(&mut stream).await else {
                 return Handshake::Failed;
             };
@@ -191,11 +225,16 @@ impl Entry {
                 .accept(replay)
                 .await
                 .map_or(Handshake::Failed, |tls| Handshake::Done(Box::new(tls)))
-        })
-        .await;
+        });
+        let outcome = tokio::select! {
+            biased;
+            // the listener that stops drops the senders, which is no eviction
+            Ok(()) = evicted => None,
+            outcome = handshake => outcome.ok(),
+        };
         match outcome {
-            Ok(Handshake::Done(tls)) => Handshake::Done(tls),
-            Ok(Handshake::Failed) | Err(_) => {
+            Some(Handshake::Done(tls)) => Handshake::Done(tls),
+            Some(Handshake::Failed) | None => {
                 self.failures.fetch_add(1, Ordering::Relaxed);
                 // nothing of the peer: not its address, not its bytes
                 tracing::debug!("a tls handshake did not complete");
@@ -353,7 +392,7 @@ where
 {
     let config = tls.identity.server_config()?;
     let entry = Arc::new(Entry {
-        pending: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
+        max_pending: tls.max_pending,
         acceptor: TlsAcceptor::from(config),
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
@@ -399,26 +438,21 @@ where
     let (drain, drained) = watch::channel(false);
     let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
+    let mut handshakes = Handshakes::default();
     let mut shutdown = pin!(shutdown);
     loop {
-        // a TLS connection is taken from the queue only when a handshake slot is free
-        let mut slot = match &entry {
-            Some(entry) => tokio::select! {
-                () = &mut shutdown => break,
-                permit = Arc::clone(&entry.pending).acquire_owned() => permit.ok(),
-                Some(_) = connections.join_next() => continue,
-            },
-            None => None,
-        };
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    let secured = entry
+                        .as_ref()
+                        .map(|entry| (Arc::clone(entry), handshakes.admit(entry.max_pending)));
                     connections.spawn(connection(
                         stream,
                         peer,
                         service.clone(),
-                        entry.clone().zip(slot.take()),
+                        secured,
                         Served {
                             flight: Arc::clone(&flight),
                             limits,
@@ -445,7 +479,6 @@ where
             },
             Some(_) = connections.join_next() => {}
         }
-        drop(slot);
     }
     drop(listener);
     let _ = drain.send(true);
@@ -479,7 +512,7 @@ async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
     service: S,
-    entry: Option<(Arc<Entry>, OwnedSemaphorePermit)>,
+    entry: Option<(Arc<Entry>, oneshot::Receiver<()>)>,
     served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -499,9 +532,8 @@ async fn connection<S>(
             };
             run(builder, conn, service, served).await;
         }
-        Some((entry, slot)) => {
-            let handshake = entry.accept(stream).await;
-            drop(slot);
+        Some((entry, evicted)) => {
+            let handshake = entry.accept(stream, evicted).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };

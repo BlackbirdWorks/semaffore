@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod rows {
     use std::net::SocketAddr;
+    use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::time::Duration;
@@ -164,12 +165,24 @@ mod rows {
         clock: Arc<FixedAt>,
         gate: Option<Arc<Gate>>,
     ) -> Running {
+        start_bounded(settings, (handshake, 1024), clock, gate).await
+    }
+
+    /// [`start`] with a bound on the handshakes in progress: their time and their number.
+    async fn start_bounded(
+        settings: TlsSettings,
+        (handshake, pending): (Duration, usize),
+        clock: Arc<FixedAt>,
+        gate: Option<Arc<Gate>>,
+    ) -> Running {
         let registry = Arc::new(CertRegistry::default());
         let identity = Identity::load(settings, Arc::clone(&registry), clock)
             .await
             .expect("identity");
         let waiter = Arc::new(ManualWaiter::new());
-        let tls = TlsListener::new(identity, waiter.clone()).with_handshake_timeout(handshake);
+        let tls = TlsListener::new(identity, waiter.clone())
+            .with_handshake_timeout(handshake)
+            .with_max_pending_handshakes(NonZeroUsize::new(pending).expect("a count"));
         let failures = tls.failures();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
@@ -418,6 +431,39 @@ mod rows {
             .await
             .expect("answer");
         assert_eq!(answer.status(), 200);
+        running.stop().await;
+    }
+
+    // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
+    #[tokio::test]
+    async fn a_full_set_of_silent_handshakes_loses_its_oldest_to_a_new_client() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start_bounded(
+            settings(files.source(), true, false),
+            (BOUND * 10, 2),
+            clock(),
+            None,
+        )
+        .await;
+        let mut oldest = TcpStream::connect(running.address).await.expect("connect");
+        let newer = TcpStream::connect(running.address).await.expect("connect");
+        let client = client(&authority.pem, running.address, false);
+        let url = format!("https://localhost:{}/ping", running.address.port());
+        let answer = tokio::time::timeout(BOUND, client.get(url).send())
+            .await
+            .expect("not kept waiting")
+            .expect("answer");
+        assert_eq!(answer.status(), 200);
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(BOUND, oldest.read_to_end(&mut rest))
+            .await
+            .expect("the oldest is closed");
+        assert!(matches!(read, Ok(0)), "{read:?}");
+        assert_eq!(running.failures.load(Ordering::Relaxed), 1);
+        let kept = newer.try_read(&mut [0_u8; 1]).map_err(|error| error.kind());
+        assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
         running.stop().await;
     }
 
