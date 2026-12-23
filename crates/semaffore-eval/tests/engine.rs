@@ -1,5 +1,7 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use jiff::Timestamp;
 use semaffore_config::{Flag, Flags};
 use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, RuleFailure, evaluate};
@@ -448,5 +450,44 @@ f:
     let unnamed = answer("guest");
     for role in ["admin", "staff"] {
         assert!(std::ptr::eq(answer(role), unnamed), "{role}");
+    }
+}
+
+/// A clock that counts how often it is read.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Clock for Counted {
+    fn now(&self) -> Timestamp {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Timestamp::UNIX_EPOCH
+    }
+}
+
+/// As semaphore does (`internal_flag.go`): the date is read once for each flag that depends on it, so there is no one
+/// instant for a whole answer, and a flag with no date to compare reads no clock.
+#[test]
+fn only_a_flag_that_depends_on_the_date_reads_the_clock() {
+    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let tester = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(r#"{"role":"tester"}"#).unwrap(),
+        ..Context::default()
+    };
+    let cases = [
+        ("static", 0),
+        ("ruled", 0),
+        ("split", 0),
+        ("off", 0),
+        ("progressive", 1),
+        ("scheduled", 1),
+        ("experiment", 1),
+    ];
+    for (name, want) in cases {
+        let flag = prepared(flags.get(name).unwrap());
+        let clock = Counted::default();
+        let inputs = EvalInputs::new(&clock, &semaffore_rules::NoSegments);
+        let _ = evaluate(&flag, name, &tester, inputs);
+        assert_eq!(clock.0.load(Ordering::Relaxed), want, "{name}");
     }
 }

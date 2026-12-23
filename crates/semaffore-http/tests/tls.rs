@@ -9,13 +9,16 @@ mod rows {
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::time::Duration;
 
-    use axum::Router;
+    use axum::extract::ConnectInfo;
     use axum::routing::get;
+    use axum::{Extension, Router};
     use jiff::Timestamp;
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
-    use semaffore_http::listen::{DEFAULT_DRAIN, Limits, TlsListener, serve_tls};
+    use semaffore_http::listen::{
+        DEFAULT_DRAIN, Limits, NoDelay, TlsListener, serve_any, serve_tls,
+    };
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
         TlsSettings,
@@ -355,6 +358,103 @@ mod rows {
                 (Err(error), Some(_)) => panic!("{}: {error:?}", case.name),
             }
             running.stop().await;
+        }
+    }
+
+    /// The peer port of the connection and whether its socket has `TCP_NODELAY`.
+    async fn socket(
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        no_delay: Option<Extension<NoDelay>>,
+    ) -> String {
+        format!("{} {}", peer.port(), no_delay.is_some())
+    }
+
+    #[tokio::test]
+    async fn every_accepted_socket_sends_without_delay() {
+        struct Case {
+            name: &'static str,
+            tls: bool,
+            h2: bool,
+        }
+        let cases = [
+            Case {
+                name: "TLS, HTTP/1.1",
+                tls: true,
+                h2: false,
+            },
+            Case {
+                name: "TLS, HTTP/2",
+                tls: true,
+                h2: true,
+            },
+            Case {
+                name: "cleartext, HTTP/1.1",
+                tls: false,
+                h2: false,
+            },
+            Case {
+                name: "cleartext, HTTP/2",
+                tls: false,
+                h2: true,
+            },
+        ];
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        for case in cases {
+            let files = Files::new(&cert, &key);
+            let identity = Identity::load(
+                settings(files.source(), true, false),
+                Arc::new(CertRegistry::default()),
+                clock(),
+            )
+            .await
+            .expect("identity");
+            let tls = case
+                .tls
+                .then(|| TlsListener::new(identity, Arc::new(ManualWaiter::new())));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("address");
+            let (stop, stopped) = oneshot::channel::<()>();
+            let task = tokio::spawn(serve_any(
+                listener,
+                Router::new().route("/socket", get(socket)),
+                tls,
+                Limits::api(true, DEFAULT_DRAIN),
+                async {
+                    let _ = stopped.await;
+                },
+            ));
+            let builder = reqwest::Client::builder()
+                .add_root_certificate(
+                    reqwest::Certificate::from_pem(authority.pem.as_bytes()).expect("ca"),
+                )
+                .resolve("localhost", address);
+            let client = match (case.tls, case.h2) {
+                (_, false) => builder.http1_only(),
+                (true, true) => builder,
+                (false, true) => builder.http2_prior_knowledge(),
+            }
+            .build()
+            .expect("client");
+            let scheme = if case.tls { "https" } else { "http" };
+            let url = format!("{scheme}://localhost:{}/socket", address.port());
+            let mut answers = Vec::new();
+            for _ in 0..3 {
+                let response = client.get(&url).send().await.expect("answer");
+                let h2 = response.version() == reqwest::Version::HTTP_2;
+                assert_eq!(h2, case.h2, "{}", case.name);
+                answers.push(response.text().await.expect("body"));
+            }
+            let first = answers.first().cloned().unwrap_or_default();
+            assert!(first.ends_with(" true"), "{}: {first}", case.name);
+            assert_eq!(answers, vec![first; 3], "{}: one connection", case.name);
+            drop(client);
+            let _ = stop.send(());
+            tokio::time::timeout(BOUND, task)
+                .await
+                .expect("the listener ends")
+                .expect("task")
+                .expect("served");
         }
     }
 
