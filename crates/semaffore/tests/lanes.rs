@@ -1657,11 +1657,7 @@ async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_i
     rig.tick_until("the later place loses", || rig.serves("z").is_none())
         .await;
     doubles[1].put("f.yaml", "{");
-    let before = rig.status.passes();
-    rig.tick_until("both places read", || {
-        rig.status.passes() >= before.saturating_add(4)
-    })
-    .await;
+    rig.all_read(&doubles).await;
     doubles[0].files().remove("sets/x.yaml");
     rig.tick_until("the key is free", || rig.serves("z").is_some())
         .await;
@@ -1711,11 +1707,7 @@ async fn a_losing_build_is_served_with_its_own_date() {
     doubles[1].put("f.yaml", "{");
     doubles[1].hang.store(false, Ordering::SeqCst);
     rig.bound.tick();
-    let before = rig.status.passes();
-    rig.tick_until("both places read", || {
-        rig.status.passes() >= before.saturating_add(4)
-    })
-    .await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), Some(2), "what was served stays");
     assert_eq!(date(), Some(1_700_000_000), "with its date");
     rig.stopped().await;
@@ -1759,11 +1751,7 @@ async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept()
     rig.tick_until("the later place serves x", || rig.serves("x") == Some(2))
         .await;
     doubles[1].put("f.yaml", "{");
-    let before = rig.status.passes();
-    rig.tick_until("both places read", || {
-        rig.status.passes() >= before.saturating_add(4)
-    })
-    .await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("x"), Some(2), "the last good content");
     rig.stopped().await;
 }
@@ -2178,11 +2166,7 @@ async fn a_losing_build_is_not_taken_over_by_a_new_place() {
     doubles[0].files().remove("sets/x.yaml");
     rig.tick_until("the winner is gone", || rig.serves("x").is_none())
         .await;
-    let before = rig.status.passes();
-    rig.tick_until("both places read", || {
-        rig.status.passes() >= before.saturating_add(4)
-    })
-    .await;
+    rig.all_read(&doubles).await;
     assert_eq!(
         rig.serves("z"),
         Some(1),
@@ -2207,21 +2191,14 @@ async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
     doubles[1].put("f.yaml", TWO);
     rig.tick_until("the later place loses", || rig.serves("y").is_none())
         .await;
-    let both_read = async || {
-        let before = rig.status.passes();
-        rig.tick_until("both places read", || {
-            rig.status.passes() >= before.saturating_add(4)
-        })
-        .await;
-    };
-    both_read().await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), None, "the earlier place has the key");
     doubles[1].put("f.yaml", "{");
-    both_read().await;
+    rig.all_read(&doubles).await;
     doubles[0].files().remove("sets/x.yaml");
     rig.tick_until("the winner is gone", || rig.serves("x").is_none())
         .await;
-    both_read().await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), None, "nothing was ever served for z");
     rig.stopped().await;
 }
@@ -2260,11 +2237,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     doubles[1].let_go();
     rig.passes(before.saturating_add(1)).await;
     assert_eq!(rig.serves("z"), Some(2), "the pass does not take it back");
-    let before = rig.status.passes();
-    rig.tick_until("both places read", || {
-        rig.status.passes() >= before.saturating_add(4)
-    })
-    .await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), Some(2), "and it is what was served");
     rig.stopped().await;
 }
@@ -2352,30 +2325,23 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         rig.passes(u64::try_from(doubles.len()).unwrap_or_default())
             .await;
         assert_eq!(rig.serves("z"), Some(2), "{}: served", case.name);
-        let both_read = async || {
-            let before = rig.status.passes();
-            rig.tick_until("every place read", || {
-                rig.status.passes() >= before.saturating_add(4)
-            })
-            .await;
-        };
         // the winner is the smaller object key, for a winner in the same place
         // its flag key is one of the loser's, which two public flag sets claim
         winner.put("w.yaml", ONE);
         winner.put("sets/a.yaml", &text(case.winner));
         // the claim is taken before the loser changes: what it holds from here on is never served
-        both_read().await;
+        rig.all_read(&doubles).await;
         loser.put("g.yaml", &other.replace("other", "changed"));
         loser.put("f.yaml", TWO);
         if let Some(losing) = case.losing {
             loser.put("sets/x.yaml", &text(losing));
         }
-        both_read().await;
+        rig.all_read(&doubles).await;
         loser.put("f.yaml", "{");
         loser.put("g.yaml", "{");
-        both_read().await;
+        rig.all_read(&doubles).await;
         winner.files().remove("sets/a.yaml");
-        both_read().await;
+        rig.all_read(&doubles).await;
         assert_eq!(rig.serves("z"), case.want, "{}", case.name);
         rig.stopped().await;
     }
@@ -2412,16 +2378,9 @@ async fn a_build_served_before_an_earlier_place_claims_is_kept() {
     })
     .await;
     doubles[1].put("f.yaml", "{");
-    let both_read = async || {
-        let before = rig.status.passes();
-        rig.tick_until("both places read", || {
-            rig.status.passes() >= before.saturating_add(4)
-        })
-        .await;
-    };
-    both_read().await;
+    rig.all_read(&doubles).await;
     doubles[0].files().remove("sets/x.yaml");
-    both_read().await;
+    rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), Some(2), "what was served before the loss");
     rig.stopped().await;
 }
@@ -2489,13 +2448,6 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
             doubles[1].put(key, text);
         }
         let rig = Rig::start(&doubles);
-        let both_read = async || {
-            let before = rig.status.passes();
-            rig.tick_until("both places read", || {
-                rig.status.passes() >= before.saturating_add(4)
-            })
-            .await;
-        };
         rig.passes(2).await;
         let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
         doubles[0].put("w.yaml", &three);
@@ -2505,11 +2457,11 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
         );
         rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
             .await;
-        both_read().await;
+        rig.all_read(&doubles).await;
         for (key, text) in &case.newer {
             doubles[1].put(key, text);
         }
-        both_read().await;
+        rig.all_read(&doubles).await;
         if let Some(file) = case.broken {
             doubles[1].put(file, "{");
         }
@@ -2537,7 +2489,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
             "{}: the pass that overlapped",
             case.name
         );
-        both_read().await;
+        rig.all_read(&doubles).await;
         assert!((case.is_newer)(&rig), "{}: the passes after it", case.name);
         rig.stopped().await;
     }
@@ -2581,30 +2533,24 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
             doubles[1].files().remove("sets/x.yaml");
         }
         let rig = Rig::start(&doubles);
-        let both_read = async || {
-            let before = rig.status.passes();
-            rig.tick_until("both places read", || {
-                rig.status.passes() >= before.saturating_add(4)
-            })
-            .await;
-        };
-        both_read().await;
+        rig.all_read(&doubles).await;
         doubles[0].put("sets/x.yaml", &winner);
         rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
             .await;
         doubles[1].put("sets/x.yaml", &z);
-        both_read().await;
+        rig.all_read(&doubles).await;
         doubles[1].put("f.yaml", TWO);
-        both_read().await;
+        rig.all_read(&doubles).await;
         // the next version is not read: the request limit cuts the pass
         *doubles[1]
             .read_fails
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
         doubles[1].put("f.yaml", &three);
-        both_read().await;
+        // the request limit then holds the listing of that place back too: only the winner's place is waited for
+        rig.all_read(&doubles[..1]).await;
         doubles[0].files().remove("sets/x.yaml");
-        both_read().await;
+        rig.all_read(&doubles[..1]).await;
         assert_eq!(
             rig.serves("z"),
             Some(2),
@@ -2699,11 +2645,18 @@ impl Rig {
         self.passes(before.saturating_add(1)).await;
     }
 
-    /// Ticks enough for every place to be read again.
-    async fn all_read(&self) {
-        let before = self.status.passes();
+    /// Tick until the place of each double has ended a pass that started after this call: it listed twice more, and a
+    /// lane starts a pass only once the one before is delivered. A count of passes alone may all be of one place.
+    async fn all_read(&self, doubles: &[Arc<Double>]) {
+        let want: Vec<u64> = doubles
+            .iter()
+            .map(|d| d.lists().saturating_add(2))
+            .collect();
         self.tick_until("every place read", || {
-            self.status.passes() >= before.saturating_add(4)
+            doubles
+                .iter()
+                .zip(&want)
+                .all(|(d, want)| d.lists() >= *want)
         })
         .await;
     }
@@ -2766,9 +2719,9 @@ async fn a_child_file_never_stands_in_for_another_flag_set_file() {
         rig.passes(1).await;
         assert!(rig.serves("z").is_some(), "{}: the first file", case.name);
         double.put(case.child, "{");
-        rig.all_read().await;
+        rig.all_read(&[Arc::clone(&double)]).await;
         double.files().remove("sets/a.yaml");
-        rig.all_read().await;
+        rig.all_read(&[Arc::clone(&double)]).await;
         assert_eq!(rig.serves("z"), case.want, "{}", case.name);
         rig.stopped().await;
     }
@@ -2788,7 +2741,7 @@ async fn a_released_build_keeps_its_own_segment_provider() {
     let rig = Rig::start(&doubles);
     rig.passes(2).await;
     doubles[1].put("sets/x.yaml", &z);
-    rig.all_read().await;
+    rig.all_read(&doubles).await;
     rig.hold_pass(&doubles[1]).await;
     doubles[1].put("f.yaml", "{");
     doubles[1].put("seg/s.yaml", &SEGMENTS.replace("name: s", "name: before"));
@@ -2825,7 +2778,7 @@ async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
     doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
     rig.tick_until("the second place loses", || rig.serves("z").is_none())
         .await;
-    rig.all_read().await;
+    rig.all_read(&doubles).await;
     rig.hold_pass(&doubles[1]).await;
     doubles[1].put("sets/x.yaml", "{");
     doubles[0].files().remove("sets/x.yaml");
@@ -2887,7 +2840,7 @@ async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build()
         } else {
             doubles[1].put("sets/x.yaml", &z);
         }
-        rig.all_read().await;
+        rig.all_read(&doubles).await;
         rig.hold_pass(&doubles[1]).await;
         for (key, text) in &case.changes {
             doubles[1].put(key, text);
@@ -2915,7 +2868,7 @@ async fn a_held_build_hands_on_what_the_release_served() {
     doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
     rig.tick_until("the later place loses", || rig.serves("z").is_none())
         .await;
-    rig.all_read().await;
+    rig.all_read(&doubles).await;
     rig.hold_pass(&doubles[1]).await;
     let third = format!("{}##\n", with_key("z", THIRD_KEY, "f.yaml"));
     doubles[1].put("sets/x.yaml", &third);
