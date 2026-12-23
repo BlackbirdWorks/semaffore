@@ -15,6 +15,13 @@ use semaffore_core::usage::{
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 
+/// One answer of one flag, counted as a published flag set counts it.
+fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
 fn flusher(
     ledger: &Arc<UsageLedger>,
     sink: &Arc<MemoryUsageSink>,
@@ -41,15 +48,15 @@ async fn a_tick_flushes_and_the_stop_flushes_once_more() {
         let (flusher, waiter) = (Arc::clone(&flusher), Arc::clone(&waiter));
         tokio::spawn(async move { flusher.run(&*waiter, stopped).await })
     };
-    ledger.count("tenant", "a", 100);
-    ledger.count("tenant", "a", 101);
+    count(&ledger, "tenant", "a", 100);
+    count(&ledger, "tenant", "a", 101);
     waiter.tick();
     // the second flush of the loop is the drain: wait for the first through the stats, bounded by the test timeout
     while flusher.stats().chunks() == 0 {
         tokio::task::yield_now().await;
     }
     assert_eq!(total(&sink, "tenant", "a"), 2, "flush on tick");
-    ledger.count("tenant", "b", 102);
+    count(&ledger, "tenant", "b", 102);
     stop.send(true).unwrap();
     task.await.unwrap();
     assert_eq!(total(&sink, "tenant", "b"), 1, "the shutdown flush");
@@ -69,7 +76,7 @@ async fn a_flag_set_is_cut_into_chunks_of_500_flags() {
     ];
     for (set, flags) in rows {
         for n in 0..flags {
-            ledger.count(set, &format!("flag-{n:05}"), 10);
+            count(&ledger, set, &format!("flag-{n:05}"), 10);
         }
     }
     flusher.flush(&waiter).await;
@@ -100,8 +107,8 @@ async fn a_read_only_refusal_stops_the_flush_and_keeps_the_counts_owed() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let flusher = flusher(&ledger, &sink, FlushSettings::default());
-    ledger.count("one", "a", 5);
-    ledger.count("two", "b", 6);
+    count(&ledger, "one", "a", 5);
+    count(&ledger, "two", "b", 6);
     sink.script([Err(UsageError::ReadOnly)]);
     flusher.flush(&waiter).await;
     assert!(
@@ -111,13 +118,13 @@ async fn a_read_only_refusal_stops_the_flush_and_keeps_the_counts_owed() {
     assert_eq!(flusher.stats().read_only(), 1);
     assert_eq!(waiter.waits(), 0, "no retry loop on a read-only refusal");
     // the endpoint accepts writes again: every count that was owed arrives, with the new ones
-    ledger.count("one", "a", 9);
+    count(&ledger, "one", "a", 9);
     flusher.flush(&waiter).await;
     assert_eq!(total(&sink, "one", "a"), 2);
     assert_eq!(total(&sink, "two", "b"), 1);
     assert_eq!(flusher.stats().dropped(), 0);
     // the second refusal is counted, the state is told once (the flag is read back through the counter)
-    ledger.count("one", "a", 10);
+    count(&ledger, "one", "a", 10);
     sink.script([Err(UsageError::ReadOnly), Err(UsageError::ReadOnly)]);
     flusher.flush(&waiter).await;
     flusher.flush(&waiter).await;
@@ -161,7 +168,7 @@ async fn an_unavailable_store_is_retried_then_kept_or_dropped_as_configured() {
             ..FlushSettings::default()
         };
         let flusher = flusher(&ledger, &sink, settings);
-        ledger.count("s", "a", 1);
+        count(&ledger, "s", "a", 1);
         sink.script([Err(UsageError::Unavailable); 3]);
         // two backoffs between three attempts: the test lets them resolve
         waiter.tick();
@@ -180,8 +187,8 @@ async fn a_batch_the_store_refuses_for_good_is_dropped_once() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let flusher = flusher(&ledger, &sink, FlushSettings::default());
-    ledger.count("s", "a", 1);
-    ledger.count("s", "a", 2);
+    count(&ledger, "s", "a", 1);
+    count(&ledger, "s", "a", 2);
     sink.script([Err(UsageError::Refused)]);
     flusher.flush(&waiter).await;
     flusher.flush(&waiter).await;
@@ -198,7 +205,7 @@ async fn an_applied_batch_with_refused_counts_is_not_sent_again_and_drops_only_t
     let waiter = ManualWaiter::new();
     let flusher = flusher(&ledger, &sink, quick_retry());
     for at in 1..=5 {
-        ledger.count("s", "a", at);
+        count(&ledger, "s", "a", at);
     }
     sink.script([Err(UsageError::PartlyRefused(2))]);
     flusher.flush(&waiter).await;
@@ -272,9 +279,9 @@ async fn a_lost_answer_is_settled_by_the_marker_before_any_resend() {
         let sink = Arc::new(MemoryUsageSink::new());
         let waiter = Arc::new(ManualWaiter::new());
         let flusher = flusher(&ledger, &sink, quick_retry());
-        ledger.count("s", "a", 100);
-        ledger.count("s", "a", 101);
-        ledger.count("s", "a", 102);
+        count(&ledger, "s", "a", 100);
+        count(&ledger, "s", "a", 101);
+        count(&ledger, "s", "a", 102);
         if row.applied {
             sink.apply_when_lost();
         }
@@ -300,7 +307,7 @@ async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = Arc::new(ManualWaiter::new());
     let flusher = flusher(&ledger, &sink, quick_retry());
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     sink.apply_when_lost();
     sink.script([Err(UsageError::Lost(AttemptId(1)))]);
     sink.settlements([Settlement::Unknown; 2]);
@@ -310,7 +317,7 @@ async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     assert_eq!(sink.batches().len(), 1, "sent once");
     assert_eq!(flusher.owed_count(), 1, "the count waits");
     // still cannot be asked: nothing is sent, the ledger keeps what is new
-    ledger.count("s", "b", 200);
+    count(&ledger, "s", "b", 200);
     sink.settlements([Settlement::Unknown]);
     flusher.flush(&*waiter).await;
     assert_eq!(sink.batches().len(), 1);
@@ -333,8 +340,8 @@ async fn owed_counts_keep_one_record_for_each_drain() {
     sink.script([Err(UsageError::ReadOnly); 3]);
     for hour in 0..3_i64 {
         let at = 1_000_000_i64.saturating_add(hour.saturating_mul(3600));
-        ledger.count("s", "a", at);
-        ledger.count("s", "a", at.saturating_add(5));
+        count(&ledger, "s", "a", at);
+        count(&ledger, "s", "a", at.saturating_add(5));
         flusher.flush(&waiter).await;
     }
     flusher.flush(&waiter).await;
@@ -361,8 +368,8 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
     let flusher = flusher(&ledger, &sink, settings);
     sink.script([Err(UsageError::ReadOnly); 3]);
     for (at, flag) in [(100, "zz"), (200, "aa"), (300, "zz")] {
-        ledger.count("s", flag, at);
-        ledger.count("s", "mm", at);
+        count(&ledger, "s", flag, at);
+        count(&ledger, "s", "mm", at);
         flusher.flush(&waiter).await;
     }
     // 6 records were owed, 4 may stay: the two oldest (time 100) go, one count each
@@ -390,8 +397,8 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = Arc::new(ManualWaiter::new());
     let flusher = flusher(&ledger, &sink, quick_retry());
-    ledger.count("a", "x", 100);
-    ledger.count("b", "y", 100);
+    count(&ledger, "a", "x", 100);
+    count(&ledger, "b", "y", 100);
     sink.apply_when_lost();
     sink.script([Err(UsageError::Lost(AttemptId(1)))]);
     sink.settlements([Settlement::Unknown; 2]);
@@ -405,8 +412,8 @@ async fn a_parked_chunk_blocks_only_its_own_flag_set() {
         "set b is sent in the same flush in which set a is parked"
     );
     // set a still cannot be settled: set b is written, the new counts of both arrive in the flush, the ledger is empty
-    ledger.count("a", "x", 200);
-    ledger.count("b", "y", 200);
+    count(&ledger, "a", "x", 200);
+    count(&ledger, "b", "y", 200);
     sink.settlements([Settlement::Unknown]);
     flusher.flush(&*waiter).await;
     assert_eq!(
@@ -442,7 +449,7 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
     let mut settings = quick_retry();
     settings.retry.on_exhausted = OnExhausted::Drop;
     let flusher = flusher(&ledger, &sink, settings);
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     sink.script([Err(UsageError::Lost(AttemptId(7)))]);
     sink.settlements([Settlement::Unknown; 2]);
     waiter.tick();
@@ -467,10 +474,10 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     };
     let flusher = flusher(&ledger, &sink, settings);
     sink.script([Err(UsageError::ReadOnly); 2]);
-    ledger.count("s", "a", 100);
-    ledger.count("s", "b", 100);
+    count(&ledger, "s", "a", 100);
+    count(&ledger, "s", "b", 100);
     flusher.flush(&waiter).await;
-    ledger.count("s", "c", 200);
+    count(&ledger, "s", "c", 200);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 2, "the counter keeps counting");
     assert_eq!(log.lines_with("maxEventInMemory"), 1, "told once");
@@ -481,8 +488,8 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     flusher.flush(&waiter).await;
     // a new episode is told again
     sink.script([Err(UsageError::ReadOnly)]);
-    ledger.count("s", "a", 300);
-    ledger.count("s", "b", 300);
+    count(&ledger, "s", "a", 300);
+    count(&ledger, "s", "b", 300);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 3);
     assert_eq!(log.lines_with("maxEventInMemory"), 2, "told again");
@@ -496,8 +503,8 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     };
     let edge = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), settings);
     sink.script([Err(UsageError::ReadOnly); 2]);
-    ledger.count("s", "a", 100);
-    ledger.count("s", "b", 100);
+    count(&ledger, "s", "a", 100);
+    count(&ledger, "s", "b", 100);
     edge.flush(&waiter).await;
     assert_eq!(
         log.lines_with("maxEventInMemory"),
@@ -507,8 +514,8 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     // the ledger is empty and one record is owed: exactly the bound
     edge.flush(&waiter).await;
     // over the bound again
-    ledger.count("s", "c", 100);
-    ledger.count("s", "d", 100);
+    count(&ledger, "s", "c", 100);
+    count(&ledger, "s", "d", 100);
     edge.flush(&waiter).await;
     assert_eq!(edge.stats().dropped(), 3);
     assert_eq!(
@@ -561,8 +568,8 @@ async fn a_final_flush_cut_by_the_drain_window_leaves_its_counts_owed() {
             ..FlushSettings::default()
         };
         let flusher = Flusher::new("usage", Arc::clone(&ledger), case.input, settings);
-        ledger.count("one", "a", 5);
-        ledger.count("two", "b", 6);
+        count(&ledger, "one", "a", 5);
+        count(&ledger, "two", "b", 6);
         let (stop, stopped) = watch::channel(false);
         stop.send(true).unwrap();
         flusher.run(&ManualWaiter::new(), stopped).await;
@@ -629,7 +636,7 @@ async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
         let sink = Arc::new(LostAnswer::default());
         let waiter = Arc::new(ManualWaiter::new());
         let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
-        ledger.count("s", "a", 100);
+        count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
         flusher.flush(&*waiter).await;
@@ -671,13 +678,13 @@ async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledge
         let sink = Arc::new(LostAnswer::default());
         let waiter = ManualWaiter::new();
         let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
-        ledger.count("s", "a", 100);
+        count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
         flusher.flush(&waiter).await;
         sink.hangs.store(true, Ordering::SeqCst);
-        ledger.count("s", "a", 101);
-        ledger.count("s", "a", 102);
+        count(&ledger, "s", "a", 101);
+        count(&ledger, "s", "a", 102);
         let (stop, stopped) = watch::channel(false);
         stop.send(true).unwrap();
         flusher.run(&waiter, stopped).await;
@@ -777,7 +784,7 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
         for (set, flags) in case.sets {
             let set = if *set == "held" { held } else { set };
             for n in 0..*flags {
-                ledger.count(set, &format!("flag-{n:05}"), 10);
+                count(&ledger, set, &format!("flag-{n:05}"), 10);
             }
         }
         let flush = {
@@ -859,7 +866,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
     watch.flusher.set(Arc::downgrade(&flusher)).unwrap();
     flusher.set_tracer(watch.clone());
     for flag in ["a", "b", "c"] {
-        ledger.count("tenant", flag, 10);
+        count(&ledger, "tenant", flag, 10);
     }
     flusher.flush(&ManualWaiter::new()).await;
     assert_eq!(*watch.queued.lock().unwrap(), [3]);

@@ -12,6 +12,13 @@ use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_testhelpers::{ManualWaiter, capture_logs};
 use tokio::sync::watch;
 
+/// One answer of one flag, counted as a published flag set counts it.
+fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
+    ledger
+        .retain(flag_set, std::iter::once(flag))
+        .count(flag, now);
+}
+
 struct PanickingSink;
 
 impl UsageSink for PanickingSink {
@@ -42,7 +49,7 @@ async fn a_flusher_panic_is_told_once_and_does_not_reach_the_caller() {
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = waiter.clone();
     let (stop, stopped) = watch::channel(false);
-    ledger.count("s", "a", 100);
+    count(&ledger, "s", "a", 100);
     let watched = spawn_flusher(flusher, ticking, stopped);
     waiter.tick();
     // the watcher ends by itself once the flusher has panicked; the caller gets no error

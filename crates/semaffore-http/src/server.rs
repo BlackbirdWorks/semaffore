@@ -495,6 +495,9 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
 
 /// The service of the main port.
 pub fn router(state: AppState) -> MainService<Router> {
+    if let Some(ledger) = &state.settings.usage {
+        state.registry.count_into(Arc::clone(ledger));
+    }
     let shared = Arc::new(Shared::of(&state));
     let routes = Router::new()
         .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
