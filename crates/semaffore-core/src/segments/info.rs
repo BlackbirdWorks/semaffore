@@ -1,10 +1,10 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{BreakerState, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
+use super::{BreakerState, FileId, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
 
 /// The segment stores of the connections, by name.
 ///
@@ -86,32 +86,25 @@ pub struct HeldSets {
 /// ```
 #[derive(Debug, Default)]
 pub struct Bindings {
-    live: BTreeSet<usize>,
-    counted: HashSet<(Vec<usize>, String)>,
+    live: HashSet<(Option<FileId>, String)>,
+    counted: HashSet<(Option<FileId>, String)>,
     snapshots: BTreeMap<String, HeldSets>,
 }
 
 impl Bindings {
     /// Add the segments of one flag set.
     pub fn add(&mut self, segments: &Segments) {
-        let ids = |connection: &str| -> Vec<usize> {
-            segments
-                .checks
-                .iter()
-                .filter(|check| check.connection == connection)
-                .map(|check| Arc::as_ptr(&check.probe).addr())
-                .collect()
-        };
         self.live.extend(
             segments
                 .checks
                 .iter()
-                .map(|check| Arc::as_ptr(&check.probe).addr()),
+                .map(|check| (check.file.clone(), check.connection.clone())),
         );
         for (name, snap) in &segments.snapshots {
-            let connection = &snap.spec.connection;
-            if self.counted.insert((ids(connection), name.clone())) {
-                snap.count(self.snapshots.entry(connection.clone()).or_default());
+            // the file that defines it, not the files of the flag set: another set may name more of them
+            if self.counted.insert((snap.file.clone(), name.clone())) {
+                let into = self.snapshots.entry(snap.spec.connection.clone());
+                snap.count(into.or_default());
             }
         }
     }

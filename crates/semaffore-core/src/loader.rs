@@ -1647,8 +1647,14 @@ impl Loader {
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
             Some(setup) => {
-                let documents = segment_files.iter().map(|(_, _, doc)| doc);
-                let built = setup.build(&definitions).checked_by_file(&setup, documents);
+                let files: Vec<_> = segment_files
+                    .iter()
+                    .map(|(id, (body, _), doc)| {
+                        let file = Arc::new((id.clone(), Some(ContentDigest::of(body))));
+                        (file, Arc::clone(doc))
+                    })
+                    .collect();
+                let built = setup.build(&definitions).checked_by_file(&setup, &files);
                 built.declare_uses();
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {
@@ -3286,6 +3292,8 @@ impl Loader {
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
         let mut versions: Vec<String> = Vec::new();
         let mut used: BTreeSet<ObjectId> = BTreeSet::new();
+        // the files read, in the order of their definitions
+        let mut read: Vec<ObjectId> = Vec::new();
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
@@ -3331,6 +3339,7 @@ impl Loader {
                 && let Some((doc, content)) = self.missing_segments_file(owner, &connection, key)
             {
                 used.insert((connection.clone(), key.to_owned()));
+                read.push((connection.clone(), key.to_owned()));
                 self.record_segments(&(connection.clone(), key.to_owned()));
                 versions.push(format!("{key}:{}", content.as_str()));
                 definitions.extend(doc.segments.iter().cloned());
@@ -3343,6 +3352,7 @@ impl Loader {
                 {
                     versions.push(format!("{}:{}", info.key, content.as_str()));
                     definitions.extend(doc.segments.iter().cloned());
+                    read.push((connection.clone(), info.key.clone()));
                     self.record_segments(&(connection.clone(), info.key.clone()));
                 }
             }
@@ -3364,11 +3374,15 @@ impl Loader {
         {
             return Some(handle.clone());
         }
-        let built = setup.build(&definitions).checked_by_file(
-            &setup,
-            (self.segment_ids.get(&def.name).into_iter().flatten())
-                .filter_map(|id| self.segment_files.get(id).map(|(_, doc)| doc)),
-        );
+        let files: Vec<_> = read
+            .into_iter()
+            .filter_map(|id| {
+                let doc = Arc::clone(&self.segment_files.get(&id)?.1);
+                let digest = self.segment_digests.get(&id).cloned();
+                Some((Arc::new((id, digest)), doc))
+            })
+            .collect();
+        let built = setup.build(&definitions).checked_by_file(&setup, &files);
         let rejected = built.rejected().count();
         if rejected > 0 {
             // no segment name: it is user data

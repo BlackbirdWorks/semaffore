@@ -16,12 +16,14 @@ use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
 use semaffore_core::report::RequestLimit;
+use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::server::{AppState, Settings, ops_router, router, serve};
 use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::MemoryStore;
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::read_json;
 use serde_json::Value;
@@ -743,4 +745,131 @@ async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     write(relay.dir.path(), "f.yaml", FLAG_B);
     relay.pass().await;
     assert_eq!(relay.config().await["lastReload"]["outcome"], "applied");
+}
+
+/// `segmentBindings` of a relay with one snapshot segment in each segments file: `x.yaml` (3 members), `y.yaml` (2).
+/// `sets` gives each flag set file and the segments files it names; the files of `flagsets/` and `more/` are two
+/// places.
+async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.yaml", FLAG_A);
+    for (file, segment) in [("x.yaml", "a"), ("y.yaml", "b")] {
+        let text = format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: snapshot, key: {segment}}}\n"
+        );
+        write(dir.path(), file, &text);
+    }
+    let mut set_sources = Vec::new();
+    for (file, segments) in sets {
+        let (place, name) = file.split_once('/').unwrap();
+        let key = STANDARD.encode(format!("key-{name}"));
+        let named: Vec<String> = segments
+            .iter()
+            .map(|key| format!("{{connection: control, key: {key}}}"))
+            .collect();
+        let text = format!(
+            "{}segments: [{}]\n",
+            set_file(name, &key, "{connection: control, key: f.yaml}"),
+            named.join(", ")
+        );
+        write(dir.path(), &format!("{file}.yaml"), &text);
+        if !set_sources
+            .iter()
+            .any(|(found, _): &(&str, SetSource)| *found == place)
+        {
+            set_sources.push((place, source(place, &format!("{place}/"))));
+        }
+    }
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("a", &["1", "2", "3"]);
+    store.put_set("b", &["1", "2"]);
+    let setup = SegmentSetup {
+        stores: BTreeMap::from([("v".to_owned(), Arc::clone(&store) as Arc<dyn Store>)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::default(),
+    };
+    let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets", "more"]
+        .into_iter()
+        .map(|name| {
+            let files = FileSource::new(dir.path().to_path_buf());
+            (name.to_owned(), Arc::new(files) as Arc<dyn Source>)
+        })
+        .collect();
+    let status = Arc::new(Status::new());
+    let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: set_sources.into_iter().map(|(_, source)| source).collect(),
+        default_set: None,
+    };
+    let lanes = u64::try_from(config.set_sources.len()).unwrap();
+    let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status))
+        .with_segments(setup);
+    let (_stop, stopped) = watch::channel(false);
+    // each place has a loader of its own under the lanes, so each parses its own document of one file
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
+        (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let schedule = Schedule {
+        settings: PollSettings::default(),
+        waits,
+        spread: Spread::new(7),
+    };
+    tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
+    let mut seen = status.subscribe();
+    let passed = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= lanes)).await;
+    assert!(
+        passed.is_ok_and(|waited| waited.is_ok()),
+        "the pass did not end"
+    );
+    for set in registry.load().sets() {
+        set.segments.as_ref().unwrap().0.refresh().await;
+    }
+    let state = AppState {
+        registry,
+        status,
+        clock: Arc::new(Stepping::default()),
+        settings: Arc::new(Settings::default()),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (_served, ended) = oneshot::channel::<()>();
+    tokio::spawn(serve(listener, ops_router(state), async move {
+        let _ = ended.await;
+    }));
+    let response = reqwest::get(format!("{base}/info")).await.unwrap();
+    read_json::<Info>(response).await.unwrap().config["segmentBindings"].clone()
+}
+
+// Go keeps one binding for each segments object (connection, key and content of the file) and connection
+// (`flagdata.objectName`, `segmentruntime.Bindings`), however many flag sets and places name it
+#[tokio::test]
+async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_it() {
+    struct Case {
+        name: &'static str,
+        sets: &'static [(&'static str, &'static [&'static str])],
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "two places name one file",
+            sets: &[("flagsets/s", &["x.yaml"]), ("more/t", &["x.yaml"])],
+            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}]}"#,
+        },
+        Case {
+            name: "one set names a file of another and a file more",
+            sets: &[
+                ("flagsets/s", &["x.yaml"]),
+                ("flagsets/t", &["x.yaml", "y.yaml"]),
+            ],
+            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}]}"#,
+        },
+    ];
+    for case in cases {
+        let want: Value = serde_json::from_str(case.want).unwrap();
+        assert_eq!(bindings_of(case.sets).await, want, "{}", case.name);
+    }
 }

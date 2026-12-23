@@ -40,6 +40,7 @@ pub use store::{
 };
 
 use crate::poll;
+use crate::report::ContentDigest;
 use crate::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
 
 /// The key prefix of a segment that names no key.
@@ -431,6 +432,8 @@ struct SnapshotSegment {
     overdue: AtomicBool,
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
+    /// The file whose definition this is (`checked_by_file`).
+    file: Option<FileId>,
 }
 
 /// Every segment of the relay.
@@ -527,6 +530,10 @@ impl PassLine {
     }
 }
 
+/// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
+/// (semaphore `flagdata.objectName`).
+pub(crate) type FileId = Arc<((String, String), Option<ContentDigest>)>;
+
 /// One check of the store of a connection (semaphore `segBinding.probe`).
 ///
 /// It holds the commands that the segments of one segments file need there, and where the check stands. Every flag set
@@ -536,6 +543,8 @@ pub struct StoreCheck {
     connection: String,
     plan: ProbePlan,
     probe: Arc<Mutex<Probe>>,
+    /// The file the check is of; none for segments that no file made.
+    file: Option<FileId>,
 }
 
 /// Where one check stands.
@@ -942,6 +951,7 @@ impl Segments {
             connection: connection.to_owned(),
             plan,
             probe,
+            file: None,
         }]
     }
 
@@ -1123,6 +1133,7 @@ impl Segments {
         self.snapshots.insert(
             name.to_owned(),
             SnapshotSegment {
+                file: None,
                 spec,
                 members: ArcSwap::from_pointee(None),
                 seen_version: Mutex::new(None),
