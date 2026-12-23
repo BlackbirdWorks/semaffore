@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use yaml_serde::Value;
 
-use crate::bootstrap::{Bootstrap, Connection, OverflowPolicy, Pipelining};
+use crate::bootstrap::{Bootstrap, OverflowPolicy};
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -123,38 +123,19 @@ const UNSERVED_EXPORTERS: &[&str] = &[
     "dynamodb",
 ];
 
-fn given(value: Option<i64>) -> bool {
-    value.is_some_and(|n| n != 0)
-}
-
 fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     for (name, connection) in &file.connections {
-        let mut note = |set: bool, key: &'static str| {
-            if set {
-                out.push(IgnoredKey::Connection {
+        out.extend(
+            connection
+                .ignored_keys()
+                .into_iter()
+                .map(|key| IgnoredKey::Connection {
                     name: name.clone(),
                     key,
-                });
-            }
-        };
-        let (client, applied): (_, &[&str]) = match connection {
-            Connection::File(_) => continue,
-            Connection::Unsupported => {
-                note(true, "type");
-                continue;
-            }
-            Connection::S3(s3) => (&s3.client, &["retryMode"]),
-            Connection::Valkey(valkey) => {
-                note(valkey.pipelining == Some(Pipelining::Always), "pipelining");
-                note(given(valkey.blocking_pipeline), "blockingPipeline");
-                note(!valkey.flag_files.is_empty(), "flagFiles");
-                // limits the flag source reads of the connection, and no flag source reads through valkey here
-                note(
-                    given(valkey.max_requests_per_second),
-                    "maxRequestsPerSecond",
-                );
-                (&valkey.client, &[])
-            }
+                }),
+        );
+        let Some((client, applied)) = connection.client_block() else {
+            continue;
         };
         out.extend(
             client

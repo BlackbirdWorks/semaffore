@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Loader, SetDef, require_yaml};
-use crate::ratelimit::REFUSED;
 use crate::source::{ObjectInfo, SourceError};
 
 /// The most pages one folder is listed for in a pass (`maxGroupPages`).
@@ -42,8 +41,8 @@ fn folder_of(key: &str) -> &str {
     key.get(..end).unwrap_or_default()
 }
 
-fn refused(error: &SourceError) -> bool {
-    matches!(error, SourceError::Failed(text) if text == REFUSED)
+const fn refused(error: &SourceError) -> bool {
+    matches!(error, SourceError::Throttled)
 }
 
 impl Loader {
