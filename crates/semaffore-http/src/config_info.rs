@@ -304,6 +304,20 @@ fn flag_set(set: &SetReport, collisions: &Collisions) -> FlagSetInfo {
     }
 }
 
+/// The latest round: a rejected one, an ignored one, or the last that applied.
+fn last_round(report: &LoadReport, ignored: Option<Timestamp>, rejected: Option<&Round>) -> Round {
+    match (rejected, ignored) {
+        (Some(rejection), ignored) if rejection.at > ignored => rejection.clone(),
+        (_, Some(at)) if report.tally.last_applied.is_none_or(|applied| at > applied) => Round {
+            at: Some(at),
+            outcome: "ignored",
+            code: "unchanged",
+            generation: report.tally.generation,
+        },
+        (_, Some(_) | None) => round(report),
+    }
+}
+
 /// The object as of `now`.
 pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
     let report = status.report();
@@ -351,17 +365,7 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             last_successful_reload: tally.last_applied,
             age_seconds: age,
         },
-        // the latest round, a rejected one included
-        last_reload: match (last_rejected.as_ref(), ignored.last) {
-            (Some(rejection), ignored) if rejection.at > ignored => rejection.clone(),
-            (_, Some(at)) if tally.last_applied.is_none_or(|applied| at > applied) => Round {
-                at: Some(at),
-                outcome: "ignored",
-                code: "unchanged",
-                generation: tally.generation,
-            },
-            (_, Some(_) | None) => round(&report),
-        },
+        last_reload: last_round(&report, ignored.last, last_rejected.as_ref()),
         last_applied: round(&report),
         last_rejected,
         flag_sets: report

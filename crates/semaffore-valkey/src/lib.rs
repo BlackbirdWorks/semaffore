@@ -36,7 +36,7 @@ use semaffore_core::segments::{
     Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
 };
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
+use semaffore_core::trace::{Attr, Child, Component, SharedTracer, SpanKind, Trace};
 use thiserror::Error;
 
 mod connector;
@@ -170,7 +170,7 @@ impl GlideOptions {
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
 
-/// The tracer that the task which dials the connection starts its spans in.
+/// The tracer of the background work of a store: the dial of the connection and the recheck of the transaction.
 ///
 /// ```
 /// use semaffore_valkey::GlideOptions;
@@ -336,6 +336,8 @@ pub struct ValkeyStore {
     meta_denied: AtomicBool,
     /// The task of the last try of the transaction; ended with the store.
     retry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The tracer of the background work of the store.
+    tracer: Option<DialTracer>,
     /// The task of the last read of the slots; ended with the store.
     reload: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The task that owns the connection's life ([`connector`]); ended with the store.
@@ -1087,6 +1089,7 @@ impl ValkeyStore {
             eager: conn.startup.is_some(),
             meta_denied: AtomicBool::new(false),
             retry: Mutex::new(None),
+            tracer: options.dial_tracer.clone(),
             reload: Mutex::new(None),
             read_retry: retries_of(conn),
             reconnect,
@@ -1663,7 +1666,11 @@ impl ValkeyStore {
             .load_full()
             .and_then(|plan| probe_commands(&plan, true).into_iter().next())
             .map(|(_, words)| words);
+        let tracer = self.tracer.clone();
         let task = tokio::spawn(async move {
+            // background work with a root span of its own, never a child of the request that claimed it (semaphore
+            // `startRetryTx`); dropping it ends it
+            let _span = tracer.map(|t| t.0.background(Component::Segments, "transaction recheck"));
             // a try that panics gives its claim back (semaphore `retryTx`), so the next one can run
             let mut guard = Claim {
                 tx: Arc::clone(&tx),

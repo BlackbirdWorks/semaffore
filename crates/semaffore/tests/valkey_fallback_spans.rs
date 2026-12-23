@@ -334,3 +334,49 @@ async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
         drop(store);
     }
 }
+
+/// Semaphore `startRetryTx`: the try of a refused transaction is background work, a root span of its own and never a
+/// child of the request whose lookup started it.
+#[tokio::test]
+async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
+    let server = Server::start().await;
+    let exporter = InMemorySpanExporter::default();
+    let tracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(),
+        exporter.clone(),
+    ));
+    let options = GlideOptions {
+        dial_tracer: Some(DialTracer(tracer)),
+        transaction_recheck: Some(Duration::ZERO),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", &connection(server.port), &options)
+        .await
+        .unwrap();
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["a".to_owned()],
+    }];
+    let rechecked = async || {
+        assert!(store.round_trip(&commands).await.is_ok());
+        let spans = exporter.get_finished_spans().unwrap();
+        spans
+            .iter()
+            .any(|span| span.name == "segments transaction recheck")
+    };
+    assert!(
+        wait_until(
+            Duration::from_millis(20),
+            Duration::from_secs(30),
+            rechecked
+        )
+        .await
+    );
+    let spans = exporter.get_finished_spans().unwrap();
+    let span = spans
+        .iter()
+        .find(|span| span.name == "segments transaction recheck")
+        .unwrap();
+    assert_eq!(span.span_kind, SpanKind::Internal);
+    assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+}
