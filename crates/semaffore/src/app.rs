@@ -1079,7 +1079,7 @@ async fn start_watchdog(
 
 /// Bind a listener; the error names the role and the address.
 async fn bind(role: &'static str, address: &str) -> Result<TcpListener, RunError> {
-    TcpListener::bind(address)
+    crate::bind::listen(address)
         .await
         .map_err(|source| RunError::Listen {
             role,

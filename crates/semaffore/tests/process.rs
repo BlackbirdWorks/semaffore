@@ -165,7 +165,12 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
 /// One request waits as long as any other wait: `ThreadSanitizer` stops the whole relay while it symbolizes its first
 /// report, a suppressed one included, which takes longer than a request normally needs.
 fn status(port: u16, path: &str) -> Option<u16> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    status_at("127.0.0.1", port, path)
+}
+
+/// [`status`] of `host`.
+fn status_at(host: &str, port: u16, path: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect((host, port)).ok()?;
     stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
     let mut text = String::new();
@@ -181,6 +186,115 @@ fn ready(relay: &mut Relay, port: u16) -> bool {
         ready || relay.child.try_wait().unwrap().is_some()
     });
     ready
+}
+
+/// Each accepted form of a listen address, from the file and from the variables, through a real start of the relay.
+#[test]
+fn every_form_of_a_listen_address_serves() {
+    // a machine without IPv6 has no `::1` to ask
+    let ipv6 = TcpListener::bind("[::1]:0").is_ok();
+    struct Case {
+        name: &'static str,
+        /// The host of the address, as written.
+        host: &'static str,
+        /// The address comes from the variables and not from the file.
+        variable: bool,
+        /// The hosts that answer and the hosts that do not.
+        answers: &'static [&'static str],
+        silent: &'static [&'static str],
+        needs_ipv6: bool,
+    }
+    let case = |name, host, variable| Case {
+        name,
+        host,
+        variable,
+        answers: &["127.0.0.1", "::1"],
+        silent: &[],
+        needs_ipv6: false,
+    };
+    let cases = [
+        case("no host, in the file", "", false),
+        case("no host, in the variables", "", true),
+        case("the IPv6 wildcard", "[::]", false),
+        Case {
+            answers: &["127.0.0.1"],
+            silent: &["::1"],
+            ..case("an IPv4 address", "127.0.0.1", false)
+        },
+        Case {
+            answers: &["::1"],
+            silent: &["127.0.0.1"],
+            needs_ipv6: true,
+            ..case("an IPv6 address", "[::1]", false)
+        },
+        Case {
+            answers: &["localhost"],
+            ..case("a name", "localhost", true)
+        },
+    ];
+    for case in cases {
+        if case.needs_ipv6 && !ipv6 {
+            continue;
+        }
+        let (api, ops) = (free_port(), free_port());
+        let listen = format!("{}:{api}", case.host);
+        let listen_ops = format!("{}:{ops}", case.host);
+        let file_address = |port, written: &str| {
+            if case.variable {
+                format!("127.0.0.1:{port}")
+            } else {
+                written.to_owned()
+            }
+        };
+        let site = Site::new(api, "");
+        let written = site
+            .bootstrap(api, "")
+            .replace(&format!("127.0.0.1:{api}"), &file_address(api, &listen));
+        site.write(&format!(
+            "{written}    - {{name: ops, role: ops, address: \"{}\"}}\n",
+            file_address(ops, &listen_ops)
+        ));
+        let config = site.config();
+        let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+        if case.variable {
+            env.push(("SEMAPHORE_LISTEN", listen.as_str()));
+            env.push(("SEMAPHORE_OPS_LISTEN", listen_ops.as_str()));
+        }
+        let relay = &mut Relay::start(site.dir.path(), &[], &env);
+        // the start line of each listener names its address
+        for address in [&listen, &listen_ops] {
+            assert!(
+                relay.has_logged(&format!("\"address\":\"{address}\"")),
+                "{}: {}",
+                case.name,
+                relay.output()
+            );
+        }
+        for port in [api, ops] {
+            for host in case.answers.iter().filter(|host| ipv6 || **host != "::1") {
+                // the api listener has no probes when there is an ops listener: any answer shows it serves
+                let mut answered = None;
+                until(|| {
+                    answered = status_at(host, port, "/livez");
+                    answered.is_some() || relay.child.try_wait().unwrap().is_some()
+                });
+                assert!(
+                    answered.is_some(),
+                    "{}: {host} port {port}: {}",
+                    case.name,
+                    relay.output()
+                );
+            }
+            for host in case.silent.iter().filter(|host| ipv6 || **host != "::1") {
+                assert_eq!(
+                    status_at(host, port, "/livez"),
+                    None,
+                    "{}: {host}",
+                    case.name
+                );
+            }
+        }
+    }
 }
 
 #[test]

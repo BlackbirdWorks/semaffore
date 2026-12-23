@@ -62,7 +62,7 @@ pub struct Overrides {
 }
 
 /// The address of the api listener when the file names none (semaphore `DefaultAPIAddress`).
-pub const DEFAULT_API_ADDRESS: &str = "0.0.0.0:1031";
+pub const DEFAULT_API_ADDRESS: &str = ":1031";
 
 const PATH_LEVEL: &str = "observability.logging.level";
 const PATH_FORMAT: &str = "observability.logging.format";
