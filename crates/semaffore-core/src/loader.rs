@@ -2261,9 +2261,13 @@ impl Loader {
             return Ok(found);
         }
         if let Some(error) = self.round.failure(connection, prefix, exact) {
-            // asked for in this pass already: the same answer, with no request
+            // asked for already: the same answer, with no request
+            let replayed_refusal = matches!(error, SourceError::Denied);
             let outcome = Err(error);
-            self.round.note(connection, prefix, &outcome);
+            // a refusal of the store was paid for by the pass that asked
+            if !replayed_refusal {
+                self.round.note(connection, prefix, &outcome);
+            }
             return outcome;
         }
         if let Some(found) = self.over_bound(connection, prefix, exact) {
