@@ -106,6 +106,8 @@ pub fn meta_key(prefix: &str, name: &str) -> String {
 /// [`TooLong`] when the normalised id is over `max` bytes (`max` 0 means no limit).
 pub fn normalize_id(norm: Normalize, id: &str, max: usize) -> Result<String, TooLong> {
     let out = match norm {
+        // checked first: an id over the limit comes from the request and is not copied
+        Normalize::None if max > 0 && id.len() > max => return Err(TooLong),
         Normalize::None => id.to_owned(),
         Normalize::TrimLower => id.trim().to_lowercase(),
     };
@@ -597,27 +599,28 @@ pub struct Prefetched {
     tally: Tally,
 }
 
-/// Answers by segment name, then by id, so a lookup borrows both.
+/// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
+/// however many segments are asked about it.
 #[derive(Debug, Default)]
 struct Answers(HashMap<String, HashMap<String, Answer>>);
 
 impl Answers {
     fn get(&self, segment: &str, id: &str) -> Option<&Answer> {
-        self.0.get(segment)?.get(id)
+        self.0.get(id)?.get(segment)
     }
 
     fn insert(&mut self, segment: &str, id: &str, answer: Answer) {
-        if let Some(ids) = self.0.get_mut(segment) {
-            ids.insert(id.to_owned(), answer);
+        if let Some(segments) = self.0.get_mut(id) {
+            segments.insert(segment.to_owned(), answer);
         } else {
-            let ids = HashMap::from([(id.to_owned(), answer)]);
-            self.0.insert(segment.to_owned(), ids);
+            let segments = HashMap::from([(segment.to_owned(), answer)]);
+            self.0.insert(id.to_owned(), segments);
         }
     }
 
     fn extend(&mut self, other: Self) {
-        for (segment, ids) in other.0 {
-            self.0.entry(segment).or_default().extend(ids);
+        for (id, segments) in other.0 {
+            self.0.entry(id).or_default().extend(segments);
         }
     }
 
@@ -1219,26 +1222,29 @@ impl Segments {
         ctx: &EvalContext<'_>,
         trace: &Trace,
     ) -> Prefetched {
-        let mut pairs: Vec<(&str, String)> = Vec::new();
-        // many flags name the same term: its attribute is read once
+        // many flags name the same term, and many segments the same attribute: each attribute is read once
         let mut seen: HashSet<&SegmentTerm> = HashSet::new();
-        // two attributes may name one id: the store is asked about it once
-        let mut asked: HashSet<(&str, String)> = HashSet::new();
+        let mut subjects = HashMap::new();
+        let mut named = Vec::new();
         for term in terms {
-            if !seen.insert(term) {
-                continue;
-            }
-            if !self.defines(&term.name) {
-                continue;
-            }
-            let Some(id) = subject_of(ctx, &term.path).as_ref().and_then(segment_id) else {
-                continue;
-            };
-            if asked.insert((term.name.as_str(), id.clone())) {
-                pairs.push((term.name.as_str(), id));
+            if seen.insert(term) && self.defines(&term.name) {
+                subjects
+                    .entry(&term.path)
+                    .or_insert_with(|| subject_of(ctx, &term.path).as_ref().and_then(segment_id));
+                named.push(term);
             }
         }
-        let wanted: Vec<(&str, &str)> = pairs.iter().map(|(n, i)| (*n, i.as_str())).collect();
+        // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
+        let mut asked = HashSet::new();
+        let mut wanted: Vec<(&str, &str)> = Vec::new();
+        for term in named {
+            if let Some(Some(id)) = subjects.get(&term.path) {
+                let pair = (term.name.as_str(), id.as_str());
+                if asked.insert(pair) {
+                    wanted.push(pair);
+                }
+            }
+        }
         self.prefetch_traced(&wanted, trace).await
     }
 
