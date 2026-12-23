@@ -35,6 +35,10 @@ struct StuckSink {
 }
 
 impl UsageSink for StuckSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         _: &'a [UsageRecord],
@@ -222,6 +226,10 @@ struct SlowSink {
 }
 
 impl UsageSink for SlowSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         records: &'a [UsageRecord],

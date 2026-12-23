@@ -455,6 +455,10 @@ impl MemoryUsageSink {
 }
 
 impl UsageSink for MemoryUsageSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
     fn export<'a>(
         &'a self,
         records: &'a [UsageRecord],
