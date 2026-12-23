@@ -23,7 +23,7 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, wait_until};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -512,7 +512,12 @@ async fn a_panic_in_a_place_is_a_failed_pass_and_the_lane_goes_on() {
     let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
     a.parked().await;
     b.listed(1).await;
-    rig.passes(1).await;
+    // a tick releases whichever lane waits: one released while the panic still unwinds goes to the healthy lane, so
+    // both lanes must be in their wait before the first
+    let both_wait = wait_until(Duration::from_millis(1), GUARD, async || {
+        rig.schedule.waits() >= 2
+    });
+    assert!(both_wait.await, "both lanes wait for their next tick");
     a.panics.store(false, Ordering::SeqCst);
     let registry = Arc::clone(&rig.registry);
     rig.tick_until("the place that panicked is read at its next tick", || {
