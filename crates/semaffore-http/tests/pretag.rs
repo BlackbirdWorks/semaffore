@@ -11,7 +11,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Flags};
-use semaffore_core::segments::Segments;
+use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Segments};
+use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_core::trace::{Attr, Parent, Span, SpanEnd, SpanKind, Trace};
 use semaffore_core::usage::UsageLedger;
@@ -43,6 +45,20 @@ b:
 ";
 
 const EDITED: &str = "a:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
+
+/// [`FLAGS`] with another flag `b`.
+const OUTSIDE: &str = "\
+a:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'tier eq \"vip\"', variation: on}
+  defaultRule: {variation: off}
+b:
+  variations: {on: true, off: false}
+  defaultRule: {variation: on}
+";
+
+const SECOND: &str = "z:\n  variations: {on: true}\n  defaultRule: {variation: on}\n";
 
 const SCHEDULED: &str = "\
 s:
@@ -160,11 +176,13 @@ impl Relay {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        let api_key = HeaderValue::from_str(&key(ask.key));
-        headers.insert(
-            "x-api-key",
-            api_key.unwrap_or_else(|_| HeaderValue::from_static("")),
-        );
+        if !ask.key.is_empty() {
+            let api_key = HeaderValue::from_str(&key(ask.key));
+            headers.insert(
+                "x-api-key",
+                api_key.unwrap_or_else(|_| HeaderValue::from_static("")),
+            );
+        }
         if let Some(tag) = tag.and_then(|tag| HeaderValue::from_str(tag).ok()) {
             headers.insert(header::IF_NONE_MATCH, tag);
         }
@@ -602,6 +620,180 @@ async fn a_change_of_what_is_served_is_never_answered_from_the_memo() {
         relay.state.registry.store(served(case.yaml, case.members));
         let got = relay.send(ask(VIP), Some(&issued.tag)).await;
         assert_eq!((got.status, got.remembered), case.want, "{}", case.name);
+    }
+}
+
+/// A store of documents held in memory; the version of an object is its content.
+#[derive(Clone, Default)]
+struct Files(Arc<Mutex<BTreeMap<String, String>>>);
+
+impl Files {
+    fn put(&self, key: &str, body: &str) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.insert(key.to_owned(), body.to_owned());
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(key).cloned()
+    }
+}
+
+impl Source for Files {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(held
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, body)| ObjectInfo {
+                    key: key.clone(),
+                    version: Version::new(body.clone()),
+                    size: u64::try_from(body.len()).ok(),
+                    modified: None,
+                })
+                .collect())
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            let body = self.get(key).ok_or(SourceError::NotFound)?;
+            Ok(Object {
+                key: key.to_owned(),
+                version: Version::new(body.clone()),
+                body: body.into_bytes(),
+            })
+        })
+    }
+}
+
+const MEMBERS: &str =
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-9]}\n";
+const OTHER_MEMBERS: &str =
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-1]}\n";
+
+/// A loader of the flag sets `names`: the first serves `flags/f.yaml`, a second one `flags/g.yaml`.
+fn loading(files: &Files, names: &[&str], keys: &str) -> (Loader, Relay) {
+    for (name, file) in names.iter().zip(["f", "g"]) {
+        files.put(
+            &format!("sets/{name}.yaml"),
+            &format!(
+                "{keys}flags:\n  - {{key: flags/{file}.yaml}}\nsegments:\n  - {{key: seg/s.yaml}}\n"
+            ),
+        );
+    }
+    let relay = relay();
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![SetSource {
+            connection: "c".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let source: Arc<dyn Source> = Arc::new(files.clone());
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::clone(&relay.state.registry),
+        Arc::clone(&relay.state.status),
+    )
+    .with_segments(SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        states: ConnStates::default(),
+        call: CallBound::default(),
+    });
+    (loader, relay)
+}
+
+#[tokio::test]
+async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered() {
+    struct Case {
+        name: &'static str,
+        body: &'static str,
+        flags: &'static str,
+        /// The object the store holds anew before the second pass.
+        change: Option<(&'static str, &'static str)>,
+        want: (StatusCode, bool),
+    }
+    let case = |name, change, want| Case {
+        name,
+        body: VIP,
+        flags: FLAGS,
+        change,
+        want,
+    };
+    let hit = (StatusCode::NOT_MODIFIED, true);
+    let anew = (StatusCode::OK, false);
+    let cases = [
+        case("nothing changed", None, hit),
+        case("a flag changed", Some(("flags/f.yaml", EDITED)), anew),
+        case(
+            "a segments file changed",
+            Some(("seg/s.yaml", OTHER_MEMBERS)),
+            anew,
+        ),
+        Case {
+            body: LIST_A,
+            ..case(
+                "a flag outside the list changed",
+                Some(("flags/f.yaml", OUTSIDE)),
+                (StatusCode::NOT_MODIFIED, false),
+            )
+        },
+        Case {
+            flags: SCHEDULED,
+            ..case(
+                "a scheduled rollout is never remembered",
+                None,
+                (StatusCode::NOT_MODIFIED, false),
+            )
+        },
+    ];
+    let keyed = format!("apiKeys: [{}]\n", key(KEY_ONE));
+    let kinds: [(&str, &[&str], &str, &str); 3] = [
+        ("keyed", &["tenant"], &keyed, KEY_ONE),
+        ("public of one set", &["open"], "", ""),
+        ("public of two sets", &["open", "second"], "", ""),
+    ];
+    for (kind, names, keys, api_key) in kinds {
+        for case in &cases {
+            let name = format!("{kind}: {}", case.name);
+            let files = Files::default();
+            files.put("flags/f.yaml", case.flags);
+            files.put("flags/g.yaml", SECOND);
+            files.put("seg/s.yaml", MEMBERS);
+            let (mut loader, relay) = loading(&files, names, keys);
+            loader.pass().await;
+            let request = Ask {
+                body: case.body,
+                key: api_key,
+            };
+            let issued = relay.send(request, None).await;
+            assert_eq!(issued.status, StatusCode::OK, "{name}");
+            if let Some((object, body)) = case.change {
+                files.put(object, body);
+            }
+            loader.pass().await;
+            let got = relay.send(request, Some(&issued.tag)).await;
+            assert_eq!((got.status, got.remembered), case.want, "{name}");
+            assert_eq!(
+                got.tag == issued.tag,
+                got.status != StatusCode::OK,
+                "{name}"
+            );
+            // and the answer of the new content is remembered in its turn
+            loader.pass().await;
+            let again = relay.send(request, Some(&got.tag)).await;
+            assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{name}");
+            assert_eq!(again.remembered, case.flags == FLAGS, "{name}");
+        }
     }
 }
 

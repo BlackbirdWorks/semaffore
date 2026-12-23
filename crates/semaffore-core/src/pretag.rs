@@ -4,7 +4,7 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashSet};
 use std::hash::BuildHasher;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use semaffore_config::{Flag, Rule};
 
@@ -21,9 +21,18 @@ struct Table {
 }
 
 /// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is
-/// published), and the table is no part of what makes two flag sets equal.
+/// published), and the table is no part of what makes two flag sets equal. The loader shares it with the next snapshot
+/// when the content is the same: every pass publishes new flag sets, and a new generation for
+/// each would drop all that is remembered.
 #[derive(Debug, Default)]
-pub struct PreTags(OnceLock<Table>);
+pub struct PreTags(Arc<OnceLock<Table>>);
+
+impl PreTags {
+    /// The same table, for a flag set of the same content.
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
 
 impl Clone for PreTags {
     fn clone(&self) -> Self {

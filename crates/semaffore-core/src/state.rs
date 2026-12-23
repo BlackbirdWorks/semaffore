@@ -141,6 +141,17 @@ impl FlagSetState {
         self
     }
 
+    /// Whether `other` answers every request as this flag set does: the same flags, queries, terms and segments of
+    /// the same version. The loader keeps the `Arc`s of unchanged files.
+    fn same_content(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.flags, &other.flags)
+            && Arc::ptr_eq(&self.queries, &other.queries)
+            && Arc::ptr_eq(&self.terms, &other.terms)
+            && self.segments == other.segments
+            && self.flag_segments == other.flag_segments
+            && self.version == other.version
+    }
+
     /// The segments that serve a flag, none for a flag without segment terms.
     #[must_use]
     pub fn segments_of(&self, flag: &str) -> Option<&Arc<Segments>> {
@@ -197,7 +208,11 @@ impl Snapshot {
         let failures: Arc<RuleFailureLog> = sets
             .first()
             .map_or_else(Arc::default, |set| Arc::clone(&set.failures));
-        for set in sets {
+        for mut set in sets {
+            let held = previous.sets.get(&set.name);
+            if let Some(held) = held.filter(|held| held.same_content(&set)) {
+                set.pre_tags = held.pre_tags.share();
+            }
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
                 keyless.push(Arc::clone(&set));
@@ -214,6 +229,7 @@ impl Snapshot {
             (_, []) => None,
             (Some(kept), _) => Some(Arc::new(FlagSetState {
                 failures,
+                pre_tags: kept.pre_tags.share(),
                 ..kept.clone()
             })),
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
@@ -232,19 +248,12 @@ impl Snapshot {
 
     /// The public flag set, when it was made from the same content as `keyless` holds.
     fn public_from(&self, keyless: &[Arc<FlagSetState>]) -> Option<&FlagSetState> {
-        let same = |old: &Arc<FlagSetState>, new: &Arc<FlagSetState>| {
-            Arc::ptr_eq(&old.flags, &new.flags)
-                && Arc::ptr_eq(&old.queries, &new.queries)
-                && Arc::ptr_eq(&old.terms, &new.terms)
-                && old.segments == new.segments
-                && old.version == new.version
-        };
         let unchanged = self.keyless.len() == keyless.len()
             && self
                 .keyless
                 .iter()
                 .zip(keyless)
-                .all(|(old, new)| same(old, new));
+                .all(|(old, new)| old.same_content(new));
         self.public.as_deref().filter(|_| unchanged)
     }
 
