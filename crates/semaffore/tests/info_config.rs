@@ -21,7 +21,8 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError}
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
-use semaffore_http::server::{AppState, Settings, ops_router, router, serve};
+use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
+use semaffore_http::server::{AppState, Settings, ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;
 use semaffore_testhelpers::capture_logs;
@@ -108,12 +109,23 @@ struct Relay {
     _answered: oneshot::Sender<()>,
 }
 
+/// The limits of a listener, the read ones scaled: `ThreadSanitizer` stops the whole process, the client included,
+/// while it symbolizes its first report, and a limit that passed meanwhile closes a connection unanswered.
+fn limits() -> Limits {
+    let limits = Limits::ops(false, DEFAULT_DRAIN);
+    Limits {
+        read_header: scaled(limits.read_header),
+        read: scaled(limits.read),
+        ..limits
+    }
+}
+
 /// Serve the main port of `state`; its base URL, and what ends it when dropped.
 async fn listen(state: AppState) -> (String, oneshot::Sender<()>) {
     let main = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}", main.local_addr().unwrap());
     let (answered, closed) = oneshot::channel::<()>();
-    tokio::spawn(serve(main, router(state), async move {
+    tokio::spawn(serve_any(main, router(state), None, limits(), async move {
         let _ = closed.await;
     }));
     (api, answered)
@@ -205,9 +217,15 @@ impl Relay {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (served, ended) = oneshot::channel::<()>();
-        tokio::spawn(serve(listener, ops_router(state), async move {
-            let _ = ended.await;
-        }));
+        tokio::spawn(serve_any(
+            listener,
+            ops_router(state),
+            None,
+            limits(),
+            async move {
+                let _ = ended.await;
+            },
+        ));
         let relay = Self {
             dir,
             status,
@@ -908,9 +926,15 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (_served, ended) = oneshot::channel::<()>();
-    tokio::spawn(serve(listener, ops_router(state), async move {
-        let _ = ended.await;
-    }));
+    tokio::spawn(serve_any(
+        listener,
+        ops_router(state),
+        None,
+        limits(),
+        async move {
+            let _ = ended.await;
+        },
+    ));
     let response = reqwest::get(format!("{base}/info")).await.unwrap();
     read_json::<Info>(response).await.unwrap().config["segmentBindings"].clone()
 }
