@@ -289,6 +289,8 @@ pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
     by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
+    longest_key: usize,
     hasher: RandomState,
     public: Option<Arc<FlagSetState>>,
     /// The flag sets `public` was made from, in the order they were merged.
@@ -322,6 +324,7 @@ impl Snapshot {
         let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
+        let mut longest_key = 0_usize;
         // the public flag set tells its failures into the log of the flag sets it is made of
         let failures: Arc<RuleFailureLog> = sets
             .first()
@@ -336,6 +339,7 @@ impl Snapshot {
                 keyless.push(Arc::clone(&set));
             }
             for key in &set.api_keys {
+                longest_key = longest_key.max(key.expose().len());
                 let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
                 if !bucket.iter().any(|(known, _)| known == key) {
                     bucket.push((key.clone(), Arc::clone(&set)));
@@ -360,6 +364,7 @@ impl Snapshot {
         Self {
             sets: named,
             by_key,
+            longest_key,
             hasher,
             public,
             keyless,
@@ -474,6 +479,9 @@ impl Snapshot {
     /// The flag set of an API key.
     #[must_use]
     pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
+        if key.len() > self.longest_key {
+            return None;
+        }
         // semaphore `deriveRouting`: a key that is also an admin key grants nothing
         if self.is_admin(key) {
             return None;
