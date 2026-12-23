@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::{FutureExt, StreamExt};
@@ -39,6 +39,7 @@ use semaffore_core::segments::{
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 use thiserror::Error;
+use tokio::time::Instant;
 
 mod connector;
 pub mod shards;
