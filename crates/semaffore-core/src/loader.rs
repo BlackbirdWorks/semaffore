@@ -2552,12 +2552,28 @@ impl Loader {
         );
     }
 
+    /// A flag set file with nothing to read now: the problem is noted and the last good version, if any, stays served.
+    fn hold_set(
+        &mut self,
+        id: &ObjectId,
+        (kind, reason): (ProblemKind, &str),
+        previous: Option<Arc<SetFile>>,
+    ) -> Option<Arc<SetFile>> {
+        let kept = previous.is_some();
+        self.note_set(id, kind, reason.to_owned(), kept);
+        if kept {
+            self.set_read = SetRead::Held;
+        }
+        previous
+    }
+
     async fn set_file(
         &mut self,
-        connection: &str,
+        spec: &SetSource,
         info: &ObjectInfo,
         failures: &mut usize,
     ) -> Option<Arc<SetFile>> {
+        let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
         self.set_read = SetRead::Fine;
         if let Some(cached) = self
@@ -2582,32 +2598,27 @@ impl Loader {
             return file;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
+        let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
         let kept = previous.is_some();
         let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
             }
+            // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Missing,
-                    "the object does not exist".to_owned(),
-                    false,
-                );
-                return None;
+                let problem = (ProblemKind::Missing, "the object does not exist");
+                // semaphore `keepNamed`: a file named by its key keeps its claims, so one refused for its keys stays so
+                if let Some(claimed) = claimed.filter(|_| spec.key.is_some()) {
+                    self.set_read = SetRead::BadKeys;
+                    self.note_set(&id, problem.0, problem.1.to_owned(), false);
+                    return Some(claimed);
+                }
+                return self.hold_set(&id, problem, previous);
             }
             Err(SourceError::Empty) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Empty,
-                    "the object is empty".to_owned(),
-                    kept,
-                );
-                if kept {
-                    self.set_read = SetRead::Held;
-                }
-                return previous;
+                let problem = (ProblemKind::Empty, "the object is empty");
+                return self.hold_set(&id, problem, previous);
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
@@ -2955,7 +2966,7 @@ impl Loader {
                     let mut any_read = false;
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
-                        let file = self.set_file(&spec.connection, info, failures).await;
+                        let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
                         if let Some(file) = file {

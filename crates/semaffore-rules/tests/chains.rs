@@ -2,7 +2,11 @@
 //! on tokens and nesting, so a chain of thousands of terms must parse, evaluate, clone, compare and drop without a
 //! stack frame per term. The chain rows run on a thread with a small stack, so they prove the absence of recursion.
 
-use semaffore_rules::limits::{Limit, LimitError, MAX_NESTING_DEPTH, MAX_TOKENS};
+use semaffore_rules::jsonlogic::MAX_JSON_DEPTH;
+use semaffore_rules::limits::{
+    Limit, LimitError, MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES,
+    MAX_TOKENS,
+};
 use semaffore_rules::{EvalContext, ParseError, Query};
 use serde_json::{Map, Value, json};
 
@@ -191,4 +195,64 @@ fn nesting_is_limited_at_200_levels() {
         matches!(Query::parse(&not_nest), Err(ParseError::Limit(l)) if l.limit == Limit::Nesting),
         "201 levels of not ("
     );
+}
+
+/// Each limit of the parsers, at the limit and one past it, with the error that names it.
+#[test]
+fn each_limit_is_refused_one_past_it_with_its_own_error() {
+    struct Row {
+        name: &'static str,
+        limit: Limit,
+        max: usize,
+        error: fn(LimitError) -> ParseError,
+        rule: fn(usize) -> String,
+    }
+    let rows = [
+        Row {
+            name: "the bytes of a rule",
+            limit: Limit::Bytes,
+            max: MAX_QUERY_BYTES,
+            error: ParseError::Limit,
+            rule: |n| format!("a eq \"{}\"", "x".repeat(n - "a eq \"\"".len())),
+        },
+        Row {
+            name: "the depth of a path",
+            limit: Limit::Path,
+            max: MAX_PATH_DEPTH,
+            error: ParseError::Limit,
+            rule: |n| format!("{} eq 1", vec!["a"; n].join(".")),
+        },
+        Row {
+            name: "the elements of a list",
+            limit: Limit::Elements,
+            max: MAX_LIST_ELEMENTS,
+            error: ParseError::Limit,
+            rule: |n| format!("a in [{}]", vec!["1"; n].join(",")),
+        },
+        Row {
+            name: "a list inside parentheses",
+            limit: Limit::Nesting,
+            max: MAX_NESTING_DEPTH,
+            error: ParseError::Limit,
+            rule: |n| format!("{}a in [1]{}", "(".repeat(n - 1), ")".repeat(n - 1)),
+        },
+        Row {
+            name: "the depth of a JSON Logic rule",
+            limit: Limit::Nesting,
+            max: MAX_JSON_DEPTH,
+            error: |l| ParseError::JsonLogic(l.into()),
+            rule: |n| format!("{}true{}", "{\"!\":".repeat(n), "}".repeat(n)),
+        },
+    ];
+    for row in rows {
+        let at = Query::parse(&(row.rule)(row.max)).map(|_| ());
+        assert_eq!(at, Ok(()), "{}: at the limit", row.name);
+        let past = Query::parse(&(row.rule)(row.max + 1)).map(|_| ());
+        let want = (row.error)(LimitError {
+            limit: row.limit,
+            value: row.max + 1,
+            max: row.max,
+        });
+        assert_eq!(past, Err(want), "{}: one past it", row.name);
+    }
 }

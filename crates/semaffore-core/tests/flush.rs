@@ -334,6 +334,71 @@ async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     assert_eq!(flusher.owed_count(), 0);
 }
 
+/// Go `settleEarlier` on a later flush: a chunk that was not applied goes again, once; one whose marker may have expired
+/// is never sent again and is counted as dropped.
+#[tokio::test]
+async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_flush() {
+    #[derive(Debug, PartialEq)]
+    struct Want {
+        written: i64,
+        dropped: i64,
+        owed: i64,
+        sends: usize,
+    }
+    struct Row {
+        name: &'static str,
+        settlement: Settlement,
+        want: Want,
+    }
+    let rows = [
+        Row {
+            name: "not applied",
+            settlement: Settlement::NotApplied,
+            want: Want {
+                written: 1,
+                dropped: 0,
+                owed: 0,
+                sends: 1,
+            },
+        },
+        Row {
+            name: "expired",
+            settlement: Settlement::Expired,
+            want: Want {
+                written: 0,
+                dropped: 1,
+                owed: 0,
+                sends: 0,
+            },
+        },
+    ];
+    for row in rows {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(MemoryUsageSink::new());
+        let waiter = Arc::new(ManualWaiter::new());
+        let flusher = flusher(&ledger, &sink, quick_retry());
+        count(&ledger, "s", "a", 100);
+        // the answer is lost and nothing was applied
+        sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+        sink.settlements([Settlement::Unknown; 2]);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        assert_eq!(flusher.owed_count(), 1, "{}: parked", row.name);
+        sink.settlements([row.settlement]);
+        flusher.flush(&*waiter).await;
+        // a further flush sends nothing again
+        flusher.flush(&*waiter).await;
+        let got = Want {
+            written: total(&sink, "s", "a"),
+            dropped: flusher.stats().dropped(),
+            owed: flusher.owed_count(),
+            sends: sink.batches().len(),
+        };
+        assert_eq!(got, row.want, "{}", row.name);
+    }
+}
+
 /// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
 /// the hours it happened in.
 #[tokio::test]
