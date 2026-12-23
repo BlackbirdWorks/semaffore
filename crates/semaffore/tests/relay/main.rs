@@ -3,6 +3,8 @@
 //! The rig lives in the root module, private, so that the test modules below see it without any `pub`.
 
 #[cfg(test)]
+mod client_date;
+#[cfg(test)]
 mod configsync;
 #[cfg(test)]
 mod enrichment;
