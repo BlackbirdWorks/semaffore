@@ -3219,6 +3219,7 @@ dependencies = [
  "proptest",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-testhelpers",
  "serde",
  "serde_json",
  "sha2",
