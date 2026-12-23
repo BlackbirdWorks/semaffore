@@ -1003,6 +1003,12 @@ pub struct LoaderStats {
     pub documents_parsed: usize,
     /// Parses of flag files that some object refers to now: a content that two objects hold is one.
     pub flag_parses_held: usize,
+    /// Flag set files held now, the last good content of a listed one.
+    pub set_files_held: usize,
+    /// Flag sets whose segment provider is held now.
+    pub segment_providers_held: usize,
+    /// Listings of flag file entries held now, to stand in while a listing fails.
+    pub entry_lists_held: usize,
 }
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
@@ -1048,6 +1054,10 @@ pub struct Loader {
     registry: Arc<Registry>,
     status: Arc<Status>,
     set_files: HashMap<ObjectId, CachedSetFile>,
+    // the prefixes and keys that the last pass of every place named, each with its connection
+    named_places: BTreeSet<(String, String)>,
+    // what the last listing that worked named at each place: `set_files` holds nothing else
+    place_files: HashMap<usize, BTreeSet<ObjectId>>,
     flag_files: HashMap<ObjectId, CachedFlags>,
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
@@ -1194,6 +1204,13 @@ fn stem(key: &str) -> String {
         .to_owned()
 }
 
+/// A lane that stops takes its places with it.
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.forget_places(BTreeSet::new());
+    }
+}
+
 impl Loader {
     /// A loader of the connections `sources` (by connection name).
     #[must_use]
@@ -1210,6 +1227,8 @@ impl Loader {
             registry,
             status,
             set_files: HashMap::new(),
+            place_files: HashMap::new(),
+            named_places: BTreeSet::new(),
             flag_files: HashMap::new(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
@@ -2247,6 +2266,9 @@ impl Loader {
                 .saturating_add(self.flags_parsing.started())
                 .saturating_add(self.segments_parsing.started()),
             flag_parses_held: self.registry.parses().len(),
+            set_files_held: self.set_files.len(),
+            segment_providers_held: self.built_segments.len(),
+            entry_lists_held: self.entry_objects.len(),
             ..self.stats
         }
     }
@@ -2779,7 +2801,8 @@ impl Loader {
     }
 
     /// The flag set files a listing of the place found.
-    fn note_set_files(&mut self, listed: &[ObjectInfo], connection: &str) {
+    fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
+        self.forget_set_files(place, connection, listed);
         self.found_set_files = Some(
             listed
                 .iter()
@@ -2897,11 +2920,11 @@ impl Loader {
                     // semaphore `assignClaims`: within a place too, a file that is not readable now yields its name to
                     // a readable one
                     found.sort_by_key(|def| def.standing == Standing::Unreadable);
-                    self.note_set_files(&objects, &spec.connection);
+                    self.note_set_files(index, &objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
-                    self.note_set_files(&[], &spec.connection);
+                    self.note_set_files(index, &[], &spec.connection);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
                     }
@@ -2918,6 +2941,45 @@ impl Loader {
             defs.extend(self.listed.get(&index).into_iter().flatten().cloned());
         }
         defs
+    }
+
+    /// A source may keep where a listing that the request limit cut goes on: a place that no flag set names any more
+    /// will not be listed again.
+    fn forget_places(&mut self, named: BTreeSet<(String, String)>) {
+        for (connection, place) in self.named_places.difference(&named) {
+            if let Some(source) = self.sources.get(connection) {
+                source.forget_listing(place);
+            }
+        }
+        self.named_places = named;
+    }
+
+    /// The prefixes and keys of the set sources and of the entries of `defs`.
+    fn places_of(&self, defs: &[SetDef]) -> BTreeSet<(String, String)> {
+        let sources = self.cfg.set_sources.iter().flat_map(|spec| {
+            let places = spec.prefix.iter().chain(&spec.key);
+            places.map(|place| (spec.connection.clone(), place.clone()))
+        });
+        let entries = defs.iter().flat_map(|def| {
+            let entries = def.entries.iter().chain(&def.segment_entries);
+            entries.flat_map(|entry| {
+                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+                let places = entry.prefix.iter().chain(&entry.key);
+                places.map(move |place| (connection.clone(), place.clone()))
+            })
+        });
+        sources.chain(entries).collect()
+    }
+
+    /// A flag set file that no place lists any more is forgotten. A place whose listing fails keeps what it named.
+    fn forget_set_files(&mut self, place: usize, connection: &str, listed: &[ObjectInfo]) {
+        let ids = listed
+            .iter()
+            .map(|info| (connection.to_owned(), info.key.clone()));
+        self.place_files.insert(place, ids.collect());
+        let named = &self.place_files;
+        self.set_files
+            .retain(|id, _| named.values().any(|files| files.contains(id)));
     }
 
     /// A flag file that a flag set names by its key and the listing does not give: told as a problem, and its last good
@@ -3340,6 +3402,20 @@ impl Loader {
         refused
     }
 
+    /// The provider of the last build, when it was made from the same files.
+    fn same_provider(&self, set: &str, files: &str) -> Option<SegmentsHandle> {
+        let (built, handle) = self.built_segments.get(set)?;
+        (built == files).then(|| handle.clone())
+    }
+
+    /// The flag set names no segments file. A file that could not be read says nothing: the provider of the last
+    /// build stays then, for a later listing that fails.
+    fn forget_provider(&mut self, set: &str) {
+        if !self.lacks.segments && !self.build_partial {
+            self.built_segments.remove(set);
+        }
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3426,13 +3502,12 @@ impl Loader {
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
         if versions.is_empty() {
+            self.forget_provider(&def.name);
             return None;
         }
         let key = versions.join("\n");
-        if let Some((built, handle)) = self.built_segments.get(&def.name)
-            && *built == key
-        {
-            return Some(handle.clone());
+        if let Some(handle) = self.same_provider(&def.name, &key) {
+            return Some(handle);
         }
         let files: Vec<_> = read
             .into_iter()
@@ -3692,6 +3767,8 @@ impl Loader {
         self.served_objects.retain(|name, _| stays(name));
         self.served_files.retain(|name, _| stays(name));
         self.segment_ids.retain(|name, _| names.contains(name));
+        self.built_segments.retain(|name, _| stays(name));
+        self.entry_objects.retain(|(name, _), _| stays(name));
     }
 
     /// Tell of the flag sets whose version changed.
@@ -4218,6 +4295,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs, only)).await;
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
