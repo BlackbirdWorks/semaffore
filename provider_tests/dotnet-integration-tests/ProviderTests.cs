@@ -14,7 +14,7 @@ namespace ProviderTests;
 public class ProviderTests
 {
     /// <summary>A key that the relay does not know, in base64.</summary>
-    private const string WrongKeyB64 = "aW52YWxpZF9hcGlfa2V5";
+    private const string WrongB64 = "aW52YWxpZF9hcGlfa2V5";
 
     /// <summary>The metadata of every flag here that has some, with what the provider adds.</summary>
     private static readonly Dictionary<string, object> Described = new()
@@ -413,7 +413,7 @@ public class ProviderTests
         {
             Endpoint = relay.Url,
             Timeout = new TimeSpan(1000 * TimeSpan.TicksPerMillisecond),
-            ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String(WrongKeyB64))
+            ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String(WrongB64))
         });
         await Api.Instance.SetProviderAsync(authenticatedProvider);
         FeatureClient authenticatedClient = Api.Instance.GetClient("my-app");

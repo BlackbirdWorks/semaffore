@@ -33,8 +33,8 @@ const (
 	flagsetDefault                  = "default"
 	testNameStringTypeMismatch      = "should error if we expect a string and got another type"
 	flagBooleanSemverTargetingMatch = "boolean_semver_targeting_match"
-	// wrongKeyB64 is a key that the relay does not know, in base64.
-	wrongKeyB64 = "aW52YWxpZF90b2tlbg=="
+	// wrongB64 is a key that the relay does not know, in base64.
+	wrongB64 = "aW52YWxpZF90b2tlbg=="
 )
 
 // numberKind is what differs between the float and the integer evaluation: the flags, the values and the words of the
@@ -638,7 +638,7 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 		apiKey string
 	}
 
-	wrongKey, err := base64.StdEncoding.DecodeString(wrongKeyB64)
+	wrongKey, err := base64.StdEncoding.DecodeString(wrongB64)
 	require.NoError(t, err)
 
 	tests := []struct {
