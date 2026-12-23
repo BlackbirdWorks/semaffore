@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use arc_swap::ArcSwap;
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
-use semaffore_eval::Queries;
+use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
@@ -30,7 +30,7 @@ pub const PUBLIC_NAME: &str = "@public";
 
 /// Flags by key. A flag is held once: the flag file, every flag set over that file and the public flag set hold
 /// pointers to it (semaphore `map[string]*InternalFlag`).
-pub type FlagMap = BTreeMap<String, Arc<Flag>>;
+pub type FlagMap = BTreeMap<String, Arc<PreparedFlag>>;
 
 /// One flag set as the requests see it.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +89,7 @@ impl FlagSetState {
         let failures = Arc::new(RuleFailureLog::new(counter));
         let flags: FlagMap = flags
             .into_iter()
-            .map(|(key, flag)| (key, Arc::new(flag)))
+            .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
             .collect();
         Self::shared(
             name,

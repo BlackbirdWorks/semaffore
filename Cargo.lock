@@ -3179,6 +3179,7 @@ dependencies = [
  "dashmap",
  "futures-util",
  "jiff",
+ "lru",
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",

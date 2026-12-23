@@ -35,6 +35,8 @@ yaml_serde = "0.10"
 # too); it has the C API, so only `semaffore-yaml` uses it
 libyaml-rs = "=0.3.0"
 thiserror = "2"
+# the segment answer cache: constant time hit and eviction (it is already in the tree through the AWS SDK)
+lru = "0.18"
 base64 = "0.23"
 # dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
 # features, so no fork or timeout support and no extra crates

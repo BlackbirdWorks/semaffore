@@ -71,9 +71,9 @@ tasks:
       - actionlint
       - zizmor --offline --no-progress .github
   bench:
-    desc: Criterion benchmarks of the evaluation path (CI job bench, a report only)
+    desc: Criterion benchmarks of the evaluation and request paths (CI job bench, a report only)
     cmds:
-      - cargo bench --locked -p semaffore-bench --bench evaluation
+      - cargo bench --locked -p semaffore-bench --bench evaluation --bench request
   release-check:
     desc: Check .goreleaser.yaml (needs goreleaser on PATH)
     cmds:

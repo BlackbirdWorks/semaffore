@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, EvalInputs, Queries, Reason, evaluate, validate_flag_file};
+use semaffore_eval::{
+    Clock, Context, EvalInputs, PreparedFlag, Queries, Reason, evaluate, validate_flag_file,
+};
 use semaffore_rules::NoSegments;
 use serde_json::{Map, Value, json};
 
@@ -86,12 +88,8 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         anonymous: false,
         attributes,
     };
-    let got = evaluate(
-        flags.0.get("f")?,
-        name,
-        &ctx,
-        EvalInputs::new(&Now, &queries, &NoSegments),
-    );
+    let flag = PreparedFlag::new(flags.0.get("f")?.clone(), &queries);
+    let got = evaluate(&flag, name, &ctx, EvalInputs::new(&Now, &NoSegments));
     let error = got.reason == Reason::Error;
     let mut out = json!({
         "reason": match got.reason {
@@ -101,20 +99,24 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
             Reason::Disabled => "DISABLED",
             Reason::Error => "ERROR",
         },
-        "variant": if error { "" } else { got.variation.as_str() },
+        "variant": if error { "" } else { &got.variation },
     });
     let fields = out.as_object_mut()?;
-    if let Some(value) = got.value {
-        fields.insert("value".into(), value);
+    if let Some(value) = &got.value {
+        fields.insert("value".into(), value.as_ref().clone());
     }
     if let Some(code) = got.error_code {
         fields.insert("errorCode".into(), json!(code.as_str()));
     }
     let mut metadata: Map<String, Value> = got
         .metadata
-        .into_iter()
+        .iter()
         .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
+        .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    if let Some(name) = got.evaluated_rule_name() {
+        metadata.insert("evaluatedRuleName".into(), json!(name));
+    }
     if got.reason == Reason::Default {
         metadata.insert("semaphore_defaultRule".into(), json!(true));
     }
