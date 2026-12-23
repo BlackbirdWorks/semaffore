@@ -747,6 +747,75 @@ async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     assert_eq!(relay.config().await["lastReload"]["outcome"], "applied");
 }
 
+#[tokio::test]
+async fn a_rejected_reload_is_told_by_the_order_of_events_when_the_clock_moves_back() {
+    #[derive(Clone, Copy)]
+    enum Event {
+        Ignored(i64),
+        Rejected(i64),
+        Applied,
+    }
+    struct Case {
+        name: &'static str,
+        events: &'static [Event],
+        /// The outcome of `lastReload`, and of `lastRejected` (empty when there is none).
+        want: (&'static str, &'static str),
+    }
+    // the stamps are later than every one of the clock of the loader, so those given after them step back
+    let cases = [
+        Case {
+            name: "a rejection after an ignored round with a later stamp",
+            events: &[
+                Event::Ignored(4_000_000_001),
+                Event::Rejected(4_000_000_000),
+            ],
+            want: ("rejected", "rejected"),
+        },
+        Case {
+            name: "a rejection stamped before the round that applied",
+            events: &[Event::Rejected(1)],
+            want: ("rejected", "rejected"),
+        },
+        Case {
+            name: "a round applied after a rejection with a later stamp",
+            events: &[Event::Rejected(4_000_000_000), Event::Applied],
+            want: ("applied", ""),
+        },
+        Case {
+            name: "an ignored round after a rejection with a later stamp",
+            events: &[Event::Rejected(4_000_000_000), Event::Ignored(1)],
+            want: ("ignored", "rejected"),
+        },
+    ];
+    for case in cases {
+        let relay = Relay::start(Setup {
+            two: false,
+            limit: None,
+            admin: Vec::new(),
+        })
+        .await;
+        for event in case.events {
+            match *event {
+                Event::Ignored(at) => relay
+                    .status
+                    .count_ignored_reload(Timestamp::from_second(at).unwrap()),
+                Event::Rejected(at) => relay
+                    .status
+                    .count_rejected_reload(Timestamp::from_second(at).unwrap()),
+                Event::Applied => {
+                    write(relay.dir.path(), "f.yaml", FLAG_B);
+                    relay.pass().await;
+                }
+            }
+        }
+        let config = relay.config().await;
+        let outcome = |field: &str| config[field]["outcome"].as_str().unwrap_or_default();
+        let got = (outcome("lastReload"), outcome("lastRejected"));
+        assert_eq!(got, case.want, "{}", case.name);
+        relay.stop().await;
+    }
+}
+
 /// `segmentBindings` of a relay with one snapshot segment in each segments file: `x.yaml` (3 members), `y.yaml` (2).
 /// `sets` gives each flag set file and the segments files it names; the files of `flagsets/` and `more/` are two
 /// places.

@@ -477,11 +477,16 @@ fn flag_set(
     }
 }
 
-/// The latest round: a rejected one, an ignored one, or the last that applied.
-fn last_round(report: &LoadReport, ignored: IgnoredReloads, rejected: Option<&Round>) -> Round {
+/// The latest round: a rejected one, an ignored one, or the last that applied. `rejected` is the last rejection that no
+/// applied round followed, with the number of ignored rounds that came before it.
+// by order of events, not of stamps: the clock may move back
+fn last_round(
+    report: &LoadReport,
+    ignored: IgnoredReloads,
+    rejected: Option<&(Round, u64)>,
+) -> Round {
     match (rejected, ignored.last) {
-        (Some(rejection), at) if rejection.at > at => rejection.clone(),
-        // by order of events, not of stamps: the clock may move back
+        (Some((rejection, before)), _) if *before == ignored.count => rejection.clone(),
         (_, Some(at)) if ignored.generation >= report.tally.generation => Round {
             at: Some(at),
             outcome: "ignored",
@@ -535,12 +540,15 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
     // semaphore drops the last rejection when a later round applies
     let last_rejected = rejected
         .last
-        .filter(|at| tally.last_applied.is_none_or(|applied| *at > applied))
-        .map(|at| Round {
-            at: Some(at),
-            outcome: "rejected",
-            code: "invalid-bootstrap",
-            generation: tally.generation,
+        .filter(|_| rejected.generation >= tally.generation)
+        .map(|at| {
+            let round = Round {
+                at: Some(at),
+                outcome: "rejected",
+                code: "invalid-bootstrap",
+                generation: tally.generation,
+            };
+            (round, rejected.ignored_before)
         });
     let age = tally
         .last_pass
@@ -573,7 +581,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
         },
         last_reload: last_round(&report, ignored, last_rejected.as_ref()),
         last_applied: round(&report),
-        last_rejected,
+        last_rejected: last_rejected.map(|(round, _)| round),
         flag_sets: report
             .sets
             .iter()

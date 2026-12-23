@@ -618,6 +618,11 @@ pub struct RejectedReloads {
     pub count: u64,
     /// When the last one ended.
     pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
+    /// The rounds that had changed nothing when the last one ended: more of them now tells that one came after it.
+    pub ignored_before: u64,
 }
 
 /// The reloads of the bootstrap file that changed nothing that is applied.
@@ -760,9 +765,13 @@ impl Status {
 
     /// Count a reload that was rejected, ended at `now`.
     pub fn count_rejected_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
+        let ignored_before = self.ignored_reloads().count;
         self.rejected_reloads.rcu(|before| RejectedReloads {
             count: before.count.saturating_add(1),
             last: Some(now),
+            generation,
+            ignored_before,
         });
     }
 
