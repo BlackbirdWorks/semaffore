@@ -282,8 +282,8 @@ impl Refresher {
     /// The poll loop begins a pass. True when a call asked for this pass, decided in the same step: a call that comes
     /// later asks for the one after.
     #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the look at the ask and the start of the pass are one step under the lock"
+        clippy::must_use_candidate,
+        reason = "the pass begins whether or not the caller reads the answer"
     )]
     pub fn begin(&self) -> bool {
         let mut state = self.state();
