@@ -674,9 +674,13 @@ impl BoundedCheck {
     /// the slot, claim the round, and wait for its check.
     async fn check_flag_set(&self, slot: &str, names: &[String], cause: Option<SpanLink>) -> bool {
         let (round, delay) = self.join(slot);
-        if !round.claimed.load(Ordering::SeqCst) {
+        // no lock for a request with no span; `claimed` is read under the lock, so that the check that takes the
+        // links after its claim has every link that was kept
+        if let Some(cause) = cause {
             let mut causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
-            keep_cause(&mut causes, cause);
+            if !round.claimed.load(Ordering::SeqCst) {
+                keep_cause(&mut causes, Some(cause));
+            }
         }
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
