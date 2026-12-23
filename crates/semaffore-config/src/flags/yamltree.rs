@@ -590,6 +590,17 @@ impl Tree {
         self.tagged_null_collections_kept = true;
     }
 
+    /// Put `mark` back where the text that was parsed had `stand_in` in its place.
+    pub(super) fn restore(&mut self, stand_in: &str, mark: &str) {
+        for node in &mut self.nodes {
+            if let Node::Scalar(scalar) = node
+                && scalar.text.contains(stand_in)
+            {
+                scalar.text = scalar.text.replace(stand_in, mark);
+            }
+        }
+    }
+
     /// The texts of the scalars `keys` of the root mapping as written, merge keys expanded (`headerOf`). semaphore
     /// walks the nodes for them and decodes nothing, so this walk is not held to the alias ratio: call it only after
     /// the typed read, which has bounded what the root expands to.
