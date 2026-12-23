@@ -4,6 +4,8 @@
 
 #![cfg(test)]
 
+use semaffore_testhelpers::probe_store;
+use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -88,7 +90,8 @@ fn registry(setup: &SegmentSetup, documents: &[&str]) -> (Arc<Registry>, Vec<Seg
     let handles: Vec<SegmentsHandle> = documents
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc =
+                SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -380,9 +383,7 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         Arc::clone(&handles.get(1).unwrap().0),
     );
     let read = tokio::spawn(async move {
-        watcher
-            .watch_pass("a", semaffore_core::segments::Due::ALL)
-            .await
+        watch_pass(&watcher, "a", semaffore_core::segments::Due::ALL, None).await
     });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -571,7 +572,7 @@ async fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off() {
         let (_, handles) = registry(&setup, &[ONE]);
         let segments = &handles.first().unwrap().0;
         segments.follow_meta().await;
-        segments.probe_store("a").await;
+        probe_store(segments, "a", None).await;
         let asked: Vec<Option<String>> = store
             .init_plans()
             .into_iter()

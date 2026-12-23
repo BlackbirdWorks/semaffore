@@ -13,12 +13,16 @@ use semaffore_core::segments::{
     SegmentSetup, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
 
 use BreakerState::{Closed, HalfOpen, Open};
 use Outcome::{Failure, Neutral, Success};
+
+/// No span: the calls of these rows are not traced.
+static OFF: Trace = Trace::off();
 
 const COOLDOWN: Duration = Duration::from_secs(10);
 /// One lookup segment with no cache, so every evaluation asks.
@@ -311,14 +315,15 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
-        let parsed = SegmentsDocument::from_yaml(DOCUMENT).unwrap();
+        let parsed =
+            SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT)).unwrap();
         let segments = setup.build(&parsed.segments);
         let mut now = 0;
         for (at, step) in case.steps.into_iter().enumerate() {
             clock.advance(Duration::from_secs(step.at.saturating_sub(now)));
             now = step.at;
             store.down.store(step.down, Ordering::SeqCst);
-            let got = segments.prefetch(&[("s", "bob")]).await;
+            let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
             let answer = got.state("s", Some(&serde_json::json!("bob")));
             assert_eq!(
                 (
@@ -349,19 +354,23 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     store.down.store(true, Ordering::SeqCst);
-    segments.prefetch(&[("s", "bob")]).await;
+    segments.prefetch_traced(&[("s", "bob")], &OFF).await;
     clock.advance(COOLDOWN);
     store.down.store(false, Ordering::SeqCst);
     store.hang.store(true, Ordering::SeqCst);
     tokio::select! {
         biased;
-        _ = segments.prefetch(&[("s", "bob")]) => {}
+        _ = segments.prefetch_traced(&[("s", "bob")], &OFF) => {}
         () = std::future::ready(()) => {}
     }
     store.hang.store(false, Ordering::SeqCst);
-    let got = segments.prefetch(&[("s", "bob")]).await;
+    let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
     assert_eq!(
         (
             got.state("s", Some(&serde_json::json!("bob"))),
@@ -446,9 +455,13 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     let ask = async || {
-        let got = segments.prefetch(&[("s", "bob")]).await;
+        let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
         (
             got.state("s", Some(&serde_json::json!("bob"))),
             store.calls.load(Ordering::SeqCst),

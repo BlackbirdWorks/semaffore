@@ -330,20 +330,14 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 
 /// Make the parts of a relay from a bootstrap file.
 ///
+/// `tracer` is the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
+///
 /// # Errors
+///
 /// [`WireError`] for a connection that cannot be built.
-pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
-    Box::pin(from_bootstrap_traced(bootstrap, var, None)).await
-}
-
-/// [`from_bootstrap`] with the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
-///
-/// # Errors
-///
-/// As [`from_bootstrap`].
 ///
 /// ```
-/// use semaffore::wire::from_bootstrap_traced;
+/// use semaffore::wire::from_bootstrap;
 /// use semaffore_config::Bootstrap;
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
@@ -351,10 +345,10 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts
 ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
 /// )
 /// .unwrap();
-/// assert!(from_bootstrap_traced(&bootstrap, &|_| None, None).await.is_ok());
+/// assert!(from_bootstrap(&bootstrap, &|_| None, None).await.is_ok());
 /// # });
 /// ```
-pub async fn from_bootstrap_traced(
+pub async fn from_bootstrap(
     bootstrap: &Bootstrap,
     var: &Lookup,
     tracer: Option<&SharedTracer>,

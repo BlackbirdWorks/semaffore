@@ -15,7 +15,7 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, defau
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::server::{AppState, MainService, Settings, router};
-use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
 
@@ -78,10 +78,10 @@ fn app(beta: Beta) -> MainService<Router> {
         lru: None,
         max_id: 0,
     };
-    let document = must(SegmentsDocument::from_yaml(match beta {
+    let document = must(SegmentsDocument::from_yaml(&segments_file(match beta {
         Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
         Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
-    }));
+    })));
     let flags = must(Flags::from_yaml(&flags_yaml())).0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags

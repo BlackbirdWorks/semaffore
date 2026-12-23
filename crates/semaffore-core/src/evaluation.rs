@@ -135,18 +135,10 @@ impl Batches {
     }
 }
 
-/// Evaluates one flag of a set; `None` when the set has no such flag. One segment prefetch for the flag.
-pub async fn evaluate_one<'a>(
-    set: &'a FlagSetState,
-    key: &str,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-) -> Option<Outcome<'a>> {
-    evaluate_one_in(set, key, ctx, clock, &mut Child::default()).await
-}
-
-/// [`evaluate_one`] under the span of the evaluation: the segment lookups are its children and it gets the counts of
-/// the cache and the store.
+/// Evaluates one flag of a set; `None` when the set has no such flag.
+///
+/// One segment prefetch for the flag. Under the span of the evaluation the segment lookups are its children and it gets
+/// the counts of the cache and the store.
 pub async fn evaluate_one_in<'a>(
     set: &'a FlagSetState,
     key: &str,
@@ -167,17 +159,8 @@ pub async fn evaluate_one_in<'a>(
 }
 
 /// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order.
-/// ONE segment prefetch serves all of them.
-pub async fn evaluate_many<'a>(
-    set: &'a FlagSetState,
-    wanted: &std::collections::BTreeSet<String>,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-) -> Vec<(&'a str, Outcome<'a>)> {
-    evaluate_many_in(set, wanted, ctx, clock, &mut Child::default()).await
-}
-
-/// [`evaluate_many`] under the span of the bulk evaluation.
+///
+/// ONE segment prefetch serves all of them, under the span of the bulk evaluation.
 pub async fn evaluate_many_in<'a>(
     set: &'a FlagSetState,
     wanted: &std::collections::BTreeSet<String>,

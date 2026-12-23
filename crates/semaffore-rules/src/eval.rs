@@ -105,6 +105,18 @@ impl SegmentStatus {
 }
 
 /// What a lookup answers: the membership, and how it was had.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::{NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus};
+///
+/// let want = SegmentAnswer {
+///     state: SegmentState::Unknown,
+///     status: SegmentStatus::Healthy,
+/// };
+/// assert_eq!(NoSegments.answer("beta", None), want);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SegmentAnswer {
     /// The membership.

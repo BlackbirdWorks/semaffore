@@ -1,15 +1,9 @@
-//! Tests for CPU time counter parsing (`procfs`) and 64-bit tick conversion.
+//! Tests for the CPU time the relay reports and its 64-bit tick conversion.
 #![cfg(test)]
 
-use semaffore_otel::{parse_cpu_seconds, ticks_to_f64};
-
-/// Build a valid 52-field Linux `/proc/self/stat` line with the given command name and CPU ticks.
-fn stat_line(comm: &str, utime: u64, stime: u64) -> String {
-    // Fields after `) state`: ppid..cmajflt (10 fields), utime, stime, then 37 trailing fields.
-    let prefix = "1 1 1 0 -1 0 0 0 0 0";
-    let tail = ["0"; 37].join(" ");
-    format!("1234 ({comm}) S {prefix} {utime} {stime} {tail}")
-}
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+use semaffore_otel::{RuntimeMetrics, Settings, Variables, ticks_to_f64};
 
 #[test]
 fn ticks_to_f64_converts_64_bit_counters_in_two_halves() {
@@ -65,149 +59,48 @@ fn ticks_to_f64_converts_64_bit_counters_in_two_halves() {
     }
 }
 
-struct CpuCase {
-    name: &'static str,
-    text: String,
-    hz: u64,
-    want: Option<(f64, f64)>,
-}
-
-fn cpu_cases() -> Vec<CpuCase> {
-    let high_user = (1_u64 << 32) + 200;
-    let high_sys = (2_u64 << 32) + 400;
-    vec![
-        CpuCase {
-            name: "plain command at 100 Hz",
-            text: stat_line("semaffore", 150, 25),
-            hz: 100,
-            want: Some((1.5, 0.25)),
-        },
-        CpuCase {
-            name: "command with spaces at 100 Hz",
-            text: stat_line("my relay worker", 300, 75),
-            hz: 100,
-            want: Some((3.0, 0.75)),
-        },
-        CpuCase {
-            name: "command with spaces and nested closing parens",
-            text: stat_line("relay (v2) worker) extra", 450, 125),
-            hz: 100,
-            want: Some((4.5, 1.25)),
-        },
-        CpuCase {
-            name: "250 Hz kernel tick rate",
-            text: stat_line("semaffore", 500, 125),
-            hz: 250,
-            want: Some((2.0, 0.5)),
-        },
-        CpuCase {
-            name: "1000 Hz kernel tick rate",
-            text: stat_line("semaffore", 1250, 50),
-            hz: 1000,
-            want: Some((1.25, 0.05)),
-        },
-        CpuCase {
-            name: "64-bit counters above u32 max",
-            text: stat_line("semaffore", high_user, high_sys),
-            hz: 100,
-            want: Some((42_949_674.96, 85_899_349.92)),
-        },
-        CpuCase {
-            name: "zero tick rate returns None",
-            text: stat_line("semaffore", 150, 25),
-            hz: 0,
-            want: None,
-        },
-        CpuCase {
-            name: "truncated stat text returns None",
-            text: "1234 (semaffore) S 1 2".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "truncated at closing parenthesis",
-            text: "42 (x)".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "truncated with trailing space after closing parenthesis",
-            text: "42 (x) ".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "missing pid before opening parenthesis",
-            text: "(x) S 1 1 1 0 -1 0 0 0 0 0 150 25".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "missing space before opening parenthesis",
-            text: "42(x) S 1 1 1 0 -1 0 0 0 0 0 150 25".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "inverted parentheses",
-            text: "42 )x( S 1 1 1 0 -1 0 0 0 0 0 150 25".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "missing space after closing parenthesis with multibyte suffix",
-            text: "42 (x)é".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "multibyte char before opening parenthesis",
-            text: "é(x) S 1".to_owned(),
-            hz: 100,
-            want: None,
-        },
-        CpuCase {
-            name: "missing closing parenthesis",
-            text: "42 (x S 1 1 1".to_owned(),
-            hz: 100,
-            want: None,
-        },
-    ]
-}
-
 #[test]
-fn parse_cpu_seconds_handles_proc_stat_lines() {
-    for case in cpu_cases() {
-        let got = parse_cpu_seconds(&case.text, case.hz);
-        match (got, case.want) {
-            (Some((got_u, got_s)), Some((want_u, want_s))) => {
-                assert!(
-                    (got_u - want_u).abs() <= 1e-6 && (got_s - want_s).abs() <= 1e-6,
-                    "{}: got {:?}, want {:?}",
-                    case.name,
-                    got,
-                    case.want
+fn process_cpu_time_is_exported_for_user_and_system() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics =
+        RuntimeMetrics::with_exporter(&settings, exporter.clone(), None, runtime.handle()).unwrap();
+    metrics.meter_provider().force_flush().unwrap();
+
+    let mut states = Vec::new();
+    for batch in &exporter.get_finished_metrics().unwrap() {
+        for metric in batch
+            .scope_metrics()
+            .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
+            .filter(|metric| metric.name() == "process.cpu.time")
+        {
+            assert_eq!(metric.unit(), "s");
+            let AggregatedMetrics::F64(MetricData::Sum(sum)) = metric.data() else {
+                panic!("expected an f64 sum");
+            };
+            for point in sum.data_points() {
+                assert!(point.value().is_finite() && point.value() >= 0.0);
+                states.extend(
+                    point
+                        .attributes()
+                        .filter(|kv| kv.key.as_str() == "process.cpu.state")
+                        .map(|kv| kv.value.to_string()),
                 );
             }
-            (got, want) => assert_eq!(got, want, "{}", case.name),
         }
     }
-}
-
-proptest::proptest! {
-    #[test]
-    fn parse_cpu_seconds_never_panics_on_arbitrary_input(
-        text in ".*",
-        framed in "[0-9 ()S\\té\\n]{0,64}",
-        hz in proptest::prelude::any::<u64>(),
-    ) {
-        let got = parse_cpu_seconds(&text, hz);
-        if hz == 0 {
-            proptest::prop_assert_eq!(got, None);
-        }
-        let framed_got = parse_cpu_seconds(&framed, hz);
-        if hz == 0 {
-            proptest::prop_assert_eq!(framed_got, None);
-        }
-    }
+    states.sort();
+    assert_eq!(states, ["system", "user"]);
 }

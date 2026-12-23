@@ -973,24 +973,6 @@ impl ValkeyStore {
         self
     }
 
-    /// Make the store of a connection with the default deployment (standalone, primary reads). The connection is made lazily: a store that is down never fails this call.
-    ///
-    /// # Errors
-    /// [`ValkeyBuildError`] for settings that cannot be used.
-    pub async fn connect(
-        name: &str,
-        conn: &ValkeyConnection,
-        var: &Lookup,
-    ) -> Result<Self, ValkeyBuildError> {
-        Box::pin(Self::connect_with(
-            name,
-            conn,
-            &GlideOptions::default(),
-            var,
-        ))
-        .await
-    }
-
     /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
     /// CA bundle.
     async fn roots(
@@ -1070,7 +1052,8 @@ impl ValkeyStore {
         Ok((link, dial))
     }
 
-    /// Like [`Self::connect`], with the deployment settings of `options`.
+    /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a
+    /// store that is down never fails this call.
     ///
     /// # Errors
     /// [`ValkeyBuildError`] for settings that cannot be used.
@@ -1223,13 +1206,6 @@ impl ValkeyStore {
         self.reconnect.as_ref()
     }
 
-    /// Does a read that failed on the network run again, inside the one deadline of the call (semaphore
-    /// `NetworkRetry`: a `retry` block that does not say `attempts: 0`)?
-    #[must_use]
-    pub const fn retries_reads(&self) -> bool {
-        self.read_retry
-    }
-
     /// How many sends the lookup calls made so far: each try of a batch counts, a retry and the plain send after a
     /// refused transaction included.
     #[must_use]
@@ -1322,24 +1298,6 @@ impl ValkeyStore {
         .is_ok_and(|r| r.is_ok());
         self.note(answered);
         answered
-    }
-
-    /// The error a `PING` gets, `None` when it is answered; a `PING` that is not answered in time is a
-    /// [`GlideError::Timeout`]. The text may name the address: it is for the rows that read the real error of the
-    /// client, never for a log.
-    pub async fn ping_error(&self) -> Option<GlideError> {
-        let mut pipeline = pipe();
-        pipeline.cmd("PING");
-        match tokio::time::timeout(
-            self.io_timeout.max(Duration::from_secs(1)),
-            self.run(&pipeline),
-        )
-        .await
-        {
-            Ok(Ok(_)) => None,
-            Ok(Err(err)) => Some(err),
-            Err(_) => Some(GlideError::Timeout("no answer in time".to_owned())),
-        }
     }
 
     /// Wait until the server answers, for at most `limit`.
@@ -1580,27 +1538,6 @@ impl ValkeyStore {
         } else {
             self.tx.disable(&self.name);
             Check::Passed
-        }
-    }
-
-    /// Runs one command and returns its error classified: for writes against a replica this is
-    /// [`StoreError::ReadOnly`]. The reply is dropped. Not retried.
-    ///
-    /// # Errors
-    /// [`StoreError`] when the command fails.
-    pub async fn command(&self, args: &[&str]) -> Result<(), StoreError> {
-        let mut pipeline = pipe();
-        let Some((name, rest)) = args.split_first() else {
-            return Err(StoreError::Protocol);
-        };
-        pipeline.cmd(name);
-        for arg in rest {
-            pipeline.arg(*arg);
-        }
-        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(err)) => Err(self.refusal(classify(&err))),
-            Err(_) => Err(StoreError::Unavailable),
         }
     }
 

@@ -1,13 +1,14 @@
 //! Flag files outside the prefix of every source cost requests by their folder, not by their file (semaphore
 //! `polling`: `list_test.go` `FlagFilesOutsideTheSources_*`, `ratelimit_carry_test.go`).
 
+use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::source::{
     BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -224,7 +225,7 @@ impl Rig {
         let source_of = |store: &Arc<Store>| -> Arc<dyn Source> {
             let shared = Shared(Arc::clone(store));
             match limit {
-                Some(limit) => Arc::new(Limited::new(shared, limit, clock.clone())),
+                Some(limit) => Arc::new(limited(shared, limit, clock.clone())),
                 None => Arc::new(shared),
             }
         };

@@ -53,6 +53,8 @@ thiserror = "2"
 # the segment answer cache: constant time hit and eviction (it is already in the tree through the AWS SDK)
 lru = "0.18"
 base64 = "0.23"
+# test certificates only
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
 # features, so no fork or timeout support and no extra crates
 proptest = { version = "1", default-features = false, features = ["std"] }
