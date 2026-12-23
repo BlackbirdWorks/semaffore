@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use reqwest::{StatusCode, Url};
-use semaffore_testhelpers::{free_port, signal_target, wait_until};
+use semaffore_testhelpers::{free_port, scaled, signal_target, wait_until};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -52,7 +52,7 @@ const NOT_SERVED: [&str; 4] = [
 /// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(REQUEST_BOUND)
+        .timeout(scaled(REQUEST_BOUND))
         .build()
         .unwrap()
 }
@@ -243,6 +243,9 @@ impl Drop for Relay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // the test harness shows this only when the test fails, whichever way it fails
+        let log = std::fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
+        eprintln!("log of the relay at {}:\n{log}", self.api);
     }
 }
 
@@ -1098,6 +1101,8 @@ async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -
     let mut stream_steps = 0_usize;
     for (index, step) in sequence.steps.iter().enumerate() {
         let at = format!("{} [step {index}]", sequence.name);
+        // shown only when the test fails: the last such line names the step of a panic
+        eprintln!("{at}: {:?}", step.r#do);
         match step.r#do {
             Do::Publish => {
                 store.publish(&step.store, &file.documents);
