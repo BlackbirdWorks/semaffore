@@ -1790,6 +1790,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "lru",
+ "percent-encoding",
  "rcgen",
  "rustls",
  "semaffore-config",
