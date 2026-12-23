@@ -1872,7 +1872,7 @@ impl Expr {
                 path,
                 default,
                 extra,
-                bindable,
+                ..
             } => {
                 for operand in extra {
                     operand.eval(&env.unbound())?;
@@ -1882,7 +1882,7 @@ impl Expr {
                     .as_ref()
                     .map(|d| d.eval(&env.unbound()))
                     .transpose()?;
-                if let Some(found) = self.from_around(env)? {
+                if let Some(found) = self.answered_around(env)? {
                     return Ok(found);
                 }
                 Ok(lookup_in(path, env.scope, env)?
@@ -1891,7 +1891,7 @@ impl Expr {
             }
             Self::VarDyn(name) => {
                 let value = name.eval(&env.unbound())?;
-                if let Some(found) = self.from_around(env)? {
+                if let Some(found) = self.answered_around(env)? {
                     return Ok(found);
                 }
                 lookup_var_value(value, env.scope, env)
@@ -1980,7 +1980,7 @@ impl SubjectSrc {
             Self::Expr(expr) => {
                 // a variable that the data around an operator answered is a constant to the library: a list is
                 // the subject, anything else is no subject (`extractSubject`)
-                if let Some(found) = expr.from_around(env)? {
+                if let Some(found) = expr.answered_around(env)? {
                     return Ok(found.items(env.budget)?.map_or(Subject::Nil, Subject::List));
                 }
                 let value = expr.eval(env)?;
@@ -2036,7 +2036,8 @@ fn eval_map_filter<'a>(
     };
     // `filter` binds its rule before the first element, so a name that fails there fails on an empty list too
     if op == ArrOp::Filter {
-        rule.expr.from_around(&env.with(env.scope, Some(&binder)))?;
+        rule.expr
+            .answered_around(&env.with(env.scope, Some(&binder)))?;
     }
     let mut out = Vec::new();
     for item in &items {
@@ -2083,8 +2084,9 @@ fn eval_quantifier<'a>(
     };
     // A rule that is one variable which the data around the operator answers with a scalar is that scalar to the
     // library (`bindVars`), and it cannot apply a scalar as a rule: it panics.
-    if let Some(Val::Bool(_) | Val::Num(_) | Val::Str(_)) =
-        rule.expr.from_around(&env.with(env.scope, Some(&binder)))?
+    if let Some(Val::Bool(_) | Val::Num(_) | Val::Str(_)) = rule
+        .expr
+        .answered_around(&env.with(env.scope, Some(&binder)))?
     {
         return Err(EvalError::JsonLogic);
     }
@@ -2124,7 +2126,7 @@ fn eval_reduce<'a>(
     };
     // as in a quantifier, a rule that became a scalar in an operator around this one cannot be applied
     let scalar = matches!(
-        rule.expr.from_around(env)?,
+        rule.expr.answered_around(env)?,
         Some(Val::Bool(_) | Val::Num(_) | Val::Str(_))
     );
     for item in &items {
