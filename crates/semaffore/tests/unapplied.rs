@@ -38,7 +38,7 @@ async fn check(cases: Vec<Case>) {
         let bootstrap =
             Bootstrap::from_yaml(&case.input).unwrap_or_else(|err| panic!("{}: {err}", case.name));
         assert_eq!(paths(&bootstrap), case.want, "{}", case.name);
-        let wired = from_bootstrap(&bootstrap, &|_| None).await;
+        let wired = from_bootstrap(&bootstrap, &|name| std::env::var(name).ok()).await;
         assert!(wired.is_ok(), "{}: {:?}", case.name, wired.err());
     }
 }
@@ -182,7 +182,9 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
         let log = capture_logs();
         let bootstrap = Bootstrap::from_yaml(&input).unwrap();
         assert!(
-            from_bootstrap(&bootstrap, &|_| None).await.is_ok(),
+            from_bootstrap(&bootstrap, &|name| std::env::var(name).ok())
+                .await
+                .is_ok(),
             "{}",
             case.name
         );
