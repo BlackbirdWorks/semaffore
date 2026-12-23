@@ -3540,7 +3540,7 @@ impl Loader {
             {
                 let id = (connection.clone(), key.to_owned());
                 used.insert(id.clone());
-                versions.push(format!("{key}:{}", copy.version.as_str()));
+                versions.push(format!("{connection}\n{key}:{}", copy.version.as_str()));
                 definitions.extend(copy.doc.segments.iter().cloned());
                 read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                 self.record_segments(id, copy);
@@ -3552,7 +3552,8 @@ impl Loader {
                 if let Some(copy) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
-                    versions.push(format!("{}:{}", info.key, copy.version.as_str()));
+                    let version = copy.version.as_str();
+                    versions.push(format!("{connection}\n{}:{version}", info.key));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                     self.record_segments(id, copy);

@@ -1861,6 +1861,51 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     assert_eq!(told(), served, "reverted");
 }
 
+/// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
+#[tokio::test]
+async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() {
+    let set = |connection: &str| {
+        format!("{SET}segments:\n  - {{connection: {connection}, key: segs.yaml}}\n")
+    };
+    let (mem, other) = (segments_bucket(), Arc::new(Mem::default()));
+    // the same version as `segs.yaml` of the first bucket
+    other.put("x", "");
+    other.put("y", "");
+    other.put("segs.yaml", &STATIC_SEGMENTS.replace("beta", "gamma"));
+    mem.put("sets/s.yaml", &set("mem"));
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "mem".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+    sources.insert("mem".to_owned(), mem.clone());
+    sources.insert("other".to_owned(), other.clone());
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
+    let mut rig = segments_rig(&mem);
+    rig.loader = loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    (rig.registry, rig.status) = (registry, status);
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig), "first load");
+    mem.put("sets/s.yaml", &set("other"));
+    rig.loader.pass().await;
+    assert!(!defines_beta(&rig), "the file of the other connection");
+}
+
 /// The listing of an entry that a served set file no longer has is not held.
 #[tokio::test]
 async fn the_listing_of_a_removed_entry_is_not_held() {
