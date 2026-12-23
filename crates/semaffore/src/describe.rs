@@ -7,11 +7,14 @@ use http::header::HeaderName;
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
+use std::collections::BTreeSet;
 use tracing::field;
+use url::Url;
 
 const BOOTSTRAP: &str = "bootstrap";
 const ENVIRONMENT: &str = "environment";
 const DEFAULT: &str = "default";
+const INVALID_ENDPOINT: &str = "invalid";
 const SAMPLER_DEFAULT: &str = "parentbased_always_on";
 const SDK_DISABLED: &str = "OTEL_SDK_DISABLED=true";
 const BOTH_NONE: &str = "the exporters of the traces and of the metrics are none";
@@ -132,16 +135,27 @@ fn signal_of(
 }
 
 /// The host and port of an endpoint, which is a URL or a host and port: nothing else of it is shown.
+///
+/// [`INVALID_ENDPOINT`] when it does not parse, and when an `@` follows the authority: that is a password with an
+/// unencoded `/`, `?` or `#`, so what stands where the host should be is a piece of the user info.
 fn host_of(endpoint: &str) -> String {
     let rest = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // a user name and a password are not part of the host
-    authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host)
-        .to_owned()
+    // under a scheme of no standard the host and the port stay as written: no lower case, no default port removed
+    let Ok(url) = Url::parse(&format!("endpoint://{rest}")) else {
+        return INVALID_ENDPOINT.to_owned();
+    };
+    let at_after_the_authority = [Some(url.path()), url.query(), url.fragment()]
+        .into_iter()
+        .flatten()
+        .any(|part| part.contains('@'));
+    match url.host_str() {
+        Some(host) if !host.is_empty() && !at_after_the_authority => url
+            .port()
+            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
+        _ => INVALID_ENDPOINT.to_owned(),
+    }
 }
 
 /// The sampler that runs, where it comes from, and the setting as written when the sampler did not take it as it is.
@@ -189,7 +203,10 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     let on = info.enabled();
     let traces = info.traces();
     let metrics = info.metrics();
-    let (names, left_out) = header_names(variables);
+    let (names, left_out) = header_names(
+        variables,
+        [traces.map(|_| "TRACES"), metrics.map(|_| "METRICS")],
+    );
     tracing::info!(
         enabled = on,
         reason = (!on).then(|| info.reason()),
@@ -221,29 +238,34 @@ pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables:
     }
 }
 
-/// The names of the OTLP headers the operator set, sorted, and how many entries are not told. The values carry
-/// credentials and are dropped here.
+/// The names of the OTLP headers that the exporters of the signals that are on send, sorted, and how many entries are
+/// not told. The values carry credentials and are dropped here.
 ///
 /// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
 /// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
-/// padding. semaphore tells every name; this is stricter on purpose.
-fn header_names(variables: &Variables) -> (Vec<String>, usize) {
-    let entries = variables
-        .get("OTEL_EXPORTER_OTLP_TRACES_HEADERS")
-        .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
-        .map_or_default(semaffore_otel::parse_headers);
-    let set = entries.len();
-    let names: Vec<String> = entries
-        .into_iter()
-        .filter(|(name, value)| {
-            HeaderName::from_bytes(name.as_bytes()).is_ok()
+/// padding. semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
+/// this is stricter about names and follows what is sent.
+fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<String>, usize) {
+    let mut all = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for signal in signals.into_iter().flatten() {
+        // as the exporter: the variable of the signal wins over the general one
+        let entries = variables
+            .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
+            .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
+            .map_or_default(semaffore_otel::parse_headers);
+        for (name, value) in entries {
+            if HeaderName::from_bytes(name.as_bytes()).is_ok()
                 && !value.is_empty()
                 && !value.starts_with('=')
-        })
-        .map(|(name, _)| name)
-        .collect();
-    let left_out = set.saturating_sub(names.len());
-    (names, left_out)
+            {
+                names.insert(name.clone());
+            }
+            all.insert(name);
+        }
+    }
+    let left_out = all.len().saturating_sub(names.len());
+    (names.into_iter().collect(), left_out)
 }
 
 /// Why no span can leave although tracing was asked for (Go `nothingLeaves`).

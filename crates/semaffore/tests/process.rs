@@ -2172,6 +2172,106 @@ fn unnamed_header_lines() -> [StartLine; 3] {
     ]
 }
 
+/// Rows of the logged endpoint: host and port, or a fixed text when they can not be told apart from user info.
+fn endpoint_lines() -> [StartLine; 4] {
+    [
+        StartLine {
+            name: "a slash in the password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:12/@VALUE@@127.0.0.1:1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
+            ],
+            absent: &["user:12"],
+        },
+        StartLine {
+            name: "an at sign in the password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:@VALUE@@@VALUE@@127.0.0.1:1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an endpoint that does not parse",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:@VALUE@")],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an endpoint with a user and a password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:@VALUE@@127.0.0.1:1/v1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+            ],
+            absent: &[],
+        },
+    ]
+}
+
+/// The names of the headers are those of the signals that are on.
+fn signal_header_lines() -> [StartLine; 3] {
+    [
+        StartLine {
+            name: "metrics headers next to traces headers",
+            warns: false,
+            env: &[
+                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-metric\\\", \\\"x-trace\\\"]\""],
+            absent: &["otlp_header_names_left_out"],
+        },
+        StartLine {
+            name: "metrics off names no metrics header",
+            warns: false,
+            env: &[
+                ("OTEL_METRICS_EXPORTER", "none"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
+            absent: &["x-metric"],
+        },
+        StartLine {
+            name: "traces off names no traces header",
+            warns: false,
+            env: &[
+                ("OTEL_TRACES_EXPORTER", "none"),
+                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
+            absent: &["x-trace"],
+        },
+    ]
+}
+
 /// The one line at the start that says what telemetry is on (Go `LogStart`): the names of the OTLP headers, never a
 /// value.
 #[test]
@@ -2184,7 +2284,12 @@ fn the_start_says_what_telemetry_is_on() {
         .unwrap(),
     )
     .unwrap();
-    for case in start_lines().into_iter().chain(unnamed_header_lines()) {
+    let cases = start_lines()
+        .into_iter()
+        .chain(unnamed_header_lines())
+        .chain(endpoint_lines())
+        .chain(signal_header_lines());
+    for case in cases {
         let port = free_port();
         let site = Site::new(port, &shutdown("0s"));
         if case.endpoint {

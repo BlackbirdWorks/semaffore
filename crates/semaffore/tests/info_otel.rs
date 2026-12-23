@@ -256,6 +256,72 @@ fn the_endpoint_is_host_and_port_only_for_every_source() {
             want: ("collector", "environment"),
         },
         Case {
+            name: "a slash in the password",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:12/@TOKEN@@collector:4318",
+            )],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "a user name with a slash",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://@TOKEN@/x@collector:4318",
+            )],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "a question mark in the password",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:12?@TOKEN@@collector:4318",
+            )],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "a number sign in the password",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:12#@TOKEN@@collector:4318",
+            )],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "an at sign and a slash in the password",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:p@@TOKEN@/x@collector:4318",
+            )],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "an at sign in the password",
+            file: "",
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:@TOKEN@@@TOKEN@@collector:4318",
+            )],
+            want: ("collector:4318", "environment"),
+        },
+        Case {
+            name: "an endpoint that does not parse",
+            file: "",
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:@TOKEN@")],
+            want: ("invalid", "environment"),
+        },
+        Case {
+            name: "the case of the host and a default port stay",
+            file: "",
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://Collector:80/x")],
+            want: ("Collector:80", "environment"),
+        },
+        Case {
             name: "the file wins over the variables",
             file: "http://file:1",
             env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://env:2")],
