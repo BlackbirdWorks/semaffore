@@ -180,14 +180,17 @@ where
             .flatten();
         let shown_path = bound(path);
         let shown_host = bound(host);
+        // neither is checked before this point, and the span queue is bounded by count, not by bytes
+        let shown_method = bound(request.method().as_str());
+        let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
-            method: request.method().as_str(),
+            method: &shown_method,
             route: route_template(request.method(), path),
             path: &shown_path,
             host: &shown_host,
             peer,
             client: client.as_deref(),
-            user_agent: text("user-agent"),
+            user_agent: shown_agent.as_deref(),
             http_version: version_text(request.version()),
             traceparent: text("traceparent"),
             tracestate: text("tracestate"),
