@@ -11,7 +11,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
-use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 
 use crate::auth::{Refusal, authenticate};
@@ -38,8 +39,8 @@ struct Single<'a> {
     value: Option<&'a Value>,
     reason: &'static str,
     variant: &'a str,
-    #[serde(skip_serializing_if = "Map::is_empty")]
-    metadata: Map<String, Value>,
+    #[serde(skip_serializing_if = "Metadata::is_empty")]
+    metadata: Metadata<'a>,
 }
 
 #[derive(Serialize)]
@@ -49,12 +50,76 @@ struct Item<'a> {
     value: Option<&'a Value>,
     reason: &'static str,
     variant: &'a str,
-    #[serde(skip_serializing_if = "Map::is_empty")]
-    metadata: Map<String, Value>,
+    #[serde(skip_serializing_if = "Metadata::is_empty")]
+    metadata: Metadata<'a>,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
     error_code: Option<&'static str>,
     #[serde(rename = "errorDetails", skip_serializing_if = "Option::is_none")]
     error_details: Option<String>,
+}
+
+/// What the relay adds to the metadata of a flag, in the order of the names.
+const ADDED: [&str; 4] = [LEGACY_CACHEABLE, CACHEABLE, DEFAULT_RULE, SEGMENT_STATUS];
+
+#[derive(Clone, Copy)]
+enum Added {
+    Set,
+    Text(&'static str),
+}
+
+impl Serialize for Added {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Set => serializer.serialize_bool(true),
+            Self::Text(text) => serializer.serialize_str(text),
+        }
+    }
+}
+
+/// The `metadata` object of an answer: the scalar entries of the flag, borrowed, and the entries of the relay, which
+/// replace a flag entry of the same name. Both are written in the order of the names, as one map would hold them.
+struct Metadata<'a> {
+    /// `None` for a failed evaluation.
+    held: Option<&'a Map<String, Value>>,
+    /// The entries of the relay, by the place of their name in [`ADDED`].
+    added: [Option<Added>; 4],
+}
+
+impl Metadata<'_> {
+    fn held(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.held
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.added.iter().all(Option::is_none) && self.held().next().is_none()
+    }
+}
+
+impl Serialize for Metadata<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        let mut added = ADDED
+            .into_iter()
+            .zip(self.added)
+            .filter_map(|(name, value)| Some((name, value?)))
+            .peekable();
+        for (name, value) in self.held() {
+            while let Some((before, entry)) = added.next_if(|(other, _)| *other < name) {
+                map.serialize_entry(before, &entry)?;
+            }
+            if added.peek().is_none_or(|(other, _)| *other != name) {
+                map.serialize_entry(name, value)?;
+            }
+        }
+        for (name, entry) in added {
+            map.serialize_entry(name, &entry)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Serialize)]
@@ -270,11 +335,6 @@ fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn document_metadata(mut metadata: Map<String, Value>) -> Map<String, Value> {
-    metadata.retain(|_, v| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)));
-    metadata
-}
-
 const fn ofrep_reason(reason: Reason) -> &'static str {
     match reason {
         Reason::Static => "STATIC",
@@ -285,7 +345,7 @@ const fn ofrep_reason(reason: Reason) -> &'static str {
     }
 }
 
-fn error_code(outcome: &Outcome) -> &'static str {
+fn error_code(outcome: &Outcome<'_>) -> &'static str {
     outcome.error_code.map_or("GENERAL", ErrorCode::as_str)
 }
 
@@ -299,11 +359,11 @@ struct Asked<'a> {
 }
 
 /// Go `flagEvaluation`: the evaluation under its span, a child of the server span.
-async fn evaluate_in_span(
-    asked: Asked<'_>,
+async fn evaluate_in_span<'a>(
+    asked: Asked<'a>,
     state: &AppState,
     trace: Option<Extension<Trace>>,
-) -> Option<Outcome> {
+) -> Option<Outcome<'a>> {
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("flagEvaluation", SpanKind::Internal);
@@ -325,8 +385,8 @@ async fn evaluate_in_span(
             &mut span,
             headers,
             set.and_then(|set| set.flags.get(flag_key))
-                .map(AsRef::as_ref),
-            &outcome.metadata,
+                .map(|prepared| prepared.flag()),
+            outcome.metadata,
         );
     } else {
         // a failed evaluation has the request headers of the bootstrap alone
@@ -340,18 +400,18 @@ async fn evaluate_in_span(
 
 /// The attributes of the span of a single evaluation (Go `flagEvaluation.*`): the flag key and the outcome, never the
 /// value of the flag or anything of the evaluation context.
-fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome) {
+fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome<'_>) {
     span.set_with("flagEvaluation.flagName", || Attr::Str(flag_key.to_owned()));
     span.set(
         "flagEvaluation.trackEvents",
         Attr::Bool(outcome.track_events),
     );
     span.set_with("flagEvaluation.variant", || {
-        Attr::Str(outcome.variation.clone())
+        Attr::Str(outcome.variation.to_owned())
     });
     span.set("flagEvaluation.failed", Attr::Bool(false));
     span.set_with("flagEvaluation.version", || {
-        Attr::Str(outcome.version.clone().unwrap_or_default())
+        Attr::Str(outcome.version.unwrap_or_default().to_owned())
     });
     span.set_with("flagEvaluation.reason", || {
         Attr::Str(outcome.reason.as_str().to_owned())
@@ -370,10 +430,16 @@ fn details(code: Option<ErrorCode>, key: &str) -> String {
     }
 }
 
-fn add_segment_status(metadata: &mut Map<String, Value>, outcome: &Outcome, legacy_only: bool) {
-    if let Some(text) = outcome.segment_status.reported().filter(|_| !legacy_only) {
-        metadata.insert(SEGMENT_STATUS.to_owned(), Value::String(text.to_owned()));
-    }
+/// The entries the relay adds to the metadata of an answer that did not fail.
+fn added(outcome: &Outcome<'_>, legacy_only: bool, cacheable: bool) -> [Option<Added>; 4] {
+    let default_rule = outcome.reason == Reason::Default && !legacy_only;
+    let status = outcome.segment_status.reported().filter(|_| !legacy_only);
+    [
+        cacheable.then_some(Added::Set),
+        (cacheable && !legacy_only).then_some(Added::Set),
+        default_rule.then_some(Added::Set),
+        status.map(Added::Text),
+    ]
 }
 
 fn flag_set_of(
@@ -431,7 +497,7 @@ pub async fn evaluate_one(
         ctx: &ctx,
     };
     let outcome = evaluate_in_span(asked, &state, trace).await;
-    let Some(mut outcome) = outcome else {
+    let Some(outcome) = outcome else {
         // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
             StatusCode::NOT_FOUND,
@@ -458,25 +524,18 @@ pub async fn evaluate_one(
             },
         );
     }
-    let mut metadata = document_metadata(std::mem::take(&mut outcome.metadata));
-    if outcome.reason == Reason::Default && !state.settings.disable_semaphore_metadata {
-        metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
-    }
-    add_segment_status(
-        &mut metadata,
-        &outcome,
-        state.settings.disable_semaphore_metadata,
-    );
-    if outcome.cacheable {
-        if !state.settings.disable_semaphore_metadata {
-            metadata.insert(CACHEABLE.to_owned(), Value::Bool(true));
-        }
-        metadata.insert(LEGACY_CACHEABLE.to_owned(), Value::Bool(true));
-    }
+    let metadata = Metadata {
+        held: Some(outcome.metadata),
+        added: added(
+            &outcome,
+            state.settings.disable_semaphore_metadata,
+            outcome.cacheable,
+        ),
+    };
     let value = if outcome.reason == Reason::Disabled {
         None
     } else {
-        outcome.value.as_ref()
+        outcome.value
     };
     json_body(
         StatusCode::OK,
@@ -484,7 +543,7 @@ pub async fn evaluate_one(
             key: &flag_key,
             value,
             reason: ofrep_reason(outcome.reason),
-            variant: &outcome.variation,
+            variant: outcome.variation,
             metadata,
         },
     )
@@ -526,34 +585,34 @@ async fn checked_set(
     Ok(set)
 }
 
-/// One flag of a bulk answer; the metadata moves out of the outcome.
-fn item<'a>(key: &'a str, outcome: &'a mut Outcome, legacy_only: bool) -> Item<'a> {
-    let held = std::mem::take(&mut outcome.metadata);
+/// One flag of a bulk answer.
+fn item<'a>(key: &'a str, outcome: &Outcome<'a>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
-    let mut metadata = if failed {
-        Map::new()
+    // a bulk item does not say that it may be cached; a failed one has no metadata at all
+    let metadata = if failed {
+        Metadata {
+            held: None,
+            added: [None; 4],
+        }
     } else {
-        document_metadata(held)
+        Metadata {
+            held: Some(outcome.metadata),
+            added: added(outcome, legacy_only, false),
+        }
     };
-    if outcome.reason == Reason::Default && !legacy_only {
-        metadata.insert(DEFAULT_RULE.to_owned(), Value::Bool(true));
-    }
-    if !failed {
-        add_segment_status(&mut metadata, outcome, legacy_only);
-    }
     Item {
         key,
         value: if matches!(outcome.reason, Reason::Disabled | Reason::Error) {
             None
         } else {
-            outcome.value.as_ref()
+            outcome.value
         },
         reason: if failed {
             "ERROR"
         } else {
             ofrep_reason(outcome.reason)
         },
-        variant: if failed { "" } else { &outcome.variation },
+        variant: if failed { "" } else { outcome.variation },
         metadata,
         error_code: failed.then(|| error_code(outcome)),
         error_details: failed.then(|| details(outcome.error_code, key)),
@@ -600,7 +659,7 @@ pub async fn evaluate_bulk(
         .settings
         .span_entries
         .record_request(&mut span, &headers);
-    let mut outcomes = match &set {
+    let outcomes = match &set {
         Some(set) => {
             evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await
         }
@@ -622,7 +681,7 @@ pub async fn evaluate_bulk(
     }
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
     let flags = outcomes
-        .iter_mut()
+        .iter()
         .map(|(key, outcome)| item(key, outcome, legacy_only))
         .collect();
     let mut bytes = crate::gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();

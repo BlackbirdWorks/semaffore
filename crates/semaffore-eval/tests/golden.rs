@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, EvalInputs, Queries, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
 use serde_json::{Map, Value};
 
 struct Fixed;
@@ -87,7 +87,7 @@ fn read_context(lines: &[&str], id: u64) -> Option<(String, Map<String, Value>)>
 fn golden_agrees_with_semaphore() {
     let flags = Flags::from_yaml(FLAGS).unwrap().0;
     let queries = Queries::for_flags(flags.values());
-    let inputs = EvalInputs::new(&Fixed, &queries, &NO);
+    let inputs = EvalInputs::new(&Fixed, &NO);
     // the line number of a context is its id; a context is read when a row asks for it, so a sample parses few
     let context_lines: Vec<&str> = CONTEXTS.lines().collect();
     let mut contexts: BTreeMap<u64, (String, Map<String, Value>)> = BTreeMap::new();
@@ -122,13 +122,14 @@ fn golden_agrees_with_semaphore() {
             anonymous: attrs.get("anonymous") == Some(&Value::Bool(true)),
             attributes,
         };
-        let got = evaluate(&flags[&name], &name, &ctx, inputs);
+        let flag = PreparedFlag::new(flags[&name].clone(), &queries);
+        let got = evaluate(&flag, &name, &ctx, inputs);
         let want_metadata = want.get("metadata").cloned().unwrap_or(Value::Null);
         let want_rule = want_metadata
             .get("evaluatedRuleName")
             .cloned()
             .unwrap_or(Value::Null);
-        let got_rule = got.rule_name.clone().filter(|n| !n.is_empty());
+        let got_rule = got.rule_name.filter(|n| !n.is_empty());
         let got_meta = if got.metadata.is_empty() {
             Value::Null
         } else {
@@ -139,7 +140,7 @@ fn golden_agrees_with_semaphore() {
             (
                 "value",
                 same_json(
-                    got.value.as_ref().unwrap_or(&Value::Null),
+                    got.value.unwrap_or(&Value::Null),
                     want.get("value").unwrap_or(&Value::Null),
                 ),
             ),
@@ -159,12 +160,9 @@ fn golden_agrees_with_semaphore() {
             ),
             (
                 "version",
-                got.version.clone().unwrap_or_default() == text(&want, "version"),
+                got.version.unwrap_or_default() == text(&want, "version"),
             ),
-            (
-                "ruleName",
-                got_rule.map_or(Value::Null, Value::String) == want_rule,
-            ),
+            ("ruleName", serde_json::json!(got_rule) == want_rule),
             ("metadata", same_json(&got_meta, &want_metadata)),
         ];
         for (field, ok) in row {

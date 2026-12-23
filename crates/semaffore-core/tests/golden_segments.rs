@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use semaffore_config::{Flags, Layout, SegmentsDocument};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, default_key};
-use semaffore_eval::{Context, EvalInputs, Queries, SegmentStatus, evaluate};
+use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Map, Value};
@@ -94,11 +94,12 @@ async fn segment_rules_agree_with_semaphore() {
         let terms = queries.segment_terms(flag);
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
         let fetched = segs.prefetch_terms(&terms, &eval_ctx).await;
+        let prepared = PreparedFlag::new(flag.clone(), &queries);
         let got = evaluate(
-            flag,
+            &prepared,
             &name,
             &ctx,
-            EvalInputs::new(&FixedClock::epoch(), &queries, &fetched),
+            EvalInputs::new(&FixedClock::epoch(), &fetched),
         );
         let status = match got.segment_status {
             SegmentStatus::None => "",
@@ -113,8 +114,7 @@ async fn segment_rules_agree_with_semaphore() {
             ("variation", got.variation == text(&want, "variation")),
             (
                 "value",
-                got.value.as_ref().unwrap_or(&Value::Null)
-                    == want.get("value").unwrap_or(&Value::Null),
+                got.value.unwrap_or(&Value::Null) == want.get("value").unwrap_or(&Value::Null),
             ),
             ("reason", got.reason.as_str() == text(&want, "reason")),
             (
@@ -133,7 +133,7 @@ async fn segment_rules_agree_with_semaphore() {
             ("segmentStatus", status == text(&want, "segmentStatus")),
             (
                 "ruleName",
-                got.rule_name.as_deref().filter(|n| !n.is_empty()) == want_rule,
+                got.rule_name.filter(|n| !n.is_empty()) == want_rule,
             ),
         ];
         for (field, ok) in row {

@@ -1,14 +1,18 @@
 //! Behaviour of the engine on small flags: reason, error code, cacheable.
 
 use jiff::Timestamp;
-use semaffore_config::Flags;
-use semaffore_eval::{Clock, Context, EvalInputs, Queries, RuleFailure, evaluate};
+use semaffore_config::{Flag, Flags};
+use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, RuleFailure, evaluate};
 
 struct Fixed;
 impl Clock for Fixed {
     fn now(&self) -> Timestamp {
         Timestamp::UNIX_EPOCH
     }
+}
+
+fn prepared(flag: &Flag) -> PreparedFlag {
+    PreparedFlag::new(flag.clone(), &Queries::for_flags([flag]))
 }
 
 const FLAGS: &str = r#"
@@ -126,16 +130,12 @@ fn reasons() {
         ),
     ];
     for (name, ctx, want_variation, want_reason, want_code, want_cacheable) in rows {
-        let flag = flags.get(name).unwrap();
+        let flag = prepared(flags.get(name).unwrap());
         let got = evaluate(
-            flag,
+            &flag,
             name,
             ctx,
-            EvalInputs::new(
-                &Fixed,
-                &Queries::for_flags([flag]),
-                &semaffore_rules::NoSegments,
-            ),
+            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         );
         let label = format!("{name} {ctx:?}");
         assert_eq!(got.variation, want_variation, "{label}");
@@ -157,17 +157,14 @@ fn rule_name_and_metadata() {
         attributes: serde_json::from_str(r#"{"role":"admin"}"#).unwrap(),
         ..Context::default()
     };
+    let ruled = prepared(flags.get("ruled").unwrap());
     let got = evaluate(
-        flags.get("ruled").unwrap(),
+        &ruled,
         "ruled",
         &admin,
-        EvalInputs::new(
-            &Fixed,
-            &Queries::for_flags(flags.values()),
-            &semaffore_rules::NoSegments,
-        ),
+        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
     );
-    assert_eq!(got.rule_name.as_deref(), Some("admins"));
+    assert_eq!(got.rule_name, Some("admins"));
     assert_eq!(
         got.metadata
             .get("evaluatedRuleName")
@@ -193,7 +190,7 @@ sub-micro:
     )
     .unwrap()
     .0;
-    let flag = flags.get("sub-micro").unwrap();
+    let flag = prepared(flags.get("sub-micro").unwrap());
     let served = |key: &str, at: &str| {
         let ctx = Context {
             key: key.into(),
@@ -204,16 +201,13 @@ sub-micro:
             ..Context::default()
         };
         evaluate(
-            flag,
+            &flag,
             "sub-micro",
             &ctx,
-            EvalInputs::new(
-                &Fixed,
-                &Queries::for_flags([flag]),
-                &semaffore_rules::NoSegments,
-            ),
+            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         )
         .variation
+        .to_owned()
     };
     let keys: Vec<String> = (0..1000).map(|i| format!("user-{i}")).collect();
     let new_at = |at: &str| keys.iter().filter(|k| served(k, at) == "new").count();
@@ -239,7 +233,7 @@ late:
     )
     .unwrap()
     .0;
-    let flag = flags.get("late").unwrap();
+    let flag = prepared(flags.get("late").unwrap());
     let at = |text: &str| {
         let ctx = Context {
             key: "u1".into(),
@@ -250,16 +244,13 @@ late:
             ..Context::default()
         };
         evaluate(
-            flag,
+            &flag,
             "late",
             &ctx,
-            EvalInputs::new(
-                &Fixed,
-                &Queries::for_flags([flag]),
-                &semaffore_rules::NoSegments,
-            ),
+            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         )
         .variation
+        .to_owned()
     };
     assert_eq!(at("9999-12-31T11:59:59Z"), "a");
     assert_eq!(at("9999-12-31T12:00:00Z"), "b");
@@ -284,15 +275,12 @@ f:
 "#
     );
     let flags = Flags::from_yaml(&text).unwrap().0;
+    let flag = prepared(flags.get("f").unwrap());
     let got = evaluate(
-        flags.get("f").unwrap(),
+        &flag,
         "f",
         &Context::default(),
-        EvalInputs::new(
-            &Fixed,
-            &Queries::for_flags(flags.values()),
-            &semaffore_rules::NoSegments,
-        ),
+        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
     );
     assert_eq!(got.variation, "on");
     assert_eq!(
@@ -330,20 +318,16 @@ f:
     )
     .unwrap()
     .0;
-    let flag = flags.get("f").unwrap();
+    let flag = prepared(flags.get("f").unwrap());
     let ctx = Context {
         key: "u1".into(),
         ..Context::default()
     };
     let got = evaluate(
-        flag,
+        &flag,
         "f",
         &ctx,
-        EvalInputs::new(
-            &Fixed,
-            &Queries::for_flags([flag]),
-            &semaffore_rules::NoSegments,
-        ),
+        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
     );
     assert_eq!(
         got.error_code.map(semaffore_eval::ErrorCode::as_str),
@@ -425,16 +409,12 @@ unset:
             attributes: serde_json::from_str(&format!(r#"{{"plan":"{}"}}"#, case.plan)).unwrap(),
             ..Context::default()
         };
-        let flag = flags.get(case.flag).unwrap();
+        let flag = prepared(flags.get(case.flag).unwrap());
         let got = evaluate(
-            flag,
+            &flag,
             case.flag,
             &ctx,
-            EvalInputs::new(
-                &Fixed,
-                &Queries::for_flags([flag]),
-                &semaffore_rules::NoSegments,
-            ),
+            EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
         );
         assert_eq!(got.variation, case.want_variation, "{}", case.name);
         assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);

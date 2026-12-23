@@ -102,6 +102,10 @@ impl Queries {
         self.parsed.get(text.trim()).map(AsRef::as_ref)
     }
 
+    pub(crate) fn shared(&self, text: &str) -> Option<Arc<Query>> {
+        self.parsed.get(text.trim()).map(Arc::clone)
+    }
+
     /// Add the queries of another set (no parsing: the parsed queries are shared).
     pub fn merge(&mut self, other: &Self) {
         for (text, query) in &other.parsed {

@@ -14,7 +14,7 @@ use semaffore_core::evaluation::{evaluate_many, evaluate_one};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
-use semaffore_eval::{Clock, Context, Queries};
+use semaffore_eval::{Clock, Context, PreparedFlag, Queries};
 use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
@@ -74,7 +74,7 @@ fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState 
             Arc::new(
                 flags
                     .into_iter()
-                    .map(|(key, flag)| (key, Arc::new(flag)))
+                    .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
                     .collect(),
             ),
             Arc::new(queries),

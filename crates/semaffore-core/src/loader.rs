@@ -28,7 +28,7 @@ use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
     UnknownKeys, check_span_header, require_yaml, valid_name,
 };
-use semaffore_eval::{Clock, FindingKind, FlagFinding, Queries, validate_flag_file};
+use semaffore_eval::{Clock, FindingKind, FlagFinding, PreparedFlag, Queries, validate_flag_file};
 use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -406,11 +406,11 @@ fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentT
 }
 
 /// The flags of a parsed file, each behind the pointer that every holder of it shares.
-fn shared_flags(flags: Flags) -> FlagMap {
+fn shared_flags(flags: Flags, queries: &Queries) -> FlagMap {
     flags
         .0
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(flag)))
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, queries))))
         .collect()
 }
 
@@ -1509,8 +1509,8 @@ impl Loader {
             let (flags, unknown, queries, left_out) =
                 read_flags(&object.body, &self.refused_span_headers).ok()?;
             rejected = rejected.saturating_add(left_out);
+            let flags = Arc::new(shared_flags(flags, &queries));
             let queries = Arc::new(queries);
-            let flags = Arc::new(shared_flags(flags));
             let digest = ContentDigest::of(&object.body);
             let parse = self.registry.parses().keep(
                 digest.clone(),
@@ -2543,7 +2543,7 @@ impl Loader {
         let parse = parsed.map(|(flags, unknown, queries, rejected)| {
             self.stats.queries_parsed = self.stats.queries_parsed.saturating_add(queries.parses());
             Parsed {
-                flags: Arc::new(shared_flags(flags)),
+                flags: Arc::new(shared_flags(flags, &queries)),
                 queries: Arc::new(queries),
                 unknown,
                 rejected,
