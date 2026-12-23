@@ -31,7 +31,7 @@ tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "sync", "time
 tower-service = "0.3"
 tracing = "0.1"
 jiff = { workspace = true, features = ["serde"] }
-lru = "0.18"
+lru = "0.19"
 percent-encoding = "2"
 base64.workspace = true
 
