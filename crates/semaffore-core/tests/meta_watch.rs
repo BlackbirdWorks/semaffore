@@ -132,7 +132,7 @@ async fn advance(waiter: &ManualWaiter, passes: &Passes, ticks: u64) {
 async fn a_version_bump_is_seen_after_one_tick_with_no_flag_pass() {
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&key_of("sa"), announced(1));
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE]);
     assert_eq!(
@@ -184,7 +184,7 @@ async fn two_flag_sets_on_one_connection_share_the_state_of_the_connection() {
     let log = capture_logs();
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&key_of("sa"), MetaRead::Denied);
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let states = ConnStates::default();
     let setup = setup(&[("a", shared)], states.clone());
     let (registry, handles) = registry(&setup, &[ONE, ONE]);
@@ -234,7 +234,8 @@ async fn a_store_that_hangs_delays_no_other_connection_and_no_flag_pass() {
     let log = capture_logs();
     let fine = Arc::new(MemoryStore::new());
     fine.put_meta(&key_of("sb"), announced(7));
-    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) = (Arc::new(Hangs(None)), fine.clone());
+    let (hung, fine_dyn): (Arc<dyn Store>, Arc<dyn Store>) =
+        (Arc::new(Hangs(None)), Arc::<MemoryStore>::clone(&fine));
     let setup = setup(&[("a", hung), ("b", fine_dyn)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE, ONE_B]);
     for handle in &handles {
@@ -318,7 +319,7 @@ async fn a_metadata_failure_is_told_once_for_each_distinct_text() {
     let log = capture_logs();
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&key_of("sa"), announced(1));
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = setup(&[("a", shared)], ConnStates::default());
     let (registry, handles) = registry(&setup, &[ONE]);
     assert_eq!(
@@ -565,7 +566,7 @@ async fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off() {
         let store = Arc::new(MemoryStore::new());
         store.script_init([Some(Ok(()))]);
         store.put_meta(&key_of("sa"), case.read);
-        let shared: Arc<dyn Store> = store.clone();
+        let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
         let setup = setup(&[("a", shared)], ConnStates::default());
         let (_, handles) = registry(&setup, &[ONE]);
         let segments = &handles.first().unwrap().0;
@@ -584,11 +585,11 @@ async fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off() {
 async fn a_refusal_of_the_check_left_while_off_does_not_turn_the_following_off_again() {
     let store = Arc::new(MemoryStore::new());
     store.put_meta(&key_of("sa"), MetaRead::Denied);
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let states = ConnStates::default();
     let ticker = Arc::new(ManualTicker::default());
     let mut setup = setup(&[("a", shared)], states.clone());
-    setup.clock = ticker.clone();
+    setup.clock = Arc::<ManualTicker>::clone(&ticker);
     let (_, handles) = registry(&setup, &[ONE]);
     let segments = &handles.first().unwrap().0;
     segments.follow_meta().await;

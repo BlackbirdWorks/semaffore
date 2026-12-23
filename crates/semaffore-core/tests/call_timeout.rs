@@ -95,7 +95,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
         let store: Arc<dyn Store> = Arc::new(Silent);
         let setup = SegmentSetup {
             states: ConnStates::default(),
-            call: CallBound::new(case.configured, timer.clone()),
+            call: CallBound::new(case.configured, Arc::<Over>::clone(&timer)),
             stores: BTreeMap::from([("a".to_owned(), store)]),
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),

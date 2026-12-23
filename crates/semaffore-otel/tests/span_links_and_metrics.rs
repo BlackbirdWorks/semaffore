@@ -344,7 +344,7 @@ fn http_server_request_duration_metric_records_route_status_and_error() {
         let clock = Arc::new(ManualClock::default());
         let tracer = OtelTracer::with_simple_exporter(&settings(None), span_exporter)
             .with_meter_provider(&meter_provider)
-            .with_clock(clock.clone());
+            .with_clock(Arc::<ManualClock>::clone(&clock));
 
         let mut span = tracer.server(&start_request(case.method, case.route, case.path));
         clock.advance(case.elapsed);

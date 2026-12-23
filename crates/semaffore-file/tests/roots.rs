@@ -21,7 +21,7 @@ impl Clock for At {
     }
 }
 
-fn state_dir(dir: &std::path::Path) -> StateDir {
+fn state_dir(dir: &Path) -> StateDir {
     StateDir::new(dir, Arc::new(At))
 }
 

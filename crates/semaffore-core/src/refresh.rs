@@ -21,6 +21,7 @@ use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use futures_util::FutureExt as _;
 use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
@@ -520,7 +521,7 @@ impl Places {
         if places.is_empty() {
             places = self.refreshers.load().keys().copied().collect();
         }
-        let mut calls = tokio::task::JoinSet::new();
+        let mut calls = JoinSet::new();
         for place in places {
             if let Some(refresher) = self.get(place) {
                 calls.spawn(async move { refresher.refresh_for(cause).await });

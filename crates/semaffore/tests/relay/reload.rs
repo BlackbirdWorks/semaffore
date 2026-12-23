@@ -127,7 +127,7 @@ struct Rig {
 }
 
 fn rig_over(mem: &Arc<Mem>) -> Rig {
-    let source: Arc<dyn Source> = mem.clone();
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(mem);
     let cfg = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -844,7 +844,7 @@ async fn reloads_against_http_requests_never_mix_or_go_back() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(serve(listener, router(state), async move {
         let _ = stopped.await;
     }));
@@ -1698,7 +1698,7 @@ async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     mem.put("f.yaml", &stepped);
     let clock = Arc::new(Movable(AtomicI64::new(0)));
     let mut rig = rig_over(&mem);
-    rig.loader = rig.loader.with_clock(clock.clone());
+    rig.loader = rig.loader.with_clock(Arc::<Movable>::clone(&clock));
     rig.loader.pass().await;
     let after: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
     clock.0.store(after.as_second(), Ordering::SeqCst);
@@ -1798,7 +1798,7 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     mem.put("other.yaml", &lookup("refused"));
     let store = Arc::new(MemoryStore::new());
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
@@ -2272,7 +2272,7 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     let store = Arc::new(MemoryStore::new());
     store.set_down(true);
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
-    stores.insert("mem".to_owned(), store.clone());
+    stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
@@ -2543,7 +2543,7 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
         semaffore_core::segments::MetaRead::Denied,
     );
     let mut rig = rig_over(mem);
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     rig.loader = rig.loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),

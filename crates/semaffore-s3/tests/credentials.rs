@@ -327,7 +327,7 @@ fn unset() -> Option<semaffore_config::Secret> {
         "    credentials:\n      type: static\n      accessKeyId: {fromEnv: UNSET}\n      \
          secretAccessKey: {fromEnv: UNSET}\n",
     );
-    settings.credentials.unwrap().access_key_id
+    settings.credentials?.access_key_id
 }
 
 struct Refusal {

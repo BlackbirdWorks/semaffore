@@ -20,7 +20,7 @@ pub struct Entry {
 }
 
 // semaphore tells a key or prefix that is not set by the empty string
-fn set_text<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
 }
 

@@ -97,7 +97,7 @@ fn messages() {
             valkey(
                 &format!(
                     "    - connection: cache\n      key: {}.yaml\n",
-                    &limit[..1019]
+                    limit.get(..1019).unwrap()
                 ),
                 "  hideBanner: true",
             ),

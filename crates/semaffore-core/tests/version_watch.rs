@@ -17,6 +17,7 @@ use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
 use tokio::sync::watch;
 
@@ -33,7 +34,7 @@ const SLOW: &str = "segments:\n  - {name: w, connection: a, mode: lookup, lru: {
 const MIXED: &str = "segments:\n  - {name: fast, connection: a, mode: snapshot, version: {key: fast-ver, interval: 1s}}\n  - {name: slow, connection: a, mode: lookup, version: {key: slow-ver, interval: 10s}}\n";
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
@@ -463,7 +464,10 @@ async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
         let alice = alice.clone();
         async move {
             let got = segments.prefetch(&[("s", "alice")]).await;
-            (got.state("s", Some(&alice)), got.stale("s", Some(&alice)))
+            (
+                got.state("s", Some(&alice)),
+                got.answer("s", Some(&alice)).status == SegmentStatus::Stale,
+            )
         }
     };
     assert_eq!(stale(Arc::clone(&segments)).await, (Member, false));
