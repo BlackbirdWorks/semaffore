@@ -431,15 +431,13 @@ impl ServerMetric {
         let mut attrs = Vec::with_capacity(6);
         attrs.push(KeyValue::new("http.request.method", self.method));
         attrs.push(KeyValue::new("url.scheme", "http"));
+        attrs.push(KeyValue::new("network.protocol.name", "http"));
         attrs.push(KeyValue::new("network.protocol.version", self.http_version));
         if let Some(route) = self.route {
             attrs.push(KeyValue::new("http.route", route));
         }
         if let Some(code) = status {
             attrs.push(KeyValue::new("http.response.status_code", i64::from(code)));
-            if code >= 500 || !(100..600).contains(&code) {
-                attrs.push(KeyValue::new("error.type", code.to_string()));
-            }
         }
         self.histogram.record(elapsed, &attrs);
     }

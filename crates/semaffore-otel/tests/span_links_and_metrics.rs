@@ -293,7 +293,7 @@ fn collect_duration_points(
 }
 
 #[test]
-fn http_server_request_duration_metric_records_route_status_and_error() {
+fn http_server_request_duration_metric_records_route_and_status() {
     struct Case {
         name: &'static str,
         method: &'static str,
@@ -302,7 +302,6 @@ fn http_server_request_duration_metric_records_route_status_and_error() {
         status: u16,
         elapsed: Duration,
         want_method: &'static str,
-        want_error_type: Option<&'static str>,
     }
     let cases = [
         Case {
@@ -313,17 +312,15 @@ fn http_server_request_duration_metric_records_route_status_and_error() {
             status: 200,
             elapsed: Duration::from_millis(250),
             want_method: "POST",
-            want_error_type: None,
         },
         Case {
-            name: "500 unmatched route sets error.type",
+            name: "500 unmatched route",
             method: "GET",
             route: None,
             path: "/boom",
             status: 500,
             elapsed: Duration::from_millis(125),
             want_method: "GET",
-            want_error_type: Some("500"),
         },
         Case {
             name: "404 unmatched non-standard method",
@@ -333,7 +330,6 @@ fn http_server_request_duration_metric_records_route_status_and_error() {
             status: 404,
             elapsed: Duration::from_millis(50),
             want_method: "_OTHER",
-            want_error_type: None,
         },
     ];
     for case in cases {
@@ -382,9 +378,10 @@ fn http_server_request_duration_metric_records_route_status_and_error() {
             "{}",
             case.name
         );
+        assert_eq!(attrs.get("error.type"), None, "{}", case.name);
         assert_eq!(
-            attrs.get("error.type").map(String::as_str),
-            case.want_error_type,
+            attrs.get("network.protocol.name").map(String::as_str),
+            Some("http"),
             "{}",
             case.name
         );

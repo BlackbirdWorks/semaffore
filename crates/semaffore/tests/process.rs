@@ -353,6 +353,100 @@ fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
     assert!(missing.is_empty(), "no export held {missing:?}");
 }
 
+/// The running relay joins its tracer and its meter provider: a request is in the exported
+/// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay.
+#[test]
+fn a_request_is_in_the_exported_request_duration_metric() {
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (exports, exported) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = exports.send(export(&mut stream));
+        }
+    });
+    let port = free_port();
+    let site = Site::new(port, &shutdown("0s"));
+    let tracing = format!("observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n");
+    site.write(&format!(
+        "{}{tracing}",
+        site.bootstrap(port, &shutdown("0s"))
+    ));
+    let config = site.config();
+    let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    write!(
+        stream,
+        "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let code: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
+    // the stop flushes the metrics
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+
+    let mut metrics = Vec::new();
+    while let Ok(request) = exported.recv_timeout(scaled(BOUND)) {
+        if request.starts_with(b"POST /v1/metrics") {
+            metrics = request;
+            if holds(&metrics, b"http.server.request.duration") {
+                break;
+            }
+        }
+    }
+    assert!(
+        holds(&metrics, b"http.server.request.duration"),
+        "no metrics export held the request duration"
+    );
+    let want: [(&str, &str); 5] = [
+        ("http.request.method", "POST"),
+        ("url.scheme", "http"),
+        ("network.protocol.name", "http"),
+        ("network.protocol.version", "1.1"),
+        ("http.route", "/ofrep/v1/evaluate/flags/{flagKey}"),
+    ];
+    for (key, value) in want {
+        assert!(
+            holds(&metrics, &string_attribute(key, value)),
+            "{key}={value} is not in the export"
+        );
+    }
+    // `AnyValue { int_value }`, a varint of two bytes for a status
+    let [low, high] = [code & 0x7f | 0x80, code >> 7].map(|b| u8::try_from(b).unwrap());
+    let status = [
+        b"http.response.status_code".as_slice(),
+        &[0x12, 3, 0x18, low, high],
+    ]
+    .concat();
+    assert!(
+        holds(&metrics, &status),
+        "status {code} is not in the export"
+    );
+    assert!(!holds(&metrics, b"error.type"), "Go sets no error.type");
+}
+
+fn holds(bytes: &[u8], want: &[u8]) -> bool {
+    bytes.windows(want.len()).any(|w| w == want)
+}
+
+/// The protobuf form of a short string attribute: the key, then `AnyValue { string_value }`.
+fn string_attribute(key: &str, value: &str) -> Vec<u8> {
+    let len = u8::try_from(value.len()).unwrap();
+    [
+        key.as_bytes(),
+        &[0x12, len + 2, 0x0a, len],
+        value.as_bytes(),
+    ]
+    .concat()
+}
+
 /// Read one export with its body and answer it.
 fn export(stream: &mut TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
