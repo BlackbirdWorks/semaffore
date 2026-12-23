@@ -56,7 +56,14 @@ fn flags_yaml() -> String {
     out
 }
 
-fn app() -> MainService<Router> {
+/// Where the flags of kind 4 find the members of `beta`: in a store behind the LRU, or in the segments file.
+#[derive(Clone, Copy)]
+enum Beta {
+    Lookup,
+    Static,
+}
+
+fn app(beta: Beta) -> MainService<Router> {
     let memory = MemoryStore::new();
     let members: Vec<String> = (0..1000).map(|n| format!("user-{n}")).collect();
     let members: Vec<&str> = members.iter().map(String::as_str).collect();
@@ -71,9 +78,10 @@ fn app() -> MainService<Router> {
         lru: None,
         max_id: 0,
     };
-    let document = must(SegmentsDocument::from_yaml(
-        "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
-    ));
+    let document = must(SegmentsDocument::from_yaml(match beta {
+        Beta::Lookup => "segments:\n  - {name: beta, connection: v, mode: lookup}\n",
+        Beta::Static => "segments:\n  - {name: beta, members: [user-7]}\n",
+    }));
     let flags = must(Flags::from_yaml(&flags_yaml())).0;
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
@@ -125,7 +133,7 @@ async fn send(
 
 fn requests(c: &mut Criterion) {
     let runtime = must(Runtime::new());
-    let app = app();
+    let app = app(Beta::Lookup);
     let bulk = "/ofrep/v1/evaluate/flags";
     for (label, path) in [
         ("request_single_plain", "/ofrep/v1/evaluate/flags/flag-000"),
@@ -153,11 +161,25 @@ fn requests(c: &mut Criterion) {
             b.to_async(&runtime).iter(|| send(app.clone(), path, None));
         });
     }
+    bulk_304(c, &runtime, &app, "request_bulk_200_304");
+    // a set whose every answer can be tagged before the evaluation: the second request on is answered from the memo
+    let app = self::app(Beta::Static);
+    let (status, _) = runtime.block_on(send(app.clone(), bulk, None));
+    assert_eq!(status, StatusCode::OK, "request_bulk_static_200");
+    c.bench_function("request_bulk_static_200", |b| {
+        b.to_async(&runtime).iter(|| send(app.clone(), bulk, None));
+    });
+    bulk_304(c, &runtime, &app, "request_bulk_static_200_304");
+}
+
+/// The bulk request of a client that holds the tag of the answer.
+fn bulk_304(c: &mut Criterion, runtime: &Runtime, app: &MainService<Router>, label: &'static str) {
+    let bulk = "/ofrep/v1/evaluate/flags";
     let (_, tag) = runtime.block_on(send(app.clone(), bulk, None));
     let (status, _) = runtime.block_on(send(app.clone(), bulk, tag.as_deref()));
-    assert_eq!(status, StatusCode::NOT_MODIFIED, "request_bulk_200_304");
-    c.bench_function("request_bulk_200_304", |b| {
-        b.to_async(&runtime)
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "{label}");
+    c.bench_function(label, |b| {
+        b.to_async(runtime)
             .iter(|| send(app.clone(), bulk, tag.as_deref()));
     });
 }

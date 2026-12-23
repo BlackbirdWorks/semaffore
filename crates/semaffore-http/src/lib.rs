@@ -13,6 +13,7 @@ pub mod gojson;
 pub mod listen;
 pub mod ofrep;
 pub mod otel_info;
+pub mod pretag;
 pub mod request;
 pub mod server;
 pub mod spanattr;

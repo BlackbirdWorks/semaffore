@@ -3242,6 +3242,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "lru",
  "proptest",
  "rcgen",
  "reqwest",

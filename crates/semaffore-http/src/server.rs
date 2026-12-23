@@ -25,6 +25,7 @@ use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
+use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::ratelimit::Elapsed;
@@ -126,6 +127,8 @@ pub struct Settings {
     pub span_entries: Arc<SpanEntries>,
     /// Whether `/readyz` still waits for the segment stores.
     pub store_wait: Arc<StoreWait>,
+    /// The tags of the bulk answers that need no evaluation to be answered 304.
+    pub tag_memo: Arc<TagMemo>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -150,6 +153,7 @@ impl Default for Settings {
             open_telemetry: None,
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
+            tag_memo: Arc::new(TagMemo::default()),
         }
     }
 }
