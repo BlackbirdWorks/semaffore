@@ -756,7 +756,9 @@ impl BoundedCheck {
                 "check failed",
             )))
         });
-        check.0.as_ref().and_then(|span| span.trace().link())
+        let link = check.0.as_ref().and_then(|span| span.trace().link());
+        drop(held);
+        link
     }
 }
 
