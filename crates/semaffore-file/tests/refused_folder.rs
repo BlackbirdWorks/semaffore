@@ -1,5 +1,7 @@
 //! A folder that the relay may search but not list, under a request limit: the listing is asked for once in a round.
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -34,7 +36,11 @@ fn flag(name: &str) -> String {
 }
 
 fn set(name: &str, keys: &[&str]) -> String {
-    let entries: String = keys.iter().map(|k| format!("  - {{key: {k}}}\n")).collect();
+    let entries = keys
+        .iter()
+        .map(|k| format!("  - {{key: {k}}}\n"))
+        .collect::<Vec<_>>()
+        .concat();
     format!("apiKeys: [key-{name}]\nflags:\n{entries}")
 }
 

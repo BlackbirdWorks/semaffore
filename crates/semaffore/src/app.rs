@@ -32,6 +32,7 @@ use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::server::Settings;
 use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
@@ -384,7 +385,7 @@ pub async fn run_with(
     let mut settings = parts.settings;
     settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
     let check = (&places, clock, parts.config_sync_interval);
-    settings.config_check = Some(config_check(check, &telemetry));
+    let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
     let poller = spawn_poller(
         Pass {
             gate: start_gate,
@@ -395,7 +396,8 @@ pub async fn run_with(
         stopped,
         failed_tx,
     );
-    let checkers = spawn_checkers(parts.checks, &stop, &tally);
+    let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
+    checkers.push(checks_end);
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
     let flusher = start_flusher(parts.flusher, &stop);
     let state = AppState {
@@ -1168,6 +1170,22 @@ fn config_check(
         interval,
     );
     Arc::new(check.with_tracer(telemetry.tracer.clone()))
+}
+
+/// The checks that clients ask for, put into `settings`, and their owner: at the stop it ends them and waits for them.
+fn own_config_checks(
+    settings: &mut Settings,
+    check: (&Arc<Places>, Arc<dyn Elapsed>, Duration),
+    telemetry: &Telemetry,
+    mut stopped: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let checks = config_check(check, telemetry);
+    settings.config_check = Some(Arc::<BoundedCheck>::clone(&checks));
+    tokio::spawn(async move {
+        // an error is the sender gone, which is a stop too
+        let _ = stopped.wait_for(|stop| *stop).await;
+        checks.stop().await;
+    })
 }
 
 /// The gate of the start and the count of every checked connection (the ones that wait and the ones that do not).
