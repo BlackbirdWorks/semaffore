@@ -20,6 +20,10 @@ use crate::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, 
 /// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
 pub const FLAGS_PER_CHUNK: usize = 500;
 
+/// Go `exporter.DefaultQueuedEventsFactor` and `DefaultMinQueuedEvents`.
+const QUEUED_FACTOR: usize = 4;
+const MIN_QUEUED: usize = 50_000;
+
 /// What to do with the counts of a chunk when its retries are over (Go `onExhausted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnExhausted {
@@ -62,9 +66,12 @@ impl Default for RetrySettings {
 pub struct FlushSettings {
     /// Time between two flushes.
     pub interval: Duration,
-    /// Most records kept owed, one for each flag and each drain (Go `maxEventInMemory` counts events); the oldest over
-    /// it are dropped and counted.
+    /// Go `maxEventInMemory`. It bounds the records kept owed only through [`Self::max_queued`].
     pub max_in_memory: usize,
+    /// Most records kept owed, one for each flag and each drain (the Go relay queues one event for each of them); the
+    /// oldest over it are dropped and counted. None: the larger of four times [`Self::max_in_memory`] and 50,000 (Go
+    /// `exporter.Config.MaxQueuedEvents`).
+    pub max_queued: Option<usize>,
     /// Retry of a chunk.
     pub retry: RetrySettings,
     /// Bound of the last flush at shutdown.
@@ -76,6 +83,7 @@ impl Default for FlushSettings {
         Self {
             interval: Duration::from_secs(60),
             max_in_memory: 100_000,
+            max_queued: None,
             retry: RetrySettings::default(),
             drain_timeout: Duration::from_secs(10),
         }
@@ -342,23 +350,32 @@ impl Flusher {
         let _ = tokio::time::timeout(self.settings.drain_timeout, self.flush(waiter)).await;
     }
 
-    /// The owed counts and the drain of the ledger, the oldest dropped over `max_in_memory` (Go drops the oldest events
-    /// of the queue).
+    /// The most records that stay owed.
+    fn bound(&self) -> usize {
+        let default = self.settings.max_in_memory.saturating_mul(QUEUED_FACTOR);
+        self.settings
+            .max_queued
+            .unwrap_or_else(|| default.max(MIN_QUEUED))
+    }
+
+    /// The owed counts and the drain of the ledger, the oldest dropped over the bound (Go drops the oldest events of
+    /// the queue).
     fn take_owed(&self) -> Vec<UsageRecord> {
         let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
         owed.extend(self.ledger.drain());
-        if owed.len() > self.settings.max_in_memory {
+        let bound = self.bound();
+        if owed.len() > bound {
             owed.sort_by_key(|r| r.last_used);
-            let excess = owed.len().saturating_sub(self.settings.max_in_memory);
+            let excess = owed.len().saturating_sub(bound);
             let dropped = owed
                 .drain(..excess)
                 .map(|r| r.count)
                 .fold(0_i64, i64::saturating_add);
             self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
             if !self.over_bound.swap(true, Ordering::Relaxed) {
-                tracing::warn!(exporter = %self.name, "usage counts dropped: more records are owed than maxEventInMemory; the oldest go first");
+                tracing::warn!(exporter = %self.name, "usage counts dropped: more records are owed than the queue holds (four times maxEventInMemory, at least 50000); the oldest go first");
             }
-        } else if owed.len() < self.settings.max_in_memory {
+        } else if owed.len() < bound {
             // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the
             // bound and goes over again is the same episode
             self.over_bound.store(false, Ordering::Relaxed);

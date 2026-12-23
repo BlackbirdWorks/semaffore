@@ -362,7 +362,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let settings = FlushSettings {
-        max_in_memory: 4,
+        max_queued: Some(4),
         ..FlushSettings::default()
     };
     let flusher = flusher(&ledger, &sink, settings);
@@ -460,6 +460,33 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
     assert_eq!(flusher.owed_count(), 0);
 }
 
+/// The default bound is the Go relay's: four times `maxEventInMemory`, at least 50,000 records.
+#[tokio::test]
+async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
+    // (maxEventInMemory, records owed, dropped)
+    for (max_in_memory, records, dropped) in [(1, 2, 0), (12_501, 50_005, 1)] {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(MemoryUsageSink::new());
+        let settings = FlushSettings {
+            max_in_memory,
+            ..FlushSettings::default()
+        };
+        let flusher = flusher(&ledger, &sink, settings);
+        sink.script([Err(UsageError::ReadOnly); 6]);
+        // one record for each flag and each drain: a few flags, many drains, so the ledger stays small
+        let flags: Vec<String> = (0..records.min(10_001)).map(|n| n.to_string()).collect();
+        let mut left = records;
+        while left > 0 {
+            for flag in flags.iter().take(left) {
+                count(&ledger, "s", flag, 100);
+            }
+            left = left.saturating_sub(flags.len());
+            flusher.flush(&ManualWaiter::new()).await;
+        }
+        assert_eq!(flusher.stats().dropped(), dropped, "{max_in_memory}");
+    }
+}
+
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
 /// again after the owed records were strictly under the bound.
 #[tokio::test]
@@ -469,7 +496,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let settings = FlushSettings {
-        max_in_memory: 1,
+        max_queued: Some(1),
         ..FlushSettings::default()
     };
     let flusher = flusher(&ledger, &sink, settings);
@@ -498,7 +525,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     let ledger = Arc::new(UsageLedger::new());
     let sink = Arc::new(MemoryUsageSink::new());
     let settings = FlushSettings {
-        max_in_memory: 1,
+        max_queued: Some(1),
         ..FlushSettings::default()
     };
     let edge = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), settings);
