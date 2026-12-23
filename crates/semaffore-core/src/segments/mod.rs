@@ -106,6 +106,8 @@ pub fn meta_key(prefix: &str, name: &str) -> String {
 /// [`TooLong`] when the normalised id is over `max` bytes (`max` 0 means no limit).
 pub fn normalize_id(norm: Normalize, id: &str, max: usize) -> Result<String, TooLong> {
     let out = match norm {
+        // checked first: an id over the limit comes from the request and is not copied
+        Normalize::None if max > 0 && id.len() > max => return Err(TooLong),
         Normalize::None => id.to_owned(),
         Normalize::TrimLower => id.trim().to_lowercase(),
     };
@@ -597,27 +599,28 @@ pub struct Prefetched {
     tally: Tally,
 }
 
-/// Answers by segment name, then by id, so a lookup borrows both.
+/// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
+/// however many segments are asked about it.
 #[derive(Debug, Default)]
 struct Answers(HashMap<String, HashMap<String, Answer>>);
 
 impl Answers {
     fn get(&self, segment: &str, id: &str) -> Option<&Answer> {
-        self.0.get(segment)?.get(id)
+        self.0.get(id)?.get(segment)
     }
 
     fn insert(&mut self, segment: &str, id: &str, answer: Answer) {
-        if let Some(ids) = self.0.get_mut(segment) {
-            ids.insert(id.to_owned(), answer);
+        if let Some(segments) = self.0.get_mut(id) {
+            segments.insert(segment.to_owned(), answer);
         } else {
-            let ids = HashMap::from([(id.to_owned(), answer)]);
-            self.0.insert(segment.to_owned(), ids);
+            let segments = HashMap::from([(segment.to_owned(), answer)]);
+            self.0.insert(id.to_owned(), segments);
         }
     }
 
     fn extend(&mut self, other: Self) {
-        for (segment, ids) in other.0 {
-            self.0.entry(segment).or_default().extend(ids);
+        for (id, segments) in other.0 {
+            self.0.entry(id).or_default().extend(segments);
         }
     }
 
@@ -781,9 +784,9 @@ fn resolve(on_error: SegmentOnError, state: SegmentState) -> SegmentState {
 }
 
 /// The misses of one connection that its breakers let through, to be asked in one round trip.
-struct Fetch<'a> {
+struct Fetch<'a, 'w> {
     connection: &'a str,
-    misses: Vec<Miss>,
+    misses: Vec<Miss<'w>>,
     permits: Vec<Permit<'a>>,
     now: Duration,
     trace: &'a Trace,
@@ -804,9 +807,10 @@ enum Settled {
 }
 
 /// A miss that goes to the store.
-struct Miss {
+struct Miss<'w> {
     segment: String,
-    raw: String,
+    /// The id as the caller sent it, borrowed: padding that normalisation trims is not copied for each segment.
+    raw: &'w str,
     id: String,
     /// The generation of the segment when the miss was found.
     epoch: u64,
@@ -1219,26 +1223,29 @@ impl Segments {
         ctx: &EvalContext<'_>,
         trace: &Trace,
     ) -> Prefetched {
-        let mut pairs: Vec<(&str, String)> = Vec::new();
-        // many flags name the same term: its attribute is read once
+        // many flags name the same term, and many segments the same attribute: each attribute is read once
         let mut seen: HashSet<&SegmentTerm> = HashSet::new();
-        // two attributes may name one id: the store is asked about it once
-        let mut asked: HashSet<(&str, String)> = HashSet::new();
+        let mut subjects = HashMap::new();
+        let mut named = Vec::new();
         for term in terms {
-            if !seen.insert(term) {
-                continue;
-            }
-            if !self.defines(&term.name) {
-                continue;
-            }
-            let Some(id) = subject_of(ctx, &term.path).as_ref().and_then(segment_id) else {
-                continue;
-            };
-            if asked.insert((term.name.as_str(), id.clone())) {
-                pairs.push((term.name.as_str(), id));
+            if seen.insert(term) && self.defines(&term.name) {
+                subjects
+                    .entry(&term.path)
+                    .or_insert_with(|| subject_of(ctx, &term.path).as_ref().and_then(segment_id));
+                named.push(term);
             }
         }
-        let wanted: Vec<(&str, &str)> = pairs.iter().map(|(n, i)| (*n, i.as_str())).collect();
+        // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
+        let mut asked = HashSet::new();
+        let mut wanted: Vec<(&str, &str)> = Vec::new();
+        for term in named {
+            if let Some(Some(id)) = subjects.get(&term.path) {
+                let pair = (term.name.as_str(), id.as_str());
+                if asked.insert(pair) {
+                    wanted.push(pair);
+                }
+            }
+        }
         self.prefetch_traced(&wanted, trace).await
     }
 
@@ -1459,14 +1466,14 @@ impl Segments {
     /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
     /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
     /// lookups that nobody answered.
-    async fn round(
+    async fn round<'w>(
         &self,
-        misses: Vec<Miss>,
+        misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
         trace: &Trace,
-    ) -> Vec<Miss> {
-        let mut by_connection: HashMap<&str, Vec<Miss>> = HashMap::new();
+    ) -> Vec<Miss<'w>> {
+        let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
         let mut joined = Vec::new();
         for mut miss in misses {
             let Some(seg) = self.lookups.get(&miss.segment) else {
@@ -1481,7 +1488,7 @@ impl Segments {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
                         out.answers
-                            .insert(&miss.segment, &miss.raw, Answer::healthy(state));
+                            .insert(&miss.segment, miss.raw, Answer::healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -1532,7 +1539,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     failed: told.failed,
                     ..Answer::healthy(resolve(seg.spec.on_error, told.state))
@@ -1567,13 +1574,13 @@ impl Segments {
         }
     }
 
-    fn cached_or_miss(
+    fn cached_or_miss<'w>(
         &self,
         name: &str,
         seg: &LookupSegment,
-        raw: &str,
+        raw: &'w str,
         now: Duration,
-    ) -> Result<Settled, Miss> {
+    ) -> Result<Settled, Miss<'w>> {
         let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
             return Ok(Settled::TooLong); // never sent
         };
@@ -1589,7 +1596,7 @@ impl Segments {
         bump(&self.stats.misses, 1);
         Err(Miss {
             segment: name.to_owned(),
-            raw: raw.to_owned(),
+            raw,
             id,
             epoch: seg.epoch.load(Ordering::Acquire),
             lead: None,
@@ -1745,7 +1752,7 @@ impl Segments {
             mut permits,
             now,
             trace,
-        }: Fetch<'_>,
+        }: Fetch<'_, '_>,
     ) -> Prefetched {
         let mut out = Prefetched::default();
         let misses = misses.as_slice();
@@ -1838,7 +1845,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     state: resolve(seg.spec.on_error, state),
                     failed,
@@ -1870,12 +1877,12 @@ impl Segments {
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
     /// `onError` and are not sent.
-    fn admit<'a>(
+    fn admit<'a, 'w>(
         &'a self,
-        misses: Vec<Miss>,
+        misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
-    ) -> (Vec<Miss>, Vec<Permit<'a>>) {
+    ) -> (Vec<Miss<'w>>, Vec<Permit<'a>>) {
         let mut permits: Vec<Permit<'a>> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
         for miss in misses {
@@ -1912,7 +1919,7 @@ impl Segments {
             }
             out.answers.insert(
                 &miss.segment,
-                &miss.raw,
+                miss.raw,
                 Answer {
                     failed: true,
                     ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))

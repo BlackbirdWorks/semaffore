@@ -475,6 +475,17 @@ pub enum ServeError {
 }
 
 /// In the extensions of each request of a connection whose socket sends without delay (`TCP_NODELAY`).
+///
+/// # Examples
+///
+/// ```
+/// use axum::http::Extensions;
+/// use semaffore_http::listen::NoDelay;
+///
+/// let mut extensions = Extensions::new();
+/// extensions.insert(NoDelay);
+/// assert_eq!(extensions.get::<NoDelay>(), Some(&NoDelay));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoDelay;
 
@@ -815,12 +826,39 @@ impl Enter {
     }
 }
 
+/// An absolute limit whose timer is armed only while something waits for it: an answer that leaves at once costs a
+/// clock read, and no timer is made, registered and taken back.
+struct Deadline {
+    end: tokio::time::Instant,
+    timer: Option<Pin<Box<Sleep>>>,
+}
+
+impl Deadline {
+    const fn new(end: tokio::time::Instant) -> Self {
+        Self { end, timer: None }
+    }
+
+    fn passed(&self) -> bool {
+        tokio::time::Instant::now() >= self.end
+    }
+
+    /// For what is pending: whether the limit has passed; if not, the task is woken when it does.
+    fn poll_passed(&mut self, cx: &mut Context<'_>) -> bool {
+        let end = self.end;
+        self.timer
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(end)))
+            .as_mut()
+            .poll(cx)
+            .is_ready()
+    }
+}
+
 /// The response body of a request: it holds the request in flight until the last frame has been handed to the
 /// connection, and it fails at the write limit, as `WriteTimeout` of `net/http` covers the whole response.
 struct Sent {
     inner: axum::body::Body,
     enter: Option<Enter>,
-    until: Option<Pin<Box<Sleep>>>,
+    until: Option<Deadline>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -841,7 +879,7 @@ impl Sent {
         Self {
             inner,
             enter: held,
-            until: until.map(|end| Box::pin(tokio::time::sleep_until(end))),
+            until: until.map(Deadline::new),
         }
     }
 }
@@ -855,13 +893,20 @@ impl Body for Sent {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        if let Some(until) = this.until.as_mut()
-            && until.as_mut().poll(cx).is_ready()
-        {
+        if this.until.as_ref().is_some_and(Deadline::passed) {
             this.enter = None;
             return Poll::Ready(Some(Err(SentError::Cut)));
         }
         let polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if polled.is_pending()
+            && this
+                .until
+                .as_mut()
+                .is_some_and(|until| until.poll_passed(cx))
+        {
+            this.enter = None;
+            return Poll::Ready(Some(Err(SentError::Cut)));
+        }
         if matches!(polled, Poll::Ready(None)) || this.inner.is_end_stream() {
             this.enter = None;
             this.until = None;
@@ -909,14 +954,17 @@ struct Guarded<S> {
     ended: usize,
     limits: Limits,
     phase: Phase,
+    /// The read deadline of the phase. `timer` is at or before it: it is moved only when the deadline comes before it,
+    /// or when it fires early, not with each request.
+    deadline: tokio::time::Instant,
     timer: Pin<Box<Sleep>>,
     /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS, from the first four bytes otherwise. There
     /// no read deadline holds: the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
-    /// The write limit being watched: the marker of its request, and its timer, until the response is flushed.
+    /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
-    write: Option<Pin<Box<Sleep>>>,
+    write: Option<Deadline>,
 }
 
 /// The first bytes of the HTTP/2 connection preface.
@@ -929,13 +977,15 @@ impl<S> Guarded<S> {
         } else {
             requests.mark_read_from(tokio::time::Instant::now());
         }
+        let timer = Box::pin(tokio::time::sleep(limits.read_header));
         Self {
             inner,
             requests,
             ended: 0,
             limits,
             phase: Phase::Reading,
-            timer: Box::pin(tokio::time::sleep(limits.read_header)),
+            deadline: timer.deadline(),
+            timer,
             h2,
             sniffed: Vec::new(),
             write_seen: 0,
@@ -945,9 +995,21 @@ impl<S> Guarded<S> {
 
     fn arm(&mut self, limit: Duration) {
         let now = tokio::time::Instant::now();
-        self.timer
-            .as_mut()
-            .reset(now.checked_add(limit).unwrap_or(now));
+        self.deadline = now.checked_add(limit).unwrap_or(now);
+        if self.deadline < self.timer.deadline() {
+            self.timer.as_mut().reset(self.deadline);
+        }
+    }
+
+    /// Whether the read deadline has passed; if not, the task is woken at it or before it.
+    fn poll_deadline(&mut self, cx: &mut Context<'_>) -> bool {
+        while self.timer.as_mut().poll(cx).is_ready() {
+            if tokio::time::Instant::now() >= self.deadline {
+                return true;
+            }
+            self.timer.as_mut().reset(self.deadline);
+        }
+        false
     }
 
     /// Decides HTTP/2 from the bytes seen, once four of them are in or one differs from the preface.
@@ -966,7 +1028,7 @@ impl<S> Guarded<S> {
 
     /// Fails when the write limit of the request being answered has passed; HTTP/2 holds its limit per stream, in the
     /// response body.
-    fn check_write(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
+    fn check_write(&mut self) -> std::io::Result<()> {
         if self.h2 == Some(true) {
             return Ok(());
         }
@@ -974,16 +1036,29 @@ impl<S> Guarded<S> {
             && marker != self.write_seen
         {
             self.write_seen = marker;
-            self.write = Some(Box::pin(tokio::time::sleep_until(end)));
+            self.write = Some(Deadline::new(end));
         }
-        let passed = self
-            .write
-            .as_mut()
-            .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
-        if passed {
+        if self.write.as_ref().is_some_and(Deadline::passed) {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
         Ok(())
+    }
+
+    /// A write or flush that the socket holds back fails at the write limit.
+    fn within_write<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if polled.is_pending()
+            && self
+                .write
+                .as_mut()
+                .is_some_and(|limit| limit.poll_passed(cx))
+        {
+            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
+        }
+        polled
     }
 }
 
@@ -1025,10 +1100,10 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                 }
                 Poll::Ready(read)
             }
-            Poll::Pending => match self.timer.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
-                Poll::Pending => Poll::Pending,
-            },
+            Poll::Pending if self.poll_deadline(cx) => {
+                Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()))
+            }
+            Poll::Pending => Poll::Pending,
         }
     }
 }
@@ -1039,14 +1114,15 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        if let Err(error) = self.check_write(cx) {
+        if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
-        Pin::new(&mut self.inner).poll_write(cx, data)
+        let written = Pin::new(&mut self.inner).poll_write(cx, data);
+        self.within_write(cx, written)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        if let Err(error) = self.check_write(cx) {
+        if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
         let flushed = Pin::new(&mut self.inner).poll_flush(cx);
@@ -1056,7 +1132,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
             // the answer has left the socket: the limit is met until the next request sets a new one
             self.write = None;
         }
-        flushed
+        self.within_write(cx, flushed)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -1104,7 +1180,9 @@ where
             None => std::future::pending::<()>().await,
         }
     };
+    // the handler first: the timers are made when a branch is first polled, so an answer that is ready makes none
     tokio::select! {
+        biased;
         response = call => Ok(response),
         () = read => Err(Cut),
         () = write => Err(Cut),
