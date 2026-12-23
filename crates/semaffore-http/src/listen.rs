@@ -734,6 +734,10 @@ fn headers_refused() -> Response {
 #[error("the request exceeded a time limit of the connection")]
 struct Cut;
 
+/// In the extensions of each request: whether its body was read to the end.
+#[derive(Clone)]
+pub(crate) struct BodyRead(pub(crate) Arc<AtomicBool>);
+
 /// A request body that says when it was read to the end.
 struct Watched {
     inner: Incoming,
@@ -1313,6 +1317,7 @@ where
                     done: Arc::clone(&done),
                 })
             });
+            request.extensions_mut().insert(BodyRead(Arc::clone(&done)));
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 request.extensions_mut().insert(OverTls);

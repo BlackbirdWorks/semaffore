@@ -10,17 +10,17 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use crate::listen::OverTls;
+use crate::listen::{BodyRead, OverTls};
 use crate::server::{Panicked, route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use semaffore_core::trace::{ServerStart, SharedTracer, SpanEnd};
+use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).
@@ -124,6 +124,33 @@ const fn version_text(version: Version) -> &'static str {
     }
 }
 
+/// The span of a request whose future may be dropped before there is an answer: the read or the write limit cut it, or
+/// the client went away.
+struct Unanswered {
+    span: Option<Box<dyn Span>>,
+    body_read: Option<BodyRead>,
+    read: Arc<AtomicU64>,
+}
+
+impl Drop for Unanswered {
+    /// semaphore has no request without a status: a handler that cannot read the body answers 400, and the status its
+    /// writer starts with is 200, whether or not the client gets it (Go `tracing.Handler`).
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            let whole = self
+                .body_read
+                .as_ref()
+                .is_none_or(|BodyRead(done): &BodyRead| AtomicBool::load(done, Ordering::Acquire));
+            span.finish(SpanEnd {
+                status: Some(if whole { 200 } else { 400 }),
+                failed: false,
+                request_body: self.read.load(Ordering::Relaxed),
+                response_body: 0,
+            });
+        }
+    }
+}
+
 /// The main service inside a server span.
 #[derive(Clone)]
 pub struct Traced<S> {
@@ -197,11 +224,16 @@ where
             traceparent: text("traceparent"),
             tracestate: text("tracestate"),
         };
-        let mut span = self.tracer.server(&start);
+        let span = self.tracer.server(&start);
         // the handlers start their child spans from this handle
         request.extensions_mut().insert(span.trace());
         // the bytes the handlers read from the body
         let read = Arc::new(AtomicU64::new(0));
+        let mut unanswered = Unanswered {
+            span: None,
+            body_read: request.extensions().get::<BodyRead>().cloned(),
+            read: Arc::clone(&read),
+        };
         let request = {
             let counter = Arc::clone(&read);
             let (parts, body) = request.into_parts();
@@ -217,19 +249,24 @@ where
             Request::from_parts(parts, Body::new(body))
         };
         let future = self.inner.call(request);
+        unanswered.span = Some(span);
         Box::pin(async move {
-            match future.await {
+            let answered = future.await;
+            let span = unanswered.span.take();
+            match answered {
                 Ok(response) => {
-                    if response.extensions().get::<Panicked>().is_some() {
-                        // a fixed text: the panic value may quote what the handler held
-                        span.record_exception("panic", "panic recovered in a request handler");
+                    if let Some(mut span) = span {
+                        if response.extensions().get::<Panicked>().is_some() {
+                            // a fixed text: the panic value may quote what the handler held
+                            span.record_exception("panic", "panic recovered in a request handler");
+                        }
+                        span.finish(SpanEnd {
+                            status: Some(response.status().as_u16()),
+                            failed: false,
+                            request_body: read.load(Ordering::Relaxed),
+                            response_body: response.body().size_hint().exact().unwrap_or(0),
+                        });
                     }
-                    span.finish(SpanEnd {
-                        status: Some(response.status().as_u16()),
-                        failed: false,
-                        request_body: read.load(Ordering::Relaxed),
-                        response_body: response.body().size_hint().exact().unwrap_or(0),
-                    });
                     Ok(response)
                 }
                 Err(never) => match never {},
