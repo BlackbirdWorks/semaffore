@@ -396,8 +396,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A report, not a gate: line coverage of the tests without the `emulator` feature, sent to Codecov when the
-  # CODECOV_TOKEN secret exists. Not part of `ci-ok`. Local equivalent: task coverage.
+  # A report, not a gate: line coverage of all the tests, the `emulator` ones included, written to the job summary and
+  # sent to Codecov when the CODECOV_TOKEN secret exists. Not part of `ci-ok`. Local equivalent: task coverage.
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
@@ -408,6 +408,10 @@ jobs:
       CARGO_LLVM_COV_VERSION: "0.9.4"
       CARGO_LLVM_COV_SHA256: "bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267"
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
+      # Several tests end a relay process with a signal that leaves it no time to write its profile. In continuous mode
+      # (`%c`, which on Linux needs relocatable counters) the counters live in the profile file as the process runs.
+      RUSTFLAGS: -Cllvm-args=-runtime-counter-relocation
+      LLVM_PROFILE_FILE_NAME: semaffore-%p-%m%c.profraw
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -428,8 +432,29 @@ jobs:
             "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
           echo "${CARGO_LLVM_COV_SHA256}  $RUNNER_TEMP/llvm-cov.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/llvm-cov.tgz" -C "$RUNNER_TEMP" cargo-llvm-cov
+      - name: Pull the images
+        run: |
+          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
+          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
+          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test with coverage
-        run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --lcov --output-path lcov.info'
+        run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info'
+      # the numbers are readable here and in the log whether or not Codecov processes the upload
+      - name: Write the line coverage to the job summary
+        run: |
+          {
+            echo '### Line coverage'
+            echo '| Crate | Lines | Covered |'
+            echo '|---|---|---|'
+            awk -F: '
+              /^SF:/ { crate = ""; if (match($2, /crates\/[^\/]+/)) crate = substr($2, RSTART + 7, RLENGTH - 7) }
+              /^LF:/ && crate { found[crate] += $2 }
+              /^LH:/ && crate { hit[crate] += $2 }
+              END { for (c in found) printf "| %s | %d | %.1f%% |\n", c, found[c], 100 * hit[c] / found[c] }
+            ' lcov.info | sort
+            awk -F: '/^LF:/ { f += $2 } /^LH:/ { h += $2 } END { printf "| **total** | %d | %.1f%% |\n", f, 100 * h / f }' lcov.info
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
