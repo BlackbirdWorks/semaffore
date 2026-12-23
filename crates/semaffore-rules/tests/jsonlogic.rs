@@ -10,8 +10,8 @@ use semaffore_rules::jsonlogic::{
     MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
 };
 use semaffore_rules::{
-    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentLookup,
-    SegmentState,
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentAnswer,
+    SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -302,8 +302,8 @@ impl Members {
     }
 }
 
-impl SegmentLookup for Members {
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
+impl Members {
+    fn membership(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
         let Some(id) = subject.and_then(Value::as_str) else {
             return SegmentState::NotMember;
         };
@@ -312,6 +312,15 @@ impl SegmentLookup for Members {
             SegmentState::Member
         } else {
             SegmentState::NotMember
+        }
+    }
+}
+
+impl SegmentLookup for Members {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: self.membership(segment, subject),
+            status: SegmentStatus::Healthy,
         }
     }
 }

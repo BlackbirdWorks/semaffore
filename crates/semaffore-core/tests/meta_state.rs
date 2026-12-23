@@ -16,6 +16,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_rules::SegmentLookup;
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
 use tokio::sync::Notify;
 
@@ -267,7 +268,9 @@ async fn stale_of(segments: &Segments) -> bool {
     segments
         .prefetch(&[("sa", "alice")])
         .await
-        .stale("sa", Some(&alice))
+        .answer("sa", Some(&alice))
+        .status
+        == SegmentStatus::Stale
 }
 
 #[tokio::test]

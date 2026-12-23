@@ -17,6 +17,7 @@ use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
 use tokio::sync::watch;
 
@@ -463,7 +464,10 @@ async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
         let alice = alice.clone();
         async move {
             let got = segments.prefetch(&[("s", "alice")]).await;
-            (got.state("s", Some(&alice)), got.stale("s", Some(&alice)))
+            (
+                got.state("s", Some(&alice)),
+                got.answer("s", Some(&alice)).status == SegmentStatus::Stale,
+            )
         }
     };
     assert_eq!(stale(Arc::clone(&segments)).await, (Member, false));

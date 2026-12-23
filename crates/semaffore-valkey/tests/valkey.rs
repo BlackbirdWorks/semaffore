@@ -18,6 +18,7 @@ use semaffore_core::source::BoxFuture;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -283,7 +284,7 @@ async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool
     let subject = Value::String(id.to_owned());
     (
         got.state(name, Some(&subject)),
-        got.failed(name, Some(&subject)),
+        got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
     )
 }
 
@@ -676,7 +677,10 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
                 SegmentState::Member,
                 "{name} {atomic}"
             );
-            assert!(!got.failed(name, Some(&subject)), "{name} {atomic}");
+            assert!(
+                got.answer(name, Some(&subject)).status != SegmentStatus::StoreError,
+                "{name} {atomic}"
+            );
         }
         assert_eq!(segments.stats().round_trips, 1);
     }
@@ -765,7 +769,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{name}: {segment}"
@@ -1798,7 +1802,7 @@ async fn one_segment_answers_an_error() {
             let subject = Value::String(id.to_owned());
             (
                 got.state(name, Some(&subject)),
-                got.failed(name, Some(&subject)),
+                got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
             )
         };
         let want = [
@@ -1838,7 +1842,7 @@ async fn the_key_check_of_a_set_fails() {
         assert_eq!(
             (
                 got.state("gone", Some(&subject)),
-                got.failed("gone", Some(&subject))
+                got.answer("gone", Some(&subject)).status == SegmentStatus::StoreError
             ),
             want,
             "{id}"
@@ -2587,7 +2591,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: {segment}"
@@ -2778,7 +2782,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: mixed: {segment}"

@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
-use semaffore_rules::{EvalContext, Query, SegmentLookup, SegmentReport, SegmentState};
+use semaffore_rules::{EvalContext, Query, SegmentAnswer, SegmentLookup, SegmentStatus};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -99,36 +99,6 @@ pub struct RuleFailure {
     pub rule_index: usize,
     /// The rule needed more work or memory than the limit allows (the relay's own limit), not a failure the Go library has.
     pub limit: bool,
-}
-
-/// The health of the segment lookups of an evaluation (semaphore `segment.Status`, the reported ones).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum SegmentStatus {
-    /// No rule looked a segment up.
-    #[default]
-    None,
-    /// Every lookup was answered.
-    Healthy,
-    /// A lookup was answered from a set that is older than it should be (the last refresh failed, or none worked for
-    /// three intervals): the answers are used and the status says so (`StatusStale`).
-    Stale,
-    /// A lookup could not be answered: the failure policy of its segment applied.
-    StoreError,
-    /// A rule used a segment whose definition the connections cannot serve.
-    NotConfigured,
-}
-
-impl SegmentStatus {
-    /// The text of `semaphore_segmentStatus`, for a status that is reported (not healthy).
-    #[must_use]
-    pub const fn reported(self) -> Option<&'static str> {
-        match self {
-            Self::Stale => Some("STALE"),
-            Self::StoreError => Some("STORE_ERROR"),
-            Self::NotConfigured => Some("NOT_CONFIGURED"),
-            Self::None | Self::Healthy => None,
-        }
-    }
 }
 
 /// The answer. It borrows from the flag it was made from.
@@ -395,13 +365,9 @@ struct Reached<'a> {
 }
 
 impl SegmentLookup for Reached<'_> {
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
         self.reached.set(true);
-        self.inner.state(segment, subject)
-    }
-
-    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
-        self.inner.report(segment, subject)
+        self.inner.answer(segment, subject)
     }
 }
 
@@ -436,28 +402,14 @@ fn rule_matches(
         // the subjects are read once, however many questions follow
         let subjects = query.subjects(&eval_ctx);
         // every term of a rule that reached one is looked up: one failure makes the status
-        let report = query
+        let status = query
             .terms
             .iter()
             .zip(&subjects)
-            .filter_map(|(term, subject)| segments.report(&term.name, subject.as_ref()))
-            .reduce(|all, one| SegmentReport {
-                failed: all.failed || one.failed,
-                stale: all.stale || one.stale,
-                unconfigured: all.unconfigured || one.unconfigured,
-            });
-        if let Some(report) = report {
-            let now = if report.unconfigured {
-                SegmentStatus::NotConfigured
-            } else if report.failed {
-                SegmentStatus::StoreError
-            } else if report.stale {
-                SegmentStatus::Stale
-            } else {
-                SegmentStatus::Healthy
-            };
-            tally.status = tally.status.max(now);
-        }
+            .map(|(term, subject)| segments.answer(&term.name, subject.as_ref()).status)
+            .max()
+            .unwrap_or_default();
+        tally.status = tally.status.max(status);
     }
     match result {
         Ok(semaffore_rules::Match::Yes) => true,

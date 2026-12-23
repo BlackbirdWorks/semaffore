@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
+use semaffore_rules::{
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
+};
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
 use crate::state::FlagSetState;
@@ -19,16 +21,15 @@ use serde_json::Value;
 struct Unprovided;
 
 impl SegmentLookup for Unprovided {
-    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
-        SegmentState::NotMember
-    }
-
-    fn unconfigured(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
-    }
-
-    fn asked(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
+    fn answer(&self, _segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: if subject.and_then(segment_id).is_some() {
+                SegmentStatus::NotConfigured
+            } else {
+                SegmentStatus::None
+            },
+        }
     }
 }
 

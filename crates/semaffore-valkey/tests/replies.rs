@@ -13,6 +13,7 @@ use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
 use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
 use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
@@ -350,7 +351,7 @@ async fn ask(segments: &Segments, wanted: &[(&'static str, &'static str)]) -> (S
                 (name, id),
                 (
                     got.state(name, Some(&subject)),
-                    got.failed(name, Some(&subject)),
+                    got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
                 ),
             )
         })
