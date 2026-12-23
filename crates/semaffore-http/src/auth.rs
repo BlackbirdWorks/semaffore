@@ -43,6 +43,12 @@ impl Refusal {
 
     /// The whole 401 body, as the JSON encoder of the Go relay writes it (semaphore `refusedKey` and its siblings):
     /// a constant, so that a refused request serialises nothing.
+    ///
+    /// ```
+    /// use semaffore_http::auth::Refusal;
+    ///
+    /// assert_eq!(Refusal::Key.body(), "{\"message\":\"Unauthorized\"}\n");
+    /// ```
     #[must_use]
     pub const fn body(self) -> &'static str {
         match self {
