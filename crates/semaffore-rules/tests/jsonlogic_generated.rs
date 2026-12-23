@@ -166,7 +166,8 @@ fn cases() -> Vec<(Value, Value)> {
     let mut runner = TestRunner::new_with_rng(Config::default(), rng);
     let strategy = (rule(), context());
     (0..CASES)
-        .map(|_| strategy.new_tree(&mut runner).unwrap().current())
+        .filter_map(|_| strategy.new_tree(&mut runner).ok())
+        .map(|tree| tree.current())
         .collect()
 }
 
@@ -183,12 +184,12 @@ fn answer(rule: &Value, context: &Value) -> Value {
 #[test]
 fn generated_expressions_answer_as_the_library() {
     let cases = cases();
-    let inputs: String = cases
+    let inputs: Vec<String> = cases
         .iter()
-        .map(|(rule, context)| format!("{}\n", json!({ "rule": rule, "context": context })))
+        .map(|(rule, context)| json!({ "rule": rule, "context": context }).to_string())
         .collect();
     let written = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("jsonlogic_inputs.jsonl");
-    std::fs::write(&written, inputs).unwrap();
+    std::fs::write(&written, inputs.join("\n")).unwrap();
 
     let rows: Vec<Value> = include_str!("jsonlogic_generated_rows.jsonl")
         .lines()

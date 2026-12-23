@@ -1825,7 +1825,7 @@ fn lookup_var_value<'a>(
 impl Expr {
     /// The value that the data around an array operator gives a variable, which then stands in place of the lookup.
     /// `None`: not a variable, or one that the data around it does not answer.
-    fn from_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
+    fn answered_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
         match self {
             Self::Var {
                 path,
