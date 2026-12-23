@@ -183,6 +183,77 @@ async fn each_operation_of_a_pass_is_one_client_span() {
     }
 }
 
+/// What an error answer is (Go `classifyS3`): a client error is the store's refusal of that object or listing, unless the
+/// service names a throttle or a signature that will be good again; a missing bucket is a refusal too, not a missing key.
+#[tokio::test]
+async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
+    struct Case {
+        name: &'static str,
+        status: u16,
+        code: &'static str,
+        read: &'static str,
+        list: &'static str,
+    }
+    let case = |name, status, code, read, list| Case {
+        name,
+        status,
+        code,
+        read,
+        list,
+    };
+    const DENIED: &str = "the store refuses the object (denied)";
+    const FAILED: &str = "source failed: service";
+    let cases = [
+        case("access denied", 403, "AccessDenied", DENIED, DENIED),
+        case(
+            "another client error",
+            400,
+            "InvalidRequest",
+            DENIED,
+            DENIED,
+        ),
+        case("a missing bucket", 404, "NoSuchBucket", DENIED, DENIED),
+        case(
+            "a 404 that names no bucket",
+            404,
+            "NoSuchKey",
+            "object not found",
+            "source failed: bucket not found",
+        ),
+        case("an expired token", 400, "ExpiredToken", FAILED, FAILED),
+        case(
+            "a skewed clock",
+            403,
+            "RequestTimeTooSkewed",
+            FAILED,
+            FAILED,
+        ),
+        case("a throttle code", 400, "Throttling", FAILED, FAILED),
+        case("too many requests", 429, "Other", FAILED, FAILED),
+        case("a server error", 500, "InternalError", FAILED, FAILED),
+    ];
+    let secret_file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-errors-credential");
+    std::fs::write(secret_file, "test").unwrap();
+    for case in cases {
+        let body = format!("<Error><Code>{}</Code></Error>", case.code).leak();
+        for (call, want) in [(Call::Read, case.read), (Call::List, case.list)] {
+            // one answer for each attempt of the SDK
+            let steps = vec![(case.status, &*body); 3];
+            let store = source(&server(steps).await, secret_file).await;
+            let got = match call {
+                Call::Read => store.read("hidden-key").await.err(),
+                Call::List => store.list("hidden-prefix").await.err(),
+            };
+            assert_eq!(
+                got.map(|e| e.to_string()).as_deref(),
+                Some(want),
+                "{}",
+                case.name
+            );
+        }
+    }
+}
+
 /// Each flag source place is a lane in its own task, and the S3 sources share one [`PassTrace`]: two passes that run
 /// at the same time keep their own calls, also after the other one ended.
 #[tokio::test]
