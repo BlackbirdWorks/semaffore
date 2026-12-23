@@ -2801,7 +2801,8 @@ impl Loader {
     }
 
     /// The flag set files a listing of the place found.
-    fn note_set_files(&mut self, listed: &[ObjectInfo], connection: &str) {
+    fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
+        self.forget_set_files(place, connection, listed);
         self.found_set_files = Some(
             listed
                 .iter()
@@ -2919,13 +2920,11 @@ impl Loader {
                     // semaphore `assignClaims`: within a place too, a file that is not readable now yields its name to
                     // a readable one
                     found.sort_by_key(|def| def.standing == Standing::Unreadable);
-                    self.note_set_files(&objects, &spec.connection);
-                    self.forget_set_files(index, &spec.connection, &objects);
+                    self.note_set_files(index, &objects, &spec.connection);
                     self.listed.insert(index, found);
                 }
                 Err(SourceError::NotFound) => {
-                    self.note_set_files(&[], &spec.connection);
-                    self.forget_set_files(index, &spec.connection, &[]);
+                    self.note_set_files(index, &[], &spec.connection);
                     if let Some(read) = self.spec_read.get_mut(index) {
                         *read = true;
                     }
@@ -3403,6 +3402,20 @@ impl Loader {
         refused
     }
 
+    /// The provider of the last build, when it was made from the same files.
+    fn same_provider(&self, set: &str, files: &str) -> Option<SegmentsHandle> {
+        let (built, handle) = self.built_segments.get(set)?;
+        (built == files).then(|| handle.clone())
+    }
+
+    /// The flag set names no segments file. A file that could not be read says nothing: the provider of the last
+    /// build stays then, for a later listing that fails.
+    fn forget_provider(&mut self, set: &str) {
+        if !self.lacks.segments && !self.build_partial {
+            self.built_segments.remove(set);
+        }
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3489,17 +3502,12 @@ impl Loader {
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
         if versions.is_empty() {
-            // a file that could not be read says nothing: the provider of the last build stays for a failed listing
-            if !self.lacks.segments && !self.build_partial {
-                self.built_segments.remove(&def.name);
-            }
+            self.forget_provider(&def.name);
             return None;
         }
         let key = versions.join("\n");
-        if let Some((built, handle)) = self.built_segments.get(&def.name)
-            && *built == key
-        {
-            return Some(handle.clone());
+        if let Some(handle) = self.same_provider(&def.name, &key) {
+            return Some(handle);
         }
         let files: Vec<_> = read
             .into_iter()
