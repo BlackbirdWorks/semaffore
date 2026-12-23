@@ -15,7 +15,7 @@ mod rows {
     use axum::http::{HeaderName, HeaderValue, StatusCode, header};
     use http_body_util::BodyExt;
     use proptest::prelude::*;
-    use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
+    use semaffore_core::state::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::configsync::Target;
     use semaffore_http::server::{AppState, Settings, router};
@@ -37,7 +37,7 @@ mod rows {
 
     fn state() -> AppState {
         let registry = Arc::new(Registry::new());
-        registry.store(Snapshot::new(vec![FlagSetState::new(
+        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
             "open".to_owned(),
             Vec::new(),
             (BTreeMap::new(), Queries::default()),

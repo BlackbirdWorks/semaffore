@@ -3,7 +3,7 @@
 //! line of the node (and for a date the path and the reason), or `invalid-value:<flag>` where Go names the flag of
 //! a value its flag check refuses. The rows are generated from Go (a relay run over the file as a keyed set).
 
-use semaffore_config::{ConfigError, Flags, ReadFault};
+use semaffore_config::{ConfigError, ReadFault};
 
 const ROWS: &str = include_str!("fixtures/flag_file_faults.jsonl");
 
@@ -30,7 +30,7 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
         if cfg!(miri) && count % 8 != 1 {
             continue;
         }
-        match Flags::from_yaml(input) {
+        match semaffore_testhelpers::flags(input) {
             Err(ConfigError::Read(fault)) if told(&fault) == want => {}
             // a syntax error carries the line of the reader of the text
             Err(ConfigError::Yaml(error))
@@ -60,7 +60,7 @@ fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     let named = format!(
         "{flag}  targeting:\n    - name: !!binary aGk=\n      query: 'x eq 1'\n      variation: a\n"
     );
-    let name = Flags::from_yaml(&named)
+    let name = semaffore_testhelpers::flags(&named)
         .ok()
         .and_then(|flags| flags.0["f"].targeting.as_ref()?.first()?.name.clone());
     assert_eq!(name.as_deref(), Some("hi"));
@@ -69,6 +69,6 @@ fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     let merged = format!(
         "g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  metadata: {{<<: [{maps}]}}\n"
     );
-    let read = Flags::from_yaml(&merged);
+    let read = semaffore_testhelpers::flags(&merged);
     assert!(read.is_ok(), "{read:?}");
 }

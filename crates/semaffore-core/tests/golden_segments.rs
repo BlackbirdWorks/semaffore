@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_config::{Flags, Layout, SegmentsDocument};
+use semaffore_config::Layout;
 use semaffore_core::segments::{SegmentSetup, Segments, Store, default_key};
 use semaffore_core::trace::Trace;
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
@@ -50,7 +50,7 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
 "
     );
     setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
             .unwrap()
             .segments,
     )
@@ -65,7 +65,7 @@ fn text(line: &Value, field: &str) -> String {
 
 #[tokio::test]
 async fn segment_rules_agree_with_semaphore() {
-    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let members: BTreeMap<String, Vec<String>> = serde_json::from_str(MEMBERS).unwrap();
     let healthy = segments(&members, false);

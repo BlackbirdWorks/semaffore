@@ -31,7 +31,7 @@ pub use valkey::ValkeyConnection;
 ///   sources:
 ///     - {connection: control, prefix: flagsets/}
 /// ";
-/// let bootstrap = Bootstrap::from_yaml(yaml)?;
+/// let bootstrap = Bootstrap::from_yaml_with(yaml, &Default::default())?;
 /// assert!(bootstrap.connections["control"].serves().is_some_and(|serves| serves.flags));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```

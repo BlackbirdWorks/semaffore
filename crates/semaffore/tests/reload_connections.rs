@@ -1,7 +1,7 @@
 //! A reload cannot add a connection, whichever block names it.
 
 use semaffore::reload::{Outcome, read_again};
-use semaffore_config::{Bootstrap, ConfigError, Overrides};
+use semaffore_config::{ConfigError, Overrides};
 
 const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
 
@@ -38,7 +38,7 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bootstrap.yaml");
         std::fs::write(&path, case.next).unwrap();
-        let running = Bootstrap::from_yaml(RUNNING).unwrap();
+        let running = semaffore_testhelpers::bootstrap(RUNNING).unwrap();
         let got = read_again(&path, &Overrides::default(), &running, &|_| None).await;
         let refused = matches!(
             &got,

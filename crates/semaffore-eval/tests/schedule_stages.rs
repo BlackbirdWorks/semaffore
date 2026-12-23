@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
-use semaffore_config::{Flag, Flags};
+use semaffore_config::Flag;
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
 
@@ -50,7 +50,11 @@ fn scheduled() -> Flag {
             .unwrap();
         }
     }
-    Flags::from_yaml(&yaml).unwrap().0.remove("f").unwrap()
+    semaffore_testhelpers::flags(&yaml)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap()
 }
 
 fn answer(flag: &PreparedFlag, at: i128, role: &str) -> String {

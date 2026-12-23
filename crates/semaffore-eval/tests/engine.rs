@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
-use semaffore_config::{Flag, Flags};
+use semaffore_config::Flag;
 use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, RuleFailure, evaluate};
 
 struct Fixed;
@@ -67,7 +67,7 @@ off:
 
 #[test]
 fn reasons() {
-    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
     let with = |attrs: &str| Context {
         key: "u1".into(),
         attributes: serde_json::from_str(attrs).unwrap(),
@@ -153,7 +153,7 @@ fn reasons() {
 
 #[test]
 fn rule_name_and_metadata() {
-    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
     let admin = Context {
         key: "u1".into(),
         attributes: serde_json::from_str(r#"{"role":"admin"}"#).unwrap(),
@@ -175,7 +175,7 @@ fn rule_name_and_metadata() {
 /// each instant on its own (that read the same ramp as 100 % done and served the end variation to every key).
 #[test]
 fn progressive_rollout_keeps_the_nanoseconds() {
-    let flags = Flags::from_yaml(
+    let flags = semaffore_testhelpers::flags(
         r"
 sub-micro:
   variations: {old: 1, new: 2}
@@ -218,7 +218,7 @@ sub-micro:
 /// clock; the same text of a ramp date is read too.
 #[test]
 fn dates_at_the_end_of_year_9999_are_kept() {
-    let flags = Flags::from_yaml(
+    let flags = semaffore_testhelpers::flags(
         r"
 late:
   variations: {a: 1, b: 2}
@@ -271,7 +271,7 @@ f:
   defaultRule: {{variation: off}}
 "#
     );
-    let flags = Flags::from_yaml(&text).unwrap().0;
+    let flags = semaffore_testhelpers::flags(&text).unwrap().0;
     let flag = prepared(flags.get("f").unwrap());
     let got = evaluate(
         &flag,
@@ -298,7 +298,7 @@ f:
 #[test]
 fn a_flag_config_error_keeps_the_rules_that_failed_before_it() {
     // rule 0 fails; rule 1 matches but its progressive rollout ends before it starts (no variation can be chosen)
-    let flags = Flags::from_yaml(
+    let flags = semaffore_testhelpers::flags(
         r#"
 f:
   variations: {on: true, off: false}
@@ -400,7 +400,7 @@ unset:
             want_code: Some("TARGETING_KEY_MISSING"),
         },
     ];
-    let flags = Flags::from_yaml(text).unwrap().0;
+    let flags = semaffore_testhelpers::flags(text).unwrap().0;
     for case in cases {
         let ctx = Context {
             attributes: serde_json::from_str(&format!(r#"{{"plan":"{}"}}"#, case.plan)).unwrap(),
@@ -436,7 +436,7 @@ f:
   defaultRule: {variation: off}
   metadata: {owner: team}
 "#;
-    let flags = Flags::from_yaml(yaml).unwrap().0;
+    let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
     let flag = prepared(&flags["f"]);
     let as_role = |role: &str| Context {
         key: "u1".into(),
@@ -468,7 +468,7 @@ impl Clock for Counted {
 /// instant for a whole answer, and a flag with no date to compare reads no clock.
 #[test]
 fn only_a_flag_that_depends_on_the_date_reads_the_clock() {
-    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
     let tester = Context {
         key: "u1".into(),
         attributes: serde_json::from_str(r#"{"role":"tester"}"#).unwrap(),

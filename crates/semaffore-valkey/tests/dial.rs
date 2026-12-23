@@ -156,10 +156,10 @@ fn a_server_reply_text_cannot_steer_the_class() {
 /// `tls.serverName` is refused instead of being ignored.
 #[tokio::test]
 async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
-    use semaffore_config::{Bootstrap, Connection};
+    use semaffore_config::Connection;
     use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
-    let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use semaffore_config::{LruSettings, SegmentsDocument};
+use semaffore_config::LruSettings;
 use semaffore_core::poll::TimerWaiter;
 use semaffore_core::segments::{
     CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError,
@@ -96,8 +96,9 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
         let yaml = format!(
             "segments:\n  - {{name: big, connection: c, mode: lookup{lru}}}\n  - {{name: other, connection: c, mode: lookup}}\n"
         );
-        let definitions = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(&yaml))
-            .map_or_else(|_| Vec::new(), |document| document.segments);
+        let definitions =
+            semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(&yaml))
+                .map_or_else(|_| Vec::new(), |document| document.segments);
         let store: Arc<dyn Store> = Arc::new(All);
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), store)]),

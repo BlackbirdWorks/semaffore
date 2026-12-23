@@ -135,10 +135,10 @@ const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 /// use semaffore_config::Flags;
 /// use semaffore_eval::{FindingKind, validate_flag_file};
 ///
-/// let valid = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
+/// let valid = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
 /// assert!(validate_flag_file(&valid).is_empty());
 ///
-/// let missing_default = Flags::from_yaml("f: {variations: {a: 1}}")?;
+/// let missing_default = Flags::from_yaml_noting("f: {variations: {a: 1}}")?.0;
 /// let findings = validate_flag_file(&missing_default);
 /// assert_eq!(findings.len(), 1);
 /// assert_eq!(findings[0].kind, FindingKind::MissingDefaultRule);

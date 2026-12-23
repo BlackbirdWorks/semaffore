@@ -4,7 +4,7 @@
 use semaffore_config::{Bootstrap, ConfigError};
 
 fn with_client(client: &str) -> Result<Bootstrap, ConfigError> {
-    Bootstrap::from_yaml(&format!(
+    semaffore_testhelpers::bootstrap(&format!(
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, bucket: b, client: {client}}}\nflagSets:\n  sources:\n    - {{connection: s3, prefix: sets/}}\n"
     ))
 }

@@ -10,7 +10,7 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_config::Connection;
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::poll::{Check, Class, Waiter};
 use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
@@ -259,7 +259,7 @@ async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> A
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], retry: {{attempts: 1}}, lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -289,7 +289,7 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
         max_id: 0,
     };
     setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
             .unwrap()
             .segments,
     )
@@ -2904,7 +2904,7 @@ async fn connect_timed(
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], lookupTimeout: {lookup}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -3545,7 +3545,7 @@ async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
             server.address(),
             row.extra
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
             panic!("{}: no valkey connection", row.name);
         };
@@ -3755,7 +3755,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     };
     let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
     let segments = setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(defs))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(defs))
             .unwrap()
             .segments,
     );

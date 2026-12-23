@@ -1,6 +1,6 @@
 //! The keys of a `credentials` block that depend on its type.
 
-use semaffore_config::{Bootstrap, ConfigError};
+use semaffore_config::ConfigError;
 
 // Go `connection.Credentials`: `stsEndpoint` is the token service of `assumeRole` and `webIdentity`, an HTTP URL
 #[test]
@@ -39,7 +39,7 @@ fn sts_endpoint_is_an_http_url_of_the_types_that_ask_the_token_service() {
              credentials: {}\nflags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: f.json}}\n",
             case.credentials
         );
-        let got = match Bootstrap::from_yaml(&yaml) {
+        let got = match semaffore_testhelpers::bootstrap(&yaml) {
             Ok(_) => None,
             Err(ConfigError::Invalid { path, .. }) => Some(path),
             Err(other) => panic!("{}: {other:?}", case.name),
