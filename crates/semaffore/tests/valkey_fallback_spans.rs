@@ -315,7 +315,6 @@ async fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
         assert_eq!(dial.status, case.status, "{}", case.name);
         let port = case.port.to_string();
         let mut want = vec![
-            ("semaphore.work", "background"),
             ("db.system", "valkey"),
             ("server.address", "127.0.0.1"),
             ("server.port", port.as_str()),

@@ -119,7 +119,7 @@ SMISMEMBER EXEC`). A check of the flag sources that a client asks for has a root
 requests that wait for it; the pass it asks for links to the check.
 Background work (a flag source pass `flagsource poll`, a usage flush `exporter flush`) has its own root span in its own
 trace, never under a request; the attribute `semaphore.work` tells the two apart. Each try of the dial that the relay makes for a Valkey connection is a
-client span `valkey.dial`, a root of its own, with the class of a failure and never its text. Each S3 operation of a flag source pass is
+client span `valkey.dial`, a root of its own without `semaphore.work` (as in Go), with the class of a failure and never its text. Each S3 operation of a flag source pass is
 one client span (`S3.ListObjectsV2`, `S3.GetObject`) below `flagsource poll`; the source port takes no `Trace`, so the
 S3 adapter reads the one of the pass from `PassTrace`. A new outgoing call adds a span. Spans carry the flag key (`flagEvaluation.flagName`) and the client address (`client.address`), as in Go, and no
 evaluation context, targeting key, flag value, credential or error text.
