@@ -1090,6 +1090,55 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     lanes.await.unwrap();
 }
 
+/// A request that goes away (its client closed the connection) is not the bound of the check: semaphore runs the check
+/// apart from its requests, so their leaving is no failure of it.
+#[tokio::test]
+async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
+    use semaffore_core::poll::Waiter;
+    use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use std::time::Duration;
+
+    let exporter = InMemorySpanExporter::default();
+    let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        exporter.clone(),
+    ));
+    let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    let waiter: Arc<dyn Waiter> = Arc::new(ManualWaiter::new());
+    let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    let check = Arc::new(
+        BoundedCheck::new(
+            Arc::clone(&places),
+            Duration::from_secs(2),
+            waiter.clone(),
+            waiter,
+            clock,
+            Duration::from_secs(3600),
+        )
+        .with_tracer(Some(tracer)),
+    );
+    let request = tokio::spawn({
+        let check = Arc::clone(&check);
+        async move { check.check_now("a", &["a".to_owned()]).await }
+    });
+    // the pass is asked after the span of the check started
+    let asked = async || places.asked_places().contains(&0);
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(30), asked).await);
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    let got: Vec<_> = exporter
+        .get_finished_spans()
+        .unwrap()
+        .into_iter()
+        .filter(|span| span.name == "configsync check")
+        .map(|span| span.status)
+        .collect();
+    assert_eq!(got, [opentelemetry::trace::Status::Unset]);
+}
+
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
 #[tokio::test]
 async fn the_store_check_has_a_root_span_until_it_passes() {

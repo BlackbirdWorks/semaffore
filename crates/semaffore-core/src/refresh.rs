@@ -558,18 +558,32 @@ struct Round {
     span: Mutex<Option<CheckSpan>>,
 }
 
-/// The span of a check. A round that every request left before the check ended was cut at its bound, which semaphore
-/// (`Gate.check`) marks as a failed check.
+/// The span of a check. A round that every request left before the check ended is a failed check when one of them left
+/// at its bound, as semaphore marks a check cut at its bound (`Gate.check`). A request that only went away (its client
+/// closed the connection) is no failure of the check.
 #[derive(Debug)]
-struct CheckSpan(Option<BackgroundSpan>);
+struct CheckSpan {
+    span: Option<BackgroundSpan>,
+    bound_passed: bool,
+}
 
 impl Drop for CheckSpan {
     fn drop(&mut self) {
         // during a panic the drop of the span itself records it
-        if let Some(span) = self.0.take()
+        if let Some(span) = self.span.take()
             && !std::thread::panicking()
         {
-            span.finish(true);
+            span.finish(self.bound_passed);
+        }
+    }
+}
+
+impl Round {
+    /// A request of the round leaves at its bound.
+    fn bound_passed(&self) {
+        let mut held = self.span.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(check) = held.as_mut() {
+            check.bound_passed = true;
         }
     }
 }
@@ -703,8 +717,12 @@ impl BoundedCheck {
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
     /// the slot, claim the round, and wait for its check.
-    async fn check_flag_set(&self, slot: &str, names: &[String], cause: Option<SpanLink>) -> bool {
-        let (round, delay) = self.join(slot);
+    async fn check_flag_set(
+        &self,
+        (slot, names): (&str, &[String]),
+        (round, delay): (&Arc<Round>, Duration),
+        cause: Option<SpanLink>,
+    ) -> bool {
         // no lock for a request with no span; `claimed` is read under the lock, so that the check that takes the
         // links after its claim has every link that was kept
         if let Some(cause) = cause {
@@ -716,10 +734,10 @@ impl BoundedCheck {
         if !delay.is_zero() {
             self.slot_timer.wait(delay).await;
         }
-        self.claim(slot, &round);
+        self.claim(slot, round);
         *round
             .result
-            .get_or_init(|| self.run_check(&round, names))
+            .get_or_init(|| self.run_check(round, names))
             .await
     }
 }
@@ -737,7 +755,7 @@ impl BoundedCheck {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(span) = done.and_then(|mut check| check.0.take()) {
+        if let Some(span) = done.and_then(|mut check| check.span.take()) {
             span.finish(!ok);
         }
         ok
@@ -748,15 +766,19 @@ impl BoundedCheck {
         let mut held = round.span.lock().unwrap_or_else(PoisonError::into_inner);
         let check = held.get_or_insert_with(|| {
             let causes = round.causes.lock().unwrap_or_else(PoisonError::into_inner);
-            CheckSpan(Some(BackgroundSpan::start_linked(
+            let span = BackgroundSpan::start_linked(
                 Some(tracer),
                 Component::ConfigSync,
                 "check",
                 &causes,
                 "check failed",
-            )))
+            );
+            CheckSpan {
+                span: Some(span),
+                bound_passed: false,
+            }
         });
-        let link = check.0.as_ref().and_then(|span| span.trace().link());
+        let link = check.span.as_ref().and_then(|span| span.trace().link());
         drop(held);
         link
     }
@@ -785,9 +807,15 @@ impl ConfigCheck for BoundedCheck {
         let slot = slot.to_owned();
         let flag_sets = flag_sets.to_vec();
         Box::pin(async move {
+            let (round, delay) = self.join(&slot);
+            let bound = self.timer.wait(self.bound);
             tokio::select! {
-                ok = self.check_flag_set(&slot, &flag_sets, cause) => ok,
-                () = self.timer.wait(self.bound) => false,
+                ok = self.check_flag_set((&slot, &flag_sets), (&round, delay), cause) => ok,
+                // the mark is set before this request drops its part of the check
+                () = async {
+                    bound.await;
+                    round.bound_passed();
+                } => false,
             }
         })
     }
