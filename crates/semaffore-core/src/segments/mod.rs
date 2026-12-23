@@ -1411,7 +1411,7 @@ impl Segments {
         span.set("semaphore.segment.result", Attr::Str(result.to_owned()));
     }
 
-    async fn prefetch_in<'w>(&self, wanted: &[(&str, &'w str)], trace: &Trace) -> Prefetched {
+    async fn prefetch_in(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         let mut out = Prefetched::default();
         let mut misses = Vec::new();
         let now = self.clock.elapsed();

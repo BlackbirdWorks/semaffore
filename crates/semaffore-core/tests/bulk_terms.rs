@@ -24,6 +24,16 @@ impl Clock for Fixed {
     }
 }
 
+/// One bulk and what it must cost.
+struct Case<'a> {
+    name: &'a str,
+    wanted: &'a BTreeSet<String>,
+    key: &'a str,
+    answered: usize,
+    round_trips: u64,
+    members_commands: u64,
+}
+
 /// Flag `fNNN` asks segment `sNNN`; `alice` is a member of the even ones.
 fn published() -> (Snapshot, Arc<Segments>) {
     let store = Arc::new(MemoryStore::new());
@@ -81,14 +91,6 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip() {
     let none = BTreeSet::new();
     let list = BTreeSet::from(["f000".to_owned(), "f001".to_owned()]);
     let long = "x".repeat(600);
-    struct Case<'a> {
-        name: &'a str,
-        wanted: &'a BTreeSet<String>,
-        key: &'a str,
-        answered: usize,
-        round_trips: u64,
-        members_commands: u64,
-    }
     let cases = [
         Case {
             name: "whole set",
