@@ -66,9 +66,10 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request
-   path. Three exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
+   path. Four exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
    of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
-   both a concurrent `DashMap`, which locks its shards inside.
+   both a concurrent `DashMap`, which locks its shards inside, and the bulk tag memo (`semaffore-http/src/pretag.rs`,
+   a bounded LRU behind sharded locks).
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
