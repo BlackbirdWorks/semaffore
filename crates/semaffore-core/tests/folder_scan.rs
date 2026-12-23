@@ -863,8 +863,12 @@ async fn a_limited_round_ends_in_its_requests_over_the_limit() {
             let requests = sum(store.counts());
             assert_eq!(rig.registry.load().sets().count(), sets, "{case}");
             assert_eq!(passes, requests.div_ceil(limit), "{case}");
+            // Go bounds it by `first + 2`; its double pages the listing of the flag set files, so the keys reach the
+            // folder a few at a time. Here they come at once, and a round longer than ten passes lists the folder again
+            // (two pages, `perKeyRetryPasses`).
+            let relisted = (passes / 10).saturating_mul(2);
             assert!(
-                requests <= first.saturating_add(2),
+                requests <= first.saturating_add(2).saturating_add(relisted),
                 "{case}: {requests} of {first}"
             );
             assert!(
