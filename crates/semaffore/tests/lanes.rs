@@ -2426,26 +2426,25 @@ async fn a_build_served_before_an_earlier_place_claims_is_kept() {
     rig.stopped().await;
 }
 
-/// A pass that was running when the claim was released does not know what the release served: none of what it holds
-/// from before the loss replaces that, whether it is a flag file, a flag file listing or a segment provider.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
-    struct Case {
-        name: &'static str,
-        /// The entries of the losing flag set.
-        entries: &'static str,
-        /// The files of the losing place at the start, and the ones that change while it loses.
-        first: Vec<(&'static str, String)>,
-        newer: Vec<(&'static str, String)>,
-        /// What the running pass cannot use: a flag file that is not valid, or a prefix that cannot be listed.
-        broken: Option<&'static str>,
-        denied: Option<&'static str>,
-        /// Whether the losing flag set serves the newer content.
-        is_newer: fn(&Rig) -> bool,
-    }
+/// One thing that a pass holds from before a loss.
+struct Overlap {
+    name: &'static str,
+    /// The entries of the losing flag set.
+    entries: &'static str,
+    /// The files of the losing place at the start, and the ones that change while it loses.
+    first: Vec<(&'static str, String)>,
+    newer: Vec<(&'static str, String)>,
+    /// What the running pass cannot use: a flag file that is not valid, or a prefix that cannot be listed.
+    broken: Option<&'static str>,
+    denied: Option<&'static str>,
+    /// Whether the losing flag set serves the newer content.
+    is_newer: fn(&Rig) -> bool,
+}
+
+fn overlaps() -> Vec<Overlap> {
     let other = |flags: &str| flags.replace("one:", "other:").replace("two:", "more:");
-    let cases = [
-        Case {
+    vec![
+        Overlap {
             name: "a flag file",
             entries: "flags:\n  - key: f.yaml\n  - key: g.yaml\n",
             first: vec![("g.yaml", other(ONE))],
@@ -2454,7 +2453,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
             denied: None,
             is_newer: |rig| rig.serves("z") == Some(4),
         },
-        Case {
+        Overlap {
             name: "a flag file listing",
             entries: "flags:\n  - prefix: fl/\n",
             first: vec![("fl/f.yaml", ONE.to_owned())],
@@ -2463,7 +2462,7 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
             denied: Some("fl/"),
             is_newer: |rig| rig.serves("z") == Some(2),
         },
-        Case {
+        Overlap {
             name: "a segment provider",
             entries: "flags:\n  - key: f.yaml\nsegments:\n  - prefix: seg/\n",
             first: vec![("seg/s.yaml", SEGMENTS.replace("name: s", "name: before"))],
@@ -2472,8 +2471,14 @@ async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
             denied: Some("seg/"),
             is_newer: |rig| rig.segmented("z"),
         },
-    ];
-    for case in cases {
+    ]
+}
+
+/// A pass that was running when the claim was released does not know what the release served: none of what it holds
+/// from before the loss replaces that, whether it is a flag file, a flag file listing or a segment provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
+    for case in overlaps() {
         let z = format!(
             "name: z\napiKeys: [{}]\n{}",
             decoded(OTHER_KEY),
