@@ -606,6 +606,12 @@ pub struct Status {
 }
 
 /// The reloads of the bootstrap file that were rejected.
+///
+/// ```
+/// use semaffore_core::state::RejectedReloads;
+///
+/// assert_eq!(RejectedReloads::default().count, 0);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RejectedReloads {
     /// How many there were.

@@ -123,6 +123,22 @@ impl Refresher {
     ///
     /// # Errors
     /// As [`Refresher::refresh`].
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::{TimerWaiter, Waiter};
+    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    /// use semaffore_core::refresh::Refresher;
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let gate = Refresher::new(Duration::ZERO, clock, waiter);
+    /// gate.stop();
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(gate.refresh_for(None).await.is_err());
+    /// # });
+    /// ```
     pub async fn refresh_for(&self, cause: Option<SpanLink>) -> Result<(), RefreshError> {
         {
             let mut state = self.state();
@@ -599,6 +615,21 @@ impl BoundedCheck {
     }
 
     /// Start a `configsync check` root span for each check that runs.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use semaffore_core::poll::{TimerWaiter, Waiter};
+    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+    /// use semaffore_core::refresh::{BoundedCheck, Places};
+    ///
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let places = Arc::new(Places::new(1, Duration::ZERO, &clock, &waiter));
+    /// let second = Duration::from_secs(1);
+    /// let check = BoundedCheck::new(places, second, waiter.clone(), waiter, clock, second);
+    /// let _untraced = check.with_tracer(None);
+    /// ```
     #[must_use]
     pub fn with_tracer(mut self, tracer: Option<SharedTracer>) -> Self {
         self.tracer = tracer;

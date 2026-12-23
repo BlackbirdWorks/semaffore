@@ -245,6 +245,19 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap) -> Result<Parts, WireError> {
 /// # Errors
 ///
 /// As [`from_bootstrap`].
+///
+/// ```
+/// use semaffore::wire::from_bootstrap_traced;
+/// use semaffore_config::Bootstrap;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let bootstrap = Bootstrap::from_yaml(
+///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
+/// )
+/// .unwrap();
+/// assert!(from_bootstrap_traced(&bootstrap, None).await.is_ok());
+/// # });
+/// ```
 pub async fn from_bootstrap_traced(
     bootstrap: &Bootstrap,
     tracer: Option<&SharedTracer>,

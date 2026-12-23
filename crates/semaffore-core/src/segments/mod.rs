@@ -940,6 +940,16 @@ impl Segments {
 
     /// [`Segments::probe_store`] under a `segments store check` root span when the store is asked (semaphore
     /// `segBinding.probe`).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(segments.probe_store_traced("audiences", None).await.is_empty());
+    /// # });
+    /// ```
     pub async fn probe_store_traced(
         &self,
         connection: &str,
