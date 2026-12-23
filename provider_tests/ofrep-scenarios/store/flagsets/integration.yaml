@@ -1,0 +1,4 @@
+name: integration
+apiKeys: [__SCENARIO_API_KEY__]
+flags:
+  - {key: flags/integration.yaml}

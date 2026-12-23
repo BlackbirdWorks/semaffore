@@ -211,6 +211,10 @@ impl<S: Source> Source for Limited<S> {
         })
     }
 
+    fn forget_listing(&self, place: &str) {
+        self.inner.forget_listing(place);
+    }
+
     fn request_limit(&self) -> Option<u32> {
         Some(self.limit.per_second())
     }

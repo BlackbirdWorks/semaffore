@@ -18,6 +18,12 @@ updates:
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
+  - package-ecosystem: gomod
+    directory: "/provider_tests/go"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]
