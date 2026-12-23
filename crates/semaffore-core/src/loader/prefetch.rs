@@ -118,6 +118,7 @@ impl Loader {
     async fn probe(&mut self, connection: &str, prefix: &str, exact: bool) {
         if self.round.listing(connection, prefix, exact).is_some()
             || self.round.failure(connection, prefix, exact).is_some()
+            || self.over_bound(connection, prefix, exact).is_some()
         {
             return;
         }

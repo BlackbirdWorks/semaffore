@@ -2005,9 +2005,36 @@ impl Loader {
             self.round.note(connection, prefix, &outcome);
             return outcome;
         }
+        if let Some(found) = self.over_bound(connection, prefix, exact) {
+            return Ok(found);
+        }
         let outcome = self.ask(connection, prefix, exact).await;
         self.round.note(connection, prefix, &outcome);
         outcome
+    }
+
+    /// The most keys a listing of `prefix` is read for.
+    fn bound_of(&self, connection: &str, prefix: &str) -> usize {
+        // a place of flag set files is read no further than its key bound
+        let place =
+            self.cfg.set_sources.iter().any(|spec| {
+                spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
+            });
+        // and a prefix of a flag set file no further than its own
+        if place {
+            self.max_keys()
+        } else {
+            MAX_PREFIX_KEYS
+        }
+    }
+
+    /// What the round knows of a prefix over its bound: it is not asked again.
+    fn over_bound(&self, connection: &str, prefix: &str, exact: bool) -> Option<Vec<ObjectInfo>> {
+        if exact {
+            return None;
+        }
+        self.round
+            .over(connection, prefix, self.bound_of(connection, prefix))
     }
 
     /// One listing of the source, kept in the round.
@@ -2021,17 +2048,7 @@ impl Loader {
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::Failed("unknown connection".to_owned()))?;
-        // a place of flag set files is read no further than its key bound
-        let place =
-            self.cfg.set_sources.iter().any(|spec| {
-                spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
-            });
-        // and a prefix of a flag set file no further than its own
-        let bound = if place {
-            self.max_keys()
-        } else {
-            MAX_PREFIX_KEYS
-        };
+        let bound = self.bound_of(connection, prefix);
         let (outcome, paged) = if exact {
             source.head(prefix).await
         } else {
@@ -2042,7 +2059,11 @@ impl Loader {
         }
         match &outcome {
             // a listing that was stopped is not the listing of the prefix
-            Ok(found) if found.len() > bound => {}
+            Ok(found) if found.len() > bound => {
+                if !exact {
+                    self.round.keep_over(connection, prefix, bound, found);
+                }
+            }
             Ok(found) => self.round.keep(connection, prefix, exact, found),
             Err(error) => self.round.fail(connection, prefix, exact, error),
         }

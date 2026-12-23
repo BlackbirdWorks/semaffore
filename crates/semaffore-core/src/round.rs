@@ -25,6 +25,8 @@ enum Unusable {
 pub struct Round {
     // the flag of the key tells the listing of one object from that of a prefix with the same text
     lists: BTreeMap<(String, String, bool), Vec<ObjectInfo>>,
+    // the listings that were stopped at their bound: no listing of the prefix, but the answer for that bound
+    over: BTreeMap<(String, String, usize), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
     // the listings that failed in this pass
     failed: BTreeMap<(String, String, bool), SourceError>,
@@ -145,6 +147,31 @@ impl Round {
         );
     }
 
+    /// The start of a listing of `prefix` that holds more than `bound` keys, when the round was told so.
+    #[must_use]
+    pub fn over(&self, connection: &str, prefix: &str, bound: usize) -> Option<Vec<ObjectInfo>> {
+        self.over
+            .get(&(connection.to_owned(), prefix.to_owned(), bound))
+            .cloned()
+    }
+
+    /// Keep that a listing holds more than `bound` keys: one key more than the bound tells it.
+    pub fn keep_over(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        bound: usize,
+        found: &[ObjectInfo],
+    ) {
+        let start = found
+            .iter()
+            .take(bound.saturating_add(1))
+            .cloned()
+            .collect();
+        self.over
+            .insert((connection.to_owned(), prefix.to_owned(), bound), start);
+    }
+
     /// The outcome of one request: an answer of the store is progress, a refusal of the limit cuts the pass, any
     /// other failure ends the round.
     pub fn note<T>(&mut self, connection: &str, key: &str, outcome: &Result<T, SourceError>) {
@@ -211,6 +238,7 @@ impl Round {
 
     fn clear(&mut self) {
         self.lists.clear();
+        self.over.clear();
         self.answers.clear();
         self.passes = 0;
         self.warned = false;

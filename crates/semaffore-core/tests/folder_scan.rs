@@ -538,3 +538,20 @@ async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound() {
         assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
     }
 }
+
+#[tokio::test]
+async fn a_prefix_over_its_bound_is_listed_once_for_every_set_that_names_it() {
+    let store = Store::paged(1000);
+    store.flag_files("flags/", 1001);
+    for name in ["a", "b", "c"] {
+        store.put(
+            &format!("sets/{name}.yaml"),
+            &format!("apiKeys: [key-{name}]\nflags:\n  - {{prefix: flags/}}\n"),
+        );
+    }
+    let mut rig = Rig::new(&store, None);
+    let (lists, _, _) = rig.pass().await;
+    assert_eq!(lists, 2, "the sets and the prefix");
+    let (lists, _, _) = rig.pass().await;
+    assert_eq!(lists, 2, "asked again at the next round");
+}
