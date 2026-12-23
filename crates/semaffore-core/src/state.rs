@@ -599,6 +599,16 @@ pub struct Status {
     save_failed: AtomicBool,
     pending_restart: ArcSwap<Vec<&'static str>>,
     ignored_reloads: ArcSwap<IgnoredReloads>,
+    rejected_reloads: ArcSwap<RejectedReloads>,
+}
+
+/// The reloads of the bootstrap file that were rejected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RejectedReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
 }
 
 /// The reloads of the bootstrap file that changed nothing that is applied.
@@ -643,6 +653,7 @@ impl Default for Status {
             save_failed: AtomicBool::new(false),
             pending_restart: ArcSwap::default(),
             ignored_reloads: ArcSwap::default(),
+            rejected_reloads: ArcSwap::default(),
         }
     }
 }
@@ -691,6 +702,20 @@ impl Status {
     /// Count a reload that changed nothing, ended at `now`.
     pub fn count_ignored_reload(&self, now: Timestamp) {
         self.ignored_reloads.rcu(|before| IgnoredReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+        });
+    }
+
+    /// The reloads that were rejected.
+    #[must_use]
+    pub fn rejected_reloads(&self) -> RejectedReloads {
+        **self.rejected_reloads.load()
+    }
+
+    /// Count a reload that was rejected, ended at `now`.
+    pub fn count_rejected_reload(&self, now: Timestamp) {
+        self.rejected_reloads.rcu(|before| RejectedReloads {
             count: before.count.saturating_add(1),
             last: Some(now),
         });

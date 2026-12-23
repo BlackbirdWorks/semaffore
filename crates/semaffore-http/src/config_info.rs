@@ -21,6 +21,8 @@ pub struct ConfigInfo {
     staleness: Staleness,
     last_reload: Round,
     last_applied: Round,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_rejected: Option<Round>,
     flag_sets: Vec<FlagSetInfo>,
     objects: Vec<ObjectState>,
     withdrawn: Vec<Withdrawn>,
@@ -104,7 +106,7 @@ struct Staleness {
     age_seconds: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Round {
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<Timestamp>,
@@ -309,6 +311,17 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
     let cache = status.cache_state();
     let collisions = status.collisions();
     let ignored = status.ignored_reloads();
+    let rejected = status.rejected_reloads();
+    // semaphore drops the last rejection when a later round applies
+    let last_rejected = rejected
+        .last
+        .filter(|at| tally.last_applied.is_none_or(|applied| *at > applied))
+        .map(|at| Round {
+            at: Some(at),
+            outcome: "rejected",
+            code: "invalid-bootstrap",
+            generation: tally.generation,
+        });
     let age = tally
         .last_pass
         .map_or(0.0, |at| now.duration_since(at).as_secs_f64().max(0.0));
@@ -331,23 +344,26 @@ pub fn config_info(status: &Status, now: Timestamp) -> ConfigInfo {
             applied: tally.generation,
             // semaphore counts the round of the bootstrap file, which changes nothing
             ignored: ignored.count.saturating_add(1),
-            rejected: 0,
+            rejected: rejected.count,
         },
         staleness: Staleness {
             last_confirmed: tally.last_pass,
             last_successful_reload: tally.last_applied,
             age_seconds: age,
         },
-        last_reload: match ignored.last {
-            Some(at) if tally.last_applied.is_none_or(|applied| at > applied) => Round {
+        // the latest round, a rejected one included
+        last_reload: match (last_rejected.as_ref(), ignored.last) {
+            (Some(rejection), ignored) if rejection.at > ignored => rejection.clone(),
+            (_, Some(at)) if tally.last_applied.is_none_or(|applied| at > applied) => Round {
                 at: Some(at),
                 outcome: "ignored",
                 code: "unchanged",
                 generation: tally.generation,
             },
-            Some(_) | None => round(&report),
+            (_, Some(_) | None) => round(&report),
         },
         last_applied: round(&report),
+        last_rejected,
         flag_sets: report
             .sets
             .iter()

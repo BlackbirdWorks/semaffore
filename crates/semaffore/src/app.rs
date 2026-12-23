@@ -753,10 +753,16 @@ fn spawn_reload(
                         told = settings;
                     }
                 }
-                Err(error) => tracing::error!(
-                    error = %error.report(),
-                    "the reload of the bootstrap file was refused, the relay keeps its settings"
-                ),
+                Err(error) => {
+                    // semaphore rejects the round of a file whose admin keys cannot be read, and counts it
+                    if matches!(error, RunError::Wire(WireError::AdminKey(_))) {
+                        status.count_rejected_reload(clock.now());
+                    }
+                    tracing::error!(
+                        error = %error.report(),
+                        "the reload of the bootstrap file was refused, the relay keeps its settings"
+                    );
+                }
             }
         }
     })
