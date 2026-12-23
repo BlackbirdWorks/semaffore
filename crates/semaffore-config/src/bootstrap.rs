@@ -9,9 +9,11 @@ use serde::de::{MapAccess, Visitor};
 use yaml_serde::Value;
 
 use crate::apikey::ApiKey;
+use crate::connection::Connection;
 use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
+use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::{ANY_KEYS, ENRICHMENT};
@@ -28,9 +30,6 @@ pub const CONFIG_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs
 
 /// The default `server.configSync.minInterval` (`configsync.MinInterval`).
 pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// The longest Valkey key or prefix that the store reads (`maxRedisKeyBytes`).
-const MAX_VALKEY_KEY_BYTES: usize = 1024;
 
 /// The exclusive upper bound of `flagSets.jitter` (`MaxJitterFraction`).
 const MAX_JITTER: f64 = 1.0;
@@ -207,42 +206,6 @@ pub enum ChecksumMode {
     WhenRequired,
 }
 
-/// An `s3` connection.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct S3Connection {
-    /// Credentials.
-    pub credentials: Option<Credentials>,
-    /// Timeouts.
-    pub timeouts: Option<Timeouts>,
-    /// Retry.
-    pub retry: Option<Retry>,
-    /// More options of the AWS client, as semaphore documents them.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub client: BTreeMap<String, Value>,
-    /// Endpoint override.
-    pub endpoint: Option<String>,
-    /// AWS region (required).
-    pub region: String,
-    /// CA bundle file.
-    pub ca_bundle_file: Option<String>,
-    /// Requests per second limit.
-    pub max_requests_per_second: Option<i64>,
-    /// Bucket.
-    pub bucket: Option<String>,
-    /// Request checksum calculation.
-    pub request_checksum_calculation: Option<ChecksumMode>,
-    /// Response checksum validation.
-    pub response_checksum_validation: Option<ChecksumMode>,
-    /// Path-style addressing.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub path_style: bool,
-    /// Startup mode; only `skip` is taken (nothing to wait for).
-    #[serde(default, deserialize_with = "crate::rules::skip_only")]
-    pub startup: Option<Startup>,
-}
-
 /// TLS settings of a store connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -266,27 +229,6 @@ pub struct ValkeyTimeouts {
     pub connect: Option<Duration>,
     /// Read and write timeout.
     pub io: Option<Duration>,
-}
-
-/// Is the key of a Valkey `client` block one about the topology: the cluster options of valkey-go, and the options that
-/// semaphore refuses there because they change which node is asked? valkey-go takes each under its name or the name
-/// with a small first letter.
-fn topology_key(key: &str) -> bool {
-    [
-        "ClusterOption",
-        "ShuffleInit",
-        "Standalone",
-        "ReplicaOnly",
-        "SendToReplicas",
-        "ReplicaSelector",
-        "ReadNodeSelector",
-        "ForceSingleClient",
-        "InitAddress",
-        "Sentinel",
-        "SelectDB",
-    ]
-    .iter()
-    .any(|name| name.eq_ignore_ascii_case(key))
 }
 
 /// The `retry` block of a Valkey connection (semaphore `StoreRetry`).
@@ -342,97 +284,6 @@ pub struct RedisFlagFile {
     pub key: String,
     /// Prefix.
     pub prefix: Option<String>,
-}
-
-/// A `valkey` connection.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct ValkeyConnection {
-    /// Requests per second limit.
-    pub max_requests_per_second: Option<i64>,
-    /// TLS.
-    pub tls: Option<StoreTls>,
-    /// Timeouts.
-    pub timeouts: Option<ValkeyTimeouts>,
-    /// Startup mode.
-    pub startup: Option<Startup>,
-    /// More client options, as semaphore documents them.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub client: BTreeMap<String, Value>,
-    /// Puts the commands of one lookup call in one `MULTI`/`EXEC`; unset means on, as in semaphore.
-    pub atomic: Option<bool>,
-    /// Timeout of one lookup.
-    pub lookup_timeout: Option<Duration>,
-    /// Retry.
-    pub retry: Option<StoreRetry>,
-    /// User name.
-    pub username: Option<String>,
-    /// Pipelining.
-    pub pipelining: Option<Pipelining>,
-    /// Key prefix.
-    pub key_prefix: Option<String>,
-    /// Password reference.
-    pub password: Option<Secret>,
-    /// Flag files held in keys.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub flag_files: Vec<RedisFlagFile>,
-    /// Sentinel.
-    pub sentinel: Option<StoreSentinel>,
-    /// Addresses `host:port`.
-    #[serde(default)]
-    pub addresses: Vec<String>,
-    /// Database number.
-    pub db: Option<i64>,
-    /// Blocking pipeline size.
-    pub blocking_pipeline: Option<i64>,
-    /// One client only.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub force_single_client: bool,
-}
-
-/// A `file` connection: a directory that holds the flag set objects (semaphore `FileConnection`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct FileConnection {
-    /// Requests per second limit.
-    pub max_requests_per_second: Option<i64>,
-    /// Root directory; object keys are resolved below it and cannot leave it.
-    pub path: Option<String>,
-    /// Startup mode; only `skip` is taken (nothing to wait for).
-    #[serde(default, deserialize_with = "crate::rules::skip_only")]
-    pub startup: Option<Startup>,
-}
-
-/// A connection of the bootstrap file, by its `type`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum Connection {
-    /// A local directory.
-    File(FileConnection),
-    /// An S3 bucket.
-    S3(S3Connection),
-    /// A Valkey server.
-    Valkey(ValkeyConnection),
-    /// A type of semaphore with no adapter here. It loads only when no flag source and no exporter uses it.
-    #[serde(
-        rename = "kinesis",
-        alias = "sqs",
-        alias = "redshift",
-        alias = "http",
-        alias = "github",
-        alias = "gitlab",
-        alias = "bitbucket",
-        alias = "googleStorage",
-        alias = "azureBlobStorage",
-        alias = "kubernetesConfigMap",
-        alias = "redis",
-        alias = "mongodb",
-        alias = "postgresql",
-        alias = "dynamodb"
-    )]
-    Unsupported,
 }
 
 /// A flag or segments entry of the default flag set.
@@ -1246,7 +1097,7 @@ impl Bootstrap {
             ));
         }
         parsed.ignored = IgnoredKey::collect(&tree, &parsed);
-        parsed.unusable_connections = unusable_connections(&tree);
+        parsed.unusable_connections = Connection::unusable(&tree);
         Ok(parsed)
     }
 
@@ -1272,29 +1123,7 @@ impl Bootstrap {
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
             }
-            if let Connection::Valkey(valkey) = connection {
-                if valkey.sentinel.is_some() {
-                    return Err(ConfigError::not_supported(format!(
-                        "connections.{name}.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses)"
-                    )));
-                }
-                if let Some(key) = valkey.client.keys().find(|key| topology_key(key)) {
-                    return Err(ConfigError::not_supported(format!(
-                        "connections.{name}.client.{key} (the GLIDE client finds and follows the topology itself)"
-                    )));
-                }
-                if valkey.addresses.is_empty() && valkey.sentinel.is_none() {
-                    errs.push(ConfigError::invalid(
-                        format!("connections.{name}"),
-                        "a valkey connection needs addresses or sentinel",
-                    ));
-                }
-                if let Some(password) = &valkey.password
-                    && let Err(err) = password.check(&format!("connections.{name}.password"))
-                {
-                    errs.push(err);
-                }
-            }
+            connection.check_declared(name, &mut errs)?;
         }
         let entries = self
             .flags
@@ -1395,47 +1224,14 @@ impl Bootstrap {
                 place_of(source.key.as_deref()),
                 place_of(source.prefix.as_deref()),
             );
-            // independent checks: a missing bucket and a forbidden key are both reported (semaphore `validate_refs.go`)
-            if let Some(Connection::S3(s3)) = self.connections.get(&source.connection)
-                && s3.bucket.as_deref().is_none_or(str::is_empty)
-            {
-                errs.push(ConfigError::invalid(
-                    format!("{base}.connection"),
-                    format!("connection {:?} sets no bucket", source.connection),
-                ));
-            }
-            match self.connections.get(&source.connection) {
-                Some(Connection::S3(_) | Connection::File(_)) if key.is_some() => {
-                    errs.push(ConfigError::invalid(
-                        format!("{base}.key"),
-                        format!(
-                            "connection {:?} is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix",
-                            source.connection
-                        ),
-                    ));
-                }
-                Some(Connection::Valkey(_)) => {
-                    if key.is_some() && prefix.is_some() {
-                        errs.push(ConfigError::invalid(&base, "set key or prefix, not both"));
-                    }
-                    if let Some(key) = key {
-                        valkey_key(&base, key, errs);
-                    }
-                    for (field, text) in [("key", key), ("prefix", prefix)] {
-                        if let Some(text) = text
-                            && (text.len() > MAX_VALKEY_KEY_BYTES
-                                || text.chars().any(char::is_control))
-                        {
-                            errs.push(ConfigError::invalid(
-                                format!("{base}.{field}"),
-                                format!(
-                                    "expected a redis key of at most {MAX_VALKEY_KEY_BYTES} bytes and without a control character"
-                                ),
-                            ));
-                        }
-                    }
-                }
-                Some(Connection::S3(_) | Connection::File(_) | Connection::Unsupported) | None => {}
+            if let Some(connection) = self.connections.get(&source.connection) {
+                let entry = SourceEntry {
+                    base: &base,
+                    connection: &source.connection,
+                    key,
+                    prefix,
+                };
+                connection.check_source(&entry, errs);
             }
             if let Some(prefix) = prefix
                 && (prefix.starts_with('/') || prefix.contains('\0') || prefix.contains(".."))
@@ -1549,26 +1345,6 @@ fn trim_fraction(value: u128, unit: u128) -> String {
     let width = unit.to_string().len().saturating_sub(1);
     let fraction = format!("{rest:0width$}");
     format!("{whole}.{}", fraction.trim_end_matches('0'))
-}
-
-/// The key of a Valkey flag source: a flag set file, a clean relative path.
-fn valkey_key(base: &str, key: &str, errs: &mut Vec<ConfigError>) {
-    let lower = key.to_ascii_lowercase();
-    if ![".yaml", ".yml", ".json"]
-        .iter()
-        .any(|e| lower.ends_with(e))
-    {
-        errs.push(ConfigError::invalid(
-            format!("{base}.key"),
-            "expected a flag set file: .yaml, .yml or .json",
-        ));
-    }
-    if key.starts_with('/') || key.contains('\0') || key.contains("..") {
-        errs.push(ConfigError::invalid(
-            format!("{base}.key"),
-            "expected a key without a leading slash and without ..",
-        ));
-    }
 }
 
 impl Bootstrap {
@@ -1747,24 +1523,6 @@ pub fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// The connection types of semaphore with no adapter here: the names of [`Connection::Unsupported`].
-const NOT_YET_TYPES: &[&str] = &[
-    "kinesis",
-    "sqs",
-    "redshift",
-    "http",
-    "github",
-    "gitlab",
-    "bitbucket",
-    "googleStorage",
-    "azureBlobStorage",
-    "kubernetesConfigMap",
-    "redis",
-    "mongodb",
-    "postgresql",
-    "dynamodb",
-];
-
 /// The connections that flags, segments files or usage counts go through.
 fn used_connections(root: &Value) -> Vec<&str> {
     let flags = [
@@ -1787,29 +1545,11 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The connections of a type with no adapter here, name to type: segment definitions and flag set files can name them
-/// after the start, and are refused then.
-#[must_use]
-fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
-    IgnoredKey::get(root, "connections")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, connection)| {
-            let kind = IgnoredKey::get(connection, "type").and_then(Value::as_str)?;
-            NOT_YET_TYPES
-                .contains(&kind)
-                .then(|| Some((name.as_str()?.to_owned(), kind.to_owned())))
-                .flatten()
-        })
-        .collect()
-}
-
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
     let used = used_connections(root);
-    for (name, kind) in unusable_connections(root) {
+    for (name, kind) in Connection::unusable(root) {
         if used.contains(&name.as_str()) {
             return Err(ConfigError::not_supported(format!(
                 "connections.{name}.type: {kind}"

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
-    FileConnection, Listener, Protocol, Role, Secret, Startup, Tls,
+    FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
 };
 use thiserror::Error;
 
@@ -21,7 +21,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::source::Source;
 use semaffore_core::trace::PassTrace;
-use semaffore_core::usage::UsageLedger;
+use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::server::{Settings, StoreWait};
 use semaffore_http::spanattr::SpanEntries;
@@ -194,24 +194,119 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
     })
 }
 
-/// The source of a `file` connection, behind its request limit when it has one.
-fn file_source(
-    name: &str,
-    file: &FileConnection,
-    limits: &mut Vec<RequestLimit>,
-) -> Result<Arc<dyn Source>, WireError> {
+/// What the adapter of one connection gives the relay; a part it cannot give is absent.
+#[derive(Default)]
+struct Built {
+    /// Where flag and segments files are read.
+    source: Option<Arc<dyn Source>>,
+    /// Where segment lookups are made.
+    store: Option<BuiltStore>,
+    /// The request limit of the source.
+    limit: Option<RequestLimit>,
+}
+
+/// A segment store and what the relay has to know about it.
+struct BuiltStore {
+    store: Arc<dyn Store>,
+    /// The same store, for its start-up check.
+    awaited: Arc<dyn Awaited>,
+    /// Whether the start waits for that check (`startup: wait`).
+    wait: bool,
+    /// The key prefix of the connection.
+    prefix: Option<String>,
+    /// Whether the endpoint takes no writes.
+    read_only: bool,
+}
+
+/// Build the adapter of a connection.
+async fn build(
+    bootstrap: &Bootstrap,
+    (name, connection): (&str, &Connection),
+    pass_trace: &PassTrace,
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    if connection.serves().is_some_and(|serves| !serves.flags)
+        && bootstrap_reads_flags_from(bootstrap, name)
+    {
+        return Err(WireError::SourceNotBuilt(name.to_owned()));
+    }
+    match connection {
+        Connection::File(file) => build_file(name, file),
+        Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
+        Connection::Valkey(valkey) => {
+            build_valkey(name, valkey, call_timeout(bootstrap), var).await
+        }
+        Connection::Unsupported => Ok(Built::default()),
+    }
+}
+
+/// A `file` connection: a source, behind its request limit when it has one.
+fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
     let path = file
         .path
         .clone()
         .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
     let source = FileSource::new(path);
-    Ok(match request_limit(name, file.max_requests_per_second) {
-        Some(limit) => {
-            let limited = Limited::behind(source, Arc::clone(&limit.limit));
-            limits.push(limit);
-            Arc::new(limited)
-        }
+    let limit = request_limit(name, file.max_requests_per_second);
+    let source: Arc<dyn Source> = match &limit {
+        Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
         None => Arc::new(source),
+    };
+    Ok(Built {
+        source: Some(source),
+        limit,
+        ..Built::default()
+    })
+}
+
+/// An `s3` connection: a source.
+async fn build_s3(
+    name: &str,
+    s3: &S3Connection,
+    pass_trace: &PassTrace,
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    let mut source = S3Source::connect(name, s3, var)
+        .await?
+        .with_pass_trace(pass_trace.clone());
+    // the limit counts every page of a listing and every read of the connection
+    let limit = request_limit(name, s3.max_requests_per_second);
+    if let Some(limit) = &limit {
+        source = source.with_limit(Arc::clone(&limit.limit));
+    }
+    Ok(Built {
+        source: Some(Arc::new(source)),
+        limit,
+        ..Built::default()
+    })
+}
+
+/// A `valkey` connection: a segment store.
+async fn build_valkey(
+    name: &str,
+    valkey: &ValkeyConnection,
+    call_timeout: Duration,
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    let store = Arc::new(
+        ValkeyStore::connect(name, valkey, var)
+            .await?
+            .with_call_timeout(call_timeout),
+    );
+    let wait = valkey.startup == Some(Startup::Wait);
+    if !wait {
+        // `startup: skip` (Go) does not wait for the store: its check runs beside the start and only reports
+        tracing::info!(connection = %name, "segment store configured, not waited for");
+    }
+    Ok(Built {
+        store: Some(BuiltStore {
+            read_only: store.read_only_endpoint(),
+            prefix: valkey.key_prefix.clone(),
+            awaited: store.clone(),
+            store,
+            wait,
+        }),
+        ..Built::default()
     })
 }
 
@@ -248,37 +343,25 @@ pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts
     let mut limits: Vec<RequestLimit> = Vec::new();
     let pass_trace = PassTrace::default();
     for (name, connection) in &bootstrap.connections {
-        match connection {
-            Connection::File(file) => {
-                sources.insert(name.clone(), file_source(name, file, &mut limits)?);
+        let built = build(bootstrap, (name, connection), &pass_trace, var).await?;
+        if let Some(source) = built.source {
+            sources.insert(name.clone(), source);
+        }
+        limits.extend(built.limit);
+        if let Some(built) = built.store {
+            if built.read_only {
+                read_only.push(name.clone());
             }
-            Connection::S3(s3) => {
-                let mut source = S3Source::connect(name, s3, var)
-                    .await?
-                    .with_pass_trace(pass_trace.clone());
-                // the limit counts every page of a listing and every read of the connection
-                if let Some(limit) = request_limit(name, s3.max_requests_per_second) {
-                    source = source.with_limit(Arc::clone(&limit.limit));
-                    limits.push(limit);
-                }
-                sources.insert(name.clone(), Arc::new(source));
+            if let Some(prefix) = built.prefix {
+                prefixes.insert(name.clone(), prefix);
             }
-            Connection::Valkey(valkey) => {
-                // a Valkey connection serves segments, not flags
-                if bootstrap_reads_flags_from(bootstrap, name) {
-                    return Err(WireError::SourceNotBuilt(name.clone()));
-                }
-                let store =
-                    valkey_store(name, valkey, call_timeout(bootstrap), &mut gates, var).await?;
-                if store.read_only_endpoint() {
-                    read_only.push(name.clone());
-                }
-                if let Some(prefix) = valkey.key_prefix.clone() {
-                    prefixes.insert(name.clone(), prefix);
-                }
-                stores.insert(name.clone(), store);
-            }
-            Connection::Unsupported => {}
+            let gate = if built.wait {
+                &mut gates.waits
+            } else {
+                &mut gates.checks
+            };
+            gate.push((name.clone(), built.awaited));
+            stores.insert(name.clone(), built.store);
         }
     }
     let loader = loader_config(bootstrap);
@@ -486,7 +569,7 @@ fn instance_id() -> String {
 }
 
 /// The usage exporter of the bootstrap file: the ledger the request path counts into and the flusher that hands the
-/// counts to the store on the exporter's own connection. Only the `valkey` kind exists; one exporter at most, since
+/// counts to the store on the exporter's own connection. Each kind has its own sink builder; one exporter at most, since
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
@@ -523,38 +606,45 @@ async fn usage_exporter(
         .connection
         .as_deref()
         .ok_or_else(|| fail("connection is required"))?;
-    let valkey = match exporter.kind {
+    let sink = match exporter.kind {
         ExporterKind::Valkey => match bootstrap.connections.get(connection) {
-            Some(Connection::Valkey(valkey)) => valkey,
+            Some(Connection::Valkey(valkey)) => {
+                let target = (connection, valkey);
+                build_valkey_usage_sink((name, exporter), target, retention, var).await?
+            }
             Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
                 return Err(fail("connection must name a valkey connection"));
             }
         },
     };
+    let settings = flush_settings(name, exporter)?;
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
+    Ok(Some((ledger, flusher)))
+}
+
+/// The sink of a `valkey` exporter, on its own client.
+async fn build_valkey_usage_sink(
+    (name, exporter): (&str, &semaffore_config::Exporter),
+    (connection, valkey): (&str, &ValkeyConnection),
+    retention: Retention,
+    var: &Lookup,
+) -> Result<Arc<dyn UsageSink>, WireError> {
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
-        .map_err(|_| fail("keyPrefix must not hold a brace"))?;
+        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
     let options = GlideOptions {
         default_io_timeout: Some(EXPORTER_TIMEOUT),
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
-    let sink = ValkeyUsageSink::new(
+    Ok(Arc::new(ValkeyUsageSink::new(
         store,
         layout,
         retention,
         Box::new(unix_seconds),
         &instance_id(),
-    );
-    let settings = flush_settings(name, exporter)?;
-    let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(
-        name,
-        Arc::clone(&ledger),
-        Arc::new(sink),
-        settings,
-    ));
-    Ok(Some((ledger, flusher)))
+    )))
 }
 
 /// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
@@ -703,30 +793,6 @@ fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
 struct Gates {
     waits: Vec<(String, Arc<dyn Awaited>)>,
     checks: Vec<(String, Arc<dyn Awaited>)>,
-}
-
-async fn valkey_store(
-    name: &str,
-    valkey: &semaffore_config::ValkeyConnection,
-    call_timeout: Duration,
-    gates: &mut Gates,
-    var: &Lookup,
-) -> Result<Arc<ValkeyStore>, ValkeyBuildError> {
-    let store = Arc::new(
-        ValkeyStore::connect(name, valkey, var)
-            .await?
-            .with_call_timeout(call_timeout),
-    );
-    if valkey.startup == Some(Startup::Wait) {
-        let awaited: Arc<dyn Awaited> = store.clone();
-        gates.waits.push((name.to_owned(), awaited));
-    } else {
-        // `startup: skip` (Go) does not wait for the store: its check runs beside the start and only reports
-        tracing::info!(connection = %name, "segment store configured, not waited for");
-        let awaited: Arc<dyn Awaited> = store.clone();
-        gates.checks.push((name.to_owned(), awaited));
-    }
-    Ok(store)
 }
 
 fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {

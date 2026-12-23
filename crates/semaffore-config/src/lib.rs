@@ -3,6 +3,7 @@
 
 mod apikey;
 mod bootstrap;
+mod connection;
 mod date;
 mod error;
 mod flags;
@@ -26,15 +27,17 @@ type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::{
-    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, ChecksumMode, ConfigSync, Connection, Credentials,
+    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, ChecksumMode, ConfigSync, Credentials,
     CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet, Evaluation,
-    EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FileConnection, FlagEntry,
-    FlagSetSource, FlagSets, Listener, LogFormat, LogLevel, Logging, LruSettings,
-    MIN_POLL_INTERVAL, Metrics, Normalize, Observability, OnExhausted, Ops, OverflowPolicy,
-    Pipelining, Pprof, Protocol, RedisFlagFile, Retry, Role, S3Connection, Sampler, Secret,
-    SegmentResolver, SegmentTuning, Segments, SelfSigned, Server, Shutdown, SpanAttributes,
-    Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing, VERSION,
-    ValkeyConnection, ValkeyTimeouts, valid_name,
+    EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FlagEntry, FlagSetSource, FlagSets,
+    Listener, LogFormat, LogLevel, Logging, LruSettings, MIN_POLL_INTERVAL, Metrics, Normalize,
+    Observability, OnExhausted, Ops, OverflowPolicy, Pipelining, Pprof, Protocol, RedisFlagFile,
+    Retry, Role, Sampler, Secret, SegmentResolver, SegmentTuning, Segments, SelfSigned, Server,
+    Shutdown, SpanAttributes, Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing,
+    VERSION, ValkeyTimeouts, valid_name,
+};
+pub use connection::{
+    Connection, FileConnection, S3Connection, Serves, ValkeyConnection, semaphore_serves,
 };
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
