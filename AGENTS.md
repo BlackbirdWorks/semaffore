@@ -66,7 +66,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 5. Small traits at the consumer, concrete types on hot paths, `dyn`/generics only where a second implementation exists
    (a test double counts). Check: review of every `trait` and `dyn`.
 6. Immutable shared state: an `Arc` of a snapshot swapped whole (`ArcSwap`), no lock around a mutable map on the request
-   path. The one exception is the segment LRU: sharded locks, as semaphore has them, none held across a wait.
+   path. Two exceptions, neither held across a wait: the segment LRU (sharded locks, as semaphore has them) and the
+   table of segment lookups in flight (`segments/flight.rs`, a concurrent `DashMap`, which locks its shards inside).
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every

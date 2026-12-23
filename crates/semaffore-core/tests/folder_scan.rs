@@ -492,3 +492,66 @@ async fn a_prefix_of_a_flag_set_file_holds_1000_keys_at_most() {
     let (_, _, reads) = fresh.pass().await;
     assert_eq!((fresh.flags(), reads), (0, 1), "never served");
 }
+
+#[tokio::test]
+async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
+    let store = Store::paged(1000);
+    store.put("own/a.yaml", &FLAG.replace("f:", "a:"));
+    store.put("flags/p.yaml", &FLAG.replace("f:", "p:"));
+    store.put(
+        "sets/s.yaml",
+        "apiKeys: [key-s]\nflags:\n  - {key: own/a.yaml}\n  - {prefix: flags/}\n",
+    );
+    let mut rig = Rig::new(&store, None);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "both served");
+
+    let extra = store.flag_files("flags/", 1000);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "held over the bound");
+
+    // the prefix shrinks and the named file fails on the same pass
+    lock(&store.objects).retain(|key, _| !extra.contains(key));
+    store.put("own/a.yaml", "not: [a flag file");
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2, "the last good a.yaml stands in");
+}
+
+#[tokio::test]
+async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound() {
+    for limit in [1_u32, 2, 3] {
+        let (store, _) = crowded();
+        let mut rig = Rig::new(&store, Some(limit));
+        let mut made: Counts = (0, 0, 0);
+        for _ in 0..40 {
+            let got = rig.pass().await;
+            made = (
+                made.0.saturating_add(got.0),
+                made.1.saturating_add(got.1),
+                made.2.saturating_add(got.2),
+            );
+            if rig.flags() == 3 {
+                break;
+            }
+        }
+        // the listing of the sets and two pages, then each key alone
+        assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn a_prefix_over_its_bound_is_listed_once_for_every_set_that_names_it() {
+    let store = Store::paged(1000);
+    store.flag_files("flags/", 1001);
+    for name in ["a", "b", "c"] {
+        store.put(
+            &format!("sets/{name}.yaml"),
+            &format!("apiKeys: [key-{name}]\nflags:\n  - {{prefix: flags/}}\n"),
+        );
+    }
+    let mut rig = Rig::new(&store, None);
+    let (lists, _, _) = rig.pass().await;
+    assert_eq!(lists, 2, "the sets and the prefix");
+    let (lists, _, _) = rig.pass().await;
+    assert_eq!(lists, 2, "asked again at the next round");
+}

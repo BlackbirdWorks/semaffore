@@ -5,7 +5,7 @@
 
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, ConfigError};
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{capture_logs, install_logs};
 
 const HEAD: &str = "version: 2\nflags: {sources: [{connection: fs, key: a.json}]}\nconnections:\n  fs: {type: file, path: flags}\n";
 const VALKEY: &str = "  v: {type: valkey, addresses: [\"127.0.0.1:1\"]";
@@ -33,7 +33,10 @@ fn paths(bootstrap: &Bootstrap) -> Vec<String> {
     bootstrap.ignored.iter().map(ToString::to_string).collect()
 }
 
+/// The Valkey client installs a logger of its own with its first client when the binary has none yet, and the
+/// capture of the row that reads the log then never sees a line. So every row that wires installs the capture first.
 async fn check(cases: Vec<Case>) {
+    install_logs();
     for case in cases {
         let bootstrap =
             Bootstrap::from_yaml(&case.input).unwrap_or_else(|err| panic!("{}: {err}", case.name));
