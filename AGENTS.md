@@ -253,8 +253,8 @@ meet the rule yet and new and changed code must.
 `rustfmt` and `clippy` follow `rustfmt.toml`, `clippy.toml` and `[workspace.lints]`; warnings are errors in CI
 (`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs. `task ci` runs the first six
 commands below (the last two of them as `task test-emulator`), `cargo deny`, and the secrets, release-build and
-workflow checks. It does not run the `valkey_*` target line, the differential test or the release-script test: run
-those yourself when your change touches what they cover:
+workflow checks. It does not run the `valkey_*` target line or the differential test: run
+those yourself when your change touches what they cover (shared release helper logic is tested in `BlackbirdWorks/toolkit`):
 
 ```sh
 cargo fmt --all --check
@@ -266,7 +266,6 @@ cargo test --locked -p semaffore-valkey --features emulator --test valkey
 cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 cargo test --locked -p semaffore --features emulator --test differential      # Docker: pinned Go relay image
 cargo deny --locked check
-.github/ci-scripts/test-release-scripts.sh
 ```
 
 - No compiler warning, no commented-out code, no debug output, no secret in the diff.
