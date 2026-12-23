@@ -894,11 +894,21 @@ impl Segments {
         (lookups, failing, total)
     }
 
-    /// The [`Store::kind`] of the store of `connection`.
-    pub(crate) fn store_kind(&self, connection: &str) -> &'static str {
-        self.stores
+    /// [`Segments::ask_store`] as the lines the watcher writes.
+    pub(crate) async fn check_lines(
+        &self,
+        connection: &str,
+        checks: Vec<StoreCheck>,
+    ) -> Vec<PassLine> {
+        let failed = self.ask_store(connection, checks).await;
+        let kind = self
+            .stores
             .get(connection)
-            .map_or("custom", |store| store.kind())
+            .map_or("custom", |store| store.kind());
+        failed
+            .into_iter()
+            .map(|error| PassLine::Check(kind, error))
+            .collect()
     }
 
     /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures
