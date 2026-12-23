@@ -9,8 +9,8 @@ mod rows {
 
     use axum::Router;
     use axum::body::{Body, Bytes};
-    use axum::extract::Request;
-    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::extract::{Request, State};
+    use axum::http::{HeaderValue, StatusCode, Uri, header};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
@@ -22,12 +22,13 @@ mod rows {
     use semaffore_eval::Queries;
     use semaffore_http::auth::Refusal;
     use semaffore_http::listen::{Limits, serve_any};
-    use semaffore_http::server::{AppState, MainService, Settings, router};
+    use semaffore_http::ofrep::{evaluate_bulk, evaluate_one};
+    use semaffore_http::server::{AppState, MainRoute, MainService, Settings, router};
     use semaffore_testhelpers::capture_logs;
     use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
-    use tower::ServiceExt;
+    use tower::{Service, ServiceExt};
 
     /// A refusal row: its name, the credential lines, the body and the refusal.
     type Row<'a> = (&'a str, Vec<(&'a str, &'a [u8])>, &'a str, Refusal);
@@ -54,6 +55,7 @@ mod rows {
 
     struct Relay {
         app: MainService<Router>,
+        state: AppState,
         store: Arc<MemoryStore>,
         ledger: Arc<UsageLedger>,
     }
@@ -99,7 +101,7 @@ mod rows {
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![set]));
         let ledger = Arc::new(UsageLedger::new());
-        let app = router(AppState {
+        let state = AppState {
             registry,
             status: Arc::new(Status::new()),
             clock: Arc::new(FixedClock::epoch()),
@@ -107,8 +109,14 @@ mod rows {
                 usage: Some(Arc::clone(&ledger)),
                 ..Settings::default()
             }),
-        });
-        Relay { app, store, ledger }
+        };
+        let app = router(state.clone());
+        Relay {
+            app,
+            state,
+            store,
+            ledger,
+        }
     }
 
     fn post(path: &str, lines: &[(&str, &[u8])]) -> Request {
@@ -315,6 +323,77 @@ mod rows {
         assert_eq!(relay.ledger.drain().len(), 1);
     }
 
+    /// Every route the router serves, without a key and with a wrong one: a 401, or an answer that holds no flag and
+    /// reaches neither the segment store nor the ledger. The routes are the list the router is built from.
+    #[tokio::test]
+    async fn no_route_of_the_main_port_gives_a_flag_without_a_key() {
+        let relay = relay();
+        let wrong = decoded(WRONG);
+        for route in MainRoute::ALL {
+            let path = route.path().replace("{flagKey}", "gated");
+            for method in ["GET", "POST", "PUT", "DELETE", "HEAD", "PATCH"] {
+                for credential in [None, Some(wrong.as_str())] {
+                    let mut request = Request::builder().method(method).uri(&path);
+                    if let Some(key) = credential {
+                        request = request.header("x-api-key", key);
+                    }
+                    let request = request.body(Body::from(CONTEXT)).expect("request");
+                    let (status, body) = answer(&relay.app, request).await;
+                    assert!(
+                        status == StatusCode::UNAUTHORIZED || !body.contains("gated"),
+                        "{method} {path}: {status} {body}"
+                    );
+                }
+            }
+        }
+        assert_eq!(relay.store.calls(), 0);
+        assert_eq!(relay.ledger.drain().len(), 0);
+    }
+
+    /// A handler that is reached without the main service around it checks the key itself.
+    #[tokio::test]
+    async fn a_handler_on_its_own_refuses_too() {
+        let relay = relay();
+        let wrong = decoded(WRONG);
+        let lines: [(&str, &[u8]); 1] = [("x-api-key", wrong.as_bytes())];
+        let one = evaluate_one(State(relay.state.clone()), None, post(ONE, &lines)).await;
+        let bulk = evaluate_bulk(
+            State(relay.state.clone()),
+            Uri::from_static(BULK),
+            None,
+            post(BULK, &lines),
+        )
+        .await;
+        assert_eq!(one.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(bulk.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(relay.store.calls(), 0);
+    }
+
+    /// The key of an accepted request is looked up once, in one snapshot: a reload that lands after the check and
+    /// before the handler runs does not change the answer of this request, and the next request sees it.
+    #[tokio::test]
+    async fn an_accepted_request_is_answered_from_the_snapshot_that_accepted_it() {
+        let key = decoded(KEY);
+        let lines: [(&str, &[u8]); 1] = [("x-api-key", key.as_bytes())];
+        for path in [ONE, BULK] {
+            let relay = relay();
+            let pending = relay.app.clone().call(post(path, &lines));
+            relay.state.registry.store(Snapshot::new(Vec::new()));
+            let response = match pending.await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            };
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = response.into_body().collect().await.expect("body");
+            assert!(
+                String::from_utf8_lossy(&body.to_bytes()).contains("gated"),
+                "{path}"
+            );
+            let (status, _) = answer(&relay.app, post(path, &lines)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        }
+    }
+
     /// Any credential line: bytes a header may carry, the text of the key among them in places where it is no key.
     fn line() -> impl Strategy<Value = (&'static str, Vec<u8>)> {
         let value = prop_oneof![
@@ -356,7 +435,7 @@ mod rows {
                 [BODY_KEY, BODY_BEARER, BODY_MISSING, BODY_INVALID].contains(&body.as_str())
             );
             prop_assert_eq!(relay.store.calls(), 0);
-            prop_assert!(relay.ledger.drain().is_empty());
+            prop_assert_eq!(relay.ledger.drain().len(), 0);
         }
     }
 }

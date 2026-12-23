@@ -18,7 +18,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 
-use crate::auth::{Refusal, authenticate};
+use crate::auth::{Admitted, Refusal, authenticate};
 use crate::configsync;
 use crate::etag;
 use crate::request::utf8_lossy_per_byte;
@@ -483,10 +483,18 @@ pub async fn evaluate_one(
     request: Request,
 ) -> Response {
     // the headers are taken out of the request: the `HeaderMap` extractor would copy them
-    let (Parts { headers, uri, .. }, body) = request.into_parts();
-    let set = match flag_set_of(&state, &headers) {
-        Ok(set) => set,
-        Err(response) => return response,
+    let (
+        Parts {
+            headers,
+            uri,
+            mut extensions,
+            ..
+        },
+        body,
+    ) = request.into_parts();
+    let set = match Admitted::of(&mut extensions, &headers, &state.registry) {
+        Ok(admitted) => admitted.set,
+        Err(refusal) => return refused(refusal),
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
@@ -664,12 +672,19 @@ pub async fn evaluate_bulk(
     trace: Option<Extension<Trace>>,
     request: Request,
 ) -> Response {
-    let (Parts { headers, .. }, body) = request.into_parts();
+    let (
+        Parts {
+            headers,
+            mut extensions,
+            ..
+        },
+        body,
+    ) = request.into_parts();
     // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
-    let snapshot = state.registry.load();
-    let set = match authenticate(&snapshot, &headers).map_err(refused) {
-        Ok(set) => set,
-        Err(response) => return response,
+    let Admitted { snapshot, set } = match Admitted::of(&mut extensions, &headers, &state.registry)
+    {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refused(refusal),
     };
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
         Ok(context) => context,

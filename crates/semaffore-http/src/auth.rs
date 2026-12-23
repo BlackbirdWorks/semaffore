@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, header};
 
-use semaffore_core::state::{FlagSetState, Snapshot};
+use semaffore_core::state::{FlagSetState, Registry, Snapshot};
 
 const X_API_KEY: &str = "x-api-key";
 const BEARER: &str = "Bearer ";
@@ -115,6 +115,34 @@ pub fn authenticate(
         return snapshot.public().map(Some).ok_or(Refusal::Missing);
     }
     Err(Refusal::Invalid)
+}
+
+/// An accepted request: the flag set of its key and the snapshot it was found in.
+///
+/// The check ahead of the router puts it in the extensions of that one request and the handler takes it out, so that
+/// the key is looked up once. The type is private to this crate: only [`authenticate`] makes one.
+#[derive(Clone)]
+pub(crate) struct Admitted {
+    pub(crate) snapshot: Arc<Snapshot>,
+    pub(crate) set: Option<Arc<FlagSetState>>,
+}
+
+impl Admitted {
+    pub(crate) fn check(snapshot: Arc<Snapshot>, headers: &HeaderMap) -> Result<Self, Refusal> {
+        let set = authenticate(&snapshot, headers)?;
+        Ok(Self { snapshot, set })
+    }
+
+    /// What the check ahead of the router found; a request that did not pass there is checked here.
+    pub(crate) fn of(
+        extensions: &mut Extensions,
+        headers: &HeaderMap,
+        registry: &Registry,
+    ) -> Result<Self, Refusal> {
+        extensions
+            .remove::<Self>()
+            .map_or_else(|| Self::check(registry.load(), headers), Ok)
+    }
 }
 
 /// Whether the request carries a credential in a header.
