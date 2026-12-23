@@ -4051,13 +4051,20 @@ impl Loader {
         flags.chain(set).chain(segments).collect()
     }
 
-    /// Keep what the build of the flag set `set` listed and made.
+    /// Keep what the served build of the flag set `set` listed and made.
     fn commit_made(&mut self, set: &str) {
         let entry_lists = std::mem::take(&mut self.made.entry_lists);
         if !entry_lists.is_empty() {
             let lists = self.entry_objects.entry(set.to_owned()).or_default();
             lists.extend(entry_lists);
         }
+        self.commit_segments(set);
+    }
+
+    /// Keep the segment provider of the build and the names of its files. A flag set that serves nothing keeps them
+    /// too, so that its provider is not made again on every pass; its listings are not kept, as a listing that stands
+    /// in would bring what only that build read.
+    fn commit_segments(&mut self, set: &str) {
         if let Some(segments) = self.made.segments.take() {
             self.built_segments.insert(set.to_owned(), segments);
         }
@@ -4068,9 +4075,10 @@ impl Loader {
 
     /// The build of `def` is served: what only an earlier one used is dropped. A build that is not served releases
     /// nothing, as the state that stays may use it.
-    fn release_left(&mut self, def: &SetDef, without_segments: bool) {
-        // a listing that failed says nothing about the segments: the provider stays for a later one that fails
-        if without_segments && !self.build_partial {
+    fn release_left(&mut self, def: &SetDef, without_segments: bool, was_served: bool) {
+        // a listing that failed says nothing about the segments: the provider stays for a later one that fails. A set
+        // that was not served yet holds only the providers of builds that were not
+        if without_segments && (!self.build_partial || !was_served) {
             self.built_segments.remove(&def.name);
             self.declared.remove(&def.name);
         }
@@ -4088,9 +4096,8 @@ impl Loader {
             clean,
             touched,
         } = built;
-        // a set that serves nothing has nothing that a build could spoil
         if !self.served.contains_key(&def.name) {
-            self.commit_made(&def.name);
+            self.commit_segments(&def.name);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
@@ -4108,7 +4115,10 @@ impl Loader {
                 return;
             }
             Standing::Current if !unusable => {
-                self.served.insert(def.name.clone(), state.clone());
+                let was_served = self
+                    .served
+                    .insert(def.name.clone(), state.clone())
+                    .is_some();
                 self.served_place
                     .insert(def.name.clone(), (def.place, None));
                 self.note_date(&def.name);
@@ -4121,7 +4131,7 @@ impl Loader {
                 let content = std::mem::take(&mut self.made.content);
                 self.good.insert(def.name.clone(), content);
                 self.tell_served(&def.name);
-                self.release_left(def, state.segments.is_none());
+                self.release_left(def, state.segments.is_none(), was_served);
                 serve_state(def, state, entries);
                 let built = self.built_objects(def);
                 self.served_objects.insert(def.name.clone(), built);

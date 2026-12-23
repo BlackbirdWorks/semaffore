@@ -1624,6 +1624,21 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
         Some(1),
         "no segment of the refused build"
     );
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "nor one pass later");
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "listed again");
+    assert!(defines_beta(&rig), "the segments of the file that is named");
+
+    // nor does the listing of the refused build, and with it the content it read
+    let mem = Arc::new(Mem::default());
+    mem.put("a/f.yaml", &flag_file(1));
+    let mut rig = segments_rig(&mem);
+    let set = format!("{ENTRY_SET}a/\n");
+    let edit = format!("{set}segments:\n  - key: gone.yaml\n");
+    refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
+    assert_eq!(value(&rig, "f").await, None, "the prefix cannot be listed");
 }
 
 /// The Go relay builds only what it serves: a refused build says nothing of its rules and definitions.
