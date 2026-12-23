@@ -202,15 +202,14 @@ fn short(text: &str, length: usize) -> &str {
 
 /// The checksum and size of a content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ContentDigest {
+pub(crate) struct ContentDigest {
     checksum: String,
     size: u64,
 }
 
 impl ContentDigest {
-    /// The digest of `body`.
     #[must_use]
-    pub fn of(body: &[u8]) -> Self {
+    pub(crate) fn of(body: &[u8]) -> Self {
         Self {
             checksum: sha256_hex(body),
             size: u64::try_from(body.len()).unwrap_or(u64::MAX),

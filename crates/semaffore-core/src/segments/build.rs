@@ -139,6 +139,27 @@ impl Segments {
     /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
     /// order of their definitions: a later one defines a name that an earlier one has too. The same [`FileId`] is one
     /// file wherever it was parsed, which is what `/info` counts.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_config::SegmentsDocument;
+    /// use semaffore_core::segments::{CallBound, ConnStates, FileId, SegmentSetup, SystemTicker};
+    ///
+    /// let setup = SegmentSetup {
+    ///     states: ConnStates::default(),
+    ///     call: CallBound::default(),
+    ///     stores: Default::default(),
+    ///     prefixes: Default::default(),
+    ///     clock: Arc::new(SystemTicker::start()),
+    ///     lru: None,
+    ///     max_id: 0,
+    /// };
+    /// let body = "segments:\n  - {name: beta, connection: a, mode: lookup}\n";
+    /// let file = Arc::new(SegmentsDocument::from_yaml(body).unwrap());
+    /// let files = [(FileId::new("audiences", "beta.yaml", body.as_bytes()), Arc::clone(&file))];
+    /// let segments = setup.build(&file.segments).checked_by_object(&setup, &files);
+    /// assert_eq!(segments.checks_of("a").len(), 1);
+    /// ```
     #[must_use]
     pub fn checked_by_object(
         mut self,

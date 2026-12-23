@@ -544,12 +544,38 @@ impl PassLine {
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FileId(
-    /// The connection and key of the file, and the digest of its content.
-    pub Arc<((String, String), Option<ContentDigest>)>,
-);
+pub struct FileId(Arc<((String, String), Option<ContentDigest>)>);
+
+impl FileId {
+    /// The file `key` of `connection` that holds `body`.
+    ///
+    /// ```
+    /// use semaffore_core::segments::FileId;
+    ///
+    /// let file = FileId::new("audiences", "beta.yaml", b"segments: []");
+    /// assert_eq!(file, FileId::new("audiences", "beta.yaml", b"segments: []"));
+    /// assert_ne!(file, FileId::new("audiences", "beta.yaml", b"segments: [ ]"));
+    /// ```
+    #[must_use]
+    pub fn new(connection: &str, key: &str, body: &[u8]) -> Self {
+        let digest = Some(ContentDigest::of(body));
+        Self::digested((connection.to_owned(), key.to_owned()), digest)
+    }
+
+    /// The file at `object`, with the digest the loader has of it, if any.
+    pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
+        Self(Arc::new((object, digest)))
+    }
+}
 
 /// The lines a pass has to tell, kept until it is over and then written at once.
+///
+/// ```
+/// use semaffore_core::segments::PassLines;
+///
+/// // nothing was read, so nothing is written
+/// PassLines::default().write("audiences", false);
+/// ```
 #[derive(Debug, Default)]
 pub struct PassLines(pub(crate) Vec<PassLine>);
 
@@ -564,7 +590,7 @@ impl PassLines {
 
     /// Whether there is nothing to tell.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -961,6 +987,14 @@ impl Segments {
     }
 
     /// The checks of `connection`: those of the files read here, else one for these segments.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert!(segments.checks_of("audiences").is_empty());
+    /// ```
     #[must_use]
     pub fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
         if !self.checks.is_empty() {

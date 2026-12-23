@@ -746,7 +746,7 @@ fn identified(
     files
         .iter()
         .map(|(id, (body, _), doc)| {
-            let file = FileId(Arc::new((id.clone(), Some(ContentDigest::of(body)))));
+            let file = FileId::new(&id.0, &id.1, body);
             (file, Arc::clone(doc))
         })
         .collect()
@@ -3549,7 +3549,7 @@ impl Loader {
         }
         let files: Vec<_> = read
             .into_iter()
-            .map(|(id, digest, doc)| (FileId(Arc::new((id, digest))), doc))
+            .map(|(id, digest, doc)| (FileId::digested(id, digest), doc))
             .collect();
         let built = setup.build(&definitions).checked_by_object(&setup, &files);
         let rejected = built.rejected().count();

@@ -616,6 +616,19 @@ impl Segments {
     /// class. Returns how many segments could not be read. `segments snapshot refresh` and `segments version check`
     /// root spans are started when `tracer` is set.
     /// The lines are added to `lines`, for the caller to write once it has read every flag set.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Due, PassLines, Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// let mut lines = PassLines::default();
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let unread = segments.watch_pass_lines("audiences", Due::ALL, None, &mut lines).await;
+    /// assert_eq!(unread, 0);
+    /// # });
+    /// lines.write("audiences", false);
+    /// ```
     pub async fn watch_pass_lines(
         &self,
         connection: &str,
@@ -1064,6 +1077,16 @@ impl Segments {
     ///
     /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is started per connection with due held
     /// sets when `tracer` is set.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(segments.refresh_held_by_connection(None).await.is_empty());
+    /// # });
+    /// ```
     pub async fn refresh_held_by_connection(
         &self,
         tracer: Option<&SharedTracer>,

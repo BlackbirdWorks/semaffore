@@ -719,7 +719,7 @@ pub fn checked_by_file<'a>(
         .into_iter()
         .map(|file| {
             let address = Arc::as_ptr(file).addr().to_string();
-            let id = FileId(Arc::new(((address, String::new()), None)));
+            let id = FileId::new(&address, "", &[]);
             (id, Arc::clone(file))
         })
         .collect();
