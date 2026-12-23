@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_config::{Bootstrap, Connection, ValkeyConnection};
+use semaffore_config::{Connection, ValkeyConnection};
 use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store};
 use semaffore_core::trace::{Component, PassTrace, Tracer};
@@ -229,7 +229,7 @@ fn connection(port: u16) -> ValkeyConnection {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], retry: {{attempts: 1}}, lookupTimeout: 2s}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };

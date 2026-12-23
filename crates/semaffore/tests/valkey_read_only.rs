@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 
@@ -129,7 +129,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         dir.path().display(),
         replica.port
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
         .unwrap();
@@ -213,7 +213,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         port
     );
     let parts = Box::pin(from_bootstrap(
-        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
     ))
     .await

@@ -22,8 +22,9 @@ use semaffore_core::loader::Loader;
 use semaffore_core::ratelimit::{Elapsed, Limit};
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -186,7 +187,7 @@ fn bootstrap_with_sources(
     let yaml = format!(
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     );
-    Bootstrap::from_yaml(&yaml).unwrap()
+    semaffore_testhelpers::bootstrap(&yaml).unwrap()
 }
 
 /// A file with the emulator's word, for the static credentials (the secret is read from a file).

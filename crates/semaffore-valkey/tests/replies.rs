@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_config::Connection;
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
 use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
@@ -324,7 +324,7 @@ async fn store_at(ports: &[u16], extra: &str) -> Arc<ValkeyStore> {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{addresses}], {TIMEOUTS}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -343,7 +343,7 @@ async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<Va
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -376,7 +376,7 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
   - {name: gamma, connection: v, mode: lookup, onError: unknown}
 ";
     setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
             .unwrap()
             .segments,
     )
@@ -911,7 +911,7 @@ async fn the_close_waits_for_the_try_of_a_refused_transaction() {
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], {TIMEOUTS}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
         fake.port
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };

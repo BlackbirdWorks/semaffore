@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use semaffore_config::Flags;
 use serde_json::Value;
 
 const ROWS: &str = include_str!("fixtures/variation_rows.jsonl");
@@ -29,7 +28,7 @@ fn step(total: usize) -> usize {
 
 fn read(input: &str) -> Option<Value> {
     let text = format!("f:\n  variations:\n    a: {input}\n  defaultRule:\n    variation: a\n");
-    let flags = Flags::from_yaml(&text).ok()?;
+    let flags = semaffore_testhelpers::flags(&text).ok()?;
     let value = flags.0.get("f")?.variations()?.get("a")?.clone();
     serde_json::to_value(value).ok()
 }
@@ -136,7 +135,7 @@ fn variations_are_found_by_name_and_changed_by_name() -> Result<(), semaffore_co
             map => format!("f: {{variations: {map}}}"),
         };
         let text = format!("{held}\ng: {{variations: {}}}\n", case.changed);
-        let mut flags = Flags::from_yaml(&text)?.0;
+        let mut flags = semaffore_testhelpers::flags(&text)?.0;
         let changed = flags.remove("g").and_then(|g| g.variations().cloned());
         let got = flags.remove("f").zip(changed).map(|(mut flag, changed)| {
             flag.overlay_variations(&changed);

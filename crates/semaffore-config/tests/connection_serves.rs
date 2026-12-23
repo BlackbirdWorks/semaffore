@@ -1,6 +1,6 @@
 //! What each kind of connection says its adapter can be used for.
 
-use semaffore_config::{Bootstrap, Serves};
+use semaffore_config::Serves;
 
 #[test]
 fn each_kind_says_whether_flags_are_read_from_it() {
@@ -36,7 +36,8 @@ fn each_kind_says_whether_flags_are_read_from_it() {
             "version: 2\nconnections:\n  local: {{type: file, path: flags}}\n  asked: {}\nflagSets:\n  sources:\n    - {{connection: local, prefix: flagsets/}}\n",
             case.connection
         );
-        let got = Bootstrap::from_yaml(&yaml).map(|boot| boot.connections["asked"].serves());
+        let got =
+            semaffore_testhelpers::bootstrap(&yaml).map(|boot| boot.connections["asked"].serves());
         assert_eq!(got.ok(), Some(case.want), "{}", case.name);
     }
 }

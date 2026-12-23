@@ -6,7 +6,6 @@ pub mod from_bootstrap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
 
@@ -36,7 +35,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         a = dir.path().join("a").display(),
         b = dir.path().join("b").display(),
     );
-    let parts = from_bootstrap(&Bootstrap::from_yaml(&yaml).unwrap(), &|_| None)
+    let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&yaml).unwrap(), &|_| None)
         .await
         .unwrap();
     let registry = Arc::new(Registry::new());

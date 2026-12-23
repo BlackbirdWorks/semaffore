@@ -25,7 +25,7 @@ use semaffore_rules::{Query, SegmentTerm};
 ///       variation: on
 ///   defaultRule: {variation: off}
 /// "#;
-/// let flags = Flags::from_yaml(yaml)?;
+/// let flags = Flags::from_yaml_noting(yaml)?.0;
 /// let queries = Queries::for_flags(flags.0.values());
 /// assert!(queries.get(r#"key eq "user-1""#).is_some());
 /// assert_eq!(queries.parses(), 1);

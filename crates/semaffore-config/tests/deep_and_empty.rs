@@ -1,6 +1,6 @@
 //! Deep flow nesting and files without a document, read as the Go relay reads them.
 
-use semaffore_config::{ConfigError, Flags, SetFile};
+use semaffore_config::{ConfigError, SetFile};
 
 /// `yaml.v3` refuses flow nesting above 10,000 levels. The documents are closed, so only their depth can refuse them.
 #[test]
@@ -29,7 +29,7 @@ fn deep_flow_nesting_is_refused() {
         },
     ];
     for case in cases {
-        let got = Flags::from_yaml(&case.input);
+        let got = semaffore_testhelpers::flags(&case.input);
         assert!(
             matches!(&got, Err(ConfigError::Invalid { path, .. }) if path == case.want),
             "{}: {got:?}",
@@ -164,7 +164,7 @@ fn a_flag_file_without_a_document_is_read_as_the_go_relay_reads_it() {
         },
     ];
     for case in cases {
-        let got = Flags::from_yaml(case.input);
+        let got = semaffore_testhelpers::flags(case.input);
         if case.want {
             assert!(
                 matches!(&got, Ok(flags) if flags.0.is_empty()),

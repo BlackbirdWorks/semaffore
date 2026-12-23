@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::SegmentsDocument;
 use semaffore_testhelpers::gofuzz;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -15,8 +14,8 @@ const REGRESSIONS: &[(&str, &str)] = &[];
 
 fn read(text: String) -> bool {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let first = SegmentsDocument::from_yaml(&text);
-        let second = SegmentsDocument::from_yaml(&text);
+        let first = semaffore_testhelpers::segments_document(&text);
+        let second = semaffore_testhelpers::segments_document(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
         first.is_ok()
     })

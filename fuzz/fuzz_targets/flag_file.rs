@@ -1,6 +1,6 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_config::Flags::from_yaml`.
+//! Fuzz target for `semaffore_config::Flags::from_yaml_noting`.
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::Flags;
@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let first = Flags::from_yaml(text);
-    let second = Flags::from_yaml(text);
+    let first = Flags::from_yaml_noting(text);
+    let second = Flags::from_yaml_noting(text);
     assert_eq!(first.is_ok(), second.is_ok());
 });

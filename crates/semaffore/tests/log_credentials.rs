@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection};
+use semaffore_config::Connection;
 use semaffore_core::source::Source;
 use semaffore_s3::S3Source;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
@@ -211,7 +211,7 @@ async fn an_s3_pass_logs_no_credential() {
         connect = client_timeout(10),
         request = client_timeout(30),
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::S3(conn)) = bootstrap.connections.get("s3") else {
         unreachable!()
     };
@@ -240,7 +240,7 @@ async fn a_valkey_connect_logs_no_password() {
         password.path().display(),
         bound = client_timeout(2),
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         unreachable!()
     };

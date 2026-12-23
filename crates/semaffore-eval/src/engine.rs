@@ -498,7 +498,7 @@ impl std::fmt::Debug for EvalInputs<'_> {
 ///     }
 /// }
 ///
-/// let flags = Flags::from_yaml(
+/// let (flags, _) = Flags::from_yaml_noting(
 ///     r#"
 /// banner:
 ///   variations: {old: "a", new: "b"}

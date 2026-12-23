@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use semaffore_config::{Bootstrap, ConfigError, FlagSetDocument, Flags, SegmentsDocument, SetFile};
+use semaffore_config::{ConfigError, FlagSetDocument, SetFile};
 use yaml_serde::Value;
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -151,11 +151,11 @@ fn collect_documents(root: &Path) -> Vec<(String, String)> {
 
 fn load(kind: &Kind, text: &str) -> Result<(), ConfigError> {
     match kind {
-        Kind::Bootstrap => Bootstrap::from_yaml(text).map(drop),
-        Kind::Segments => SegmentsDocument::from_yaml(text).map(drop),
+        Kind::Bootstrap => semaffore_testhelpers::bootstrap(text).map(drop),
+        Kind::Segments => semaffore_testhelpers::segments_document(text).map(drop),
         Kind::FlagSetDoc => FlagSetDocument::from_yaml(text).map(drop),
         Kind::SetFile => SetFile::from_yaml(text).map(drop),
-        Kind::Flags => Flags::from_yaml(text).map(drop),
+        Kind::Flags => semaffore_testhelpers::flags(text).map(drop),
     }
 }
 

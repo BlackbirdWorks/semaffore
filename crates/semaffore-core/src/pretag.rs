@@ -77,15 +77,17 @@ impl FlagSetState {
     ///
     /// ```
     /// use std::collections::BTreeSet;
+    /// use std::sync::Arc;
     ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::FlagSetState;
     ///
-    /// let set = FlagSetState::new(
+    /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
     ///     Vec::new(),
     ///     Default::default(),
     ///     "1".to_owned(),
-    ///     Default::default(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
     /// assert!(set.pre_tag(&BTreeSet::new()).is_some());
     /// ```

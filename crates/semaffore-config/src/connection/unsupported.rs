@@ -54,7 +54,7 @@ pub(super) fn unusable_connections(root: &Value) -> BTreeMap<String, String> {
 /// use semaffore_config::{SegmentsDocument, semaphore_serves};
 ///
 /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n";
-/// let document = SegmentsDocument::from_yaml(text)?;
+/// let document = SegmentsDocument::from_yaml_noting(text)?.0;
 /// let definition = &document.segments[0];
 /// assert!(semaphore_serves("redis", definition));
 /// assert!(!semaphore_serves("http", definition));

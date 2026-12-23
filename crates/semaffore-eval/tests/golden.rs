@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use semaffore_config::Flags;
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, PreparedFlag, Queries, evaluate};
 use serde_json::{Map, Value};
 
@@ -99,7 +98,7 @@ fn written_metadata(got: &Outcome<'_>) -> Value {
 
 #[test]
 fn golden_agrees_with_semaphore() {
-    let flags = Flags::from_yaml(FLAGS).unwrap().0;
+    let flags = semaffore_testhelpers::flags(FLAGS).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let inputs = EvalInputs::new(&Fixed, &NO);
     // the line number of a context is its id; a context is read when a row asks for it, so a sample parses few

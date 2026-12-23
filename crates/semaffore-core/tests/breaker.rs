@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{Class, TimerWaiter};
 use semaffore_core::segments::{
     Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
@@ -315,8 +314,10 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
-        let parsed =
-            SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT)).unwrap();
+        let parsed = semaffore_testhelpers::segments_document(
+            &semaffore_testhelpers::segments_file(DOCUMENT),
+        )
+        .unwrap();
         let segments = setup.build(&parsed.segments);
         let mut now = 0;
         for (at, step) in case.steps.into_iter().enumerate() {
@@ -355,7 +356,7 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
     };
     let segments = setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
             .unwrap()
             .segments,
     );
@@ -456,7 +457,7 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
     };
     let segments = setup.build(
-        &SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(DOCUMENT))
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
             .unwrap()
             .segments,
     );
