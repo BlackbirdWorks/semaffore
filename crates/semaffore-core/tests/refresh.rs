@@ -193,18 +193,81 @@ async fn stopping_ends_the_waiting_calls() {
 }
 
 /// `lane.resultOf`: a call gets the result of the pass that answers it, not of the last pass that ended. The pass of the
-/// call fails while a later pass (the schedule's) succeeds before the call looks.
+/// call fails while later passes (the schedule's) succeed before the call looks; the last 64 results are kept.
 #[tokio::test]
 async fn a_call_gets_the_result_of_its_own_pass() {
-    let rig = rig(SECOND);
-    let call = rig.call();
-    rig.refresher.asked().await;
-    // the pass that answers the call fails; the next pass of the schedule succeeds at once
-    rig.refresher.begin();
-    rig.refresher.end(false);
-    rig.refresher.begin();
-    rig.refresher.end(true);
-    assert_eq!(call.await.unwrap(), Err(RefreshError::Pass));
+    struct Case {
+        name: &'static str,
+        later: u64,
+        want: Result<(), RefreshError>,
+    }
+    let cases = [
+        Case {
+            name: "one later pass",
+            later: 1,
+            want: Err(RefreshError::Pass),
+        },
+        Case {
+            name: "the oldest result that is kept",
+            later: 63,
+            want: Err(RefreshError::Pass),
+        },
+        Case {
+            name: "too old: the last result answers",
+            later: 64,
+            want: Ok(()),
+        },
+    ];
+    for case in cases {
+        let rig = rig(SECOND);
+        let call = rig.call();
+        rig.refresher.asked().await;
+        rig.refresher.begin();
+        rig.refresher.end(false);
+        for _ in 0..case.later {
+            rig.refresher.begin();
+            rig.refresher.end(true);
+        }
+        assert_eq!(call.await.unwrap(), case.want, "{}", case.name);
+    }
+}
+
+/// Requests of several flag sets ask at once while the loop runs passes and the loader replaces the map: every check
+/// ends with the result of a pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
+    let gate = gate(Duration::ZERO);
+    let calls: Vec<_> = (0..300)
+        .map(|at| gate.ask(["a", "b", "c"][at % 3]))
+        .collect();
+    let passes = async {
+        while !calls.iter().all(JoinHandle::is_finished) {
+            // the places keep their own interval of a second: end it for those who wait
+            gate.clock.advance(SECOND);
+            gate.place_waits.tick();
+            // a check that joined as the clock moved waits for its slot
+            gate.slots.tick();
+            gate.places.map().replace(
+                [
+                    ("a".to_owned(), 0),
+                    ("c".to_owned(), 0),
+                    ("b".to_owned(), 1),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            for place in gate.places.asked_places() {
+                gate.places.begin(place);
+                gate.places.end(place, &[0, 0]);
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let bound = semaffore_testhelpers::scaled(Duration::from_secs(30));
+    tokio::time::timeout(bound, passes).await.unwrap();
+    for call in calls {
+        assert!(call.await.unwrap());
+    }
 }
 
 /// The places of two flag sets, "a" on place 0 and "b" on place 1.

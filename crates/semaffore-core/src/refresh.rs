@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use dashmap::DashMap;
 use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::poll::Waiter;
@@ -50,11 +51,28 @@ struct State {
     finished: u64,
     /// Whether the last pass ended without a failure.
     last_ok: bool,
-    /// Whether each of the last [`RESULTS_KEPT`] passes ended without a failure, by number (semaphore `lane.results`).
-    results: BTreeMap<u64, bool>,
+    /// Whether each of the last [`RESULTS_KEPT`] passes ended without a failure, one bit each (semaphore
+    /// `lane.results`): no map under the lock that requests take.
+    results: u64,
     stopped: bool,
     /// No lane looks at the place: a call finds nothing to wait for.
     idle: bool,
+}
+
+impl State {
+    /// The bit of the pass `number` in `results`: the passes that are kept have one each.
+    fn bit(number: u64) -> u64 {
+        1_u64.rotate_left(u32::try_from(number % RESULTS_KEPT).unwrap_or_default())
+    }
+
+    /// The result of the finished pass `number`; one too old to be kept answers with the last one (`lane.resultOf`).
+    fn result_of(&self, number: u64) -> bool {
+        if number.saturating_add(RESULTS_KEPT) > self.finished {
+            self.results & Self::bit(number) != 0
+        } else {
+            self.last_ok
+        }
+    }
 }
 
 struct Inner {
@@ -125,9 +143,7 @@ impl Refresher {
             {
                 let state = self.state();
                 if state.finished >= need {
-                    // the result of the pass that answers this call; one too old to be kept answers with the last
-                    // one (`lane.resultOf`)
-                    let ok = state.results.get(&need).copied().unwrap_or(state.last_ok);
+                    let ok = state.result_of(need);
                     return if ok { Ok(()) } else { Err(RefreshError::Pass) };
                 }
                 if state.idle {
@@ -236,11 +252,12 @@ impl Refresher {
             let mut state = self.state();
             state.finished = state.finished.saturating_add(1);
             state.last_ok = ok;
-            let finished = state.finished;
-            state.results.insert(finished, ok);
-            state
-                .results
-                .retain(|number, _| number.saturating_add(RESULTS_KEPT) > finished);
+            let bit = State::bit(state.finished);
+            state.results = if ok {
+                state.results | bit
+            } else {
+                state.results & !bit
+            };
         }
         self.0.progress.send_replace(());
     }
@@ -279,18 +296,18 @@ pub const WAIT: Duration = Duration::from_secs(2);
 /// Where each flag set lives: the index of the place that holds its flag set file. The loader writes it after every
 /// pass.
 #[derive(Debug, Default)]
-pub struct PlaceMap(Mutex<BTreeMap<String, usize>>);
+pub struct PlaceMap(ArcSwap<BTreeMap<String, usize>>);
 
 impl PlaceMap {
     /// Replace the map.
     pub fn replace(&self, map: BTreeMap<String, usize>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = map;
+        self.0.store(Arc::new(map));
     }
 
     /// The places of the named flag sets, each once, in order. A name that no place holds is left out.
     #[must_use]
     pub fn of(&self, names: &[String]) -> Vec<usize> {
-        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = self.0.load();
         let mut places: Vec<usize> = names.iter().filter_map(|n| map.get(n).copied()).collect();
         places.sort_unstable();
         places.dedup();
@@ -497,7 +514,8 @@ pub struct BoundedCheck {
     slot_timer: Arc<dyn Waiter>,
     clock: Arc<dyn Elapsed>,
     interval: Duration,
-    slots: Mutex<BTreeMap<String, Slot>>,
+    // requests write it: sharded, and no guard of it is held across a wait
+    slots: DashMap<String, Slot>,
 }
 
 impl BoundedCheck {
@@ -518,31 +536,26 @@ impl BoundedCheck {
             slot_timer,
             clock,
             interval,
-            slots: Mutex::new(BTreeMap::new()),
+            slots: DashMap::new(),
         }
     }
 
-    fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Slot>> {
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// `join`: the check the request waits for, and how long until its slot. A check that has not started is shared.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the idle slots are dropped and the round is found or made in one step under the lock, so two callers cannot make two rounds"
-    )]
     fn join(&self, flag_set: &str) -> (Arc<Round>, Duration) {
         let now = self.clock.elapsed();
-        let round = {
-            let mut slots = self.slots();
-            // `forgetIdle`: a slot with no check waiting and its interval over holds nothing
-            slots.retain(|_, slot| {
+        // `forgetIdle`: a slot with no check waiting and its interval over holds nothing. Only a new name makes the map
+        // grow, so only a new name pays for the walk over it.
+        if !self.slots.contains_key(flag_set) {
+            self.slots.retain(|_, slot| {
                 slot.next.is_some()
                     || slot
                         .last
                         .is_some_and(|last| last.saturating_add(self.interval) > now)
             });
-            let slot = slots.entry(flag_set.to_owned()).or_default();
+        }
+        // the entry holds the lock of its shard: two callers cannot make two rounds of one slot
+        let round = {
+            let mut slot = self.slots.entry(flag_set.to_owned()).or_default();
             let at = slot
                 .last
                 .map(|last| last.saturating_add(self.interval))
@@ -562,27 +575,20 @@ impl BoundedCheck {
 
     /// `claim`: the first request to claim the round ends the wait of the slot and starts the interval of the next
     /// check, in one step.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "ending the wait of the slot and starting its interval are one step under the lock"
-    )]
     fn claim(&self, flag_set: &str, round: &Arc<Round>) {
         if round.claimed.swap(true, Ordering::SeqCst) {
             return;
         }
         let now = self.clock.elapsed();
+        let mut slot = self.slots.entry(flag_set.to_owned()).or_default();
+        if slot
+            .next
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(next, round))
         {
-            let mut slots = self.slots();
-            let slot = slots.entry(flag_set.to_owned()).or_default();
-            if slot
-                .next
-                .as_ref()
-                .is_some_and(|next| Arc::ptr_eq(next, round))
-            {
-                slot.next = None;
-            }
-            slot.last = Some(now);
+            slot.next = None;
         }
+        slot.last = Some(now);
     }
 
     /// The check of a flag set (the merged public one names every keyless set, and has one slot, as Go's `""`): wait for
