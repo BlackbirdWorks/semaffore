@@ -318,7 +318,8 @@ fn corpus() -> Vec<Case> {
             .key(&k)
             .json(&format!("{{\"context\": {ctx}}}"))
     };
-    let mut v = vec![
+    let mut v =
+        vec![
         ev(
             "bool/match",
             "bool-flag",
@@ -625,6 +626,14 @@ fn corpus() -> Vec<Case> {
         case("auth/wrong-key-on-bulk", "POST", bulk)
             .key(&wrong)
             .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/bearer-wrong-on-bulk", "POST", bulk)
+            .header("Authorization", &format!("Bearer {wrong}"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/key-without-scheme-on-bulk", "POST", bulk)
+            .header("Authorization", &wrong)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/wrong-key-and-no-body", "POST", &format!("{one}bool-flag")).key(&wrong),
+        case("auth/wrong-key-on-no-route", "POST", &format!("{one}bool-flag/more")).key(&wrong),
         case("protocol/control-byte-in-a-header", "GET", "/healthz").raw_header(b"X-A: a\x01b"),
         case("bulk/basic", "POST", bulk)
             .key(&k)
