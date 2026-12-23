@@ -14,7 +14,7 @@ use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::state::{Readiness, Registry, SegmentsHandle, Status};
 use semaffore_file::StateDir;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled};
 use tokio::sync::watch;
@@ -54,11 +54,18 @@ struct Bucket {
     utf16: AtomicBool,
     /// The operator's `refusedHeaders` for span attributes.
     refused: Mutex<Vec<String>>,
+    /// Listings wait while this is true.
+    held: watch::Sender<bool>,
+    /// The number of listings that were asked for.
+    listed: watch::Sender<usize>,
 }
 
 impl Source for Bucket {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            self.listed
+                .send_modify(|listed| *listed = listed.saturating_add(1));
+            assert!(self.held.subscribe().wait_for(|held| !held).await.is_ok());
             assert!(!lock(&self.down).contains(&PANICS), "the double panics");
             if lock(&self.down).contains(&ROOT) {
                 return Err(SourceError::RootUnavailable);
@@ -743,6 +750,104 @@ fn saved_keys(cache: &Cache) -> Vec<String> {
         .collect();
     keys.sort();
     keys
+}
+
+/// The provider of the flag set `a`.
+fn provider(registry: &Registry) -> Option<SegmentsHandle> {
+    let snapshot = registry.load();
+    let mut sets = snapshot.sets();
+    sets.find(|set| set.name == "a")
+        .and_then(|set| set.segments.clone())
+}
+
+/// The provider that the restart restores, and the one that serves once every place was looked at.
+async fn restart_providers(
+    files: &Arc<Bucket>,
+    cache: &Cache,
+) -> (Option<SegmentsHandle>, Option<SegmentsHandle>) {
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (loader, places) = loader(files, cache, "", &registry, &status);
+    files.held.send_replace(true);
+    let mut listed = files.listed.subscribe();
+    listed.mark_unchanged();
+    let (stop, stopped) = watch::channel(false);
+    let waiter = Arc::new(ManualWaiter::new());
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (Arc::<ManualWaiter>::clone(&waiter), waiter);
+    let task = tokio::spawn(run_lanes(
+        loader,
+        Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        },
+        stopped,
+        None,
+        None,
+    ));
+    // the lanes list only after every place was restored
+    let asked = tokio::time::timeout(GUARD, listed.changed()).await;
+    assert!(matches!(asked, Ok(Ok(()))), "no place was listed");
+    let restored = provider(&registry);
+    files.held.send_replace(false);
+    let want = u64::try_from(places).unwrap_or_default();
+    let mut seen = status.subscribe();
+    let looked = tokio::time::timeout(GUARD, seen.wait_for(|passes| *passes >= want))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(looked, "not every place was looked at");
+    let serving = provider(&registry);
+    stop.send_replace(true);
+    let joined = tokio::time::timeout(GUARD, task).await;
+    assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+    (restored, serving)
+}
+
+#[tokio::test]
+async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used() {
+    struct Case {
+        name: &'static str,
+        break_it: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the read is denied",
+            break_it: |files| {
+                lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+            },
+        },
+        Case {
+            name: "the content is not valid",
+            break_it: |files| {
+                lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
+            },
+        },
+        Case {
+            name: "the file that the key names is not there",
+            break_it: |files| {
+                lock(&files.files).remove("seg/s.yaml");
+            },
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u1]}\n"
+                .to_owned(),
+        );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run(&files, &cache, "").await;
+        (case.break_it)(&files);
+        let (restored, serving) = restart_providers(&files, &cache).await;
+        let same = restored
+            .zip(serving)
+            .is_some_and(|(restored, serving)| Arc::ptr_eq(&restored.0, &serving.0));
+        assert!(same, "{}: a new provider was made", case.name);
+    }
 }
 
 #[tokio::test]

@@ -873,3 +873,24 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
         assert_ne!(rig.versions_of("g")[1], before[1], "{}", case.name);
     }
 }
+
+/// A paged listing over the limit is refused without a request, and says that no page was answered.
+#[tokio::test]
+async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
+    let files = Arc::new(Files::default());
+    let source = Limited::new(
+        Shared(Arc::clone(&files)),
+        1,
+        TestClock(Arc::new(AtomicU64::new(0))),
+    );
+    let (first, _) = source.list_paged("flagsets/").await;
+    assert!(first.is_ok(), "within the limit: {first:?}");
+    let (second, paged) = source.list_paged("flagsets/").await;
+    assert!(
+        matches!(second, Err(SourceError::Throttled)),
+        "over the limit: {second:?}"
+    );
+    assert!(!paged, "over the limit: no page was answered");
+    assert_eq!(files.requests.load(Ordering::SeqCst), 1, "over the limit");
+    assert_eq!(source.refused(), 1, "over the limit");
+}

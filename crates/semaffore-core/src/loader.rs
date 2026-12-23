@@ -1057,11 +1057,12 @@ type FlagFile = (Arc<FlagMap>, Arc<Queries>);
 /// What the flag set being built turned out not to have.
 #[derive(Debug, Default, Clone, Copy)]
 struct Lacks {
-    /// A segments file never loaded.
+    /// A segments file never loaded, or a segments entry could not be listed and no provider is kept.
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
-    /// An entry could not be listed and nothing stands in for any file.
+    /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
+    /// set holds nothing.
     unlisted: bool,
 }
 
@@ -1233,6 +1234,11 @@ impl std::fmt::Debug for Loader {
             .field("cfg", &self.cfg)
             .finish_non_exhaustive()
     }
+}
+
+/// Names one segments file at one version: a provider is used again while the keys of its files are these.
+fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
+    format!("{connection}\n{key}:{}", version.as_str())
 }
 
 /// The modification time of a listed object, none when the store does not say.
@@ -1740,7 +1746,7 @@ impl Loader {
             if object.segments {
                 let doc = restoring.document(&id, &object.body)?;
                 definitions.extend(doc.segments.iter().cloned());
-                segment_keys.push(format!("{}:restored", object.key));
+                segment_keys.push(segments_key(&id, &Version::new("restored")));
                 segment_ids.insert(id.clone());
                 segment_files.push((id, (Arc::clone(&object.body), object.modified), doc));
                 continue;
@@ -2546,12 +2552,28 @@ impl Loader {
         );
     }
 
+    /// A flag set file with nothing to read now: the problem is noted and the last good version, if any, stays served.
+    fn hold_set(
+        &mut self,
+        id: &ObjectId,
+        (kind, reason): (ProblemKind, &str),
+        previous: Option<Arc<SetFile>>,
+    ) -> Option<Arc<SetFile>> {
+        let kept = previous.is_some();
+        self.note_set(id, kind, reason.to_owned(), kept);
+        if kept {
+            self.set_read = SetRead::Held;
+        }
+        previous
+    }
+
     async fn set_file(
         &mut self,
-        connection: &str,
+        spec: &SetSource,
         info: &ObjectInfo,
         failures: &mut usize,
     ) -> Option<Arc<SetFile>> {
+        let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
         self.set_read = SetRead::Fine;
         if let Some(cached) = self
@@ -2576,32 +2598,27 @@ impl Loader {
             return file;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
+        let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
         let kept = previous.is_some();
         let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
             }
+            // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Missing,
-                    "the object does not exist".to_owned(),
-                    false,
-                );
-                return None;
+                let problem = (ProblemKind::Missing, "the object does not exist");
+                // semaphore `keepNamed`: a file named by its key keeps its claims, so one refused for its keys stays so
+                if let Some(claimed) = claimed.filter(|_| spec.key.is_some()) {
+                    self.set_read = SetRead::BadKeys;
+                    self.note_set(&id, problem.0, problem.1.to_owned(), false);
+                    return Some(claimed);
+                }
+                return self.hold_set(&id, problem, previous);
             }
             Err(SourceError::Empty) => {
-                self.note_set(
-                    &id,
-                    ProblemKind::Empty,
-                    "the object is empty".to_owned(),
-                    kept,
-                );
-                if kept {
-                    self.set_read = SetRead::Held;
-                }
-                return previous;
+                let problem = (ProblemKind::Empty, "the object is empty");
+                return self.hold_set(&id, problem, previous);
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
@@ -2949,7 +2966,7 @@ impl Loader {
                     let mut any_read = false;
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
-                        let file = self.set_file(&spec.connection, info, failures).await;
+                        let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
                         if let Some(file) = file {
@@ -3168,6 +3185,7 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
+        let mut prefix_unlisted = false;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -3199,6 +3217,7 @@ impl Loader {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     }
                     self.build_partial = true;
+                    prefix_unlisted |= entry.prefix.is_some();
                     (held, false)
                 }
             };
@@ -3228,7 +3247,10 @@ impl Loader {
         }
         let version = version_of(&versions);
         self.lacks.flag_file = parts.is_empty() && all_listed;
-        self.lacks.unlisted = parts.is_empty() && !all_listed;
+        // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
+        // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
+        let nothing_held = prefix_unlisted && self.held_of(def).is_none();
+        self.lacks.unlisted = !all_listed && (parts.is_empty() || nothing_held);
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3468,6 +3490,29 @@ impl Loader {
         (built == files).then(|| handle.clone())
     }
 
+    /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
+    /// content stay. None when it holds nothing or holds no provider.
+    fn keep_provider(&mut self, def: &SetDef) -> Option<SegmentsHandle> {
+        // a set that holds nothing has only the providers of builds that were not served
+        self.held_of(def)?;
+        let (_, handle) = self.built_segments.get(&def.name)?;
+        let handle = handle.clone();
+        // a listing that failed shows nothing about its files: their documents stay known
+        if let Some(ids) = self.segment_ids.get(&def.name) {
+            self.touched.extend(ids.iter().cloned());
+        }
+        if let Some(record) = self.served.get(&def.name).and_then(|s| s.record.clone()) {
+            // the served record has the segments files of every entry, also of the ones listed above
+            self.build_records.retain(|o| !o.segments);
+            self.build_records
+                .extend(record.objects.iter().filter(|o| o.segments).cloned());
+        }
+        // their content stays what was served, also that of the entries listed above
+        let good = self.good.get(&def.name);
+        self.made.content.segments = good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+        Some(handle)
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3502,31 +3547,11 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     self.build_partial = true;
-                    // a flag set that was never served holds only the providers of builds that were not
-                    let held = self.built_segments.get(&def.name);
-                    if let Some((_, handle)) = held.filter(|_| self.served.contains_key(&def.name))
-                    {
-                        // a listing that failed shows nothing about its files: their documents stay known
-                        if let Some(ids) = self.segment_ids.get(&def.name) {
-                            self.touched.extend(ids.iter().cloned());
-                        }
-                        let handle = handle.clone();
-                        if let Some(record) =
-                            self.served.get(&def.name).and_then(|s| s.record.clone())
-                        {
-                            // the served record has the segments files of every entry, also of the ones listed above
-                            self.build_records.retain(|o| !o.segments);
-                            self.build_records
-                                .extend(record.objects.iter().filter(|o| o.segments).cloned());
-                        }
-                        // their content stays what was served, also that of the entries listed above
-                        let good = self.good.get(&def.name);
-                        self.made.content.segments =
-                            good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+                    if let Some(handle) = self.keep_provider(def) {
                         return Some(handle);
                     }
-                    // a taken-over flag set is not built without the segments that it was served with
-                    self.lacks.segments |= self.taken_of(def).is_some();
+                    // semaphore: the set serves its last good version, else nothing; never without these segments
+                    self.lacks.segments = true;
                     continue;
                 }
             };
@@ -3535,7 +3560,7 @@ impl Loader {
             {
                 let id = (connection.clone(), key.to_owned());
                 used.insert(id.clone());
-                versions.push(format!("{key}:{}", copy.version.as_str()));
+                versions.push(segments_key(&id, &copy.version));
                 definitions.extend(copy.doc.segments.iter().cloned());
                 read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                 self.record_segments(id, copy);
@@ -3547,7 +3572,7 @@ impl Loader {
                 if let Some(copy) =
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
-                    versions.push(format!("{}:{}", info.key, copy.version.as_str()));
+                    versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
                     self.record_segments(id, copy);
@@ -3716,16 +3741,15 @@ impl Loader {
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = !self.served.contains_key(&def.name);
+        let unlisted = self.lacks.unlisted && self.held_of(def).is_none();
         if self.lacks.segments
-            || ((none_fresh || self.lacks.unlisted) && never_served)
+            || unlisted
+            || (none_fresh && never_served)
             || (self.lacks.flag_file && (never_served || !had_problem))
         {
             self.fail_set_whole(def);
         }
-        self.lacks.segments
-            || self.lacks.flag_file
-            || none_fresh
-            || (self.lacks.unlisted && never_served)
+        self.lacks.segments || self.lacks.flag_file || none_fresh || unlisted
     }
 
     fn fail_set_whole(&mut self, def: &SetDef) {
@@ -4192,7 +4216,9 @@ impl Loader {
     /// takes it over reads a file that differs from it.
     fn copies_of(&self, set: &str) -> Vec<FileCopy> {
         let Some(good) = self.good.get(set) else {
-            return Vec::new();
+            // taken over and not built since (the size bound keeps it unread): what was handed over goes on
+            let taken = self.taken.get(set);
+            return taken.map_or_else(Vec::new, |(_, copies)| copies.clone());
         };
         let flags = good.flags.iter().map(|(id, cached)| {
             let mut cached = cached.clone();

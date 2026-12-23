@@ -16,7 +16,7 @@ mod wait;
 
 pub use body::read_json;
 pub use delay_proxy::DelayProxy;
-pub use logs::{LogCapture, capture_logs, install_logs};
+pub use logs::{LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
 pub use signal::signal_target;
@@ -98,6 +98,12 @@ impl MemoryStore {
     }
 
     /// Every plan the store was told ([`Store::declare`]), in order.
+    ///
+    /// ```
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert!(MemoryStore::new().declared_plans().is_empty());
+    /// ```
     #[must_use]
     pub fn declared_plans(&self) -> Vec<ProbePlan> {
         lock(&self.declared).clone()
