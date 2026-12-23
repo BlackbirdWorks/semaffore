@@ -143,12 +143,14 @@ impl Segments {
     /// ```
     /// use std::sync::Arc;
     /// use semaffore_config::SegmentsDocument;
-    /// use semaffore_core::segments::{CallBound, ConnStates, FileId, SegmentSetup, SystemTicker};
+    /// use semaffore_core::segments::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
+    /// use semaffore_testhelpers::MemoryStore;
     ///
+    /// let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
     /// let setup = SegmentSetup {
     ///     states: ConnStates::default(),
     ///     call: CallBound::default(),
-    ///     stores: Default::default(),
+    ///     stores: [("a".to_owned(), store)].into(),
     ///     prefixes: Default::default(),
     ///     clock: Arc::new(SystemTicker::start()),
     ///     lru: None,
