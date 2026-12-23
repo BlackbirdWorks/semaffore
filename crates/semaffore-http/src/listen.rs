@@ -12,6 +12,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
 use futures_util::task::AtomicWaker;
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -540,6 +541,39 @@ fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
     builder
 }
 
+/// The body of the 431 of the Go `http2` server.
+const TOO_MANY_HEADERS: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
+
+/// Whether an HTTP/2 request has more header values than `net/http` takes. Go counts the pseudo headers with them, and
+/// the names a `trailer` header announces against a second limit of the same size. HTTP/1.1 is held by hyper.
+fn too_many_header_values<B>(request: &hyper::Request<B>) -> bool {
+    if request.version() != Version::HTTP_2 {
+        return false;
+    }
+    // `:method`, `:scheme`, `:path` and, when sent, `:authority`
+    let mut fields = 3_usize.saturating_add(usize::from(request.uri().authority().is_some()));
+    let mut announced = 0_usize;
+    for (name, value) in request.headers() {
+        if name == header::TRAILER {
+            let names = value.as_bytes().split(|&byte| byte == b',').count();
+            announced = announced.saturating_add(names);
+        } else {
+            fields = fields.saturating_add(1);
+        }
+    }
+    fields > MAX_HEADER_LINES || announced > MAX_HEADER_LINES
+}
+
+fn headers_refused() -> Response {
+    let mut response = Response::new(axum::body::Body::from(TOO_MANY_HEADERS));
+    *response.status_mut() = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+}
+
 /// The request that was cut by a time limit: the connection is closed and no status is written, as `net/http` does.
 #[derive(Debug, thiserror::Error)]
 #[error("the request exceeded a time limit of the connection")]
@@ -980,6 +1014,10 @@ where
             active.arm_write(end);
         }
         async move {
+            if too_many_header_values(&request) {
+                drop(request);
+                return Ok(headers_refused().map(|body| Sent::new(body, entered, until)));
+            }
             let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
             let mut request = request.map(|body| {
                 axum::body::Body::new(Watched {

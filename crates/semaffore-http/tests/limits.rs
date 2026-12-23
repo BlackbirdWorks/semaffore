@@ -530,6 +530,77 @@ mod rows {
             .expect("task");
     }
 
+    /// `:method`, `:scheme`, `:authority`, `:path` and the `accept` of the client count too.
+    #[tokio::test]
+    async fn an_h2_request_with_more_than_500_header_values_is_answered_431_before_the_handler() {
+        struct Case {
+            name: &'static str,
+            fields: usize,
+            announced: usize,
+            want: (u16, &'static str),
+        }
+        const REFUSED: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
+        let cases = [
+            Case {
+                name: "500 values",
+                fields: 495,
+                announced: 0,
+                want: (200, "ok"),
+            },
+            Case {
+                name: "501 values",
+                fields: 496,
+                announced: 0,
+                want: (431, REFUSED),
+            },
+            Case {
+                name: "500 announced trailers",
+                fields: 0,
+                announced: 500,
+                want: (200, "ok"),
+            },
+            Case {
+                name: "501 announced trailers",
+                fields: 0,
+                announced: 501,
+                want: (431, REFUSED),
+            },
+        ];
+        let reached = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reached);
+        let router = Router::new().route(
+            "/ok",
+            get(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                async { "ok" }
+            }),
+        );
+        let server = start_with(router, Limits::api(true, DEFAULT_DRAIN)).await;
+        let client = http_client(true);
+        for case in cases {
+            let mut headers = reqwest::header::HeaderMap::new();
+            for _ in 0..case.fields {
+                headers.append("x-a", reqwest::header::HeaderValue::from_static("1"));
+            }
+            if case.announced > 0 {
+                let names = vec!["x-t"; case.announced].join(",");
+                headers.insert(reqwest::header::TRAILER, names.parse().expect("value"));
+            }
+            let answer = client
+                .get(format!("http://{}/ok", server.address))
+                .headers(headers)
+                .send()
+                .await
+                .expect("answer");
+            let status = answer.status().as_u16();
+            let body = answer.text().await.expect("body");
+            assert_eq!((status, body.as_str()), case.want, "{}", case.name);
+        }
+        assert_eq!(reached.load(Ordering::Relaxed), 2);
+        let _ = server.stop.send(());
+        server.task.await.expect("ends");
+    }
+
     fn http_client(prior_knowledge: bool) -> reqwest::Client {
         let builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
         if prior_knowledge {
