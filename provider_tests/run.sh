@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run the provider suites against a debug build of the relay, one after another (`task provider-tests`, CI job
+# provider-tests). A missing toolchain fails in CI and is skipped with a message elsewhere. Downloads are retried,
+# tests never are. RELAY_BIN names another relay binary.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+# true when the command of a suite is there
+have() {
+  if command -v "$1" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "${CI:-}" = true ]; then
+    echo "$1 is not installed" >&2
+    exit 1
+  fi
+  echo "SKIPPED: the suite that needs $1, which is not installed" >&2
+  return 1
+}
+
+retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    if "$@"; then
+      return 0
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      sleep $((attempt * 10))
+    fi
+  done
+  return 1
+}
+
+if [ -z "${RELAY_BIN:-}" ]; then
+  cargo build --locked -p semaffore
+  target=$(cargo metadata --locked --no-deps --format-version 1 | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
+  RELAY_BIN=$target/debug/semaffore
+fi
+export RELAY_BIN
+
+if have go; then
+  (
+    cd provider_tests/go
+    export GOWORK=off
+    retry go mod download
+    go test -count=1 .
+  )
+fi

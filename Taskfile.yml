@@ -48,6 +48,10 @@ tasks:
       - cargo test --locked -p semaffore --features emulator --test emulator -j 3
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
       - cargo test --locked -p semaffore --features emulator --test valkey_cluster -j 3
+  provider-tests:
+    desc: OpenFeature providers against the built relay (CI job provider-tests; a suite whose toolchain is missing is skipped)
+    cmds:
+      - provider_tests/run.sh
   fuzz-smoke:
     desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly and cargo-fuzz)
     cmds:
