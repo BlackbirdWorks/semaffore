@@ -21,14 +21,19 @@ pub(super) struct Folders {
     pass: u64,
     // the pass that found the pages of a folder did not show every wanted key
     per_key: BTreeMap<Group, u64>,
-    // a scan the request limit cut: the token of the refused page and the entries seen
+    // a scan the request limit cut
     partial: BTreeMap<Group, Scan>,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Scan {
+    // the token of the refused page
     token: Option<String>,
-    seen: Vec<ObjectInfo>,
+    // the pages read, over every pass of the scan
+    pages: usize,
+    // the keys the scan looks for, and the entries of those that it has seen: nothing else is held
+    wanted: BTreeSet<String>,
+    seen: BTreeMap<String, ObjectInfo>,
 }
 
 /// The parent folder of a key: up to and including its last slash, empty at the root.
@@ -128,12 +133,21 @@ impl Loader {
         let Some(source) = self.sources.get(connection).map(std::sync::Arc::clone) else {
             return false;
         };
-        let mut scan = self.folders.partial.remove(group).unwrap_or_default();
+        // a key that the scan did not look for may be on a page it has passed: such a scan starts again
+        let mut scan = self
+            .folders
+            .partial
+            .remove(group)
+            .filter(|scan| members.is_subset(&scan.wanted))
+            .unwrap_or_else(|| Scan {
+                wanted: members.clone(),
+                ..Scan::default()
+            });
         let all =
-            |seen: &[ObjectInfo]| members.iter().all(|key| seen.iter().any(|o| o.key == *key));
+            |seen: &BTreeMap<String, ObjectInfo>| members.iter().all(|key| seen.contains_key(key));
         let mut complete = false;
         let mut failed = None;
-        for _ in 0..MAX_PAGES {
+        while scan.pages < MAX_PAGES {
             if all(&scan.seen) {
                 break;
             }
@@ -141,7 +155,14 @@ impl Loader {
             match outcome {
                 Ok(page) => {
                     self.round.paid_part();
-                    scan.seen.extend(page.entries);
+                    scan.pages = scan.pages.saturating_add(1);
+                    let wanted = &scan.wanted;
+                    scan.seen.extend(
+                        page.entries
+                            .into_iter()
+                            .filter(|o| wanted.contains(&o.key))
+                            .map(|o| (o.key.clone(), o)),
+                    );
                     complete = page.next.is_none();
                     if complete {
                         break;
@@ -161,7 +182,7 @@ impl Loader {
         let found_all = all(&scan.seen);
         let mut fell_back = false;
         for key in members {
-            if let Some(info) = scan.seen.iter().find(|o| o.key == *key) {
+            if let Some(info) = scan.seen.get(key) {
                 self.round
                     .keep(connection, key, true, std::slice::from_ref(info));
             } else if complete || found_all {

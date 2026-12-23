@@ -516,3 +516,25 @@ async fn an_over_bound_prefix_keeps_the_last_good_copies_of_the_set() {
     rig.pass().await;
     assert_eq!(rig.flags(), 2, "the last good a.yaml stands in");
 }
+
+#[tokio::test]
+async fn a_folder_scan_cut_by_the_limit_keeps_its_two_page_bound() {
+    for limit in [1_u32, 2, 3] {
+        let (store, _) = crowded();
+        let mut rig = Rig::new(&store, Some(limit));
+        let mut made: Counts = (0, 0, 0);
+        for _ in 0..40 {
+            let got = rig.pass().await;
+            made = (
+                made.0.saturating_add(got.0),
+                made.1.saturating_add(got.1),
+                made.2.saturating_add(got.2),
+            );
+            if rig.flags() == 3 {
+                break;
+            }
+        }
+        // the listing of the sets and two pages, then each key alone
+        assert_eq!((rig.flags(), made), (3, (3, 3, 4)), "limit {limit}");
+    }
+}
