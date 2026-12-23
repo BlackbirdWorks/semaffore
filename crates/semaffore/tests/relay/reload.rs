@@ -1663,11 +1663,11 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     .await;
     assert_eq!(
         value(&rig, "f").await,
-        Some(1),
-        "no segment of the refused build"
+        None,
+        "never served without its segments"
     );
     rig.loader.pass().await;
-    assert_eq!(value(&rig, "f").await, Some(1), "nor one pass later");
+    assert_eq!(value(&rig, "f").await, None, "nor one pass later");
     *mem.fail_prefix.lock().unwrap() = None;
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "listed again");
@@ -1681,6 +1681,63 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     let edit = format!("{set}segments:\n  - key: gone.yaml\n");
     refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
     assert_eq!(value(&rig, "f").await, None, "the prefix cannot be listed");
+}
+
+/// A flag set that holds nothing is not served from a part of its files (semaphore `resolveLoc`: an entry that cannot
+/// be listed is a problem of the flag set file).
+#[tokio::test]
+async fn a_set_never_served_is_not_served_while_an_entry_cannot_be_listed() {
+    struct Case {
+        name: &'static str,
+        set: String,
+        failing: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "one of two flag prefixes",
+            set: format!("{ENTRY_SET}a/\n  - prefix: b/\n"),
+            failing: "b/",
+        },
+        Case {
+            name: "a segments file",
+            set: format!("{ENTRY_SET}a/\nsegments:\n  - key: segs.yaml\n"),
+            failing: "segs.yaml",
+        },
+    ];
+    for case in cases {
+        let mem = segments_bucket();
+        mem.put("a/f.yaml", &flag_file(1));
+        mem.put("b/g.yaml", &named("g", 1));
+        mem.put("sets/s.yaml", &case.set);
+        *mem.fail_prefix.lock().unwrap() = Some(case.failing.to_owned());
+        let mut rig = segments_rig(&mem);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{}", case.name);
+        *mem.fail_prefix.lock().unwrap() = None;
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{}: listed", case.name);
+    }
+}
+
+/// A served set whose segments prefix is empty has no provider, and keeps what it held when the prefix cannot be
+/// listed: the whole set file has a problem (semaphore `resolvePrefix`, `failPrefix`).
+#[tokio::test]
+async fn a_served_set_with_no_segments_keeps_what_it_held_while_the_prefix_cannot_be_listed() {
+    let mem = segments_bucket();
+    mem.put(
+        "sets/s.yaml",
+        &format!("{SET}segments:\n  - prefix: seg/\n"),
+    );
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "served");
+    *mem.fail_prefix.lock().unwrap() = Some("seg/".to_owned());
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "the old flags");
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "listed again");
 }
 
 /// A flag file that two flag sets name stands in for each with what that set served of it.
@@ -1864,6 +1921,51 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     mem.put("sets/s.yaml", SEGMENTS_SET);
     rig.loader.pass().await;
     assert_eq!(told(), served, "reverted");
+}
+
+/// Two segments files of two connections with one key and one version are two files: the set follows the one it names.
+#[tokio::test]
+async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() {
+    let set = |connection: &str| {
+        format!("{SET}segments:\n  - {{connection: {connection}, key: segs.yaml}}\n")
+    };
+    let (mem, other) = (segments_bucket(), Arc::new(Mem::default()));
+    // the same version as `segs.yaml` of the first bucket
+    other.put("x", "");
+    other.put("y", "");
+    other.put("segs.yaml", &STATIC_SEGMENTS.replace("beta", "gamma"));
+    mem.put("sets/s.yaml", &set("mem"));
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "mem".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+    sources.insert("mem".to_owned(), Arc::<Mem>::clone(&mem));
+    sources.insert("other".to_owned(), Arc::<Mem>::clone(&other));
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
+    let mut rig = segments_rig(&mem);
+    rig.loader = loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    });
+    (rig.registry, rig.status) = (registry, status);
+    rig.loader.pass().await;
+    assert!(defines_beta(&rig), "first load");
+    mem.put("sets/s.yaml", &set("other"));
+    rig.loader.pass().await;
+    assert!(!defines_beta(&rig), "the file of the other connection");
 }
 
 /// The listing of an entry that a served set file no longer has is not held.

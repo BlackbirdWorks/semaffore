@@ -42,6 +42,24 @@ updates:
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
+  - package-ecosystem: maven
+    directory: "/provider_tests/ofrep-java-tests"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
+  - package-ecosystem: nuget
+    directory: "/provider_tests/ofrep-dotnet-tests"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
+  - package-ecosystem: nuget
+    directory: "/provider_tests/dotnet-integration-tests"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]

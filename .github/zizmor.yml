@@ -1,0 +1,11 @@
+# BlackbirdWorks/toolkit is a SHA-256 Git repository (64-hex commit OIDs) and every
+# action reference here is pinned to its full 64-character commit hash.
+# zizmor v1.33.1 only recognizes 40-character SHA-1 pins in `unpinned-uses` (SHA-256
+# support landed upstream in zizmorcore/zizmor#2609 after v1.33.1). Remove this file
+# once zizmor > 1.33.1 is released and adopted here.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "BlackbirdWorks/toolkit/*": ref-pin
+        BlackbirdWorks/toolkit: ref-pin

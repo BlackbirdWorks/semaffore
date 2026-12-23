@@ -130,6 +130,16 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      # Maven is the one of the runner image (3.9 or later, whose transport retries as `.mvn/maven.config` says)
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "9.0.x"
       - name: Run the provider suites
         run: provider_tests/run.sh
 
@@ -293,8 +303,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
       - name: Lint the workflows
         run: '"$RUNNER_TEMP/actionlint" -color'
-      - name: Test the release scripts (version plan, image tags never backwards)
-        run: .github/ci-scripts/test-release-scripts.sh
+      - name: Test the repo-specific release scripts (import-binary, pgo-train)
+        run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
   zizmor:
@@ -319,6 +329,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
       - name: Audit the workflows
         run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
+      - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo='BlackbirdWorks/toolkit'
+          refs=$(grep -rniE "${repo}(/[^@[:space:]\"'},]*)?@" .github --include='*.yml' --include='*.yaml' \
+            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+          bad=$(printf '%s\n' "$refs" \
+            | grep -viE "^$|${repo}(/[^@[:space:]\"'},]*)?@[0-9a-f]{64}([\"'[:space:]},#]|$)" || true)
+          if [[ -n "$bad" ]]; then
+            echo "::error::${repo} actions must be pinned to a 64-hex SHA-256 commit:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
 
   # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
   bench:
@@ -385,8 +409,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # unrelated PRs that add dependencies to workspace crates, while fuzz/Cargo.lock stays checked in for Dependabot.
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Run fuzz smoke
-        run: CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" bash .github/ci-scripts/fuzz.sh --smoke 10
+        run: CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" toolkit fuzz run --lang rust --seconds 10
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -471,10 +497,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
-    env:
-      NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Require every job to have succeeded
-        run: |
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+        uses: BlackbirdWorks/toolkit/actions/ci-ok@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        with:
+          needs: ${{ toJSON(needs) }}
+          summary: "true"
