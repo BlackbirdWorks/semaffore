@@ -2048,3 +2048,146 @@ fn info_shows_a_rejected_reload_as_semaphore_does() {
         );
     }
 }
+
+/// A row of the start line: what is set, and what the log then says.
+struct StartLine {
+    name: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    endpoint: bool,
+    logged: &'static [&'static str],
+    absent: &'static [&'static str],
+    warns: bool,
+}
+
+fn start_lines() -> [StartLine; 6] {
+    [
+        StartLine {
+            name: "traces and metrics",
+            warns: false,
+            env: &[],
+            endpoint: true,
+            logged: &[
+                "\"enabled\":true",
+                "\"service_name\":\"semaffore\"",
+                "\"service_name_source\":\"default\"",
+                "\"propagators\":",
+                "\"traces.exporter\":\"otlp\"",
+                "\"traces.protocol\":\"http/protobuf\"",
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"traces.source\":\"bootstrap\"",
+                "\"traces.sampler\":\"parentbased_always_on\"",
+                "\"traces.sampler_source\":\"default\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+                "\"trusted_caller\":false",
+            ],
+            absent: &["otlp_header_names", "\"reason\"", "sampler_configured"],
+        },
+        StartLine {
+            name: "traces only",
+            warns: false,
+            env: &[("OTEL_METRICS_EXPORTER", "none")],
+            endpoint: true,
+            logged: &["\"traces.exporter\":\"otlp\"", "\"metrics\":\"off\""],
+            absent: &["metrics.exporter"],
+        },
+        StartLine {
+            name: "off",
+            warns: false,
+            env: &[],
+            endpoint: false,
+            logged: &[
+                "\"enabled\":false",
+                "\"reason\":\"no endpoint or exporter configured\"",
+                "\"trusted_caller\":false",
+            ],
+            absent: &["service_name", "traces", "metrics"],
+        },
+        StartLine {
+            name: "switched off with an endpoint set",
+            warns: true,
+            env: &[("OTEL_SDK_DISABLED", "true")],
+            endpoint: true,
+            logged: &[
+                "\"reason\":\"OTEL_SDK_DISABLED=true\"",
+                "tracing is configured but no span can leave the relay",
+                "an endpoint is set but OTEL_SDK_DISABLED=true: no span is exported",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "a sampler that keeps nothing",
+            warns: true,
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            endpoint: true,
+            logged: &["the sampler always_off keeps no trace"],
+            absent: &[],
+        },
+        StartLine {
+            name: "header names without their values",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-team=@VALUE@,x-auth=@VALUE@",
+            )],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-auth\\\", \\\"x-team\\\"]\""],
+            absent: &[],
+        },
+    ]
+}
+
+/// The one line at the start that says what telemetry is on (Go `LogStart`): the names of the OTLP headers, never a
+/// value.
+#[test]
+fn the_start_says_what_telemetry_is_on() {
+    let value = String::from_utf8(
+        base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            HEADER_VALUE_BASE64,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for case in start_lines() {
+        let port = free_port();
+        let site = Site::new(port, &shutdown("0s"));
+        if case.endpoint {
+            let written = site.bootstrap(port, &shutdown("0s"));
+            site.write(&format!(
+                "{written}observability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"}}\n"
+            ));
+        }
+        let config = site.config();
+        let env: Vec<(&str, String)> = case
+            .env
+            .iter()
+            .map(|(name, text)| (*name, text.replace("@VALUE@", &value)))
+            .chain([("SEMAPHORE_CONFIG", config.to_str().unwrap().to_owned())])
+            .collect();
+        let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let output = relay.output();
+        let line = output
+            .lines()
+            .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
+            .unwrap_or_else(|| panic!("{}: no start line in {output}", case.name));
+        assert!(line.contains("\"level\":\"INFO\""), "{}: {line}", case.name);
+        for text in case.logged {
+            assert!(output.contains(text), "{}: {text} in {output}", case.name);
+        }
+        for text in case.absent {
+            assert!(!line.contains(text), "{}: {text} in {line}", case.name);
+        }
+        assert_eq!(
+            output.contains("no span can leave"),
+            case.warns,
+            "{}: {output}",
+            case.name
+        );
+        assert!(!output.contains(&value), "{}: {output}", case.name);
+    }
+}
+
+/// A header value of the start line row.
+const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
