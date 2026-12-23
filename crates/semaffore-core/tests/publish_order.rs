@@ -26,7 +26,7 @@ fn snapshot(keys: &[&ApiKey]) -> Snapshot {
                 FlagSetState::new(
                     format!("s{i}"),
                     vec![(*key).clone()],
-                    (std::collections::BTreeMap::new(), Queries::default()),
+                    (BTreeMap::new(), Queries::default()),
                     "1".to_owned(),
                     Arc::new(AtomicU64::new(0)),
                 )

@@ -10,8 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_core::poll::Awaited;
 use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
 use semaffore_core::usage::{UsageError, UsageRecord, UsageSink};
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
@@ -33,6 +35,8 @@ struct Script {
     only_key: Option<&'static str>,
     /// The reply to `CLUSTER SLOTS` of a fake that is one node of several.
     slots: Option<String>,
+    /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
+    held_exec: Option<Arc<AtomicUsize>>,
     /// The node never answers a lookup, nor anything that comes after it on that connection.
     mute: bool,
     /// How many times the usage retentions note was written.
@@ -216,6 +220,15 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                     aborted = false;
                     "+OK\r\n".to_owned()
                 }
+                "EXEC"
+                    if script
+                        .held_exec
+                        .as_ref()
+                        .is_some_and(|execs| execs.fetch_add(1, Ordering::SeqCst) > 0) =>
+                {
+                    silent = true;
+                    continue;
+                }
                 "EXEC" => {
                     let items = queued.take().unwrap_or_default();
                     if let Some(raw) = script.exec {
@@ -338,7 +351,7 @@ async fn ask(segments: &Segments, wanted: &[(&'static str, &'static str)]) -> (S
                 (name, id),
                 (
                     got.state(name, Some(&subject)),
-                    got.failed(name, Some(&subject)),
+                    got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
                 ),
             )
         })
@@ -666,4 +679,45 @@ async fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
     .unwrap();
     let _ = sink.export(&records, 0).await;
     assert_eq!(notes.load(Ordering::SeqCst), 1, "once");
+}
+
+/// The try of a refused transaction is a task of the store: the close ends it and waits for it, so the try has ended
+/// (and is counted) when the close returns.
+#[tokio::test]
+async fn the_close_waits_for_the_try_of_a_refused_transaction() {
+    let fake = Fake::start().await;
+    fake.set(Script {
+        exec: Some("-NOPERM this user has no permissions to run the 'exec' command\r\n".to_owned()),
+        held_exec: Some(Arc::default()),
+        ..Script::default()
+    });
+    let yaml = format!(
+        "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{}\"], {TIMEOUTS}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+        fake.port
+    );
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+        panic!("no valkey connection");
+    };
+    // due at once
+    let options = GlideOptions {
+        transaction_recheck: Some(Duration::ZERO),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with("v", conn, &options, &|_| None)
+        .await
+        .unwrap();
+    let store = connected(Arc::new(store)).await;
+    let segments = segments(Arc::clone(&store));
+    // the try reads a key that the loader tells of
+    segments.declare_uses();
+    ask(&segments, &[("beta", "alice")]).await;
+    assert!(!store.transaction_enabled(), "the transaction was refused");
+    // the next call starts the try and does not wait for it
+    ask(&segments, &[("beta", "bob")]).await;
+    assert_eq!(store.transaction_tries(), 0, "the try has no answer");
+
+    <ValkeyStore as Awaited>::close(&store).await;
+
+    assert_eq!(store.transaction_tries(), 1);
 }

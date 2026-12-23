@@ -13,15 +13,15 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-ve
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["time"] }
-tracing = "0.1"
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "testing"] }
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true, features = ["trace", "testing"] }
 semaffore-otel = { path = "../semaffore-otel" }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]
 workspace = true

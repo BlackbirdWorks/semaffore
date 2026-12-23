@@ -47,7 +47,7 @@ async fn a_flusher_panic_is_told_once_and_does_not_reach_the_caller() {
         FlushSettings::default(),
     ));
     let waiter = Arc::new(ManualWaiter::new());
-    let ticking: Arc<dyn Waiter> = waiter.clone();
+    let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     let (stop, stopped) = watch::channel(false);
     count(&ledger, "s", "a", 100);
     let watched = spawn_flusher(flusher, ticking, stopped);

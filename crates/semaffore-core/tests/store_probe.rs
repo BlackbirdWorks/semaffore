@@ -26,7 +26,7 @@ const SECOND: &str = "segments:\n  - {name: gamma, connection: a, mode: lookup}\
 const LINE: &str = "a segment could not be refreshed";
 
 fn setup(states: &ConnStates, store: &Arc<MemoryStore>) -> SegmentSetup {
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: states.clone(),
         call: semaffore_core::segments::CallBound::default(),

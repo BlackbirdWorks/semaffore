@@ -27,7 +27,12 @@ fn flusher(
     sink: &Arc<MemoryUsageSink>,
     settings: FlushSettings,
 ) -> Flusher {
-    Flusher::new("usage", Arc::clone(ledger), sink.clone(), settings)
+    Flusher::new(
+        "usage",
+        Arc::clone(ledger),
+        Arc::<MemoryUsageSink>::clone(sink),
+        settings,
+    )
 }
 
 fn total(sink: &MemoryUsageSink, set: &str, flag: &str) -> i64 {
@@ -528,7 +533,12 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
         max_queued: Some(1),
         ..FlushSettings::default()
     };
-    let edge = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), settings);
+    let edge = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<MemoryUsageSink>::clone(&sink),
+        settings,
+    );
     sink.script([Err(UsageError::ReadOnly); 2]);
     count(&ledger, "s", "a", 100);
     count(&ledger, "s", "b", 100);
@@ -662,7 +672,12 @@ async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
         let ledger = Arc::new(UsageLedger::new());
         let sink = Arc::new(LostAnswer::default());
         let waiter = Arc::new(ManualWaiter::new());
-        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<LostAnswer>::clone(&sink),
+            quick_retry(),
+        );
         count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
@@ -704,7 +719,12 @@ async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledge
         let ledger = Arc::new(UsageLedger::new());
         let sink = Arc::new(LostAnswer::default());
         let waiter = ManualWaiter::new();
-        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<LostAnswer>::clone(&sink),
+            quick_retry(),
+        );
         count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
@@ -799,7 +819,7 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
         let flusher = Arc::new(Flusher::new(
             "usage",
             Arc::clone(&ledger),
-            sink.clone(),
+            Arc::<Gated>::clone(&sink),
             quick_retry(),
         ));
         // "held" is sent after the sets that must be settled before the state is read
@@ -891,7 +911,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
     ));
     let watch = Arc::new(Watch::default());
     watch.flusher.set(Arc::downgrade(&flusher)).unwrap();
-    flusher.set_tracer(watch.clone());
+    flusher.set_tracer(Arc::<Watch>::clone(&watch));
     for flag in ["a", "b", "c"] {
         count(&ledger, "tenant", flag, 10);
     }

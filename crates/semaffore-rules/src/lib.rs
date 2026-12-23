@@ -18,7 +18,8 @@ pub mod version;
 pub use ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
 pub use context::EvalContext;
 pub use eval::{
-    EvalError, Match, NoSegments, SegmentLookup, SegmentReport, SegmentState, subject_of,
+    EvalError, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
+    subject_of,
 };
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};

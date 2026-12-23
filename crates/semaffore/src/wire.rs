@@ -302,7 +302,7 @@ async fn build_valkey(
         store: Some(BuiltStore {
             read_only: store.read_only_endpoint(),
             prefix: valkey.key_prefix.clone(),
-            awaited: store.clone(),
+            awaited: Arc::<ValkeyStore>::clone(&store),
             store,
             wait,
         }),

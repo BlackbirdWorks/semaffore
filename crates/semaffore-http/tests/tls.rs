@@ -183,7 +183,7 @@ mod rows {
             .await
             .expect("identity");
         let waiter = Arc::new(ManualWaiter::new());
-        let tls = TlsListener::new(identity, waiter.clone())
+        let tls = TlsListener::new(identity, Arc::<ManualWaiter>::clone(&waiter))
             .with_handshake_timeout(handshake)
             .with_max_pending_handshakes(NonZeroUsize::new(pending).expect("a count"));
         let failures = tls.failures();

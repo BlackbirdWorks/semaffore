@@ -16,6 +16,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_rules::SegmentLookup;
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
 use tokio::sync::Notify;
 
@@ -26,7 +27,7 @@ const TWO: &str = "segments:
 const ONE: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n";
 
 fn shared<S: Store + 'static>(store: &Arc<S>) -> Arc<dyn Store> {
-    store.clone()
+    Arc::<S>::clone(store)
 }
 
 fn key_of(name: &str) -> String {
@@ -46,14 +47,14 @@ fn announced(version: i64) -> MetaRead {
 fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
+        states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
         stores: stores
             .iter()
             .map(|(name, store)| ((*name).to_owned(), Arc::clone(store)))
             .collect::<BTreeMap<_, _>>(),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
     };
@@ -223,14 +224,10 @@ async fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
-async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
-        unread = unread.saturating_add(
-            segments
-                .watch_pass(&connection, semaffore_core::segments::Due::ALL)
-                .await,
-        );
+        unread = unread.saturating_add(segments.watch_pass(&connection, Due::ALL).await);
     }
     unread.saturating_add(segments.refresh().await)
 }
@@ -267,7 +264,9 @@ async fn stale_of(segments: &Segments) -> bool {
     segments
         .prefetch(&[("sa", "alice")])
         .await
-        .stale("sa", Some(&alice))
+        .answer("sa", Some(&alice))
+        .status
+        == SegmentStatus::Stale
 }
 
 #[tokio::test]
@@ -288,7 +287,7 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), slow)]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
     };
@@ -336,7 +335,7 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(&store))]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
     };

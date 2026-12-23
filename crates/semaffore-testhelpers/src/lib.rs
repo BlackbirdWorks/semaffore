@@ -407,12 +407,12 @@ impl Source for FailingSource {
 #[derive(Default)]
 pub struct MemoryUsageSink {
     batches: Mutex<Vec<Vec<UsageRecord>>>,
-    script: Mutex<std::collections::VecDeque<Result<(), UsageError>>>,
+    script: Mutex<VecDeque<Result<(), UsageError>>>,
     /// The answers of `settle`, in order; `NotApplied` when empty.
-    settlements: Mutex<std::collections::VecDeque<Settlement>>,
+    settlements: Mutex<VecDeque<Settlement>>,
     /// The batches that were applied although the answer was lost (`Lost` in the script applies when it is listed
     /// here by `applied_on_loss`).
-    applied_on_loss: std::sync::atomic::AtomicBool,
+    applied_on_loss: AtomicBool,
     settled: AtomicU64,
     abandoned: AtomicU64,
 }
@@ -436,8 +436,7 @@ impl MemoryUsageSink {
 
     /// A scripted `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
     pub fn apply_when_lost(&self) {
-        self.applied_on_loss
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.applied_on_loss.store(true, Ordering::SeqCst);
     }
 
     /// How many times `settle` was asked.
@@ -484,9 +483,7 @@ impl UsageSink for MemoryUsageSink {
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
         let lost_and_applied = matches!(answer, Err(UsageError::Lost(_)))
-            && self
-                .applied_on_loss
-                .load(std::sync::atomic::Ordering::SeqCst);
+            && self.applied_on_loss.load(Ordering::SeqCst);
         if answer.is_ok() || lost_and_applied {
             lock(&self.batches).push(records.to_vec());
         }

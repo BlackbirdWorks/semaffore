@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
+use semaffore_rules::{
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
+};
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
 use crate::state::{FlagSetState, SegmentsHandle};
@@ -19,16 +21,15 @@ use serde_json::Value;
 struct Unprovided;
 
 impl SegmentLookup for Unprovided {
-    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
-        SegmentState::NotMember
-    }
-
-    fn unconfigured(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
-    }
-
-    fn asked(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
+    fn answer(&self, _segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: if subject.and_then(segment_id).is_some() {
+                SegmentStatus::NotConfigured
+            } else {
+                SegmentStatus::None
+            },
+        }
     }
 }
 
@@ -184,10 +185,11 @@ pub async fn evaluate_many_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Vec<(&'a str, Outcome<'a>)> {
+    // a list is walked itself, not the whole flag set; both are ordered by key
     let chosen = || {
-        set.flags
-            .iter()
-            .filter(|(key, _)| wanted.is_empty() || wanted.contains(*key))
+        let all = wanted.is_empty().then(|| set.flags.iter());
+        let listed = wanted.iter().filter_map(|key| set.flags.get_key_value(key));
+        all.into_iter().flatten().chain(listed)
     };
     let keys = chosen().map(|(key, _)| key.as_str());
     let batches = Batches::gather(set, (!wanted.is_empty()).then_some(keys), ctx, span).await;

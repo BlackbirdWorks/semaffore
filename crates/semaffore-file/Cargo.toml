@@ -9,15 +9,15 @@ license.workspace = true
 
 [dependencies]
 semaffore-core = { path = "../semaffore-core" }
-tokio = { version = "1", features = ["fs", "io-util"] }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 base64 = { workspace = true }
 jiff = { workspace = true, features = ["serde"] }
 semaffore-config = { path = "../semaffore-config" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 yaml_serde = { workspace = true }
-sha2 = "0.11"
-tracing = "0.1"
+sha2.workspace = true
+tracing.workspace = true
 cap-std = "3"
 # constants only (open flags and error numbers), no unsafe: std and cap-std expose neither, and std itself is built on this crate
 libc = "0.2.192"
@@ -29,4 +29,4 @@ workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 proptest.workspace = true
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
