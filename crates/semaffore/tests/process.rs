@@ -357,6 +357,12 @@ fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
 /// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay.
 #[test]
 fn a_request_is_in_the_exported_request_duration_metric() {
+    for tls in [false, true] {
+        request_duration_over(tls);
+    }
+}
+
+fn request_duration_over(tls: bool) {
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
     let (exports, exported) = mpsc::channel();
@@ -366,27 +372,49 @@ fn a_request_is_in_the_exported_request_duration_metric() {
             let _ = exports.send(export(&mut stream));
         }
     });
-    let port = free_port();
+    let (port, ops) = (free_port(), free_port());
     let site = Site::new(port, &shutdown("0s"));
+    let pair = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let (cert, key) = (
+        site.dir.path().join("tls.crt"),
+        site.dir.path().join("tls.key"),
+    );
+    std::fs::write(&cert, pair.cert.pem()).unwrap();
+    std::fs::write(&key, pair.signing_key.serialize_pem()).unwrap();
+    let api = if tls {
+        format!(
+            ", tls: {{certFile: \"{}\", keyFile: \"{}\"}}",
+            cert.display(),
+            key.display()
+        )
+    } else {
+        String::new()
+    };
     let tracing = format!("observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n");
-    site.write(&format!(
-        "{}{tracing}",
-        site.bootstrap(port, &shutdown("0s"))
-    ));
+    // the probes stay in cleartext on the operations listener
+    let listeners = site.bootstrap(port, &shutdown("0s")).replace(
+        &format!("address: \"127.0.0.1:{port}\"}}\n"),
+        &format!(
+            "address: \"127.0.0.1:{port}\"{api}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+        ),
+    );
+    site.write(&(listeners + &tracing));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
-    assert!(ready(&mut relay, port), "{}", relay.output());
+    assert!(ready(&mut relay, ops), "{}", relay.output());
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
-    write!(
-        stream,
-        "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
-         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
-    )
-    .unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
+    let request = "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+    let answer = if tls {
+        over_tls(stream, pair.cert.der().clone(), request)
+    } else {
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
     let code: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
     // the stop flushes the metrics
     relay.signal("TERM");
@@ -407,7 +435,7 @@ fn a_request_is_in_the_exported_request_duration_metric() {
     );
     let want: [(&str, &str); 5] = [
         ("http.request.method", "POST"),
-        ("url.scheme", "http"),
+        ("url.scheme", if tls { "https" } else { "http" }),
         ("network.protocol.name", "http"),
         ("network.protocol.version", "1.1"),
         ("http.route", "/ofrep/v1/evaluate/flags/{flagKey}"),
@@ -430,6 +458,34 @@ fn a_request_is_in_the_exported_request_duration_metric() {
         "status {code} is not in the export"
     );
     assert!(!holds(&metrics, b"error.type"), "Go sets no error.type");
+    // Go names the server only by a configured name, and the relay configures none
+    for absent in [b"server.address".as_slice(), b"server.port"] {
+        assert!(!holds(&metrics, absent), "the request names no server");
+    }
+}
+
+/// The answer to one request over TLS, to a relay whose certificate is `trusted`.
+fn over_tls(
+    stream: TcpStream,
+    trusted: rustls::pki_types::CertificateDer<'static>,
+    request: &str,
+) -> String {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(trusted).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let session = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
+    let mut stream = rustls::StreamOwned::new(session, stream);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    // the relay may close without a TLS close notice: what was read is the answer
+    let _ = stream.read_to_string(&mut answer);
+    answer
 }
 
 fn holds(bytes: &[u8], want: &[u8]) -> bool {

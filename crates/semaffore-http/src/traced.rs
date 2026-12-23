@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+use crate::listen::OverTls;
 use crate::server::{Panicked, route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
@@ -192,6 +193,7 @@ where
             client: client.as_deref(),
             user_agent: shown_agent.as_deref(),
             http_version: version_text(request.version()),
+            tls: request.extensions().get::<OverTls>().is_some(),
             traceparent: text("traceparent"),
             tracestate: text("tracestate"),
         };

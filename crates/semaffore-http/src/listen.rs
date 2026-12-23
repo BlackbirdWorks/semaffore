@@ -1248,6 +1248,10 @@ where
     }
 }
 
+/// In the extensions of each request that came over TLS.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OverTls;
+
 /// An accepted connection ready to be served: its stream, its peer, and whether TLS already settled HTTP/2.
 struct Conn<I> {
     stream: I,
@@ -1276,6 +1280,8 @@ where
         mut drained,
         no_delay,
     } = served;
+    // `h2` is settled only by a TLS handshake
+    let tls = h2.is_some();
     let active = Arc::new(Requests::new());
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
@@ -1308,6 +1314,9 @@ where
                 })
             });
             request.extensions_mut().insert(ConnectInfo(peer));
+            if tls {
+                request.extensions_mut().insert(OverTls);
+            }
             if let Some(no_delay) = no_delay {
                 request.extensions_mut().insert(no_delay);
             }

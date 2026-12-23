@@ -6,6 +6,13 @@ use std::borrow::Cow;
 
 /// The simple lower case of one character: a character whose full lower case is several characters keeps its simple
 /// mapping, which is `i` for U+0130.
+///
+/// ```
+/// use semaffore_rules::fold::lower_char;
+///
+/// assert_eq!(lower_char('A'), 'a');
+/// assert_eq!(lower_char('\u{130}'), 'i');
+/// ```
 #[must_use]
 pub fn lower_char(c: char) -> char {
     if c == '\u{130}' {

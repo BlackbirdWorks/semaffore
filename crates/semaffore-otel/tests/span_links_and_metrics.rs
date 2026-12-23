@@ -58,6 +58,7 @@ fn start_request<'a>(method: &'a str, route: Option<&'a str>, path: &'a str) -> 
         client: None,
         user_agent: None,
         http_version: "1.1",
+        tls: false,
         traceparent: None,
         tracestate: None,
     }
@@ -390,6 +391,98 @@ fn http_server_request_duration_metric_records_route_and_status() {
             "{}: raw flag key leaked into metric attributes",
             case.name
         );
+        let _ = meter_provider.shutdown();
+    }
+}
+
+/// semaphore: the scheme of the span and of the metric is that of the connection, the span leaves the default port of
+/// the scheme out, and the metric has no server address or port (the relay configures no server name).
+#[test]
+fn the_url_scheme_follows_the_connection_and_the_metric_names_no_server() {
+    struct Case {
+        name: &'static str,
+        tls: bool,
+        host: &'static str,
+        want_scheme: &'static str,
+        want_port: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "cleartext, its default port",
+            tls: false,
+            host: "relay.local:80",
+            want_scheme: "http",
+            want_port: None,
+        },
+        Case {
+            name: "cleartext, the TLS port",
+            tls: false,
+            host: "relay.local:443",
+            want_scheme: "http",
+            want_port: Some("443"),
+        },
+        Case {
+            name: "TLS, its default port",
+            tls: true,
+            host: "relay.local:443",
+            want_scheme: "https",
+            want_port: None,
+        },
+        Case {
+            name: "TLS, the cleartext port",
+            tls: true,
+            host: "relay.local:80",
+            want_scheme: "https",
+            want_port: Some("80"),
+        },
+    ];
+    for case in cases {
+        let span_exporter = InMemorySpanExporter::default();
+        let metric_exporter = InMemoryMetricExporter::default();
+        let reader = PeriodicReader::builder(metric_exporter.clone()).build();
+        let meter_provider = SdkMeterProvider::builder().with_reader(reader).build();
+        let tracer = OtelTracer::with_simple_exporter(&settings(None), span_exporter.clone())
+            .with_meter_provider(&meter_provider);
+
+        let mut span = tracer.server(&ServerStart {
+            host: case.host,
+            tls: case.tls,
+            ..start_request("GET", Some("/info"), "/info")
+        });
+        span.finish(SpanEnd {
+            status: Some(200),
+            ..SpanEnd::default()
+        });
+        meter_provider.force_flush().unwrap();
+
+        let spans = span_exporter.get_finished_spans().unwrap();
+        let span = span_attrs(&spans[0]);
+        assert_eq!(
+            span.get("url.scheme").map(String::as_str),
+            Some(case.want_scheme),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            span.get("server.port").map(String::as_str),
+            case.want_port,
+            "{}",
+            case.name
+        );
+        let found = collect_duration_points(&metric_exporter, case.name);
+        let want = attr_map(
+            [
+                ("http.request.method", "GET"),
+                ("url.scheme", case.want_scheme),
+                ("network.protocol.name", "http"),
+                ("network.protocol.version", "1.1"),
+                ("http.route", "/info"),
+                ("http.response.status_code", "200"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        assert_eq!(found[0].3, want, "{}", case.name);
         let _ = meter_provider.shutdown();
     }
 }

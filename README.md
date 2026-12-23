@@ -34,6 +34,8 @@ ported and tested against semaphore's own documents. There is no server yet.
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- A `trim-lower` segment id is lowercased with the Unicode tables of the Rust toolchain: 20 recently added letters are
+  lowercased here and left as they are by semaphore, so an id with one of them is looked up under another key.
 
 ## Build, test, lint
 
