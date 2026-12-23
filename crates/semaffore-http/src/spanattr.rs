@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use axum::http::HeaderMap;
 use semaffore_config::{Flag, check_span_header};
 use semaffore_core::trace::{Attr, Child};
-use serde_json::{Map, Value};
+use semaffore_eval::Outcome;
+use serde_json::Value;
 
 /// The longest value of a span attribute: a longer one is cut on a character boundary.
 const MAX_VALUE_BYTES: usize = 256;
@@ -86,7 +87,7 @@ impl SpanEntries {
         span: &mut Child,
         headers: &HeaderMap,
         flag: Option<&Flag>,
-        metadata: &Map<String, Value>,
+        outcome: &Outcome<'_>,
     ) {
         if !span.is_on() {
             return;
@@ -108,7 +109,12 @@ impl SpanEntries {
             if key.is_empty() || !seen.insert(key.as_str()) {
                 continue;
             }
-            if let Some(value) = metadata.get(key).and_then(scalar) {
+            // the rule name is not in the flag's metadata, and takes the place of a flag entry of that name
+            let value = match outcome.evaluated_rule_name() {
+                Some(name) if key == "evaluatedRuleName" => Some(Attr::Str(name.to_owned())),
+                Some(_) | None => outcome.metadata.get(key).and_then(scalar),
+            };
+            if let Some(value) = value {
                 span.set_named(&format!("flagEvaluation.metadata.{key}"), value);
             }
         }

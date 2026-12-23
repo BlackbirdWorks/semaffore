@@ -17,6 +17,8 @@ mod key_auth;
 #[cfg(test)]
 mod loader;
 #[cfg(test)]
+mod metadata;
+#[cfg(test)]
 mod null_keys;
 #[cfg(test)]
 mod reload;

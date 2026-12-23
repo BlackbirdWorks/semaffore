@@ -117,31 +117,31 @@ impl Batches {
 }
 
 /// Evaluates one flag of a set; `None` when the set has no such flag. One segment prefetch for the flag.
-pub async fn evaluate_one(
-    set: &FlagSetState,
+pub async fn evaluate_one<'a>(
+    set: &'a FlagSetState,
     key: &str,
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
-) -> Option<Outcome> {
+) -> Option<Outcome<'a>> {
     evaluate_one_in(set, key, ctx, clock, &mut Child::default()).await
 }
 
 /// [`evaluate_one`] under the span of the evaluation: the segment lookups are its children and it gets the counts of
 /// the cache and the store.
-pub async fn evaluate_one_in(
-    set: &FlagSetState,
+pub async fn evaluate_one_in<'a>(
+    set: &'a FlagSetState,
     key: &str,
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
-) -> Option<Outcome> {
+) -> Option<Outcome<'a>> {
     let flag = set.flags.get(key)?;
     let batches = Batches::gather(set, [key], ctx, span).await;
     let outcome = evaluate(
         flag,
         key,
         ctx,
-        EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
+        EvalInputs::new(clock, batches.lookup(set, key)),
     );
     set.failures.note(&set.name, key, &outcome.rule_failures);
     Some(outcome)
@@ -154,7 +154,7 @@ pub async fn evaluate_many<'a>(
     wanted: &std::collections::BTreeSet<String>,
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
-) -> Vec<(&'a str, Outcome)> {
+) -> Vec<(&'a str, Outcome<'a>)> {
     evaluate_many_in(set, wanted, ctx, clock, &mut Child::default()).await
 }
 
@@ -165,7 +165,7 @@ pub async fn evaluate_many_in<'a>(
     ctx: &Context,
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
-) -> Vec<(&'a str, Outcome)> {
+) -> Vec<(&'a str, Outcome<'a>)> {
     let chosen = || {
         set.flags
             .iter()
@@ -183,7 +183,7 @@ pub async fn evaluate_many_in<'a>(
             flag,
             key,
             ctx,
-            EvalInputs::new(clock, &set.queries, batches.lookup(set, key)),
+            EvalInputs::new(clock, batches.lookup(set, key)),
         );
         set.failures.note(&set.name, key, &outcome.rule_failures);
         (key.as_str(), outcome)

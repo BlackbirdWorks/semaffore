@@ -180,6 +180,6 @@ async fn a_new_source_and_store_load_and_evaluate() {
             ..Context::default()
         };
         let outcome = evaluate_one(set, "f", &context, clock).await.unwrap();
-        assert_eq!(outcome.value, Some(want), "{user}");
+        assert_eq!(outcome.value.as_deref(), Some(&want), "{user}");
     }
 }

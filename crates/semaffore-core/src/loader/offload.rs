@@ -48,6 +48,11 @@ impl<K: PartialEq, T: Send + 'static> Offload<K, T> {
     }
 }
 
+/// Run `job` on a blocking thread and wait for it. A panic of the job goes on in the caller.
+pub(super) async fn run_blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    resume(spawn_logged(job).await).await
+}
+
 /// Run `job` on a blocking thread. Its panic is logged there, as nothing may wait for the task any more; the payload is
 /// left out, it can quote the document.
 fn spawn_logged<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
