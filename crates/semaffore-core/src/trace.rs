@@ -118,6 +118,8 @@ pub struct ServerStart<'a> {
     pub user_agent: Option<&'a str>,
     /// The HTTP version, as `1.1`.
     pub http_version: &'a str,
+    /// Whether the request came over TLS, which the relay ended (the `url.scheme` is then `https`).
+    pub tls: bool,
     /// The incoming `traceparent`.
     pub traceparent: Option<&'a str>,
     /// The incoming `tracestate`.

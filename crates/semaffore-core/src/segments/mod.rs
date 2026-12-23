@@ -23,6 +23,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_rules::fold;
 use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, subject_of,
 };
@@ -99,22 +100,33 @@ pub fn meta_key(prefix: &str, name: &str) -> String {
     format!("{prefix}{{{name}}}:meta")
 }
 
-/// The id as it is cached and looked up. `None` is an id that has no key (invalid UTF-8 is impossible in a Rust
-/// string, so only an empty id after trimming); `Err` is a key longer than `max` bytes.
+/// The id as it is cached and looked up (semaphore `resolver.KeyWithin`): `trim-lower` trims the Unicode white space
+/// and lower-cases rune by rune, see [`fold`].
 ///
 /// # Errors
 /// [`TooLong`] when the normalised id is over `max` bytes (`max` 0 means no limit).
 pub fn normalize_id(norm: Normalize, id: &str, max: usize) -> Result<String, TooLong> {
-    let out = match norm {
+    let over = |len: usize| max > 0 && len > max;
+    match norm {
         // checked first: an id over the limit comes from the request and is not copied
-        Normalize::None if max > 0 && id.len() > max => return Err(TooLong),
-        Normalize::None => id.to_owned(),
-        Normalize::TrimLower => id.trim().to_lowercase(),
-    };
-    if max > 0 && out.len() > max {
-        return Err(TooLong);
+        Normalize::None if over(id.len()) => Err(TooLong),
+        Normalize::None => Ok(id.to_owned()),
+        Normalize::TrimLower => {
+            let trimmed = id.trim();
+            // lowercasing changes the length both ways, so the lowercased length is counted before the copy
+            let mut len = 0_usize;
+            let too_long = max > 0
+                && trimmed.chars().map(fold::lower_char).any(|c| {
+                    len = len.saturating_add(c.len_utf8());
+                    over(len)
+                });
+            if too_long {
+                Err(TooLong)
+            } else {
+                Ok(fold::lower(trimmed))
+            }
+        }
     }
-    Ok(out)
 }
 
 /// An id longer than the limit: it is not a member and is never sent to the store.
