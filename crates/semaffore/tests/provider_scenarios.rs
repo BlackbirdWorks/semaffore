@@ -1,0 +1,909 @@
+//! The scenarios and sequences the Go relay shares with its provider suites, run over raw HTTP against the built
+//! binary. The files under `provider_tests/` are copies (see `provider_tests/copy.sh`); this is the port of the Go
+//! runner `openfeature/provider_tests/ofrep-conformance`.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use reqwest::{StatusCode, Url};
+use semaffore_testhelpers::{free_port, signal_target, wait_until};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+/// The public test key of the scenario files, which hold [`PLACEHOLDER`] in its place.
+const SCENARIO_KEY_B64: &str = "YXV0aG9yaXplZF90b2tlbg==";
+const PLACEHOLDER: &str = "__SCENARIO_API_KEY__";
+const BOUND: Duration = Duration::from_secs(20);
+const TICK: Duration = Duration::from_millis(50);
+/// Ends a request a stalled relay never answers: a guard against a hang, not an expectation.
+const REQUEST_BOUND: Duration = Duration::from_secs(30);
+
+const SCENARIOS: usize = 36;
+const SEQUENCES: usize = 14;
+/// Request, publish and stream steps of all sequences.
+const STEPS: (usize, usize, usize) = (63, 11, 9);
+
+/// The sequences that need the change stream, which this relay does not serve. Their `connect` steps are not run, an
+/// `event` step is replaced by the date of the last publish and a made up tag, and where they expect `eventStreams`
+/// the response must have none.
+const NOT_SERVED: [&str; 4] = [
+    "a replica that is behind answers a change-triggered refetch from the new configuration",
+    "a replica that is behind, notified with the date only",
+    "the event stream loop: connect, change, notification, refetch",
+    "a keyless flag set follows the same loop",
+];
+
+/// A client whose every request, the body read included, ends at [`REQUEST_BOUND`].
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(REQUEST_BOUND)
+        .build()
+        .unwrap()
+}
+
+fn shared(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../provider_tests")
+        .join(path)
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(shared(path)).unwrap()
+}
+
+fn parsed<T: DeserializeOwned>(path: &str) -> T {
+    serde_json::from_str(&read(path)).unwrap()
+}
+
+fn scenario_key() -> String {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(SCENARIO_KEY_B64)
+        .unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    #[serde(rename = "repository")]
+    _repository: String,
+    commit: String,
+    #[serde(rename = "rewritten")]
+    _rewritten: String,
+    files: BTreeMap<String, String>,
+}
+
+/// Every file below `dir`, as a path relative to `provider_tests/`.
+fn files_below(dir: &str, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(shared(dir)).unwrap() {
+        let entry = entry.unwrap();
+        let path = format!("{dir}/{}", entry.file_name().to_str().unwrap());
+        if entry.file_type().unwrap().is_dir() {
+            files_below(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn copied_files_are_as_source_json_records_them() {
+    let source: Source = parsed("SOURCE.json");
+    assert_eq!(source.commit.len(), 40, "commit");
+
+    let mut copied = vec!["bootstrap.yaml".to_owned()];
+    files_below("ofrep-scenarios", &mut copied);
+    copied.sort();
+    let listed: Vec<String> = source.files.keys().cloned().collect();
+    assert_eq!(copied, listed, "files in SOURCE.json");
+
+    let key = scenario_key();
+    for (path, want) in &source.files {
+        let text = read(path);
+        let mut digest = String::new();
+        for byte in Sha256::digest(text.as_bytes()) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        assert_eq!(&digest, want, "{path} was edited: copy it again");
+        assert!(!text.contains(&key), "{path} holds the plain test key");
+    }
+}
+
+/// The relay process, with its store and output in a directory of its own.
+struct Relay {
+    child: Child,
+    api: String,
+    log: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Relay {
+    /// Start the relay with `provider_tests/bootstrap.yaml` over the file store `store`, and wait until it is ready.
+    async fn start(store: &Path, poll: &str, admin_keys: &[String]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, ops) = (
+            format!("127.0.0.1:{}", free_port()),
+            format!("127.0.0.1:{}", free_port()),
+        );
+        let mut config = read("bootstrap.yaml");
+        let replacements = [
+            // the copied file has the `:port` form, which this relay does not listen on yet
+            (r#"address: ":1031""#, format!(r#"address: "{api}""#)),
+            (r#"address: ":2031""#, format!(r#"address: "{ops}""#)),
+            (
+                "path: ./openfeature/provider_tests/store",
+                format!("path: {}", store.display()),
+            ),
+            ("pollInterval: 1s", format!("pollInterval: {poll}")),
+        ];
+        for (from, to) in replacements {
+            assert_eq!(config.matches(from).count(), 1, "bootstrap.yaml: {from}");
+            config = config.replace(from, &to);
+        }
+        if !admin_keys.is_empty() {
+            writeln!(config, "auth:\n  adminKeys: [{}]", admin_keys.join(", ")).unwrap();
+        }
+        let path = dir.path().join("bootstrap.yaml");
+        std::fs::write(&path, config).unwrap();
+
+        let log = dir.path().join("relay.log");
+        let file = File::create(&log).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_semaffore"));
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with("SEMAPHORE_") || name.starts_with("OTEL_"))
+            {
+                command.env_remove(name);
+            }
+        }
+        let child = command
+            .env("SEMAPHORE_CONFIG", &path)
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file))
+            .spawn()
+            .unwrap();
+        let mut relay = Self {
+            child,
+            api: format!("http://{api}"),
+            log,
+            _dir: dir,
+        };
+
+        let client = http_client();
+        let ready = wait_until(TICK, BOUND, async || {
+            if relay.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            // another process may hold a port this one failed to bind: its own log lines first
+            let logged = std::fs::read_to_string(&relay.log).unwrap();
+            [&api, &ops]
+                .iter()
+                .all(|address| logged.contains(&format!(r#""address":"{address}""#)))
+                && client
+                    .get(format!("http://{ops}/readyz"))
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status() == StatusCode::OK)
+        })
+        .await;
+        assert!(
+            ready && relay.child.try_wait().unwrap().is_none(),
+            "relay not ready:\n{}",
+            std::fs::read_to_string(&relay.log).unwrap()
+        );
+        relay
+    }
+
+    /// SIGTERM, and the relay must end by itself.
+    async fn stop(mut self) {
+        let target = signal_target(self.child.id()).unwrap();
+        let sent = Command::new("kill")
+            .args(["-TERM", &target.to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success(), "kill");
+        let ended = wait_until(TICK, BOUND, async || {
+            self.child.try_wait().unwrap().is_some()
+        })
+        .await;
+        assert!(ended, "the relay did not end on SIGTERM and was killed");
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Answer {
+    status: u16,
+    etag: Option<String>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn object(&self) -> Map<String, Value> {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+/// One evaluation: the bulk route, or the route of the flag `single`.
+struct Call<'a> {
+    base: &'a str,
+    single: Option<&'a str>,
+    key: &'a str,
+    context: &'a Value,
+    if_none_match: Option<String>,
+    query: Vec<(String, String)>,
+}
+
+impl Call<'_> {
+    async fn send(&self, client: &reqwest::Client) -> Answer {
+        let mut url = Url::parse(self.base).unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .extend(["ofrep", "v1", "evaluate", "flags"])
+            .extend(self.single);
+        for (name, value) in &self.query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+        let mut request = client
+            .post(url)
+            .header("content-type", "application/json")
+            .body(json!({ "context": self.context }).to_string());
+        if !self.key.is_empty() {
+            request = request.header("x-api-key", self.key);
+        }
+        if let Some(tag) = &self.if_none_match {
+            request = request.header("if-none-match", tag);
+        }
+        let response = request.send().await.unwrap();
+        Answer {
+            status: response.status().as_u16(),
+            etag: response
+                .headers()
+                .get("etag")
+                .map(|tag| tag.to_str().unwrap().to_owned()),
+            body: response.bytes().await.unwrap().to_vec(),
+        }
+    }
+}
+
+/// The items of a bulk answer by flag key.
+fn items(body: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
+    body.get("flags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|item| (item["key"].as_str().unwrap().to_owned(), item.clone()))
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioFile {
+    #[serde(rename = "description")]
+    _description: String,
+    scenarios: Vec<Scenario>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Scenario {
+    name: String,
+    flag: String,
+    context: Value,
+    status: u16,
+    body: Map<String, Value>,
+    #[serde(default)]
+    absent: Vec<String>,
+    #[serde(default)]
+    metadata: Map<String, Value>,
+    #[serde(default)]
+    absent_metadata: Vec<String>,
+    bulk: Bulk,
+    #[serde(rename = "source")]
+    _source: Origin,
+    #[serde(rename = "basis")]
+    _basis: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Bulk {
+    Same,
+    Error,
+    Omitted,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Origin {
+    Spec,
+    Provider,
+    Relay,
+}
+
+/// What `scenario` expects of one result and `got` does not have.
+fn field_failures(got: &Map<String, Value>, scenario: &Scenario) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (field, want) in &scenario.body {
+        if got.get(field) != Some(want) {
+            failures.push(format!("{field}: want {want}, got {:?}", got.get(field)));
+        }
+    }
+    for field in &scenario.absent {
+        if got.contains_key(field) {
+            failures.push(format!("{field} must be absent"));
+        }
+    }
+    let metadata = got.get("metadata").and_then(Value::as_object);
+    for (name, want) in &scenario.metadata {
+        let found = metadata.and_then(|map| map.get(name));
+        if found != Some(want) {
+            failures.push(format!("metadata {name}: want {want}, got {found:?}"));
+        }
+    }
+    for name in &scenario.absent_metadata {
+        if metadata.is_some_and(|map| map.contains_key(name)) {
+            failures.push(format!("metadata {name} must be absent"));
+        }
+    }
+    failures
+}
+
+/// Where the single answer and the bulk item of the flag differ.
+fn agreement_failures(
+    mut single: Map<String, Value>,
+    item: Option<&Map<String, Value>>,
+    status: u16,
+) -> Vec<String> {
+    let Some(item) = item else {
+        return if status == 404 {
+            Vec::new()
+        } else {
+            vec!["no bulk item".to_owned()]
+        };
+    };
+    if status == 404 {
+        return vec!["a bulk item for a flag that is not found".to_owned()];
+    }
+    // the cacheable keys are a hint of the single evaluation only
+    if let Some(Value::Object(metadata)) = single.get_mut("metadata") {
+        metadata.remove("semaphore_cacheable");
+        metadata.remove("gofeatureflag_cacheable");
+        if metadata.is_empty() {
+            single.remove("metadata");
+        }
+    }
+    let fields: &[&str] = if status == 200 {
+        &["value", "variant", "reason", "metadata"]
+    } else {
+        &["errorCode", "value"]
+    };
+    fields
+        .iter()
+        .filter(|field| single.get(**field) != item.get(**field))
+        .map(|field| format!("single and bulk differ in {field}"))
+        .collect()
+}
+
+/// A copy of the committed store with the key in place of the placeholder.
+fn scenario_store() -> tempfile::TempDir {
+    let store = tempfile::tempdir().unwrap();
+    for path in ["flags/integration.yaml", "flagsets/integration.yaml"] {
+        let to = store.path().join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let text = read(&format!("ofrep-scenarios/store/{path}"));
+        std::fs::write(to, text.replace(PLACEHOLDER, &scenario_key())).unwrap();
+    }
+    store
+}
+
+#[tokio::test]
+async fn every_scenario_single_and_bulk() {
+    let file: ScenarioFile = parsed("ofrep-scenarios/scenarios.json");
+    let store = scenario_store();
+    let relay = Relay::start(store.path(), "1h", &[]).await;
+    let client = http_client();
+    let key = scenario_key();
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for scenario in &file.scenarios {
+        let mut call = Call {
+            base: &relay.api,
+            single: Some(&scenario.flag),
+            key: &key,
+            context: &scenario.context,
+            if_none_match: None,
+            query: Vec::new(),
+        };
+        let single = call.send(&client).await;
+        call.single = None;
+        let bulk = call.send(&client).await;
+        let name = &scenario.name;
+        if single.status != scenario.status || bulk.status != 200 {
+            failures.push(format!(
+                "{name}: status {} (want {}), bulk {}",
+                single.status, scenario.status, bulk.status
+            ));
+            continue;
+        }
+        let answer = single.object();
+        let found = items(&bulk.object());
+        let item = found.get(&scenario.flag);
+        let mut wrong = field_failures(&answer, scenario);
+        wrong.extend(agreement_failures(answer, item, scenario.status));
+        match (&scenario.bulk, item) {
+            (Bulk::Omitted, None) => {}
+            (Bulk::Same, Some(item)) => wrong.extend(field_failures(item, scenario)),
+            (Bulk::Error, Some(item)) => {
+                if item.get("errorCode") != scenario.body.get("errorCode")
+                    || item.contains_key("value")
+                {
+                    wrong.push(format!("bulk error item {item:?}"));
+                }
+            }
+            (Bulk::Omitted, Some(item)) => wrong.push(format!("bulk has the item {item:?}")),
+            (Bulk::Same | Bulk::Error, None) => wrong.push("no bulk item".to_owned()),
+        }
+        failures.extend(wrong.into_iter().map(|what| format!("{name}: {what}")));
+        ran += 1;
+    }
+    relay.stop().await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(ran, SCENARIOS, "scenarios run");
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SequenceFile {
+    #[serde(rename = "description")]
+    _description: String,
+    documents: BTreeMap<String, String>,
+    contexts: BTreeMap<String, Value>,
+    sequences: Vec<Sequence>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sequence {
+    name: String,
+    #[serde(rename = "source")]
+    _source: Origin,
+    #[serde(rename = "basis")]
+    _basis: String,
+    #[serde(default)]
+    relays: BTreeMap<String, RelayOptions>,
+    store: Vec<FlagSet>,
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RelayOptions {
+    poll: Option<String>,
+    #[serde(default)]
+    admin_keys: Vec<String>,
+    /// The relay advertises its change stream: not served here.
+    #[serde(default, rename = "stream")]
+    _stream: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlagSet {
+    name: String,
+    document: String,
+    keys: Vec<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Do {
+    Request,
+    Publish,
+    Connect,
+    Event,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Step {
+    r#do: Do,
+    #[serde(default)]
+    relay: String,
+    #[serde(default)]
+    key: String,
+    single: Option<String>,
+    #[serde(default)]
+    context: String,
+    if_none_match: Option<String>,
+    #[serde(default)]
+    query: BTreeMap<String, String>,
+    save: Option<String>,
+    #[serde(rename = "stream")]
+    _stream: Option<String>,
+    #[serde(default)]
+    store: Vec<FlagSet>,
+    #[serde(default)]
+    expect: Expect,
+    #[serde(default)]
+    eventually: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Expect {
+    #[serde(default)]
+    status: u16,
+    etag: Option<String>,
+    #[serde(default)]
+    empty_body: bool,
+    #[serde(default)]
+    values: BTreeMap<String, Value>,
+    #[serde(default)]
+    reasons: BTreeMap<String, String>,
+    #[serde(default)]
+    flag_metadata: BTreeMap<String, Map<String, Value>>,
+    #[serde(default)]
+    absent: Vec<String>,
+    #[serde(default)]
+    no_value: Vec<String>,
+    error_code: Option<String>,
+    event_streams: Option<Streams>,
+    metadata: Option<Metadata>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Streams {
+    Url,
+    Absent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Metadata {
+    Absent,
+}
+
+/// A file store that a sequence publishes generations to.
+struct LiveStore {
+    dir: tempfile::TempDir,
+    /// Unix seconds of the last publish: the date of the configuration a relay makes of it.
+    published: u64,
+    sets: Vec<String>,
+}
+
+impl LiveStore {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            published: 0,
+            sets: Vec::new(),
+        }
+    }
+
+    /// Write a file aside and rename it, so a relay never reads half of it, dated [`Self::published`].
+    fn put(&self, key: &str, content: &str) {
+        let full = self.dir.path().join(key);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        let aside = full.with_extension("tmp");
+        std::fs::write(&aside, content).unwrap();
+        File::options()
+            .write(true)
+            .open(&aside)
+            .unwrap()
+            .set_modified(
+                UNIX_EPOCH
+                    .checked_add(Duration::from_secs(self.published))
+                    .unwrap(),
+            )
+            .unwrap();
+        std::fs::rename(aside, full).unwrap();
+    }
+
+    fn publish(&mut self, sets: &[FlagSet], documents: &BTreeMap<String, String>) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // two generations are told apart by their dates: each at least a second after the one before
+        self.published = now.max(self.published.saturating_add(1));
+        for set in sets {
+            self.put(
+                &format!("flags/{}.yaml", set.name),
+                &documents[&set.document],
+            );
+        }
+        for set in sets {
+            let name = &set.name;
+            let keys = if set.keys.is_empty() {
+                String::new()
+            } else {
+                format!("apiKeys: [{}]\n", set.keys.join(", "))
+            };
+            self.put(
+                &format!("flagsets/{name}.yaml"),
+                &format!("name: {name}\n{keys}flags:\n  - {{key: flags/{name}.yaml}}\n"),
+            );
+        }
+        for gone in &self.sets {
+            if sets.iter().all(|set| &set.name != gone) {
+                std::fs::remove_file(self.dir.path().join(format!("flagsets/{gone}.yaml")))
+                    .unwrap();
+            }
+        }
+        self.sets = sets.iter().map(|set| set.name.clone()).collect();
+    }
+}
+
+/// A saved response tag, or the fields of a change notification.
+type Saved = BTreeMap<String, BTreeMap<&'static str, String>>;
+
+/// `$name` is the tag of a saved response, `$name.etag` and `$name.lastModified` the fields of an event.
+fn resolve(vars: &Saved, text: &str) -> String {
+    let Some(name) = text.strip_prefix('$') else {
+        return text.to_owned();
+    };
+    let (name, field) = name.split_once('.').unwrap_or((name, "etag"));
+    vars[name][field].clone()
+}
+
+fn etag_failure(got: Option<&str>, want: &str, vars: &Saved) -> Option<String> {
+    let saved = |name: &str| vars[name]["etag"].as_str();
+    let holds = if want == "present" {
+        got.is_some_and(|tag| !tag.is_empty())
+    } else if let Some(name) = want.strip_prefix("same:") {
+        got == Some(saved(name))
+    } else {
+        let name = want.strip_prefix("differs:").unwrap();
+        got.is_some_and(|tag| !tag.is_empty() && tag != saved(name))
+    };
+    (!holds).then(|| format!("ETag {got:?}, want {want}"))
+}
+
+/// What `step` expects and `answer` does not have.
+fn step_failures(
+    answer: &Answer,
+    step: &Step,
+    streams: Option<Streams>,
+    vars: &Saved,
+) -> Vec<String> {
+    let want = &step.expect;
+    if answer.status != want.status {
+        let body = String::from_utf8_lossy(&answer.body);
+        return vec![format!(
+            "status {}, want {}: {body}",
+            answer.status, want.status
+        )];
+    }
+    let mut failures = Vec::new();
+    if want.empty_body && !answer.body.is_empty() {
+        failures.push("the body is not empty".to_owned());
+    }
+    if let Some(tag) = &want.etag {
+        failures.extend(etag_failure(answer.etag.as_deref(), tag, vars));
+    }
+    if answer.body.is_empty() {
+        // no field of the step can be checked: only a step that expects no body passes so
+        if !want.empty_body {
+            failures.push("the body is empty".to_owned());
+        }
+        return failures;
+    }
+    let body = answer.object();
+    let found = step.single.as_ref().map_or_else(
+        || items(&body),
+        |flag| BTreeMap::from([(flag.clone(), body.clone())]),
+    );
+    let field = |flag: &str, name: &str| found.get(flag).and_then(|item| item.get(name));
+    for (flag, value) in &want.values {
+        if field(flag, "value") != Some(value) {
+            failures.push(format!("{flag}: want {value}, got {:?}", found.get(flag)));
+        }
+    }
+    for flag in &want.absent {
+        if found.contains_key(flag) {
+            failures.push(format!("{flag} is in the response"));
+        }
+    }
+    for flag in &want.no_value {
+        if !found.contains_key(flag) || field(flag, "value").is_some_and(|value| !value.is_null()) {
+            failures.push(format!("{flag} is missing or has a value"));
+        }
+    }
+    for (flag, reason) in &want.reasons {
+        if field(flag, "reason").and_then(Value::as_str) != Some(reason) {
+            failures.push(format!("{flag}: want the reason {reason}"));
+        }
+    }
+    if let Some(code) = &want.error_code
+        && body.get("errorCode").and_then(Value::as_str) != Some(code)
+    {
+        failures.push(format!("errorCode, want {code}"));
+    }
+    if matches!(want.metadata, Some(Metadata::Absent)) && body.contains_key("metadata") {
+        failures.push("the response has metadata".to_owned());
+    }
+    for (flag, entries) in &want.flag_metadata {
+        for (name, value) in entries {
+            let got = field(flag, "metadata").and_then(|metadata| metadata.get(name));
+            if got != Some(value) {
+                failures.push(format!("{flag} metadata {name}: want {value}, got {got:?}"));
+            }
+        }
+    }
+    match streams {
+        None => {}
+        Some(Streams::Absent) => {
+            if body.contains_key("eventStreams") {
+                failures.push("the response advertises a stream".to_owned());
+            }
+        }
+        Some(Streams::Url) => failures.push("eventStreams is not served".to_owned()),
+    }
+    failures
+}
+
+#[test]
+fn an_empty_body_passes_only_a_step_that_expects_one() {
+    struct Case {
+        name: &'static str,
+        step: Value,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "flag metadata expected",
+            step: json!({"do": "request", "expect": {"status": 200, "flagMetadata": {"f": {"a": 1}}}}),
+            want: &["the body is empty"],
+        },
+        Case {
+            name: "empty body expected",
+            step: json!({"do": "request", "expect": {"status": 200, "emptyBody": true}}),
+            want: &[],
+        },
+    ];
+    for case in cases {
+        let step: Step = serde_json::from_value(case.step).unwrap();
+        let answer = Answer {
+            status: 200,
+            etag: None,
+            body: Vec::new(),
+        };
+        let got = step_failures(&answer, &step, None, &Saved::new());
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+/// The steps of a run by kind: requests, publishes, stream steps.
+#[derive(Default)]
+struct Ran {
+    requests: usize,
+    publishes: usize,
+    stream: usize,
+}
+
+async fn run_sequence(sequence: &Sequence, file: &SequenceFile, ran: &mut Ran) -> Vec<String> {
+    let not_served = NOT_SERVED.contains(&sequence.name.as_str());
+    let client = http_client();
+    let mut store = LiveStore::new();
+    store.publish(&sequence.store, &file.documents);
+    let default = BTreeMap::from([("a".to_owned(), RelayOptions::default())]);
+    let options = if sequence.relays.is_empty() {
+        &default
+    } else {
+        &sequence.relays
+    };
+    let mut relays = BTreeMap::new();
+    for (name, options) in options {
+        let poll = options.poll.as_deref().unwrap_or("1s");
+        let relay = Relay::start(store.dir.path(), poll, &options.admin_keys).await;
+        relays.insert(name.as_str(), relay);
+    }
+    let mut vars = Saved::new();
+    let mut failures = Vec::new();
+    let mut stream_steps = 0_usize;
+    for (index, step) in sequence.steps.iter().enumerate() {
+        let at = format!("{} [step {index}]", sequence.name);
+        match step.r#do {
+            Do::Publish => {
+                store.publish(&step.store, &file.documents);
+                ran.publishes = ran.publishes.saturating_add(1);
+            }
+            Do::Connect | Do::Event => {
+                assert!(not_served, "{at}: {:?} is not in NOT_SERVED", step.r#do);
+                if let (Do::Event, Some(name)) = (&step.r#do, &step.save) {
+                    let event = BTreeMap::from([
+                        ("etag", "never-published".to_owned()),
+                        ("lastModified", store.published.to_string()),
+                    ]);
+                    vars.insert(name.clone(), event);
+                }
+                stream_steps = stream_steps.saturating_add(1);
+            }
+            Do::Request => {
+                let streams = match step.expect.event_streams {
+                    Some(Streams::Url) if not_served => Some(Streams::Absent),
+                    other => other,
+                };
+                let call = Call {
+                    base: &relays[step.relay.as_str()].api,
+                    single: step.single.as_deref(),
+                    key: &step.key,
+                    context: &file.contexts[&step.context],
+                    if_none_match: step.if_none_match.as_ref().map(|tag| resolve(&vars, tag)),
+                    query: step
+                        .query
+                        .iter()
+                        .map(|(name, value)| (name.clone(), resolve(&vars, value)))
+                        .collect(),
+                };
+                if step.eventually {
+                    // what it still lacks at the bound is reported by the request below
+                    let _ = wait_until(TICK, BOUND, async || {
+                        let answer = call.send(&client).await;
+                        step_failures(&answer, step, streams, &vars).is_empty()
+                    })
+                    .await;
+                }
+                let answer = call.send(&client).await;
+                let wrong = step_failures(&answer, step, streams, &vars);
+                failures.extend(wrong.into_iter().map(|what| format!("{at}: {what}")));
+                if let Some(name) = &step.save {
+                    let tag = answer.etag.unwrap_or_default();
+                    vars.insert(name.clone(), BTreeMap::from([("etag", tag)]));
+                }
+                ran.requests = ran.requests.saturating_add(1);
+            }
+        }
+    }
+    assert!(
+        !not_served || stream_steps > 0,
+        "{} needs no stream: take it out of NOT_SERVED",
+        sequence.name
+    );
+    ran.stream = ran.stream.saturating_add(stream_steps);
+    for relay in relays.into_values() {
+        relay.stop().await;
+    }
+    failures
+}
+
+#[tokio::test]
+async fn every_sequence_step() {
+    let file: SequenceFile = parsed("ofrep-scenarios/sequences.json");
+    for name in NOT_SERVED {
+        assert!(
+            file.sequences.iter().any(|sequence| sequence.name == name),
+            "NOT_SERVED names no sequence: {name}"
+        );
+    }
+    let mut ran = Ran::default();
+    let mut failures = Vec::new();
+    for sequence in &file.sequences {
+        failures.extend(run_sequence(sequence, &file, &mut ran).await);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(file.sequences.len(), SEQUENCES, "sequences");
+    assert_eq!(
+        (ran.requests, ran.publishes, ran.stream),
+        STEPS,
+        "steps run"
+    );
+}
