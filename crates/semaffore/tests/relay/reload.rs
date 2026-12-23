@@ -44,6 +44,8 @@ struct Mem {
     // a key that the listing shows and whose read finds no object (`false`) or an empty one (`true`)
     vanished: Mutex<Option<(&'static str, bool)>>,
     forgotten: Mutex<Vec<String>>,
+    // a key whose read the store denies
+    denied: Mutex<Option<&'static str>>,
 }
 
 impl Mem {
@@ -106,6 +108,9 @@ impl Source for Mem {
             self.gets.fetch_add(1, Ordering::SeqCst);
             if self.throttled.lock().unwrap().as_deref() == Some(key) {
                 return Err(SourceError::Throttled);
+            }
+            if *self.denied.lock().unwrap() == Some(key) {
+                return Err(SourceError::Denied);
             }
             let down = self.down.lock().unwrap().contains(key);
             if down {
@@ -3229,5 +3234,45 @@ async fn a_set_file_gone_after_it_was_refused_for_its_keys() {
         rig.loader.pass().await;
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, served_after, "{name}: gone");
+    }
+}
+
+/// A flag set file that cannot be read after a version refused for its API keys alone keeps the claims of that
+/// version, so the old keys do not serve again: semaphore keeps the claims through an unanswered read
+/// (`Reason.Transient`), and through a refusal of a file that its source names by key (`keepNamed`).
+#[tokio::test]
+async fn a_set_file_that_cannot_be_read_after_it_was_refused_for_its_keys() {
+    let rows = [
+        ("no answer, named by key", None, Some("sets/s.yaml"), false),
+        ("no answer, listed", Some("sets/"), None, false),
+        ("denied, named by key", None, Some("sets/s.yaml"), true),
+    ];
+    for (name, prefix, key, denied) in rows {
+        let mem = Arc::new(Mem::default());
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("sets/s.yaml", SET);
+        let mut rig = rig_at(&mem, prefix, key);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
+        mem.put(
+            "sets/s.yaml",
+            &SET.replace("[reload-key]", "[reload-key, reload-key]"),
+        );
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{name}: bad keys");
+        mem.put("sets/s.yaml", SET);
+        if denied {
+            *mem.denied.lock().unwrap() = Some("sets/s.yaml");
+        } else {
+            mem.down.lock().unwrap().insert("sets/s.yaml".to_owned());
+        }
+        for pass in ["first", "second"] {
+            rig.loader.pass().await;
+            assert_eq!(value(&rig, "f").await, None, "{name}: {pass}");
+        }
+        *mem.denied.lock().unwrap() = None;
+        mem.down.lock().unwrap().clear();
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{name}: read again");
     }
 }

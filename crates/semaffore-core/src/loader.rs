@@ -2629,6 +2629,14 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
+                // semaphore: a read with no answer keeps the claims (`Reason.Transient`), and so does a refusal of a
+                // file named by its key (`keepNamed`); a refused listed file loses them
+                let refusal_drops = err == SourceError::Denied && spec.key.is_none();
+                if let Some(claimed) = claimed.filter(|_| !refusal_drops) {
+                    self.set_read = SetRead::BadKeys;
+                    self.note_set(&id, kind, reason, false);
+                    return Some(claimed);
+                }
                 self.note_set(&id, kind, reason, kept);
                 self.set_read = SetRead::StoreFailed { held: kept };
                 return previous;
