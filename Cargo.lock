@@ -3244,6 +3244,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "lru",
+ "percent-encoding",
  "proptest",
  "rcgen",
  "reqwest",

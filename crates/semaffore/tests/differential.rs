@@ -52,6 +52,11 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["headers", "body"],
         "a control byte in a header: Go answers 400 with `Content-Type: text/plain; charset=utf-8` and the body `400 Bad Request`; hyper answers 400 with no type and no body before any handler runs and has no hook to change it",
     ),
+    (
+        &["limit/context-depth"],
+        &["status", "body"],
+        "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
+    ),
 ];
 
 fn decode(b64: &str) -> String {
@@ -779,6 +784,33 @@ fn corpus() -> Vec<Case> {
             .json(r#"{"context":{"targetingKey":"alice"}}"#),
         );
     }
+    // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
+    let bad = format!("{one}a%ff%e2%82");
+    let context = r#"{"context":{"targetingKey":"u1"}}"#;
+    v.extend([
+        case("route/flag-key-not-utf8-no-key", "POST", &bad).json(context),
+        case("route/flag-key-not-utf8-wrong-key", "POST", &bad)
+            .key(&wrong)
+            .json(context),
+        case("route/flag-key-not-utf8", "POST", &bad)
+            .key(&k)
+            .json(context),
+        case("route/flag-key-not-utf8-bad-body", "POST", &bad)
+            .key(&k)
+            .json("{"),
+        case("route/flag-key-not-utf8-no-context", "POST", &bad)
+            .key(&k)
+            .json("{}"),
+    ]);
+    v.push(ev(
+        "limit/context-depth",
+        "bool-flag",
+        &format!(
+            r#"{{"targetingKey":"u1","deep":{}{}}}"#,
+            "[".repeat(200),
+            "]".repeat(200)
+        ),
+    ));
     for i in 0..50 {
         v.push(ev(
             &format!("rollout/key-{i:02}"),

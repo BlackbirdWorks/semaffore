@@ -2,9 +2,11 @@
 //!
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -12,6 +14,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
 use futures_util::task::AtomicWaker;
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -21,7 +24,7 @@ use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
@@ -61,6 +64,8 @@ const H2_LOCAL_RESETS: usize = 1024;
 /// by default; a bounded value keeps a peer that vanished from holding a task.
 const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
+/// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
+const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +80,8 @@ pub struct Limits {
     /// `net/http`. HTTP/2: per stream, as the `http2` server of Go, which resets the stream; here it is checked each
     /// time the body is polled, so a stream stalled on flow control is not reset by it.
     pub write: Option<Duration>,
-    /// Time a connection may stay silent between two requests.
+    /// Time a connection may stay without a request. HTTP/1.1: up to the first byte of the next one. HTTP/2: counted
+    /// from the end of the last request, whatever other frames arrive; then a GOAWAY and the close.
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
@@ -120,6 +126,7 @@ pub struct TlsListener {
     waiter: Arc<dyn Waiter>,
     interval: Duration,
     handshake_timeout: Duration,
+    max_pending: usize,
     failures: Arc<AtomicU64>,
 }
 
@@ -132,6 +139,7 @@ impl TlsListener {
             waiter,
             interval: DEFAULT_INTERVAL,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            max_pending: MAX_PENDING_HANDSHAKES,
             failures: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -143,22 +151,108 @@ impl TlsListener {
         self
     }
 
-    /// How many handshakes did not complete (a client that is not TLS, that is too slow, or that the configuration
-    /// refuses). The counter is shared: read it while the listener runs.
+    /// How many handshakes may be in progress at once, 1024 without this call. One more waits for a free place; while it
+    /// waits, a handshake that is older than a few seconds is closed to make room.
+    #[must_use]
+    pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
+        self.max_pending = count.get();
+        self
+    }
+
+    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed to make room,
+    /// or that the configuration refuses). The counter is shared: read it while the listener runs.
     #[must_use]
     pub fn failures(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.failures)
     }
 }
 
-/// Handshakes in progress at once on a TLS listener; the next connection waits in the accept queue of the kernel. Go has
-/// no cap and pays in memory instead; here a flood of idle connects can hold every slot for the handshake time, and a
-/// real client waits in the queue meanwhile. The cap is the bound on memory and tasks.
+/// Handshakes in progress at once on a TLS listener, the bound on their memory and tasks; the next connection waits.
+/// Go has no cap and pays in memory instead.
 const MAX_PENDING_HANDSHAKES: usize = 1024;
+
+/// The age from which a handshake gives way to a connection that waits for its place. Long enough for a slow link that
+/// lost a packet (sent again after one second, then after two more), so a burst of real clients waits and none is
+/// closed; far under the handshake timeout, so silent connections do not keep a real client out for long.
+const HANDSHAKE_GRACE: Duration = Duration::from_secs(3);
+
+/// The place of one handshake in the set, free again when it is dropped.
+struct Slot {
+    _place: OwnedSemaphorePermit,
+    /// Told when the handshake has to make room.
+    evicted: oneshot::Receiver<()>,
+}
+
+/// A handshake that holds a place: when it got it, and how to tell it to give it up.
+struct Pending {
+    since: tokio::time::Instant,
+    evict: oneshot::Sender<()>,
+}
+
+/// The handshakes of a listener, oldest first; a sender whose handshake ended is closed.
+struct Handshakes {
+    places: Arc<Semaphore>,
+    max: usize,
+    oldest_first: VecDeque<Pending>,
+}
+
+impl Handshakes {
+    fn new(max: usize) -> Self {
+        let max = max.min(Semaphore::MAX_PERMITS);
+        Self {
+            places: Arc::new(Semaphore::new(max)),
+            max,
+            oldest_first: VecDeque::new(),
+        }
+    }
+
+    /// A place for one more handshake. When all are taken it waits for one, and once the oldest handshake is older than
+    /// [`HANDSHAKE_GRACE`] that one is closed. Safe to drop and call again.
+    async fn admit(&mut self) -> Option<Slot> {
+        loop {
+            if self.oldest_first.len() >= self.max {
+                self.oldest_first
+                    .retain(|pending| !pending.evict.is_closed());
+            }
+            // one is closed at a time: while its place is not yet free, the set is one short of full
+            let due = self
+                .oldest_first
+                .front()
+                .filter(|_| self.oldest_first.len() >= self.max)
+                .and_then(|oldest| oldest.since.checked_add(HANDSHAKE_GRACE));
+            tokio::select! {
+                biased;
+                // the semaphore is never closed
+                place = Arc::clone(&self.places).acquire_owned() => {
+                    let (evict, evicted) = oneshot::channel();
+                    let since = tokio::time::Instant::now();
+                    self.oldest_first.push_back(Pending { since, evict });
+                    return place.ok().map(|place| Slot { _place: place, evicted });
+                }
+                () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)),
+                    if due.is_some() =>
+                {
+                    if let Some(oldest) = self.oldest_first.pop_front() {
+                        // one that ended since the look needs no word
+                        let _ = oldest.evict.send(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A place for the handshake of a TLS connection; none for a cleartext listener.
+async fn admit(handshakes: Option<&mut Handshakes>) -> Option<Slot> {
+    match handshakes {
+        Some(handshakes) => handshakes.admit().await,
+        None => None,
+    }
+}
 
 /// How one accepted connection starts.
 struct Entry {
-    pending: Arc<Semaphore>,
+    max_pending: usize,
     acceptor: TlsAcceptor,
     timeout: Duration,
     failures: Arc<AtomicU64>,
@@ -172,8 +266,9 @@ enum Handshake {
 }
 
 impl Entry {
-    async fn accept(&self, mut stream: TcpStream) -> Handshake {
-        let outcome = tokio::time::timeout(self.timeout, async {
+    async fn accept(&self, mut stream: TcpStream, slot: Slot) -> Handshake {
+        let Slot { _place, evicted } = slot;
+        let handshake = tokio::time::timeout(self.timeout, async {
             let Ok((http, seen)) = speaks_http(&mut stream).await else {
                 return Handshake::Failed;
             };
@@ -187,11 +282,16 @@ impl Entry {
                 .accept(replay)
                 .await
                 .map_or(Handshake::Failed, |tls| Handshake::Done(Box::new(tls)))
-        })
-        .await;
+        });
+        let outcome = tokio::select! {
+            biased;
+            // the listener that stops drops the senders, which is no eviction
+            Ok(()) = evicted => None,
+            outcome = handshake => outcome.ok(),
+        };
         match outcome {
-            Ok(Handshake::Done(tls)) => Handshake::Done(tls),
-            Ok(Handshake::Failed) | Err(_) => {
+            Some(Handshake::Done(tls)) => Handshake::Done(tls),
+            Some(Handshake::Failed) | None => {
                 self.failures.fetch_add(1, Ordering::Relaxed);
                 // nothing of the peer: not its address, not its bytes
                 tracing::debug!("a tls handshake did not complete");
@@ -349,7 +449,7 @@ where
 {
     let config = tls.identity.server_config()?;
     let entry = Arc::new(Entry {
-        pending: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
+        max_pending: tls.max_pending,
         acceptor: TlsAcceptor::from(config),
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
@@ -408,36 +508,21 @@ where
     let (drain, drained) = watch::channel(false);
     let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
+    let mut handshakes = entry
+        .as_ref()
+        .map(|entry| Handshakes::new(entry.max_pending));
+    // an accepted connection that waits for the place of its handshake; the ones after it wait in the kernel
+    let mut waiting = None;
     let mut shutdown = pin!(shutdown);
     loop {
-        // a TLS connection is taken from the queue only when a handshake slot is free
-        let mut slot = match &entry {
-            Some(entry) => tokio::select! {
-                () = &mut shutdown => break,
-                permit = Arc::clone(&entry.pending).acquire_owned() => permit.ok(),
-                Some(_) = connections.join_next() => continue,
-            },
-            None => None,
-        };
         tokio::select! {
             () = &mut shutdown => break,
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if waiting.is_none() => match accepted {
                 Ok((stream, peer)) => {
                     // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
                     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
                     let no_delay = send_without_delay(&stream);
-                    connections.spawn(connection(
-                        stream,
-                        peer,
-                        service.clone(),
-                        entry.clone().zip(slot.take()),
-                        Served {
-                            flight: Arc::clone(&flight),
-                            limits,
-                            drained: drained.clone(),
-                            no_delay,
-                        },
-                    ));
+                    waiting = Some((stream, peer, no_delay));
                 }
                 Err(error) => {
                     // a client that gave up before the accept is not the listener's failure; anything else (no
@@ -456,9 +541,24 @@ where
                     }
                 }
             },
+            slot = admit(handshakes.as_mut()), if waiting.is_some() => {
+                if let Some((stream, peer, no_delay)) = waiting.take() {
+                    connections.spawn(connection(
+                        stream,
+                        peer,
+                        service.clone(),
+                        entry.clone().zip(slot),
+                        Served {
+                            flight: Arc::clone(&flight),
+                            limits,
+                            drained: drained.clone(),
+                            no_delay,
+                        },
+                    ));
+                }
+            }
             Some(_) = connections.join_next() => {}
         }
-        drop(slot);
     }
     drop(listener);
     let _ = drain.send(true);
@@ -492,7 +592,7 @@ async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
     service: S,
-    entry: Option<(Arc<Entry>, OwnedSemaphorePermit)>,
+    entry: Option<(Arc<Entry>, Slot)>,
     served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -513,8 +613,7 @@ async fn connection<S>(
             run(builder, conn, service, served).await;
         }
         Some((entry, slot)) => {
-            let handshake = entry.accept(stream).await;
-            drop(slot);
+            let handshake = entry.accept(stream, slot).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };
@@ -555,6 +654,39 @@ fn builder(mut builder: Builder<TokioExecutor>) -> Builder<TokioExecutor> {
         .keep_alive_interval(H2_PING_INTERVAL)
         .keep_alive_timeout(H2_PING_TIMEOUT);
     builder
+}
+
+/// The body of the 431 of the Go `http2` server.
+const TOO_MANY_HEADERS: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
+
+/// Whether an HTTP/2 request has more header values than `net/http` takes. Go counts the pseudo headers with them, and
+/// the names a `trailer` header announces against a second limit of the same size. HTTP/1.1 is held by hyper.
+fn too_many_header_values<B>(request: &hyper::Request<B>) -> bool {
+    if request.version() != Version::HTTP_2 {
+        return false;
+    }
+    // `:method`, `:scheme`, `:path` and, when sent, `:authority`
+    let mut fields = 3_usize.saturating_add(usize::from(request.uri().authority().is_some()));
+    let mut announced = 0_usize;
+    for (name, value) in request.headers() {
+        if name == header::TRAILER {
+            let names = value.as_bytes().split(|&byte| byte == b',').count();
+            announced = announced.saturating_add(names);
+        } else {
+            fields = fields.saturating_add(1);
+        }
+    }
+    fields > MAX_HEADER_LINES || announced > MAX_HEADER_LINES
+}
+
+fn headers_refused() -> Response {
+    let mut response = Response::new(axum::body::Body::from(TOO_MANY_HEADERS));
+    *response.status_mut() = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
 }
 
 /// The request that was cut by a time limit: the connection is closed and no status is written, as `net/http` does.
@@ -605,6 +737,10 @@ struct Requests {
     /// The reader of the connection: woken when a request ends, so it starts the idle limit even though the socket
     /// has nothing to read.
     reader: AtomicWaker,
+    /// The connection speaks HTTP/2.
+    h2: AtomicBool,
+    /// Told when a request starts or ends and when the connection turns out to be HTTP/2.
+    changed: Notify,
 }
 
 impl Requests {
@@ -616,7 +752,14 @@ impl Requests {
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
+            h2: AtomicBool::new(false),
+            changed: Notify::new(),
         }
+    }
+
+    fn speaks_h2(&self) {
+        self.h2.store(true, Ordering::Release);
+        self.changed.notify_one();
     }
 
     fn arm_write(&self, until: tokio::time::Instant) {
@@ -664,6 +807,7 @@ impl Enter {
     fn new(connection: &Arc<Requests>, listener: &Arc<Flight>) -> Self {
         connection.active.fetch_add(1, Ordering::AcqRel);
         listener.requests.fetch_add(1, Ordering::AcqRel);
+        connection.changed.notify_one();
         Self {
             connection: Arc::clone(connection),
             listener: Arc::clone(listener),
@@ -740,6 +884,7 @@ impl Drop for Enter {
         self.connection.ended.fetch_add(1, Ordering::AcqRel);
         self.listener.requests.fetch_sub(1, Ordering::AcqRel);
         self.connection.reader.wake();
+        self.connection.changed.notify_one();
     }
 }
 
@@ -766,7 +911,7 @@ struct Guarded<S> {
     phase: Phase,
     timer: Pin<Box<Sleep>>,
     /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS, from the first four bytes otherwise. There
-    /// the idle limit holds while no stream is open, and any frame renews it.
+    /// no read deadline holds: the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
     /// The write limit being watched: the marker of its request, and its timer, until the response is flushed.
@@ -779,17 +924,9 @@ const H2_PREFACE_START: &[u8] = b"PRI ";
 
 impl<S> Guarded<S> {
     fn new(inner: S, requests: Arc<Requests>, limits: Limits, h2: Option<bool>) -> Self {
-        let phase = if h2 == Some(true) {
-            Phase::Waiting
+        if h2 == Some(true) {
+            requests.speaks_h2();
         } else {
-            Phase::Reading
-        };
-        let first = if h2 == Some(true) {
-            limits.idle
-        } else {
-            limits.read_header
-        };
-        if phase == Phase::Reading {
             requests.mark_read_from(tokio::time::Instant::now());
         }
         Self {
@@ -797,8 +934,8 @@ impl<S> Guarded<S> {
             requests,
             ended: 0,
             limits,
-            phase,
-            timer: Box::pin(tokio::time::sleep(first)),
+            phase: Phase::Reading,
+            timer: Box::pin(tokio::time::sleep(limits.read_header)),
             h2,
             sniffed: Vec::new(),
             write_seen: 0,
@@ -822,8 +959,8 @@ impl<S> Guarded<S> {
             self.h2 = Some(false);
         } else if seen == H2_PREFACE_START.len() {
             self.h2 = Some(true);
-            self.phase = Phase::Waiting;
             self.requests.read_from.store(0, Ordering::Release);
+            self.requests.speaks_h2();
         }
     }
 
@@ -856,6 +993,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        if self.h2 == Some(true) {
+            return Pin::new(&mut self.inner).poll_read(cx, buf);
+        }
         self.requests.reader.register(cx.waker());
         if self.requests.active.load(Ordering::Acquire) > 0 {
             self.phase = Phase::Busy;
@@ -876,16 +1016,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                         let got = buf.filled().get(before..).unwrap_or_default().to_vec();
                         self.sniff(&got);
                     }
-                    if self.phase == Phase::Waiting {
-                        if self.h2 == Some(true) {
-                            let idle = self.limits.idle;
-                            self.arm(idle);
-                        } else {
-                            self.phase = Phase::Reading;
-                            self.requests.mark_read_from(tokio::time::Instant::now());
-                            let header = self.limits.read_header;
-                            self.arm(header);
-                        }
+                    if self.phase == Phase::Waiting && self.h2 != Some(true) {
+                        self.phase = Phase::Reading;
+                        self.requests.mark_read_from(tokio::time::Instant::now());
+                        let header = self.limits.read_header;
+                        self.arm(header);
                     }
                 }
                 Poll::Ready(read)
@@ -926,6 +1061,29 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Resolves when an HTTP/2 connection has had no request for `limit`; never for HTTP/1.1. The count starts again with
+/// each request that ends, as the idle timer of the Go `http2` server.
+async fn idle_h2(requests: &Requests, limit: Duration) {
+    loop {
+        let changed = requests.changed.notified();
+        if requests.h2.load(Ordering::Acquire) && requests.active.load(Ordering::Acquire) == 0 {
+            let ended = requests.ended.load(Ordering::Acquire);
+            tokio::select! {
+                () = tokio::time::sleep(limit) => {
+                    if requests.active.load(Ordering::Acquire) == 0
+                        && requests.ended.load(Ordering::Acquire) == ended
+                    {
+                        return;
+                    }
+                }
+                () = changed => {}
+            }
+        } else {
+            changed.await;
+        }
     }
 }
 
@@ -983,6 +1141,7 @@ where
     } = served;
     let active = Arc::new(Requests::new());
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
+    let requests = Arc::clone(&active);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
         let mut service = service.clone();
         let entered = Enter::new(&active, &flight);
@@ -999,6 +1158,10 @@ where
             active.arm_write(end);
         }
         async move {
+            if too_many_header_values(&request) {
+                drop(request);
+                return Ok(headers_refused().map(|body| Sent::new(body, entered, until)));
+            }
             let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
             let mut request = request.map(|body| {
                 axum::body::Body::new(Watched {
@@ -1043,6 +1206,18 @@ where
             connection.as_mut().graceful_shutdown();
             if let Err(error) = connection.as_mut().await {
                 tracing::debug!(error = %error, "a connection ended with an error");
+            }
+        }
+        () = idle_h2(&requests, limits.idle) => {
+            // the GOAWAY first, so a request sent at this moment is not lost; then a client that does not leave
+            connection.as_mut().graceful_shutdown();
+            tokio::select! {
+                ended = connection.as_mut() => {
+                    if let Err(error) = ended {
+                        tracing::debug!(error = %error, "a connection ended with an error");
+                    }
+                }
+                () = idle_h2(&requests, H2_GOAWAY_TIMEOUT) => {}
             }
         }
     }
