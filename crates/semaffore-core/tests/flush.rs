@@ -468,8 +468,32 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
 /// The default bound is the Go relay's: four times `maxEventInMemory`, at least 50,000 records.
 #[tokio::test]
 async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
-    // (maxEventInMemory, records owed, dropped)
-    for (max_in_memory, records, dropped) in [(1, 2, 0), (12_501, 50_005, 1)] {
+    struct Case {
+        name: &'static str,
+        max_in_memory: usize,
+        records: usize,
+        want_dropped: i64,
+    }
+    let cases = [
+        Case {
+            name: "under the floor",
+            max_in_memory: 1,
+            records: 2,
+            want_dropped: 0,
+        },
+        Case {
+            name: "over four times the setting",
+            max_in_memory: 12_501,
+            records: 50_005,
+            want_dropped: 1,
+        },
+    ];
+    for case in cases {
+        let Case {
+            max_in_memory,
+            records,
+            ..
+        } = case;
         let ledger = Arc::new(UsageLedger::new());
         let sink = Arc::new(MemoryUsageSink::new());
         let settings = FlushSettings {
@@ -488,7 +512,12 @@ async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
             left = left.saturating_sub(flags.len());
             flusher.flush(&ManualWaiter::new()).await;
         }
-        assert_eq!(flusher.stats().dropped(), dropped, "{max_in_memory}");
+        assert_eq!(
+            flusher.stats().dropped(),
+            case.want_dropped,
+            "{}",
+            case.name
+        );
     }
 }
 

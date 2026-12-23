@@ -1057,11 +1057,12 @@ type FlagFile = (Arc<FlagMap>, Arc<Queries>);
 /// What the flag set being built turned out not to have.
 #[derive(Debug, Default, Clone, Copy)]
 struct Lacks {
-    /// A segments file never loaded.
+    /// A segments file never loaded, or a segments entry could not be listed and no provider is kept.
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
-    /// An entry could not be listed and nothing stands in for any file.
+    /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
+    /// set holds nothing.
     unlisted: bool,
 }
 

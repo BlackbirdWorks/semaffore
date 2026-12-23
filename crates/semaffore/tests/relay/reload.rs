@@ -1678,6 +1678,27 @@ async fn a_set_never_served_is_not_served_while_an_entry_cannot_be_listed() {
     }
 }
 
+/// A served set whose segments prefix is empty has no provider, and keeps what it held when the prefix cannot be
+/// listed: the whole set file has a problem (semaphore `resolvePrefix`, `failPrefix`).
+#[tokio::test]
+async fn a_served_set_with_no_segments_keeps_what_it_held_while_the_prefix_cannot_be_listed() {
+    let mem = segments_bucket();
+    mem.put(
+        "sets/s.yaml",
+        &format!("{SET}segments:\n  - prefix: seg/\n"),
+    );
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "served");
+    *mem.fail_prefix.lock().unwrap() = Some("seg/".to_owned());
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "the old flags");
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "listed again");
+}
+
 /// A flag file that two flag sets name stands in for each with what that set served of it.
 #[tokio::test]
 async fn a_shared_flag_file_stands_in_for_each_set_with_what_it_served() {
