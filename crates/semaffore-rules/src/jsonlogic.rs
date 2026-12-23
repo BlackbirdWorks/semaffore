@@ -8,8 +8,10 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -91,7 +93,8 @@ fn too_deep(error: &serde_json::Error) -> bool {
 /// A compiled JSON Logic query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonLogic {
-    root: Skel,
+    root: Arc<Skel>,
+    nodes: usize,
 }
 
 impl JsonLogic {
@@ -158,13 +161,25 @@ impl JsonLogic {
             terms: Vec::new(),
             binding: has_array_op(&doc),
             fallible: Vec::new(),
+            references: 0,
         };
         let root = if segments {
             compiler.skeleton(&doc, "$", 0)?
         } else {
             Skel::Leaf(compiler.expr(&doc, 0)?)
         };
-        Ok((Self { root }, compiler.terms))
+        let logic = Self {
+            root: Arc::new(root),
+            nodes: compiler.built(),
+        };
+        Ok((logic, compiler.terms))
+    }
+
+    /// What the compiled document holds, in the unit of [`MAX_JSONLOGIC_NODES`]: its nodes, and each place where a
+    /// `filter`, `all`, `some` or `none` refers again to a variable of its rule.
+    #[must_use]
+    pub const fn nodes(&self) -> usize {
+        self.nodes
     }
 
     /// Evaluate with the membership answers of `term`, asked by the index in the terms of [`Self::compile`].
@@ -198,7 +213,7 @@ impl JsonLogic {
 }
 
 /// The logical skeleton of a document that has `inSegment` terms (a document without is one leaf).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Skel {
     Leaf(Expr),
     Term(usize),
@@ -247,7 +262,10 @@ impl Skel {
 }
 
 /// An expression of the document.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Not `Clone`: a tree is built once, and what is needed in a second place is shared, so that a rule cannot make the
+/// compiled form larger than its text.
+#[derive(Debug, PartialEq)]
 enum Expr {
     /// A constant: a scalar, an array of scalars, or an object with several keys (taken as data).
     Lit(Value),
@@ -255,18 +273,8 @@ enum Expr {
     List(Vec<Self>),
     /// An argument of the wrong shape: evaluating it fails, where the Go library panics.
     Fail,
-    /// `{"var": "a.b"}` or `{"var": ["a.b", default]}` with a constant name.
-    Var {
-        path: Vec<String>,
-        default: Option<Box<Self>>,
-        /// The other operands after the name: the library evaluates every operand before the lookup (`getVar`:
-        /// `parseValues`), so a failure in one fails the rule, though only the default is read.
-        extra: Vec<Self>,
-        /// Read from the data around an array operator first (`bindVars`): not for `""` and `".x"`.
-        bindable: bool,
-    },
-    /// `var` whose name is computed.
-    VarDyn(Box<Self>),
+    /// `var`, shared with the [`Rule::early`] list of each operator around it.
+    Var(Arc<Var>),
     /// `map`, `filter`, `reduce`, `all`, `some`, `none`.
     Array {
         op: ArrOp,
@@ -290,6 +298,23 @@ enum Expr {
     Op { op: Op, args: Args },
 }
 
+/// A variable.
+#[derive(Debug, PartialEq)]
+enum Var {
+    /// `{"var": "a.b"}` or `{"var": ["a.b", default]}` with a constant name.
+    Named {
+        path: Vec<String>,
+        default: Option<Box<Expr>>,
+        /// The other operands after the name: the library evaluates every operand before the lookup (`getVar`:
+        /// `parseValues`), so a failure in one fails the rule, though only the default is read.
+        extra: Vec<Expr>,
+        /// Read from the data around an array operator first (`bindVars`): not for `""` and `".x"`.
+        bindable: bool,
+    },
+    /// `var` whose name is computed.
+    Computed(Box<Expr>),
+}
+
 /// The array operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArrOp {
@@ -302,7 +327,7 @@ enum ArrOp {
 }
 
 /// Where the list of an array operator comes from (`extractSubject`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 enum SubjectSrc {
     /// Neither a list nor an operation.
     Nil,
@@ -317,7 +342,7 @@ enum SubjectSrc {
 }
 
 /// The rule an array operator applies to each element.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Rule {
     expr: Box<Expr>,
     /// An object: only an object can be applied to an element in the library (`apply`).
@@ -326,11 +351,27 @@ struct Rule {
     cost: usize,
     /// The variables of the rule of `filter`, `all`, `some` or `none` that can fail before the first element
     /// (see [`Rule::bind`]).
-    early: Vec<Expr>,
+    early: Early,
+}
+
+/// References to variables that are part of the rule's own tree. They are derived from it, so a comparison and a debug
+/// text do not walk them: walked once per operator around them, a nested rule would take exponential time.
+struct Early(Vec<Arc<Var>>);
+
+impl PartialEq for Early {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for Early {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Early({})", self.0.len())
+    }
 }
 
 /// The arguments of an operator: a literal list, or one expression that may yield a list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Args {
     items: Vec<Expr>,
     list: bool,
@@ -503,7 +544,9 @@ struct Compiler {
     /// The document has an array operator: only then can a `var` read the data of an element first.
     binding: bool,
     /// The variables compiled so far that can fail (see [`Rule::bind`]).
-    fallible: Vec<Expr>,
+    fallible: Vec<Arc<Var>>,
+    /// The references in the [`Rule::early`] lists: they count against the node limit, not against a rule's cost.
+    references: usize,
 }
 
 fn segment_error(path: &str, reason: &str) -> JsonLogicError {
@@ -514,16 +557,26 @@ fn segment_error(path: &str, reason: &str) -> JsonLogicError {
 }
 
 impl Compiler {
-    fn count(&mut self, depth: usize) -> Result<(), JsonLogicError> {
-        self.nodes = self.nodes.saturating_add(1);
-        if self.nodes > MAX_JSONLOGIC_NODES {
+    /// What is built so far, in the unit of [`MAX_JSONLOGIC_NODES`].
+    const fn built(&self) -> usize {
+        self.nodes.saturating_add(self.references)
+    }
+
+    fn within_limit(&self) -> Result<(), JsonLogicError> {
+        if self.built() > MAX_JSONLOGIC_NODES {
             return Err(LimitError {
                 limit: Limit::Tokens,
-                value: self.nodes,
+                value: self.built(),
                 max: MAX_JSONLOGIC_NODES,
             }
             .into());
         }
+        Ok(())
+    }
+
+    fn count(&mut self, depth: usize) -> Result<(), JsonLogicError> {
+        self.nodes = self.nodes.saturating_add(1);
+        self.within_limit()?;
         if depth > MAX_JSON_DEPTH {
             return Err(LimitError {
                 limit: Limit::Nesting,
@@ -588,12 +641,12 @@ impl Compiler {
             "var" => {
                 // the library's `bindVars` does not look for variables inside the operands of a variable
                 let outside = self.fallible.len();
-                let var = self.var(args, depth)?;
+                let var = Arc::new(self.var(args, depth)?);
                 self.fallible.truncate(outside);
                 if var.can_fail_early() {
-                    self.fallible.push(var.clone());
+                    self.fallible.push(Arc::clone(&var));
                 }
-                return Ok(var);
+                return Ok(Expr::Var(var));
             }
             "and" | "or" => {
                 let parsed = self.args(args, depth)?;
@@ -644,18 +697,20 @@ impl Compiler {
                 _ => Expr::Fail,
             });
         }
-        if let (Op::Not | Op::NotNot, true, 1, Some(operand)) =
-            (op, parsed.list, parsed.items.len(), parsed.items.last())
+        if matches!(op, Op::Not | Op::NotNot)
+            && parsed.list
+            && parsed.items.len() == 1
+            && let Some(operand) = parsed.items.pop()
         {
             return Ok(Expr::Not {
-                operand: Box::new(operand.clone()),
+                operand: Box::new(operand),
                 twice: op == Op::NotNot,
             });
         }
         Ok(Expr::Op { op, args: parsed })
     }
 
-    fn var(&mut self, args: &Value, depth: usize) -> Result<Expr, JsonLogicError> {
+    fn var(&mut self, args: &Value, depth: usize) -> Result<Var, JsonLogicError> {
         let name = |node: &Value| match node {
             Value::String(text) => Some(text.clone()),
             Value::Number(number) => Some(format_number(number.as_f64().unwrap_or(f64::NAN))),
@@ -663,7 +718,7 @@ impl Compiler {
         };
         match args {
             Value::String(text) => {
-                return Ok(Expr::Var {
+                return Ok(Var::Named {
                     path: split_path(text),
                     default: None,
                     extra: Vec::new(),
@@ -682,7 +737,7 @@ impl Compiler {
                             extra.push(compiled);
                         }
                     }
-                    return Ok(Expr::Var {
+                    return Ok(Var::Named {
                         path: split_path(&first),
                         default,
                         extra,
@@ -690,7 +745,7 @@ impl Compiler {
                     });
                 }
                 None if list.is_empty() => {
-                    return Ok(Expr::Var {
+                    return Ok(Var::Named {
                         path: Vec::new(),
                         default: None,
                         extra: Vec::new(),
@@ -701,7 +756,7 @@ impl Compiler {
             },
             Value::Number(_) => {
                 if let Some(text) = name(args) {
-                    return Ok(Expr::Var {
+                    return Ok(Var::Named {
                         path: split_path(&text),
                         default: None,
                         extra: Vec::new(),
@@ -711,7 +766,7 @@ impl Compiler {
             }
             _ => {}
         }
-        Ok(Expr::VarDyn(Box::new(self.expr(args, depth)?)))
+        Ok(Var::Computed(Box::new(self.expr(args, depth)?)))
     }
 
     fn array_op(&mut self, op: ArrOp, args: &Value, depth: usize) -> Result<Expr, JsonLogicError> {
@@ -737,7 +792,15 @@ impl Compiler {
                 if index == 1
                     && matches!(op, ArrOp::Filter | ArrOp::All | ArrOp::Some | ArrOp::None)
                 {
-                    early = self.fallible.get(found..).unwrap_or_default().to_vec();
+                    early = self
+                        .fallible
+                        .get(found..)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(Arc::clone)
+                        .collect();
+                    self.references = self.references.saturating_add(early.len());
+                    self.within_limit()?;
                 }
                 Ok::<_, JsonLogicError>((expr, self.nodes.saturating_sub(before)))
             })
@@ -765,7 +828,7 @@ impl Compiler {
             expr: Box::new(expr),
             is_map: list.get(1).is_some_and(Value::is_object),
             cost: nodes.saturating_add(1),
-            early,
+            early: Early(early),
         });
         let init = if op == ArrOp::Reduce {
             compiled.next().map(|(expr, _)| Box::new(expr))
@@ -951,7 +1014,7 @@ fn format_number(number: f64) -> String {
 /// rule. The Go library has no such limit.
 pub const MAX_JSONLOGIC_BYTES: usize = 1 << 20;
 
-/// Most nodes (operations, lists and values) in one compiled JSON Logic document.
+/// Most nodes (operations, lists, values and references to variables) in one compiled JSON Logic document.
 ///
 /// A list of plain values is one node,
 /// whatever its length; a real rule has tens of nodes, so 10 000 is never reached by one. The Go library has no such
@@ -1856,51 +1919,11 @@ fn lookup_var_value<'a>(
 }
 
 impl Expr {
-    /// A `var` whose operands the library can fail on: a computed name, or an operation after the name.
-    fn can_fail_early(&self) -> bool {
-        match self {
-            Self::VarDyn(_) => true,
-            Self::Var { default, extra, .. } => default
-                .iter()
-                .map(Box::as_ref)
-                .chain(extra)
-                .any(|operand| !matches!(operand, Self::Lit(_))),
-            Self::Lit(_)
-            | Self::List(_)
-            | Self::Fail
-            | Self::Array { .. }
-            | Self::Not { .. }
-            | Self::Logic { .. }
-            | Self::If(_)
-            | Self::Cmp { .. }
-            | Self::Op { .. } => false,
-        }
-    }
-
-    /// The value that the data around an array operator gives a variable, which then stands in place of the lookup.
-    /// `None`: not a variable, or one that the data around it does not answer.
+    /// [`Var::answered_around`], and `None` for what is not a variable.
     fn answered_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
         match self {
-            Self::Var {
-                path,
-                default,
-                extra,
-                bindable: true,
-            } => bound(env.binders, env, &mut |scope, at| {
-                for operand in extra {
-                    operand.eval(at)?;
-                }
-                let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
-                Ok(lookup_in(path, scope, env)?.or(fallback))
-            }),
-            Self::VarDyn(name) => bound(env.binders, env, &mut |scope, at| {
-                let value = name.eval(at)?;
-                lookup_var_value(value, scope, env).map(Some)
-            }),
-            Self::Var {
-                bindable: false, ..
-            }
-            | Self::Lit(_)
+            Self::Var(var) => var.answered_around(env),
+            Self::Lit(_)
             | Self::List(_)
             | Self::Fail
             | Self::Array { .. }
@@ -1925,35 +1948,7 @@ impl Expr {
                 ))
             }
             Self::Fail => Err(EvalError::JsonLogic),
-            Self::Var {
-                path,
-                default,
-                extra,
-                ..
-            } => {
-                // a variable that the data around an operator answers is not looked up in the element
-                if let Some(found) = self.answered_around(env)? {
-                    return Ok(found);
-                }
-                for operand in extra {
-                    operand.eval(&env.unbound())?;
-                }
-                // the library evaluates the whole argument list first, so a default that fails fails always
-                let fallback = default
-                    .as_ref()
-                    .map(|d| d.eval(&env.unbound()))
-                    .transpose()?;
-                Ok(lookup_in(path, env.scope, env)?
-                    .or(fallback)
-                    .unwrap_or(Val::Null))
-            }
-            Self::VarDyn(name) => {
-                if let Some(found) = self.answered_around(env)? {
-                    return Ok(found);
-                }
-                let value = name.eval(&env.unbound())?;
-                lookup_var_value(value, env.scope, env)
-            }
+            Self::Var(var) => var.eval(env),
             Self::Not { operand, twice } => {
                 let truth = operand.eval(env)?.is_true();
                 Ok(Val::Bool(truth == *twice))
@@ -1992,6 +1987,77 @@ impl Expr {
                 rule,
                 init,
             } => eval_array(*op, subject, rule.as_ref(), init.as_deref(), env),
+        }
+    }
+}
+
+impl Var {
+    /// A `var` whose operands the library can fail on: a computed name, or an operation after the name.
+    fn can_fail_early(&self) -> bool {
+        match self {
+            Self::Computed(_) => true,
+            Self::Named { default, extra, .. } => default
+                .iter()
+                .map(Box::as_ref)
+                .chain(extra)
+                .any(|operand| !matches!(operand, Expr::Lit(_))),
+        }
+    }
+
+    /// The value that the data around an array operator gives a variable, which then stands in place of the lookup.
+    /// `None`: one that the data around it does not answer.
+    fn answered_around<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, EvalError> {
+        match self {
+            Self::Named {
+                path,
+                default,
+                extra,
+                bindable: true,
+            } => bound(env.binders, env, &mut |scope, at| {
+                for operand in extra {
+                    operand.eval(at)?;
+                }
+                let fallback = default.as_ref().map(|d| d.eval(at)).transpose()?;
+                Ok(lookup_in(path, scope, env)?.or(fallback))
+            }),
+            Self::Computed(name) => bound(env.binders, env, &mut |scope, at| {
+                let value = name.eval(at)?;
+                lookup_var_value(value, scope, env).map(Some)
+            }),
+            Self::Named {
+                bindable: false, ..
+            } => Ok(None),
+        }
+    }
+
+    fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
+        // a variable that the data around an operator answers is not looked up in the element
+        if let Some(found) = self.answered_around(env)? {
+            return Ok(found);
+        }
+        match self {
+            Self::Named {
+                path,
+                default,
+                extra,
+                ..
+            } => {
+                for operand in extra {
+                    operand.eval(&env.unbound())?;
+                }
+                // the library evaluates the whole argument list first, so a default that fails fails always
+                let fallback = default
+                    .as_ref()
+                    .map(|d| d.eval(&env.unbound()))
+                    .transpose()?;
+                Ok(lookup_in(path, env.scope, env)?
+                    .or(fallback)
+                    .unwrap_or(Val::Null))
+            }
+            Self::Computed(name) => {
+                let value = name.eval(&env.unbound())?;
+                lookup_var_value(value, env.scope, env)
+            }
         }
     }
 }
@@ -2089,8 +2155,8 @@ impl Rule {
     /// It looks through operators and lists, not into objects of several keys or the operands of a `var`. Only the
     /// variables that can fail are kept, found when the rule is built.
     fn bind(&self, env: &Env<'_, '_>) -> Result<(), EvalError> {
-        env.budget.touch(self.early.len())?;
-        for var in &self.early {
+        env.budget.touch(self.early.0.len())?;
+        for var in &self.early.0 {
             var.answered_around(env)?;
         }
         Ok(())

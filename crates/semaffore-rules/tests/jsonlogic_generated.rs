@@ -205,6 +205,7 @@ fn answer(rule: &Value, context: &Value) -> Value {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "writes a file, which Miri isolation refuses")]
 fn generated_expressions_answer_as_the_library() {
     let cases = cases();
     let inputs: Vec<String> = cases

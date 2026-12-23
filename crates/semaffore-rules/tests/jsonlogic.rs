@@ -765,3 +765,61 @@ fn the_document_has_its_own_bounds() {
     let list = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
     assert!(JsonLogic::compile(&list).is_ok());
 }
+
+/// `wraps` computed variable names around a long literal: each name is an `all` whose rule is the variable before it.
+fn nested_names(wraps: usize) -> String {
+    let zeros = vec!["0"; 1000].join(",");
+    let mut rule = format!(r#"{{"cat":[[{zeros}]]}}"#);
+    for _ in 0..wraps {
+        rule = format!(r#"{{"var":{{"all":[[1],{rule}]}}}}"#);
+    }
+    rule
+}
+
+#[test]
+fn nested_computed_names_compile_to_a_tree_as_large_as_the_text() {
+    // 20 wraps are within the depth limit and, with a copy per operator, would be about a million literals
+    for wraps in [3, 6, 9, 12, 20] {
+        let (logic, _) = JsonLogic::compile(&nested_names(wraps)).unwrap();
+        let nodes = logic.nodes();
+        assert!(nodes <= 5 * wraps + 10, "{wraps} wraps: {nodes} nodes");
+
+        let attributes = Map::new();
+        let context = EvalContext::new(&attributes, "user", false);
+        let (got, used) = logic.evaluate_counted(&context, &mut |_| Ok(Match::No));
+        assert!(
+            used.steps <= MAX_STEPS && used.bytes <= MAX_PRODUCED_BYTES,
+            "{wraps} wraps: {used:?}"
+        );
+        // the answer is not the point here, but no other failure is expected
+        assert!(
+            matches!(
+                got,
+                Ok(_) | Err(EvalError::JsonLogic | EvalError::JsonLogicLimit)
+            ),
+            "{wraps} wraps: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn references_to_variables_count_against_the_node_limit() {
+    // variables that can fail, each referred to by every one of the 20 operators around them
+    let wrapped = |count: usize| {
+        let variables = vec![r#"{"var":{"cat":["a"]}}"#; count].join(",");
+        let mut rule = format!(r#"{{"or":[{variables}]}}"#);
+        for _ in 0..20 {
+            rule = format!(r#"{{"some":[[1],{rule}]}}"#);
+        }
+        rule
+    };
+    let nodes = JsonLogic::compile(&wrapped(100)).unwrap().0.nodes();
+    assert!((2000..=MAX_JSONLOGIC_NODES).contains(&nodes), "{nodes}");
+
+    // 600 variables are about 2 000 nodes of text and 12 000 references
+    let got = JsonLogic::compile(&wrapped(600)).map(|(logic, _)| logic.nodes());
+    assert!(
+        matches!(&got, Err(JsonLogicError::Limit(error)) if error.max == MAX_JSONLOGIC_NODES),
+        "{got:?}"
+    );
+}
