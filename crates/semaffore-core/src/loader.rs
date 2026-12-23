@@ -664,8 +664,14 @@ pub struct FileCopy {
 #[derive(Debug, Clone)]
 enum Copied {
     Flags(CachedFlags),
-    /// The version the document was read at, and its bytes for the cache directory (none without one).
-    Segments(Version, Arc<SegmentsDocument>, Option<DatedBody>),
+    /// The version the document was read at, its bytes for the cache directory (none without one), and the checksum
+    /// that `/info` lists it with (the document is not read again while the version stays).
+    Segments(
+        Version,
+        Arc<SegmentsDocument>,
+        Option<DatedBody>,
+        Option<ContentDigest>,
+    ),
 }
 
 #[derive(Debug, Clone)]
@@ -2730,6 +2736,8 @@ impl Loader {
     fn begin_build(&mut self, def: &SetDef) {
         self.build_modified = def.modified;
         self.build_records.clear();
+        // a pass abandoned at its bound leaves what it had counted
+        self.build_rejected = 0;
         let Some(copies) = self.taken_of(def) else {
             return;
         };
@@ -2761,10 +2769,13 @@ impl Loader {
                         }
                     }
                 },
-                Copied::Segments(version, doc, body) => {
+                Copied::Segments(version, doc, body, digest) => {
                     self.segment_files
                         .entry(id.clone())
                         .or_insert((version, doc));
+                    if let Some(digest) = digest {
+                        self.segment_digests.entry(id.clone()).or_insert(digest);
+                    }
                     if let Some(body) = body {
                         self.segment_bodies.entry(id).or_insert(body);
                     }
@@ -3694,9 +3705,10 @@ impl Loader {
         let segments = ids.iter().filter_map(|&id| {
             let (version, doc) = self.segment_files.get(id)?;
             let body = self.segment_bodies.get(id).cloned();
+            let digest = self.segment_digests.get(id).cloned();
             Some(FileCopy {
                 id: id.clone(),
-                content: Copied::Segments(version.clone(), Arc::clone(doc), body),
+                content: Copied::Segments(version.clone(), Arc::clone(doc), body, digest),
                 unknown: self.unknown_fields.get(id).cloned(),
             })
         });

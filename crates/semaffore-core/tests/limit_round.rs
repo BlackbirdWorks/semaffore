@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::ratelimit::{Elapsed, Limited, REFUSED};
+use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
@@ -657,5 +658,33 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             case.name,
             log.text()
         );
+    }
+}
+
+/// Go (`lane.note`): an object the store refuses is an answer about that object, so it does not end the round; a store
+/// that failed does.
+#[test]
+fn only_a_failed_store_ends_the_round_and_a_refused_object_does_not() {
+    struct Case {
+        name: &'static str,
+        error: SourceError,
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "the store refuses it",
+            error: SourceError::Denied,
+            want: false,
+        },
+        Case {
+            name: "the store failed",
+            error: SourceError::Failed("down".to_owned()),
+            want: true,
+        },
+    ];
+    for case in cases {
+        let mut round = Round::default();
+        round.note::<()>("c", "dir/", &Err(case.error));
+        assert_eq!(round.hard(), case.want, "{}", case.name);
     }
 }
