@@ -2276,7 +2276,7 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
 async fn a_loser_serves_the_content_from_before_the_loss() {
     struct Case {
         name: &'static str,
-        /// The losing flag set and the winner; `{key}` is the loser's own API key, `{other}` another one.
+        /// The losing flag set and the winner; `$KEY` is the loser's own API key, `$OTHER` another one.
         loser: &'static str,
         winner: &'static str,
         /// The flag files of the loser while it loses, when its definition changes then.
@@ -2285,13 +2285,13 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         /// The flags of the loser once the winner is gone; none when it serves nothing.
         want: Option<usize>,
     }
-    const PRIVATE: &str = "name: z\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
     const PUBLIC: &str = "name: z\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
     let cases = [
         Case {
             name: "a name, to another place",
             loser: PRIVATE,
-            winner: "name: z\napiKeys: [{other}]\nflags:\n  - key: w.yaml\n",
+            winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
             losing: None,
             same_place: false,
             want: Some(2),
@@ -2299,7 +2299,7 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         Case {
             name: "a name, in one place",
             loser: PRIVATE,
-            winner: "name: z\napiKeys: [{other}]\nflags:\n  - key: w.yaml\n",
+            winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
             losing: None,
             same_place: true,
             // semaphore serves 2 here; a place keeps one content for a name, which the winner had: nothing is served,
@@ -2309,7 +2309,7 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         Case {
             name: "an API key, in one place",
             loser: PRIVATE,
-            winner: "name: w\napiKeys: [{key}]\nflags:\n  - key: w.yaml\n",
+            winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
             losing: None,
             same_place: true,
             want: Some(2),
@@ -2325,8 +2325,8 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         Case {
             name: "a file that the losing definition leaves out",
             loser: PRIVATE,
-            winner: "name: w\napiKeys: [{key}]\nflags:\n  - key: w.yaml\n",
-            losing: Some("name: z\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n"),
+            winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
+            losing: Some("name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
             same_place: false,
             // the whole content from before the loss, the file that was left out included
             want: Some(2),
@@ -2334,8 +2334,8 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
     ];
     for case in cases {
         let text = |set: &str| {
-            set.replace("{key}", &decoded(SERVED_KEY))
-                .replace("{other}", &decoded(OTHER_KEY))
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
         };
         let other = ONE.replace("one", "other");
         let loser = Double::new(&text(case.loser), ONE);
