@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use crate::{capture, decode};
+use jiff::Timestamp;
 use semaffore_core::evaluation::evaluate_one;
 use semaffore_core::lanes::LaneKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
@@ -19,7 +20,7 @@ use semaffore_core::poll::{
 use semaffore_core::segments::{SegmentSetup, Store, default_key};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_eval::Context;
+use semaffore_eval::{Clock, Context};
 use semaffore_http::server::{AppState, Settings, router, serve};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use std::time::Duration;
@@ -1639,6 +1640,56 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     let edit = format!("{set}segments:\n  - key: gone.yaml\n");
     refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
     assert_eq!(value(&rig, "f").await, None, "the prefix cannot be listed");
+}
+
+/// A scheduled step of a file that two flag sets hold is advanced once: they go on sharing its flags.
+#[tokio::test]
+async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
+    // more dates than are made ready when the file is loaded
+    let mut stepped = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {name: d, variation: a}\n  scheduledRollout:\n".to_owned();
+    for month in 1..=8 {
+        writeln!(
+            stepped,
+            "    - date: 2024-0{month}-01T00:00:00Z\n      defaultRule: {{name: d, variation: b}}"
+        )
+        .unwrap();
+    }
+    let other_key = format!("other-{KEY}");
+    let mem = Arc::new(Mem::default());
+    // a second file that stays readable: a set with no readable file keeps its state as a whole
+    mem.put("sets/s.yaml", BOTH);
+    mem.put(
+        "sets/t.yaml",
+        &format!("name: t\napiKeys: [{other_key}]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n"),
+    );
+    mem.put("g.yaml", &named("g", 1));
+    mem.put("f.yaml", &stepped);
+    let clock = Arc::new(Movable(AtomicI64::new(0)));
+    let mut rig = rig_over(&mem);
+    rig.loader = rig.loader.with_clock(clock.clone());
+    rig.loader.pass().await;
+    let after: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
+    clock.0.store(after.as_second(), Ordering::SeqCst);
+    // both sets then stand in with their own copy of what they served
+    mem.put("f.yaml", &stepped);
+    mem.down.lock().unwrap().insert("f.yaml".to_owned());
+    rig.loader.pass().await;
+    let registry = rig.registry.load();
+    let one = registry.resolve(KEY).unwrap();
+    let two = registry.resolve(&other_key).unwrap();
+    assert!(
+        Arc::ptr_eq(&one.flags["f"], &two.flags["f"]),
+        "advanced once"
+    );
+}
+
+/// A clock that the test sets, in seconds.
+struct Movable(AtomicI64);
+
+impl Clock for Movable {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_second(self.0.load(Ordering::SeqCst)).unwrap()
+    }
 }
 
 /// The Go relay builds only what it serves: a refused build says nothing of its rules and definitions.

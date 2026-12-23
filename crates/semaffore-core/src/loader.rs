@@ -4377,13 +4377,22 @@ impl Loader {
             .good
             .values_mut()
             .flat_map(|good| good.flags.values_mut());
+        // one file is held by the read cache and by each flag set that served it: each content is advanced once and
+        // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
+        let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
         for cached in self.flag_files.values_mut().chain(served) {
+            let address = Arc::as_ptr(&cached.flags).addr();
+            if let Some((_, ready)) = advanced.get(&address) {
+                cached.flags = Arc::clone(ready);
+                continue;
+            }
             if !cached.flags.values().any(|flag| flag.is_behind(now)) {
                 continue;
             }
             let held = Arc::clone(&cached.flags);
-            cached.flags =
-                offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+            let ready = offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+            let old = std::mem::replace(&mut cached.flags, Arc::clone(&ready));
+            advanced.insert(address, (old, ready));
         }
     }
 
