@@ -2,12 +2,13 @@
 
 #![cfg(test)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
@@ -777,4 +778,78 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
         flush.await.unwrap();
         assert_eq!(flusher.state().queued, case.after, "after: {}", case.name);
     }
+}
+
+/// A tracer that reads `queued` when the flush sets its record count: the records have left `owed` and no chunk is
+/// cut yet.
+#[derive(Default)]
+struct Watch {
+    flusher: OnceLock<Weak<Flusher>>,
+    queued: Arc<Mutex<Vec<u64>>>,
+}
+
+struct WatchSpan {
+    flusher: Option<Arc<Flusher>>,
+    queued: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Tracer for Watch {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+
+    fn server(&self, _: &ServerStart<'_>) -> Box<dyn Span> {
+        self.background(Component::Exporter, "server")
+    }
+
+    fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
+        Box::new(WatchSpan {
+            flusher: self.flusher.get().and_then(Weak::upgrade),
+            queued: Arc::clone(&self.queued),
+        })
+    }
+}
+
+impl Span for WatchSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, key: &'static str, value: Attr) {
+        if let Some(flusher) = &self.flusher
+            && key == "semaphore.exporter.events"
+            && value != Attr::Int(0)
+        {
+            self.queued.lock().unwrap().push(flusher.state().queued);
+        }
+    }
+
+    fn fail(&mut self, _: &str) {}
+
+    fn ok(&mut self) {}
+}
+
+#[tokio::test]
+async fn queued_holds_every_record_of_a_flush_that_starts() {
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(flusher(
+        &ledger,
+        &Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ));
+    let watch = Arc::new(Watch::default());
+    watch.flusher.set(Arc::downgrade(&flusher)).unwrap();
+    flusher.set_tracer(watch.clone());
+    for flag in ["a", "b", "c"] {
+        ledger.count("tenant", flag, 10);
+    }
+    flusher.flush(&ManualWaiter::new()).await;
+    assert_eq!(*watch.queued.lock().unwrap(), [3]);
+    assert_eq!(flusher.state().queued, 0);
 }

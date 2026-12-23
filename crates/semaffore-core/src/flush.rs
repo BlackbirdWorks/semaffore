@@ -363,6 +363,11 @@ impl Flusher {
             // bound and goes over again is the same episode
             self.over_bound.store(false, Ordering::Relaxed);
         }
+        // under the lock: `state` sees each record either owed or in flight
+        self.in_flight_records.store(
+            u64::try_from(owed.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         std::mem::take(&mut *owed)
     }
 
@@ -482,10 +487,6 @@ impl Flusher {
         span.set_with("semaphore.exporter.events", || {
             trace::Attr::Int(event_count)
         });
-        self.in_flight_records.store(
-            u64::try_from(owed.len()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
         let chunks = cut(owed);
         let mut stopped_at = chunks.len();
         self.in_flight.store(
