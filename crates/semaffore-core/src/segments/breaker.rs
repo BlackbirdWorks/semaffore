@@ -97,6 +97,8 @@ struct Machine {
     failures: u32,
     generation: u64,
     probing: bool,
+    // an open breaker may probe before its cool-down has passed, see `Breaker::revive`
+    revived: bool,
 }
 
 impl Breaker {
@@ -111,6 +113,7 @@ impl Breaker {
                 failures: 0,
                 generation: 0,
                 probing: false,
+                revived: false,
             }),
         }
     }
@@ -150,6 +153,17 @@ impl Breaker {
         self.change(|machine| machine.allow(now, self.tuning))
     }
 
+    /// The store is known to answer again (semaphore `Revive`): an open breaker lets the probe through at the next
+    /// [`Breaker::allow`], without the rest of the cool-down. It changes nothing in another state, and only the result
+    /// of the probe closes the breaker.
+    pub fn revive(&self) {
+        self.change(|machine| {
+            if machine.state == BreakerState::Open {
+                machine.revived = true;
+            }
+        });
+    }
+
     /// Report the result of a call that [`Breaker::allow`] let through.
     pub fn record(&self, generation: u64, outcome: Outcome, now: Duration) {
         self.change(|machine| machine.record(generation, outcome, now, self.tuning));
@@ -165,11 +179,12 @@ impl Machine {
         match self.state {
             BreakerState::Closed => {}
             BreakerState::Open => {
-                if now.saturating_sub(self.opened_at) < tuning.cooldown {
+                if !self.revived && now.saturating_sub(self.opened_at) < tuning.cooldown {
                     return None;
                 }
                 self.state = BreakerState::HalfOpen;
                 self.probing = true;
+                self.revived = false;
                 self.next_generation();
             }
             BreakerState::HalfOpen => {
@@ -221,6 +236,7 @@ impl Machine {
         self.state = BreakerState::Open;
         self.opened_at = now;
         self.probing = false;
+        self.revived = false;
         self.next_generation();
     }
 }

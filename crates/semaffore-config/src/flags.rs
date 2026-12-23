@@ -326,6 +326,9 @@ fn read_noting<T: serde::de::DeserializeOwned>(
     Ok((doc, tree.unknown_keys()))
 }
 
+/// Stands for a byte order mark in front of a line: the last private-use character.
+const STAND_IN: &str = "\u{10fffd}";
+
 impl SegmentsDocument {
     /// The segments file read as a flag file is: one reading of the text for the typed fields, the merge keys and the
     /// unknown keys. It lives here because the reader is private to this module.
@@ -338,12 +341,16 @@ impl SegmentsDocument {
             yamltree::Tree::parse(text)
         };
         // `yaml.v3` reads a byte order mark in front of a later line as the start of its first word; `libyaml` skips it
-        // and then refuses the indentation. A private-use character stands for it, only where the text did not read.
+        // and then refuses the indentation. A private-use character stands for it, only where the text did not read and
+        // does not hold that character itself, and the values read get their mark back.
         let mut tree = parsed.or_else(|error| {
-            if !text.contains("\n\u{feff}") {
+            if !text.contains("\n\u{feff}") || text.contains(STAND_IN) {
                 return Err(error);
             }
-            yamltree::Tree::parse(&text.replace("\n\u{feff}", "\n\u{e000}")).map_err(|_| error)
+            let marked = text.replace("\n\u{feff}", &format!("\n{STAND_IN}"));
+            let mut tree = yamltree::Tree::parse(&marked).map_err(|_| error)?;
+            tree.restore(STAND_IN, "\u{feff}");
+            Ok(tree)
         })?;
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
