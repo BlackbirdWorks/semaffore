@@ -756,6 +756,20 @@ impl Segments {
         }
     }
 
+    /// Is `name` a static segment, one whose members are written in a segments file?
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// fn defines(segments: &semaffore_core::segments::Segments) -> bool {
+    ///     segments.is_static("beta")
+    /// }
+    /// ```
+    #[must_use]
+    pub fn is_static(&self, name: &str) -> bool {
+        self.statics.contains_key(name)
+    }
+
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
         self.statics

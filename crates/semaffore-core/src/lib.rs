@@ -14,6 +14,7 @@ pub mod flush;
 pub mod lanes;
 pub mod loader;
 pub mod poll;
+pub mod pretag;
 pub mod ratelimit;
 pub mod refresh;
 pub mod report;

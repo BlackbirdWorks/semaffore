@@ -497,9 +497,24 @@ fn tag_of(body: &[u8]) -> String {
     format!("\"{}-{hex}\"", body.len())
 }
 
-fn matches_tag(headers: &HeaderMap, tag: &str) -> bool {
+pub(crate) fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
     let lines = headers.get_all(header::IF_NONE_MATCH);
-    etag::matches_any(lines.iter().map(HeaderValue::as_bytes), tag.as_bytes())
+    etag::matches_any(lines.iter().map(HeaderValue::as_bytes), tag)
+}
+
+/// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
+/// and it counts as well when the client answers 304: it holds the answer and uses its flags.
+fn count_usage<'a>(
+    state: &AppState,
+    set: Option<&FlagSetState>,
+    keys: impl Iterator<Item = &'a str>,
+) {
+    if let (Some(ledger), Some(set)) = (&state.settings.usage, set) {
+        let now = state.clock.now().as_second();
+        for key in keys {
+            ledger.count(&set.name, key, now);
+        }
+    }
 }
 
 /// Go `EvaluateCtrl.BulkEvaluate`: a client that names a newer configuration than the flag set serves makes the relay
@@ -600,6 +615,17 @@ pub async fn evaluate_bulk(
         .settings
         .span_entries
         .record_request(&mut span, &headers);
+    // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
+    let memo = &state.settings.tag_memo;
+    let memo_key = memo.key(set.as_deref(), &ctx, &wanted);
+    if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
+        && let Some(response) = memo.not_modified(key, &headers)
+    {
+        let held = set.flags.keys().map(String::as_str);
+        let held = held.filter(|key| wanted.is_empty() || wanted.contains(*key));
+        count_usage(&state, Some(set), held);
+        return response;
+    }
     let mut outcomes = match &set {
         Some(set) => {
             evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await
@@ -611,15 +637,7 @@ pub async fn evaluate_bulk(
         Attr::Int(i64::try_from(outcomes.len()).unwrap_or(i64::MAX)),
     );
     drop(span);
-    if let (Some(ledger), Some(set)) = (&state.settings.usage, &set) {
-        // the answer holds the flags of the list that the set holds (all when the list is empty), each once, and it
-        // counts as well when the client answers 304: it holds the answer and uses its flags (Go `noteBulk`,
-        // `noteNotModified`)
-        let now = state.clock.now().as_second();
-        for (key, _) in &outcomes {
-            ledger.count(&set.name, key, now);
-        }
-    }
+    count_usage(&state, set.as_deref(), outcomes.iter().map(|(key, _)| *key));
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
     let flags = outcomes
         .iter_mut()
@@ -630,7 +648,10 @@ pub async fn evaluate_bulk(
     let tag = tag_of(&bytes);
     let tag_value =
         HeaderValue::from_str(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
-    if matches_tag(&headers, &tag) {
+    if let Some(key) = memo_key {
+        memo.put(key, &tag_value);
+    }
+    if matches_tag(&headers, tag.as_bytes()) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         response.headers_mut().insert(header::ETAG, tag_value);
         return response;

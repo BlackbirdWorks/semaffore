@@ -18,6 +18,7 @@ use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
 use crate::loader::Refusal;
+use crate::pretag::PreTags;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
@@ -57,6 +58,8 @@ pub struct FlagSetState {
     pub failures: Arc<RuleFailureLog>,
     /// What it was built from, kept only when the relay has a cache directory.
     pub record: Option<Arc<SetRecord>>,
+    /// What [`Self::pre_tag`] computed for this flag set.
+    pub pre_tags: PreTags,
 }
 
 /// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
@@ -122,6 +125,7 @@ impl FlagSetState {
             flag_segments: BTreeMap::new(),
             failures,
             record: None,
+            pre_tags: PreTags::default(),
         }
     }
 
@@ -264,6 +268,7 @@ impl Snapshot {
             flag_segments,
             failures,
             record: None,
+            pre_tags: PreTags::default(),
         }
     }
 
@@ -303,6 +308,7 @@ impl Snapshot {
             flag_segments,
             failures,
             record: None,
+            pre_tags: PreTags::default(),
         }
     }
 
