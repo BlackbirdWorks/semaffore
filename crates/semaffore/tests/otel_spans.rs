@@ -1428,24 +1428,27 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
     assert_eq!(got, [vec![], vec![checks[1].span_context.span_id()]]);
 }
 
-/// A request that a time limit cuts has a status in the duration metric, as in semaphore: 400 when its body did not
-/// arrive (the handler there cannot read it and says so), else the 200 its writer starts with.
+/// A request that meets a time limit has a status in the duration metric, as in semaphore: the 400 it is answered with
+/// when its body did not arrive, else the 200 the writer of semaphore starts with.
 #[tokio::test(start_paused = true)]
 async fn a_cut_request_has_a_status_in_the_duration_metric() {
     struct Case {
         name: &'static str,
         request: &'static str,
+        answer: &'static str,
         want: (u64, &'static str),
     }
     let cases = [
         Case {
             name: "the body does not arrive within the read limit",
             request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+            answer: "HTTP/1.1 400 Bad Request",
             want: (1, "400"),
         },
         Case {
             name: "the answer is not written within the write limit",
             request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+            answer: "",
             want: (1, "200"),
         },
     ];
@@ -1480,7 +1483,13 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
         client.write_all(case.request.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
         let _ = client.read_to_end(&mut answer).await;
-        assert!(answer.is_empty(), "{}: the connection is cut", case.name);
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(
+            answer.split("\r\n").next(),
+            Some(case.answer),
+            "{}",
+            case.name
+        );
         drop(stop);
         server.await.unwrap().unwrap();
 

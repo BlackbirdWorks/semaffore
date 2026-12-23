@@ -124,7 +124,7 @@ const fn version_text(version: Version) -> &'static str {
     }
 }
 
-/// The span of a request whose future may be dropped before there is an answer: the read or the write limit cut it, or
+/// The span of a request whose future may be dropped before there is an answer: the write limit cut it, or
 /// the client went away.
 struct Unanswered {
     span: Option<Box<dyn Span>>,

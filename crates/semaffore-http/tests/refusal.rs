@@ -290,6 +290,46 @@ mod rows {
         stop(server).await;
     }
 
+    /// A body that does not arrive within the read limit gets the answer semaphore gives it, then the connection ends.
+    /// The clock is paused: the limit is crossed by waiting for the answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_is_late_gets_the_400_of_semaphore() {
+        let (address, server) = listening(relay().app).await;
+        let key = decoded(KEY);
+        let common = r#""errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request","reason":"ERROR""#;
+        for (path, body) in [
+            (ONE, format!("{{{common},\"key\":\"gated\"}}\n")),
+            (BULK, format!("{{{common}}}\n")),
+        ] {
+            for framing in [
+                "Content-Length: 40\r\n\r\n{\"con",
+                "Transfer-Encoding: chunked\r\n\r\n5\r\n{\"con\r\n",
+            ] {
+                let mut stream = TcpStream::connect(address).await.expect("connect");
+                let request = format!(
+                    "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\n{framing}"
+                );
+                stream.write_all(request.as_bytes()).await.expect("request");
+                let mut seen = Vec::new();
+                stream.read_to_end(&mut seen).await.expect("answer");
+                let seen = String::from_utf8_lossy(&seen);
+                assert!(seen.starts_with("HTTP/1.1 400 "), "{path}: {seen}");
+                for header in [
+                    "connection: close",
+                    "content-type: application/json",
+                    "cache-control: private, no-store",
+                ] {
+                    assert!(
+                        seen.contains(&format!("\r\n{header}\r\n")),
+                        "{path}: {seen}"
+                    );
+                }
+                assert!(seen.ends_with(&body), "{path}: {seen}");
+            }
+        }
+        stop(server).await;
+    }
+
     /// HTTP/2: the answer comes while the request stream is open with no data, and the connection serves the next
     /// request.
     #[tokio::test]
