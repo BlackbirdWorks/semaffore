@@ -6,8 +6,9 @@
 //! relay keeps the tag of each answer by that hash, and a request that holds it is answered 304 with no flag
 //! evaluated. Tags and bodies are the ones clients always got.
 //!
-//! An input that reaches the body and not the hash would give the tag of another body: [`TagMemo::key`] lists them.
-//! The API key is none of them: this relay advertises no event stream, whose URL is where semaphore's answer holds it.
+//! An input that reaches the body and not the hash would give the tag of another body: the key of [`TagMemo`] has
+//! them all. The API key is none of them: this relay advertises no event stream, whose URL is where semaphore's answer
+//! holds it.
 
 use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
