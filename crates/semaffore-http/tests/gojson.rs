@@ -92,11 +92,6 @@ fn encodes_as_go_does() {
             want: "0.1",
         },
         Case {
-            name: "a sign that starts as the line separators do stays",
-            json: r#""\u20ac 5 \u2030""#,
-            want: "\"\u{20ac} 5 \u{2030}\"",
-        },
-        Case {
             name: "control characters",
             json: r#""\u0001\t\b\f""#,
             want: r#""\u0001\t\b\f""#,
@@ -106,5 +101,14 @@ fn encodes_as_go_does() {
         let value: Value = serde_json::from_str(case.json).unwrap();
         let got = String::from_utf8(to_vec(&value).unwrap()).unwrap();
         assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+/// The bytes that lead the line separators lead other signs too: those stay, and so does text with nothing to escape.
+#[test]
+fn text_with_nothing_to_escape_is_written_as_it_is() {
+    for text in ["plain \u{e9}", "\u{20ac} 5 \u{2030}"] {
+        let got = String::from_utf8(to_vec(&Value::from(text)).unwrap()).unwrap();
+        assert_eq!(got, format!("\"{text}\""), "{text}");
     }
 }
