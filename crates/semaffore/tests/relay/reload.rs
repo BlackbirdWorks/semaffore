@@ -1642,6 +1642,38 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     assert_eq!(value(&rig, "f").await, None, "the prefix cannot be listed");
 }
 
+/// A flag file that two flag sets name stands in for each with what that set served of it.
+#[tokio::test]
+async fn a_shared_flag_file_stands_in_for_each_set_with_what_it_served() {
+    let other = |segments: &str| {
+        format!("name: t\napiKeys: [other-{KEY}]\nflags:\n  - key: f.yaml\n{segments}")
+    };
+    let other_key = format!("other-{KEY}");
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SET);
+    mem.put("sets/t.yaml", &other(""));
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    mem.put("sets/t.yaml", &other("segments:\n  - key: gone.yaml\n"));
+    mem.put("f.yaml", &flag_file(2));
+    rig.loader.pass().await;
+    let both = (
+        value(&rig, "f").await,
+        value_in(&rig, &other_key, "f").await,
+    );
+    assert_eq!(both, (Some(2), Some(1)), "one reads it, one is refused");
+    mem.put("sets/t.yaml", &other(""));
+    mem.put("f.yaml", &flag_file(3));
+    mem.down.lock().unwrap().insert("f.yaml".to_owned());
+    rig.loader.pass().await;
+    let both = (
+        value(&rig, "f").await,
+        value_in(&rig, &other_key, "f").await,
+    );
+    assert_eq!(both, (Some(2), Some(1)), "the read fails");
+}
+
 /// A scheduled step of a file that two flag sets hold is advanced once: they go on sharing its flags.
 #[tokio::test]
 async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
