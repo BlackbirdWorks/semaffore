@@ -21,6 +21,7 @@ use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
 
+use crate::auth::{Refusal, authenticate};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
@@ -182,15 +183,19 @@ const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-gofeatureflag-version"),
 ];
 
-/// What the header layer of the main port reads on every answer, built once.
+/// What the main port reads before the router and on every answer, built once.
 struct Shared {
     version: Option<HeaderValue>,
+    /// Set by [`router`]: the keys that a request of an evaluation route is checked against before it is routed.
+    registry: Option<Arc<Registry>>,
 }
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
     /// A preflight: answered here, the inner service is not called.
     Skipped,
+    /// An evaluation request without an accepted key: answered here, the inner service is not called.
+    Refused(Refusal),
     /// The inner service panicked while it was called.
     Panicked,
     /// The future of the inner service.
@@ -218,9 +223,21 @@ fn panic_response() -> Response {
 }
 
 impl Shared {
+    /// The refusal of a request that an evaluation route would answer with 401. It is made here, ahead of the router,
+    /// because a caller without a key may send any number of these: routing one builds path parameters and clones the
+    /// route and the state for a handler that only says no. The handlers still authenticate what gets through.
+    fn refusal_of(&self, request: &Request) -> Option<Refusal> {
+        let registry = self.registry.as_ref()?;
+        if request.method() != Method::POST || !is_evaluation_path(request.uri().path()) {
+            return None;
+        }
+        authenticate(&registry.load(), request.headers()).err()
+    }
+
     fn of(state: &AppState) -> Self {
         let settings = &state.settings;
         Self {
+            registry: None,
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -285,8 +302,13 @@ where
         let routed = match &cors {
             cors::Request::Preflight(_) => Routed::Skipped,
             cors::Request::None | cors::Request::Simple => {
-                std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
-                    .map_or(Routed::Panicked, Routed::Future)
+                std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    match self.shared.refusal_of(&request) {
+                        Some(refusal) => Routed::Refused(refusal),
+                        None => Routed::Future(self.inner.call(request)),
+                    }
+                }))
+                .unwrap_or(Routed::Panicked)
             }
         };
         let shared = Arc::clone(&self.shared);
@@ -300,6 +322,7 @@ where
                         Err(_) => panic_response(),
                     }
                 }
+                (_, Routed::Refused(refusal)) => ofrep::refused(refusal),
                 (_, Routed::Skipped | Routed::Panicked) => panic_response(),
             };
             let refused = response.status() == StatusCode::UNAUTHORIZED;
@@ -469,6 +492,17 @@ pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 
+/// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays
+/// this check, so it does not walk the templates as [`route_template`] does.
+fn is_evaluation_path(path: &str) -> bool {
+    path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('/')
+                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+    })
+}
+
 /// The route template that answers a method and a path (none: the fallback answers).
 #[must_use]
 pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
@@ -498,7 +532,10 @@ pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
         state.registry.count_into(Arc::clone(ledger));
     }
-    let shared = Arc::new(Shared::of(&state));
+    let shared = Arc::new(Shared {
+        registry: Some(Arc::clone(&state.registry)),
+        ..Shared::of(&state)
+    });
     let routes = Router::new()
         .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
         .route(EVALUATE_BULK, post(ofrep::evaluate_bulk).fallback(fallback))
