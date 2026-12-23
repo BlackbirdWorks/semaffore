@@ -68,13 +68,6 @@ impl Formatter for GoFormatter {
     where
         W: ?Sized + Write,
     {
-        // none of the escaped characters can be in a text without these bytes (0xE2 leads U+2028 and U+2029)
-        if !fragment
-            .bytes()
-            .any(|b| matches!(b, b'<' | b'>' | b'&' | 0xE2))
-        {
-            return CompactFormatter.write_string_fragment(writer, fragment);
-        }
         let mut start = 0;
         for (at, c) in fragment.char_indices() {
             let escape = match c {
