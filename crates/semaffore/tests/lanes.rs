@@ -2900,3 +2900,52 @@ async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build()
         rig.stopped().await;
     }
 }
+
+/// A new build under other API keys that overlaps a release hands on the released build, not what was served before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_build_hands_on_what_the_release_served() {
+    let doubles = [
+        Double::new(&keyed("x"), ONE),
+        Double::new(&with_key("z", OTHER_KEY, "f.yaml"), ONE),
+    ];
+    doubles[0].put("sets/y.yaml", &with_key("y", THIRD_KEY, "f.yaml"));
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read().await;
+    rig.hold_pass(&doubles[1]).await;
+    let third = format!("{}##\n", with_key("z", THIRD_KEY, "f.yaml"));
+    doubles[1].put("sets/x.yaml", &third);
+    doubles[1].put("f.yaml", &format!("{TWO}{}", ONE.replace("one:", "three:")));
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    assert_eq!(rig.serves("z"), None, "the new key is of another set");
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    let mut parked = doubles[1].parked.subscribe();
+    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 2))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(taken_over, "the new place reads");
+    doubles[0].files().remove("sets/y.yaml");
+    rig.tick_until("the other set is gone", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served last");
+    rig.stopped().await;
+}

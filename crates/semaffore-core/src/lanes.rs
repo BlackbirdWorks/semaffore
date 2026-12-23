@@ -454,7 +454,16 @@ impl Gather {
             .to_vec();
             // a new build of this pass under the same keys goes back too: it was made without what is served now,
             // which a file that it could not read stands in with; the next pass builds from that
-            if keys != keys_of(served) && entry.unkept.is_some() {
+            if keys != keys_of(served)
+                && let Some(unkept) = &mut entry.unkept
+            {
+                // the new build stays, and hands on what was served since it was made
+                let mut kept = served.clone();
+                if let Some(state) = &mut kept.state {
+                    *state = rekeyed(state, &keys);
+                }
+                unkept.kept = Some(Box::new((kept, before.modified.get(name).copied())));
+                put_back = true;
                 continue;
             }
             let yields = entry.yields || entry.unreadable;
