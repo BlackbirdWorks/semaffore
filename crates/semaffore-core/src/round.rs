@@ -32,6 +32,8 @@ pub struct Round {
     answers: BTreeMap<(String, String), Unusable>,
     // the listings that failed in this pass, and the ones the store refused in this round
     failed: BTreeMap<(String, String, bool), SourceError>,
+    // the folders whose listing the store refused in this round: a listing of a folder is not the listing of a prefix
+    refused_folders: BTreeSet<(String, String)>,
     // the place the round is of, `None` every place: a round kept for other places is not the round of these
     scope: Option<usize>,
     refused: usize,
@@ -106,6 +108,20 @@ impl Round {
             (connection.to_owned(), prefix.to_owned(), exact),
             error.clone(),
         );
+    }
+
+    /// Whether the store refused the listing of `folder` in this round.
+    #[must_use]
+    pub fn folder_refused(&self, connection: &str, folder: &str) -> bool {
+        self.refused_folders
+            .contains(&(connection.to_owned(), folder.to_owned()))
+    }
+
+    /// Keep that the store refused the listing of `folder` until the round ends: asked at every pass, it would take
+    /// the requests of the reads behind it for good.
+    pub fn refuse_folder(&mut self, connection: &str, folder: &str) {
+        self.refused_folders
+            .insert((connection.to_owned(), folder.to_owned()));
     }
 
     /// The answer the round already has for an object that gave no content.
@@ -275,6 +291,7 @@ impl Round {
         self.over.clear();
         self.answers.clear();
         self.failed.clear();
+        self.refused_folders.clear();
         self.passes = 0;
         self.warned = false;
     }

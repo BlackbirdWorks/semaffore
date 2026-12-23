@@ -238,6 +238,10 @@ impl Loader {
     /// The pages of a folder for the keys wanted in it; the ones that then had to be asked for alone.
     async fn list_folder(&mut self, group: &Group, members: &BTreeSet<String>) -> Vec<String> {
         let (connection, folder) = group;
+        // refused in this round: the keys are asked for alone by their builds, whose answers the round keeps
+        if self.round.folder_refused(connection, folder) {
+            return Vec::new();
+        }
         let Some(source) = self.sources.get(connection).map(std::sync::Arc::clone) else {
             return Vec::new();
         };
@@ -281,6 +285,9 @@ impl Loader {
                     if !refused(&error) {
                         self.round
                             .note::<()>(connection, folder, &Err(error.clone()));
+                    }
+                    if matches!(error, SourceError::Denied) {
+                        self.round.refuse_folder(connection, folder);
                     }
                     failed = Some(error);
                     break;

@@ -24,6 +24,8 @@ tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 serde_json.workspace = true
+# the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
+socket2 = "0.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std"] }
 
 [features]

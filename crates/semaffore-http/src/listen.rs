@@ -458,6 +458,8 @@ where
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
+                    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
                     let no_delay = send_without_delay(&stream);
                     let secured = entry
                         .as_ref()
