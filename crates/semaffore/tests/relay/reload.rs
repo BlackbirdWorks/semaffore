@@ -1453,6 +1453,68 @@ async fn a_build_that_is_not_served_keeps_the_segment_provider() {
     }
 }
 
+/// Refuses one build of the flag set `s` of `mem` with the edit `edit`, then takes the edit back and lets the listing
+/// of `failing` fail in the pass that sees it.
+async fn refuse_then_revert_while_listing_fails(
+    mem: &Arc<Mem>,
+    rig: &mut Rig,
+    edit: &str,
+    set: &str,
+    failing: &str,
+) {
+    mem.put("sets/s.yaml", edit);
+    rig.loader.pass().await;
+    mem.put("sets/s.yaml", set);
+    *mem.fail_prefix.lock().unwrap() = Some(failing.to_owned());
+    rig.loader.pass_place(Some(0)).await;
+}
+
+const REFUSED_WITH_OTHER_SEGMENTS: &str =
+    "name: s\napiKeys: [reload-key]\nflags:\n  - key: gone.yaml\nsegments:\n  - key: other.yaml\n";
+
+/// The provider of a build that is not served never stands in: a segment rule keeps the answer of the served files.
+#[tokio::test]
+async fn a_build_that_is_not_served_does_not_replace_the_segment_provider() {
+    const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {name: d, variation: a}\n";
+    let segments = |member: &str| {
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    members: [{member}]\n"
+        )
+    };
+    let mem = segments_bucket();
+    mem.put("f.yaml", RULED);
+    mem.put("segs.yaml", &segments("user"));
+    mem.put("other.yaml", &segments("someone-else"));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "first load");
+    refuse_then_revert_while_listing_fails(
+        &mem,
+        &mut rig,
+        REFUSED_WITH_OTHER_SEGMENTS,
+        SEGMENTS_SET,
+        "segs.yaml",
+    )
+    .await;
+    assert_eq!(value(&rig, "f").await, Some(2), "the listing fails");
+}
+
+/// The listing of a build that is not served never replaces the listing of the served entry at the same place.
+#[tokio::test]
+async fn a_build_that_is_not_served_does_not_replace_the_listing_of_an_entry() {
+    let set = format!("{ENTRY_SET}a/\n");
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", &set);
+    mem.put("a/f.yaml", &flag_file(1));
+    mem.put("b/f.yaml", BROKEN);
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "first load");
+    let edit = format!("{ENTRY_SET}b/\n");
+    refuse_then_revert_while_listing_fails(&mem, &mut rig, &edit, &set, "a/").await;
+    assert_eq!(value(&rig, "f").await, Some(1), "the listing fails");
+}
+
 /// The listing of an entry that a served set file no longer has is not held.
 #[tokio::test]
 async fn the_listing_of_a_removed_entry_is_not_held() {
