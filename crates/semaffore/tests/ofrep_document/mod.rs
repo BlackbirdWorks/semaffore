@@ -99,6 +99,17 @@ pub enum Violation {
     Schema(Vec<String>),
 }
 
+/// The validator of one schema of the document.
+fn compile(schema: &Value) -> jsonschema::Validator {
+    // the references of the schema are pointers into the components
+    let mut root = schema.clone();
+    root["components"] = DOCUMENT["components"].clone();
+    jsonschema::draft202012::options()
+        .should_validate_formats(true)
+        .build(&root)
+        .unwrap()
+}
+
 /// What the document does not allow about `response`.
 ///
 /// # Errors
@@ -141,14 +152,7 @@ pub fn check(response: &Response<'_>) -> Result<(), Violation> {
         return Err(Violation::ContentType);
     }
     let body: Value = serde_json::from_slice(response.body).map_err(|_| Violation::NotJson)?;
-    // the references of the schema are pointers into the components
-    let mut root = schema.clone();
-    root["components"] = DOCUMENT["components"].clone();
-    let validator = jsonschema::draft202012::options()
-        .should_validate_formats(true)
-        .build(&root)
-        .unwrap();
-    let wrong: Vec<String> = validator
+    let wrong: Vec<String> = compile(schema)
         .iter_errors(&body)
         .map(|error| error.instance_path().to_string())
         .collect();
