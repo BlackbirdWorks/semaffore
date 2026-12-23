@@ -441,7 +441,7 @@ fn string_attribute(key: &str, value: &str) -> Vec<u8> {
     let len = u8::try_from(value.len()).unwrap();
     [
         key.as_bytes(),
-        &[0x12, len + 2, 0x0a, len],
+        &[0x12, len.saturating_add(2), 0x0a, len],
         value.as_bytes(),
     ]
     .concat()
