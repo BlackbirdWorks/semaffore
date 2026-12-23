@@ -2563,10 +2563,11 @@ impl Loader {
 
     async fn set_file(
         &mut self,
-        connection: &str,
+        spec: &SetSource,
         info: &ObjectInfo,
         failures: &mut usize,
     ) -> Option<Arc<SetFile>> {
+        let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
         self.set_read = SetRead::Fine;
         if let Some(cached) = self
@@ -2591,6 +2592,7 @@ impl Loader {
             return file;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
+        let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
         let kept = previous.is_some();
         let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
             Ok(object) => object,
@@ -2600,6 +2602,12 @@ impl Loader {
             // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist");
+                // semaphore `keepNamed`: a file named by its key keeps its claims, so one refused for its keys stays so
+                if let Some(claimed) = claimed.filter(|_| spec.key.is_some()) {
+                    self.set_read = SetRead::BadKeys;
+                    self.note_set(&id, problem.0, problem.1.to_owned(), false);
+                    return Some(claimed);
+                }
                 return self.hold_set(&id, problem, previous);
             }
             Err(SourceError::Empty) => {
@@ -2952,7 +2960,7 @@ impl Loader {
                     let mut any_read = false;
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
-                        let file = self.set_file(&spec.connection, info, failures).await;
+                        let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
                         if let Some(file) = file {

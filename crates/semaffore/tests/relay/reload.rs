@@ -138,13 +138,17 @@ struct Rig {
 }
 
 fn rig_over(mem: &Arc<Mem>) -> Rig {
+    rig_at(mem, Some("sets/"), None)
+}
+
+fn rig_at(mem: &Arc<Mem>, prefix: Option<&str>, key: Option<&str>) -> Rig {
     let source: Arc<dyn Source> = Arc::<Mem>::clone(mem);
     let cfg = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: prefix.map(str::to_owned),
+            key: key.map(str::to_owned),
         }],
         default_set: None,
     };
@@ -3087,5 +3091,35 @@ async fn an_object_gone_or_empty_between_listing_and_read() {
         assert_eq!(defines_beta(&rig), row.defined, "{}", row.name);
         let logged = sink.text();
         assert!(logged.contains(row.told), "{}: {logged}", row.name);
+    }
+}
+
+/// A flag set file that is not found after a version refused for its API keys alone: semaphore keeps the claims of a
+/// file that its source names by key (`keepNamed`), so it goes on serving nothing, and gives a listed one its last good
+/// version back (`assignClaims`, phase two).
+#[tokio::test]
+async fn a_set_file_gone_after_it_was_refused_for_its_keys() {
+    let rows = [
+        ("named by key", None, Some("sets/s.yaml"), None),
+        ("found by a listing", Some("sets/"), None, Some(1)),
+    ];
+    for (name, prefix, key, served_after) in rows {
+        let mem = Arc::new(Mem::default());
+        mem.put("f.yaml", &flag_file(1));
+        mem.put("sets/s.yaml", SET);
+        let mut rig = rig_at(&mem, prefix, key);
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
+        mem.put(
+            "sets/s.yaml",
+            &SET.replace("[reload-key]", "[reload-key, reload-key]"),
+        );
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, None, "{name}: bad keys");
+        mem.put("sets/s.yaml", SET);
+        *mem.vanished.lock().unwrap() = Some(("sets/s.yaml", false));
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, served_after, "{name}: gone");
     }
 }
