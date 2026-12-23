@@ -24,7 +24,7 @@ use hyper_util::server::conn::auto::Builder;
 use semaffore_core::poll::Waiter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
@@ -151,46 +151,102 @@ impl TlsListener {
         self
     }
 
-    /// How many handshakes may be in progress at once, 1024 without this call. One more closes the oldest of them.
+    /// How many handshakes may be in progress at once, 1024 without this call. One more waits for a free place; while it
+    /// waits, a handshake that is older than a few seconds is closed to make room.
     #[must_use]
     pub const fn with_max_pending_handshakes(mut self, count: NonZeroUsize) -> Self {
         self.max_pending = count.get();
         self
     }
 
-    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed for a newer
-    /// one, or that the configuration refuses). The counter is shared: read it while the listener runs.
+    /// How many handshakes did not complete (a client that is not TLS, that is too slow, that was closed to make room,
+    /// or that the configuration refuses). The counter is shared: read it while the listener runs.
     #[must_use]
     pub fn failures(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.failures)
     }
 }
 
-/// Handshakes in progress at once on a TLS listener, the bound on their memory and tasks. Go has no cap and pays in
-/// memory instead; here the oldest handshake still waiting is closed for a new connection, so silent connections do not
-/// keep a real client out.
+/// Handshakes in progress at once on a TLS listener, the bound on their memory and tasks; the next connection waits.
+/// Go has no cap and pays in memory instead.
 const MAX_PENDING_HANDSHAKES: usize = 1024;
 
+/// The age from which a handshake gives way to a connection that waits for its place. Long enough for a slow link that
+/// lost a packet (sent again after one second, then after two more), so a burst of real clients waits and none is
+/// closed; far under the handshake timeout, so silent connections do not keep a real client out for long.
+const HANDSHAKE_GRACE: Duration = Duration::from_secs(3);
+
+/// The place of one handshake in the set, free again when it is dropped.
+struct Slot {
+    _place: OwnedSemaphorePermit,
+    /// Told when the handshake has to make room.
+    evicted: oneshot::Receiver<()>,
+}
+
+/// A handshake that holds a place: when it got it, and how to tell it to give it up.
+struct Pending {
+    since: tokio::time::Instant,
+    evict: oneshot::Sender<()>,
+}
+
 /// The handshakes of a listener, oldest first; a sender whose handshake ended is closed.
-#[derive(Default)]
-struct Handshakes(VecDeque<oneshot::Sender<()>>);
+struct Handshakes {
+    places: Arc<Semaphore>,
+    max: usize,
+    oldest_first: VecDeque<Pending>,
+}
 
 impl Handshakes {
-    /// Takes one more handshake, of `max` at once; the receiver is told when it has to make room.
-    fn admit(&mut self, max: usize) -> oneshot::Receiver<()> {
-        if self.0.len() >= max {
-            self.0.retain(|handshake| !handshake.is_closed());
+    fn new(max: usize) -> Self {
+        let max = max.min(Semaphore::MAX_PERMITS);
+        Self {
+            places: Arc::new(Semaphore::new(max)),
+            max,
+            oldest_first: VecDeque::new(),
         }
-        while self.0.len() >= max {
-            let Some(oldest) = self.0.pop_front() else {
-                break;
-            };
-            // one that ended since the look needs no word
-            let _ = oldest.send(());
+    }
+
+    /// A place for one more handshake. When all are taken it waits for one, and once the oldest handshake is older than
+    /// [`HANDSHAKE_GRACE`] that one is closed. Safe to drop and call again.
+    async fn admit(&mut self) -> Option<Slot> {
+        loop {
+            if self.oldest_first.len() >= self.max {
+                self.oldest_first
+                    .retain(|pending| !pending.evict.is_closed());
+            }
+            // one is closed at a time: while its place is not yet free, the set is one short of full
+            let due = self
+                .oldest_first
+                .front()
+                .filter(|_| self.oldest_first.len() >= self.max)
+                .and_then(|oldest| oldest.since.checked_add(HANDSHAKE_GRACE));
+            tokio::select! {
+                biased;
+                // the semaphore is never closed
+                place = Arc::clone(&self.places).acquire_owned() => {
+                    let (evict, evicted) = oneshot::channel();
+                    let since = tokio::time::Instant::now();
+                    self.oldest_first.push_back(Pending { since, evict });
+                    return place.ok().map(|place| Slot { _place: place, evicted });
+                }
+                () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)),
+                    if due.is_some() =>
+                {
+                    if let Some(oldest) = self.oldest_first.pop_front() {
+                        // one that ended since the look needs no word
+                        let _ = oldest.evict.send(());
+                    }
+                }
+            }
         }
-        let (evict, evicted) = oneshot::channel();
-        self.0.push_back(evict);
-        evicted
+    }
+}
+
+/// A place for the handshake of a TLS connection; none for a cleartext listener.
+async fn admit(handshakes: Option<&mut Handshakes>) -> Option<Slot> {
+    match handshakes {
+        Some(handshakes) => handshakes.admit().await,
+        None => None,
     }
 }
 
@@ -210,7 +266,8 @@ enum Handshake {
 }
 
 impl Entry {
-    async fn accept(&self, mut stream: TcpStream, evicted: oneshot::Receiver<()>) -> Handshake {
+    async fn accept(&self, mut stream: TcpStream, slot: Slot) -> Handshake {
+        let Slot { _place, evicted } = slot;
         let handshake = tokio::time::timeout(self.timeout, async {
             let Ok((http, seen)) = speaks_http(&mut stream).await else {
                 return Handshake::Failed;
@@ -451,31 +508,19 @@ where
     let (drain, drained) = watch::channel(false);
     let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
-    let mut handshakes = Handshakes::default();
+    let mut handshakes = entry
+        .as_ref()
+        .map(|entry| Handshakes::new(entry.max_pending));
+    // an accepted connection that waits for the place of its handshake; the ones after it wait in the kernel
+    let mut waiting = None;
     let mut shutdown = pin!(shutdown);
     loop {
         tokio::select! {
             () = &mut shutdown => break,
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if waiting.is_none() => match accepted {
                 Ok((stream, peer)) => {
-                    // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
-                    let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
                     let no_delay = send_without_delay(&stream);
-                    let secured = entry
-                        .as_ref()
-                        .map(|entry| (Arc::clone(entry), handshakes.admit(entry.max_pending)));
-                    connections.spawn(connection(
-                        stream,
-                        peer,
-                        service.clone(),
-                        secured,
-                        Served {
-                            flight: Arc::clone(&flight),
-                            limits,
-                            drained: drained.clone(),
-                            no_delay,
-                        },
-                    ));
+                    waiting = Some((stream, peer, no_delay));
                 }
                 Err(error) => {
                     // a client that gave up before the accept is not the listener's failure; anything else (no
@@ -494,6 +539,22 @@ where
                     }
                 }
             },
+            slot = admit(handshakes.as_mut()), if waiting.is_some() => {
+                if let Some((stream, peer, no_delay)) = waiting.take() {
+                    connections.spawn(connection(
+                        stream,
+                        peer,
+                        service.clone(),
+                        entry.clone().zip(slot),
+                        Served {
+                            flight: Arc::clone(&flight),
+                            limits,
+                            drained: drained.clone(),
+                            no_delay,
+                        },
+                    ));
+                }
+            }
             Some(_) = connections.join_next() => {}
         }
     }
@@ -529,7 +590,7 @@ async fn connection<S>(
     stream: TcpStream,
     peer: SocketAddr,
     service: S,
-    entry: Option<(Arc<Entry>, oneshot::Receiver<()>)>,
+    entry: Option<(Arc<Entry>, Slot)>,
     served: Served,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -549,8 +610,8 @@ async fn connection<S>(
             };
             run(builder, conn, service, served).await;
         }
-        Some((entry, evicted)) => {
-            let handshake = entry.accept(stream, evicted).await;
+        Some((entry, slot)) => {
+            let handshake = entry.accept(stream, slot).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };
@@ -962,8 +1023,6 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
                 }
                 Poll::Ready(read)
             }
-            // the preface has just arrived: the header deadline is over
-            Poll::Pending if self.h2 == Some(true) => Poll::Pending,
             Poll::Pending => match self.timer.as_mut().poll(cx) {
                 Poll::Ready(()) => Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())),
                 Poll::Pending => Poll::Pending,

@@ -235,7 +235,7 @@ mod rows {
             .expect("client")
     }
 
-    async fn peer_certificate(address: SocketAddr, ca_pem: &str) -> Vec<u8> {
+    fn connector(ca_pem: &str) -> tokio_rustls::TlsConnector {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
             roots.add(cert.expect("ca")).expect("root");
@@ -247,7 +247,11 @@ mod rows {
         .expect("versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+    }
+
+    async fn peer_certificate(address: SocketAddr, ca_pem: &str) -> Vec<u8> {
+        let connector = connector(ca_pem);
         let tcp = TcpStream::connect(address).await.expect("connect");
         let tls = connector
             .connect(ServerName::try_from("localhost").expect("name"), tcp)
@@ -534,36 +538,96 @@ mod rows {
         running.stop().await;
     }
 
-    // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
+    /// Stops the paused clock from moving on its own: only `tokio::time::advance` moves it until the value is dropped.
+    /// Should a row hang, the clock is let go after [`BOUND`] of real time, so its timeouts fire and it fails.
+    fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        tokio::time::pause();
+        let (held, released) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = released.recv_timeout(BOUND);
+        });
+        held
+    }
+
+    /// The handshake on a connection that is already open, one request, and the whole answer.
+    async fn ping(
+        stream: TcpStream,
+        connector: tokio_rustls::TlsConnector,
+    ) -> std::io::Result<String> {
+        let name = ServerName::try_from("localhost").expect("name");
+        let mut tls = connector.connect(name, stream).await?;
+        tls.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut answer = String::new();
+        tls.read_to_string(&mut answer).await?;
+        Ok(answer)
+    }
+
+    // the clock does not move, so no handshake gets older than the grace age however slow the machine is
     #[tokio::test]
-    async fn a_full_set_of_silent_handshakes_loses_its_oldest_to_a_new_client() {
+    async fn a_full_set_of_young_handshakes_closes_none_for_the_clients_that_wait() {
         let authority = authority();
         let (cert, key) = leaf(&authority);
         let files = Files::new(&cert, &key);
         let running = start_bounded(
-            settings(files.source(), true, false),
+            settings(files.source(), false, false),
             (BOUND * 10, 2),
             clock(),
             None,
         )
         .await;
+        let held = hold_clock();
+        // all are connected before the first of them says anything: the set is full and three wait
+        let mut streams = Vec::new();
+        for _ in 0..5 {
+            streams.push(TcpStream::connect(running.address).await.expect("connect"));
+        }
+        let mut clients = tokio::task::JoinSet::new();
+        for stream in streams {
+            clients.spawn(ping(stream, connector(&authority.pem)));
+        }
+        while let Some(answer) = clients.join_next().await {
+            let answer = answer.expect("task").expect("not closed");
+            assert!(answer.ends_with("pong"), "{answer}");
+        }
+        assert_eq!(running.failures.load(Ordering::Relaxed), 0);
+        drop(held);
+        running.stop().await;
+    }
+
+    // the listener takes connections in the order they were made, so both silent ones hold a slot before the client
+    #[tokio::test]
+    async fn a_full_set_of_old_silent_handshakes_loses_its_oldest_to_a_new_client() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start_bounded(
+            settings(files.source(), true, false),
+            (Duration::from_hours(24), 2),
+            clock(),
+            None,
+        )
+        .await;
+        let held = hold_clock();
         let mut oldest = TcpStream::connect(running.address).await.expect("connect");
         let newer = TcpStream::connect(running.address).await.expect("connect");
         let client = client(&authority.pem, running.address, false);
         let url = format!("https://localhost:{}/ping", running.address.port());
-        let answer = tokio::time::timeout(BOUND, client.get(url).send())
-            .await
-            .expect("not kept waiting")
-            .expect("answer");
+        let request = tokio::spawn(client.get(url).send());
+        // time passes until one is old enough to give way; nothing else is moved by it
+        while running.failures.load(Ordering::Relaxed) == 0 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
+        let answer = request.await.expect("task").expect("answer");
         assert_eq!(answer.status(), 200);
         let mut rest = Vec::new();
-        let read = tokio::time::timeout(BOUND, oldest.read_to_end(&mut rest))
-            .await
-            .expect("the oldest is closed");
+        let read = oldest.read_to_end(&mut rest).await;
         assert!(matches!(read, Ok(0)), "{read:?}");
         assert_eq!(running.failures.load(Ordering::Relaxed), 1);
         let kept = newer.try_read(&mut [0_u8; 1]).map_err(|error| error.kind());
         assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        drop(held);
         running.stop().await;
     }
 
