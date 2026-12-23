@@ -884,7 +884,7 @@ async fn a_limited_round_ends_in_its_requests_over_the_limit() {
 async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
     const EMPTY_ELEMENT: &str =
         "flags: a key or prefix must not hold a NUL byte or an empty element";
-    let long = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
+    let oversized = format!("{{key: \"{}.yaml\"}}", "k".repeat(1020));
     let cases = [
         (
             "a lone key with //",
@@ -904,7 +904,7 @@ async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
         ),
         (
             "too long",
-            long.as_str(),
+            oversized.as_str(),
             "flags: a key or prefix is longer than 1024 bytes",
         ),
     ];

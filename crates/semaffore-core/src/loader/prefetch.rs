@@ -144,7 +144,7 @@ impl Loader {
         let mut wanted: BTreeMap<Group, BTreeSet<String>> = BTreeMap::new();
         self.folders.pass = self.folders.pass.saturating_add(1);
         for ((connection, key), namers) in &keys {
-            let group = (connection.clone(), folder_of(&key).to_owned());
+            let group = (connection.clone(), folder_of(key).to_owned());
             named.insert(group.clone());
             if let Some(found) = self.round.covering(connection, key) {
                 self.round.keep(connection, key, true, &found);

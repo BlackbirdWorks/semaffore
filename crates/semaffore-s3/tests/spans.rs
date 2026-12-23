@@ -183,6 +183,9 @@ async fn each_operation_of_a_pass_is_one_client_span() {
     }
 }
 
+const DENIED: &str = "the store refuses the object (denied)";
+const FAILED: &str = "source failed: service";
+
 /// What an error answer is (Go `classifyS3`): a client error is the store's refusal of that object or listing, unless the
 /// service names a throttle or a signature that will be good again; a missing bucket is a refusal too, not a missing key.
 #[tokio::test]
@@ -201,8 +204,6 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
         read,
         list,
     };
-    const DENIED: &str = "the store refuses the object (denied)";
-    const FAILED: &str = "source failed: service";
     let cases = [
         case("access denied", 403, "AccessDenied", DENIED, DENIED),
         case(
