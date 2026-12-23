@@ -1157,7 +1157,11 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     ));
     let store = Arc::new(MemoryStore::new());
     // not connected, then refused, then passed
-    store.script_init([None, Some(Err(InitError::Transaction)), Some(Ok(()))]);
+    store.script_init([
+        None,
+        Some(Err(InitError::Transaction("refused"))),
+        Some(Ok(())),
+    ]);
     let shared: Arc<dyn Store> = store;
     let setup = SegmentSetup {
         states: ConnStates::default(),

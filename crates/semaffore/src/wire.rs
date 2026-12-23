@@ -619,6 +619,34 @@ async fn usage_exporter(
     if exporter.event_type.as_deref() != Some("usage") {
         return Err(fail("eventType must be usage"));
     }
+    let connection = exporter
+        .connection
+        .as_deref()
+        .ok_or_else(|| fail("connection is required"))?;
+    let sink = match exporter.kind {
+        ExporterKind::Valkey => match bootstrap.connections.get(connection) {
+            Some(Connection::Valkey(valkey)) => {
+                let target = (connection, valkey);
+                build_valkey_usage_sink((name, exporter), target, dial_tracer, var).await?
+            }
+            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
+                return Err(fail("connection must name a valkey connection"));
+            }
+        },
+    };
+    let settings = flush_settings(name, exporter)?;
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
+    Ok(Some((ledger, flusher)))
+}
+
+/// The sink of a `valkey` exporter, on its own client.
+async fn build_valkey_usage_sink(
+    (name, exporter): (&str, &semaffore_config::Exporter),
+    (connection, valkey): (&str, &ValkeyConnection),
+    dial_tracer: Option<DialTracer>,
+    var: &Lookup,
+) -> Result<Arc<dyn UsageSink>, WireError> {
     let defaults = Retention::default();
     let retention = Retention {
         hourly: bucket(
@@ -636,38 +664,11 @@ async fn usage_exporter(
             .map_or(defaults.last_used, semaffore_config::DelayOrZero::get),
     };
     if retention.hourly.is_zero() && retention.daily.is_zero() {
-        return Err(fail("hourlyBuckets and dailyBuckets cannot both be false"));
+        return Err(WireError::Exporter(
+            name.to_owned(),
+            "hourlyBuckets and dailyBuckets cannot both be false",
+        ));
     }
-    let connection = exporter
-        .connection
-        .as_deref()
-        .ok_or_else(|| fail("connection is required"))?;
-    let sink = match exporter.kind {
-        ExporterKind::Valkey => match bootstrap.connections.get(connection) {
-            Some(Connection::Valkey(valkey)) => {
-                let target = (connection, valkey);
-                build_valkey_usage_sink((name, exporter), target, retention, dial_tracer, var)
-                    .await?
-            }
-            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
-                return Err(fail("connection must name a valkey connection"));
-            }
-        },
-    };
-    let settings = flush_settings(name, exporter)?;
-    let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
-    Ok(Some((ledger, flusher)))
-}
-
-/// The sink of a `valkey` exporter, on its own client.
-async fn build_valkey_usage_sink(
-    (name, exporter): (&str, &semaffore_config::Exporter),
-    (connection, valkey): (&str, &ValkeyConnection),
-    retention: Retention,
-    dial_tracer: Option<DialTracer>,
-    var: &Lookup,
-) -> Result<Arc<dyn UsageSink>, WireError> {
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
         .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere

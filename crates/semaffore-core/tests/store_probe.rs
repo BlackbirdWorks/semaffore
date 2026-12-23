@@ -80,8 +80,8 @@ async fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_a
         case("the same again: quiet", Some(Err(SMISMEMBER)), None, 3),
         case(
             "another failure: told",
-            Some(Err(InitError::Transaction)),
-            Some(InitError::Transaction),
+            Some(Err(InitError::Transaction("refused"))),
+            Some(InitError::Transaction("refused")),
             4,
         ),
         case("passed", Some(Ok(())), None, 5),
