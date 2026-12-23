@@ -2131,3 +2131,49 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
         rig.stopped().await;
     }
 }
+
+/// A flag set that loses a claim is not handed to the place that replaces its own: nobody was served its build
+/// (semaphore `Source.takenOver` carries what is served).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_build_is_not_taken_over_by_a_new_place() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    rig.passes(before.saturating_add(2)).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+        .await;
+    let before = rig.status.passes();
+    rig.tick_until("both places read", || {
+        rig.status.passes() >= before.saturating_add(4)
+    })
+    .await;
+    assert_eq!(
+        rig.serves("z"),
+        None,
+        "the losing build never became served"
+    );
+    rig.stopped().await;
+}

@@ -526,10 +526,20 @@ impl Gather {
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // what a removed place hands on is what was served: an entry that lost a claim was not
+        // (semaphore `Source.takenOver`)
+        let standing: BTreeSet<(usize, String)> = {
+            let placed = Self::placed(&slots).map(|(at, entry, _)| (entry, at));
+            let (kept, ..) = resolve(placed, std::iter::empty());
+            kept.into_iter()
+                .map(|(entry, at)| (at, entry.name.clone()))
+                .collect()
+        };
         let mut before: Vec<_> = std::mem::take(&mut slots.order)
             .into_iter()
             .zip(std::mem::take(&mut slots.outs))
             .zip(std::mem::take(&mut slots.held))
+            .enumerate()
             .map(Some)
             .collect();
         let mut outs: Vec<Option<LaneOut>> = Vec::with_capacity(order.len());
@@ -537,14 +547,14 @@ impl Gather {
             Vec::with_capacity(order.len());
         for (key, _) in &order {
             let kept = before.iter_mut().find_map(|slot| {
-                slot.take_if(|((known, _), _)| known.0 == *key)
-                    .map(|((_, out), held)| (out, held))
+                slot.take_if(|(_, ((known, _), _))| known.0 == *key)
+                    .map(|(_, ((_, out), held))| (out, held))
             });
             let (out, kept_held) = kept.unwrap_or_default();
             outs.push(out);
             held.push(kept_held);
         }
-        for ((_, out), gone_held) in before.into_iter().flatten() {
+        for (at, ((_, out), gone_held)) in before.into_iter().flatten() {
             let served = out.into_iter().flat_map(|out| {
                 let modified = out.modified;
                 out.entries.into_iter().map(move |entry| {
@@ -552,7 +562,10 @@ impl Gather {
                     (entry, date)
                 })
             });
-            for (entry, date) in served.chain(gone_held) {
+            for (entry, date) in served
+                .chain(gone_held)
+                .filter(|(entry, _)| standing.contains(&(at, entry.name.clone())))
+            {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
                         LaneKey::Source(source) => covers(source, file),
@@ -670,21 +683,21 @@ impl Gather {
         slots.told_unknown = told;
     }
 
-    /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
-    /// and the flag sets that lost a claim.
-    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
-        let placed = slots
+    /// What the places answered and what is held for them, in the order of the merge, each with the index of its
+    /// place in that order and its date.
+    fn placed(slots: &Slots) -> impl Iterator<Item = (usize, &LaneEntry, Option<jiff::Timestamp>)> {
+        slots
             .outs
             .iter()
             .zip(&slots.held)
-            .zip(&slots.order)
-            .flat_map(|((slot, held), (_, place))| {
+            .enumerate()
+            .flat_map(|(at, (slot, held))| {
                 let answered = slot.iter().flat_map(|out| {
                     out.entries
                         .iter()
                         .map(|entry| (entry, out.modified.get(&entry.name).copied()))
                 });
-                let standing = held.iter().filter_map(|(entry, date)| {
+                let standing = held.iter().filter_map(move |(entry, date)| {
                     let listed = slot
                         .as_ref()
                         .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
@@ -692,8 +705,17 @@ impl Gather {
                 });
                 answered
                     .chain(standing)
-                    .map(move |(entry, date)| (entry, (date, *place)))
-            });
+                    .map(move |(entry, date)| (at, entry, date))
+            })
+    }
+
+    /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
+    /// and the flag sets that lost a claim.
+    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
+        let placed = Self::placed(slots).filter_map(|(at, entry, date)| {
+            let (_, place) = slots.order.get(at)?;
+            Some((entry, (date, *place)))
+        });
         let unconfirmed = slots.ghosts.iter().filter_map(|ghost| {
             let place = slots.order.iter().find_map(|(key, place)| match key {
                 LaneKey::Source(source) => {
