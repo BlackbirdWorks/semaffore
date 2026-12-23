@@ -14,7 +14,7 @@ use semaffore_eval::Clock;
 use crate::cache::set_id;
 use crate::loader::FileCopy;
 use crate::loader::{
-    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, tell_unknown,
+    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, sum_unknown, tell_unknown,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport, ServedObject};
@@ -595,16 +595,17 @@ impl Gather {
         place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
         place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
-        let report = slots.counter.serve(snapshot, place, now);
+        let mut report = slots.counter.serve(snapshot, place, now);
+        report.unknown = sum_unknown(&Self::unknown_objects(slots));
         self.status.publish_report(report);
     }
 
     /// One report over the flag sets that are merged: a flag set whose name an earlier place took is not counted, and
     /// an object that two flag sets name counts once.
-    fn tell_unknown(slots: &mut Slots) {
+    fn unknown_objects(slots: &Slots) -> BTreeMap<&str, &UnknownFields> {
         let mut names: BTreeSet<&str> = BTreeSet::new();
         // what is held is served, so its fields are still there
-        let objects = slots
+        slots
             .outs
             .iter()
             .flatten()
@@ -613,8 +614,13 @@ impl Gather {
             .filter(|entry| names.insert(entry.name.as_str()))
             .flat_map(|entry| &entry.unknown)
             .map(|object| (object.name(), object))
-            .collect();
-        tell_unknown(&objects, &mut slots.told_unknown);
+            .collect()
+    }
+
+    fn tell_unknown(slots: &mut Slots) {
+        let mut told = std::mem::take(&mut slots.told_unknown);
+        tell_unknown(&Self::unknown_objects(slots), &mut told);
+        slots.told_unknown = told;
     }
 
     /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,

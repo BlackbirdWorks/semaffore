@@ -22,6 +22,7 @@ use semaffore_core::poll::{
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::segments::SegmentSetup;
+use semaffore_core::segments::Stores;
 use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
@@ -217,6 +218,10 @@ pub async fn run(config: &Path) -> Result<(), RunError> {
 fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
     status.set_request_limits(parts.request_limits.clone());
+    status.set_adapters(
+        Stores(parts.segment_setup.stores.clone()),
+        parts.flusher.clone(),
+    );
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());

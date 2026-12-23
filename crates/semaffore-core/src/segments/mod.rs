@@ -8,6 +8,7 @@
 mod breaker;
 mod build;
 mod flight;
+mod info;
 mod lru;
 mod meta;
 mod probe;
@@ -29,10 +30,13 @@ use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
+pub use info::{Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
-pub use store::{Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead};
+pub use store::{
+    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
+};
 
 use crate::poll;
 use crate::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
@@ -369,6 +373,8 @@ struct SnapshotSegment {
     broken: AtomicBool,
     /// No refresh worked for three intervals (`Holder.overdue`): the set answers STALE.
     overdue: AtomicBool,
+    /// The last answer of the store was that it has no such set.
+    missing: AtomicBool,
 }
 
 /// Every segment of the relay.
@@ -1002,6 +1008,7 @@ impl Segments {
                 spec,
                 members: ArcSwap::from_pointee(None),
                 seen_version: Mutex::new(None),
+                missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
@@ -1169,6 +1176,7 @@ impl Segments {
             Err(error) => state.observe_call(&snap.spec.connection, Err(error.clone())),
         }
         let set = read?;
+        let missing = set.is_none();
         bump(&self.stats.snapshot_loads, 1);
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
         let held = match (set, snap.spec.missing) {
@@ -1176,6 +1184,7 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
+        snap.missing.store(missing, Ordering::Release);
         snap.members.store(Arc::new(held));
         *lock(&snap.seen_version) = version;
         snap.loaded.store(true, Ordering::Release);
@@ -1532,7 +1541,7 @@ impl Segments {
             });
         self.states
             .of(connection)
-            .observe_call(connection, ended(&reply));
+            .observe_lookup(connection, ended(&reply));
         // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
         if reply
             .as_ref()

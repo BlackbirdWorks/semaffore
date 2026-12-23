@@ -45,6 +45,8 @@ pub struct ConnState {
     gate: tokio::sync::Mutex<()>,
     /// The last call of any kind failed (semaphore `Provider.Health`).
     failing: AtomicBool,
+    /// The last call of a lookup failed: what `/info` says of the lookup segments (semaphore's resolver `Health`).
+    lookups_failing: AtomicBool,
     /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
     calls: Mutex<Calls>,
 }
@@ -87,6 +89,17 @@ impl ConnState {
     /// Did the last call fail?
     pub(super) fn is_failing(&self) -> bool {
         self.failing.load(Ordering::Acquire)
+    }
+
+    /// The call of a lookup ended.
+    pub(super) fn observe_lookup(&self, connection: &str, result: Result<(), StoreError>) {
+        self.lookups_failing
+            .store(result.is_err(), Ordering::Release);
+        self.observe_call(connection, result);
+    }
+
+    pub(super) fn lookups_failing(&self) -> bool {
+        self.lookups_failing.load(Ordering::Acquire)
     }
 
     /// The call of a lookup or of a pull ended: tells the first failure and the recovery, once each.

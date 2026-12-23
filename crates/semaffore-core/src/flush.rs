@@ -90,6 +90,7 @@ pub struct FlushStats {
     written: AtomicI64,
     dropped: AtomicI64,
     read_only: AtomicU64,
+    lost: AtomicI64,
 }
 
 impl FlushStats {
@@ -122,6 +123,23 @@ impl FlushStats {
     pub fn read_only(&self) -> u64 {
         self.read_only.load(Ordering::Relaxed)
     }
+}
+
+/// What `/info` says of the exporter (semaphore `ExporterInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExporterState {
+    /// The exporter of the bootstrap file.
+    pub name: String,
+    /// The kind of its sink.
+    pub kind: &'static str,
+    /// The class of the last flush: `none`, `readOnly` or `other`.
+    pub last_error: &'static str,
+    /// Records taken from the ledger and not written yet.
+    pub queued: u64,
+    /// Uses refused by the store for good, or sent and never confirmed.
+    pub usage_lost: i64,
+    /// The store refuses writes.
+    pub read_only: bool,
 }
 
 /// The counts owed, one record for each flag and each drain: each keeps the time of its own drain, so that an outage of
@@ -205,6 +223,9 @@ pub struct Flusher {
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
     /// by the drain window leaves here what it had not finished, so [`Flusher::owed_count`] still tells of it.
     in_flight: AtomicI64,
+    /// The records of the flush that runs, for `/info`.
+    in_flight_records: AtomicU64,
+    last_failed: AtomicBool,
     tracer: OnceLock<SharedTracer>,
 }
 
@@ -243,6 +264,8 @@ impl Flusher {
             read_only: AtomicBool::new(false),
             over_bound: AtomicBool::new(false),
             in_flight: AtomicI64::new(0),
+            in_flight_records: AtomicU64::new(0),
+            last_failed: AtomicBool::new(false),
             tracer: OnceLock::new(),
         }
     }
@@ -267,6 +290,37 @@ impl Flusher {
             .chain(parked.iter().flat_map(|p| p.records.iter()))
             .map(|r| r.count)
             .fold(self.in_flight.load(Ordering::Relaxed), i64::saturating_add)
+    }
+
+    /// The state of the exporter, as of now.
+    #[must_use]
+    pub fn state(&self) -> ExporterState {
+        let owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        let parked: usize = self
+            .parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|chunk| chunk.records.len())
+            .sum();
+        let queued = u64::try_from(owed.saturating_add(parked)).unwrap_or(u64::MAX);
+        let read_only = self.read_only.load(Ordering::Relaxed);
+        ExporterState {
+            name: self.name.clone(),
+            kind: self.sink.kind(),
+            last_error: match (self.last_failed.load(Ordering::Relaxed), read_only) {
+                (false, _) => "none",
+                (true, true) => "readOnly",
+                (true, false) => "other",
+            },
+            queued: queued.saturating_add(self.in_flight_records.load(Ordering::Relaxed)),
+            usage_lost: self.stats.lost.load(Ordering::Relaxed),
+            read_only,
+        }
     }
 
     /// The window of the last flush at shutdown (`drainTimeout`).
@@ -385,6 +439,7 @@ impl Flusher {
     fn unconfirmed(&self, records: &[UsageRecord]) {
         let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
         self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+        self.stats.lost.fetch_add(total, Ordering::Relaxed);
         tracing::warn!(exporter = %self.name, "the outcome of a usage batch is unknown and its delivery marker is gone: not sent again, counted as dropped");
     }
 
@@ -408,6 +463,7 @@ impl Flusher {
             span.set("semaphore.exporter.events", trace::Attr::Int(0));
         }
         let failed = self.flush_once(waiter, &mut span).await;
+        self.last_failed.store(failed, Ordering::Relaxed);
         span.finish(failed);
     }
 
@@ -426,6 +482,10 @@ impl Flusher {
         span.set_with("semaphore.exporter.events", || {
             trace::Attr::Int(event_count)
         });
+        self.in_flight_records.store(
+            u64::try_from(owed.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         let chunks = cut(owed);
         let mut stopped_at = chunks.len();
         self.in_flight.store(
@@ -460,6 +520,7 @@ impl Flusher {
             self.hand_back(&rest.records);
         }
         self.in_flight.store(0, Ordering::Relaxed);
+        self.in_flight_records.store(0, Ordering::Relaxed);
         failed || self.stats.dropped.load(Ordering::Relaxed) > dropped_before
     }
 
@@ -487,6 +548,7 @@ impl Flusher {
                 if let Some(attempt) = lost {
                     // the counts are given up: the sink forgets the attempt
                     self.sink.abandon(attempt);
+                    self.stats.lost.fetch_add(total, Ordering::Relaxed);
                 }
                 self.stats.dropped.fetch_add(total, Ordering::Relaxed);
                 Sent::Done
@@ -546,6 +608,7 @@ impl Flusher {
                     // applied: never sent again; only the refused uses are lost
                     let lost = lost.clamp(0, total);
                     self.stats.dropped.fetch_add(lost, Ordering::Relaxed);
+                    self.stats.lost.fetch_add(lost, Ordering::Relaxed);
                     self.stats.chunks.fetch_add(1, Ordering::Relaxed);
                     self.stats
                         .written
@@ -555,6 +618,7 @@ impl Flusher {
                 }
                 UsageError::Refused => {
                     self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+                    self.stats.lost.fetch_add(total, Ordering::Relaxed);
                     tracing::warn!(exporter = %self.name, "the usage store refused a batch for good: its counts are dropped");
                     return Sent::Done;
                 }

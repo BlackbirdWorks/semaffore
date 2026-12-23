@@ -40,7 +40,9 @@ use crate::lanes::{
 };
 use crate::ratelimit::REFUSED;
 use crate::refresh::PlaceMap;
-use crate::report::{ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject};
+use crate::report::{
+    ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
+};
 use crate::round::{Long, Round};
 use crate::segments::SegmentSetup;
 use crate::source::{
@@ -512,6 +514,30 @@ impl UnknownFields {
         );
         Self { kind, name, keys }
     }
+}
+
+/// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
+/// ten smallest `object/path` strings.
+pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
+    ["flags", "segments"]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut count = 0usize;
+            let mut fields: Vec<String> = Vec::new();
+            for object in objects.values().filter(|object| object.kind == kind) {
+                count = count.saturating_add(object.keys.count());
+                let paths = object.keys.paths().iter();
+                fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
+            }
+            fields.sort_unstable();
+            fields.truncate(MAX_UNKNOWN_PATHS);
+            (count > 0).then_some(UnknownSummary {
+                kind,
+                fields,
+                count,
+            })
+        })
+        .collect()
 }
 
 /// What the log has told of the unknown fields, for each kind: the count and the capped paths.

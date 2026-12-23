@@ -33,7 +33,8 @@ use glide::{
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::segments::{
-    Command, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead, client_span,
+    Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
+    client_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Attr, Child, Component, SharedTracer, SpanKind, Trace};
@@ -2073,6 +2074,14 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
 }
 
 impl Store for ValkeyStore {
+    fn dial_state(&self) -> DialState {
+        match self.phases.now() {
+            connector::Phase::Dialing => DialState::Connecting,
+            connector::Phase::Down => DialState::Failed,
+            connector::Phase::Up => DialState::Connected,
+        }
+    }
+
     fn dialing(&self) -> bool {
         self.phases.now() == connector::Phase::Dialing
     }

@@ -154,8 +154,24 @@ pub enum InitError {
     Unanswered,
 }
 
+/// Where the connection of a store stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialState {
+    /// The first dial has not ended.
+    Connecting,
+    /// The client is made.
+    Connected,
+    /// The last dial failed; it is tried again.
+    Failed,
+}
+
 /// A store of segment members.
 pub trait Store: Send + Sync {
+    /// Where the connection stands. A store that dials nothing is connected.
+    fn dial_state(&self) -> DialState {
+        DialState::Connected
+    }
+
     /// Is the endpoint known to be read-only (a replica with no primary)? It can turn true after the start: the look
     /// for a primary goes on beside it.
     fn read_only(&self) -> bool {

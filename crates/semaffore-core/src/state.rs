@@ -17,10 +17,11 @@ use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::flush::Flusher;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
-use crate::segments::Segments;
+use crate::segments::{Segments, Stores};
 use tokio::sync::watch;
 
 /// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
@@ -593,6 +594,8 @@ pub struct Status {
     passes_tx: watch::Sender<u64>,
     report: ArcSwap<LoadReport>,
     limits: OnceLock<Vec<RequestLimit>>,
+    segment_stores: OnceLock<Stores>,
+    exporter: OnceLock<Arc<Flusher>>,
     cache_dir: AtomicBool,
     saves: AtomicU64,
     save_errors: AtomicU64,
@@ -647,6 +650,8 @@ impl Default for Status {
             passes_tx: watch::channel(0).0,
             report: ArcSwap::default(),
             limits: OnceLock::new(),
+            segment_stores: OnceLock::new(),
+            exporter: OnceLock::new(),
             cache_dir: AtomicBool::new(false),
             saves: AtomicU64::new(0),
             save_errors: AtomicU64::new(0),
@@ -691,6 +696,26 @@ impl Status {
     #[must_use]
     pub fn request_limits(&self) -> &[RequestLimit] {
         self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
+    pub fn set_adapters(&self, stores: Stores, exporter: Option<Arc<Flusher>>) {
+        let _ = self.segment_stores.set(stores);
+        if let Some(exporter) = exporter {
+            let _ = self.exporter.set(exporter);
+        }
+    }
+
+    /// The segment stores, by connection.
+    #[must_use]
+    pub fn segment_stores(&self) -> Option<&Stores> {
+        self.segment_stores.get()
+    }
+
+    /// The usage flusher of the exporter, when there is one.
+    #[must_use]
+    pub fn exporter(&self) -> Option<&Flusher> {
+        self.exporter.get().map(Arc::as_ref)
     }
 
     /// The reloads that changed nothing.

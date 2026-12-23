@@ -805,3 +805,135 @@ async fn more_than_500_flags_of_one_set_are_two_transactions_with_two_markers() 
     assert_eq!(*second, format!("{first}-1"));
     relay.stop().await;
 }
+
+/// The fields of `/info` that tell of the segments, the exporter and the unknown fields.
+fn segment_fields(info: &serde_json::Value) -> serde_json::Value {
+    let config = &info["config"];
+    let mut got = serde_json::Map::new();
+    for field in [
+        "segmentStores",
+        "segmentBindings",
+        "exporters",
+        "unknownFields",
+    ] {
+        got.insert(field.to_owned(), config[field].clone());
+    }
+    got.insert(
+        "dynamicStates".to_owned(),
+        config["flagSets"][0]["segments"]["dynamicStates"].clone(),
+    );
+    got.into()
+}
+
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// the `want` of each row is what semaphore served for the same files and the same store
+#[tokio::test]
+async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does() {
+    struct Case {
+        name: &'static str,
+        break_the_set: bool,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "every set held",
+            break_the_set: false,
+            want: include_str!("fixtures/info_config/segments.json"),
+        },
+        Case {
+            name: "a set of the wrong type",
+            break_the_set: true,
+            want: include_str!("fixtures/info_config/segments_broken.json"),
+        },
+    ];
+    for case in cases {
+        let server = Server::start("info", None).await;
+        let snap = "semaphore:segment:{snap}";
+        if case.break_the_set {
+            server.cli(&["SET", snap, "text"]);
+        } else {
+            server.cli(&["SADD", snap, "a", "b", "c"]);
+        }
+        server.cli(&["SET", "semaphore:segment:snap:version", "1"]);
+        server.cli(&["SADD", "semaphore:segment:{always}", "z"]);
+        server.cli(&[
+            "HSET",
+            "semaphore:segment:{always}:meta",
+            "version",
+            "4",
+            "updatedAt",
+            "2026-12-20T10:00:00.5+02:00",
+            "members",
+            "7",
+            "layout",
+            "set",
+            "mode",
+            "snapshot",
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+        for (file, text) in [
+            (
+                "f.yaml",
+                "f:\n  colour: blue\n  variations: {on: true, off: false}\n  targeting:\n    - query: targetingKey in segment(\"look\")\n      variation: on\n    - query: targetingKey in segment(\"snap\")\n      variation: on\n    - query: targetingKey in segment(\"always\")\n      variation: on\n  defaultRule: {variation: off}\n",
+            ),
+            (
+                "segs.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nflavour: x\nsegments:\n  - {name: snap, connection: v, mode: snapshot, key: \"semaphore:segment:{snap}\", version: {key: \"semaphore:segment:snap:version\", interval: 1s}}\n  - {name: always, connection: v, mode: snapshot, key: \"semaphore:segment:{always}\"}\n  - {name: look, connection: v, mode: lookup, key: \"semaphore:segment:{look}\", version: {key: \"semaphore:segment:look:version\", interval: 1s}}\n",
+            ),
+            (
+                "flagsets/s.yaml",
+                "name: s\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let (api, ops, gone) = (free_port(), free_port(), free_port());
+        let valkey = |port: u16| format!("{{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}");
+        let yaml = format!(
+            "version: 2\nconnections:\n  v: {v}\n  spare: {v}\n  gone: {other}\n  control: {{type: file, path: {path}}}\nexporters:\n  counts: {{kind: valkey, eventType: usage, connection: v, flushInterval: 1h}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, address: \"127.0.0.1:{ops}\", role: ops}}\n",
+            v = valkey(server.port),
+            other = valkey(gone),
+            path = dir.path().display(),
+        );
+        let config = dir.path().join("bootstrap.yaml");
+        std::fs::write(&config, yaml).unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", &config)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _running = Running(child);
+        let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
+        let mut got = serde_json::Value::Null;
+        let http = reqwest::Client::new();
+        // the first pulls run beside the start: the answer is waited for until it is the wanted one
+        let _ = wait_until(
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            async || {
+                if let Ok(answer) = http
+                    .get(format!("http://127.0.0.1:{ops}/info"))
+                    .send()
+                    .await
+                    && let Ok(body) = answer.text().await
+                    && let Ok(info) = serde_json::from_str::<serde_json::Value>(&body)
+                {
+                    got = segment_fields(&info);
+                }
+                got == want
+            },
+        )
+        .await;
+        assert_eq!(got, want, "{}", case.name);
+    }
+}
