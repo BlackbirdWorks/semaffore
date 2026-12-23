@@ -512,10 +512,11 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "c", 200);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 2, "the counter keeps counting");
-    assert_eq!(log.lines_with("maxEventInMemory"), 1, "told once");
+    assert_eq!(log.lines_with("bound=1"), 1, "the bound that holds");
+    assert_eq!(log.lines_with("more records are owed"), 1, "told once");
     // the store takes the one record that is owed: the bound holds again
     flusher.flush(&waiter).await;
-    assert_eq!(log.lines_with("maxEventInMemory"), 1);
+    assert_eq!(log.lines_with("more records are owed"), 1);
     // an idle flush leaves the owed records strictly under the bound: the warning is armed again
     flusher.flush(&waiter).await;
     // a new episode is told again
@@ -524,7 +525,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "b", 300);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 3);
-    assert_eq!(log.lines_with("maxEventInMemory"), 2, "told again");
+    assert_eq!(log.lines_with("more records are owed"), 2, "told again");
     // an episode that ends at exactly the bound is not over: going over again is the same episode, told once
     // (one test, as the subscriber of a thread and the cached interest of the callsite must not be set twice)
     let ledger = Arc::new(UsageLedger::new());
@@ -544,7 +545,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "b", 100);
     edge.flush(&waiter).await;
     assert_eq!(
-        log.lines_with("maxEventInMemory"),
+        log.lines_with("more records are owed"),
         3,
         "its own episode: told once"
     );
@@ -556,7 +557,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     edge.flush(&waiter).await;
     assert_eq!(edge.stats().dropped(), 3);
     assert_eq!(
-        log.lines_with("maxEventInMemory"),
+        log.lines_with("more records are owed"),
         3,
         "still told once: the episode did not end"
     );

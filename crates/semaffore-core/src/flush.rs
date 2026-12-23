@@ -414,7 +414,7 @@ impl Flusher {
                 .fold(0_i64, i64::saturating_add);
             self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
             if !self.over_bound.swap(true, Ordering::Relaxed) {
-                tracing::warn!(exporter = %self.name, "usage counts dropped: more records are owed than the queue holds (four times maxEventInMemory, at least 50000); the oldest go first");
+                tracing::warn!(exporter = %self.name, bound, "usage counts dropped: more records are owed than the queue holds; the oldest go first");
             }
         } else if owed.len() < bound {
             // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the
