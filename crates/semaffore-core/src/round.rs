@@ -23,8 +23,10 @@ enum Unusable {
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
 #[derive(Debug, Default)]
 pub struct Round {
-    // the flag of the key tells the listing of one object from that of a prefix with the same text
-    lists: BTreeMap<(String, String, bool), Vec<ObjectInfo>>,
+    // the listings of one object and those of a prefix apart, also for the same text: a key is looked for under the
+    // prefixes without a walk over every object asked for
+    objects: BTreeMap<(String, String), Vec<ObjectInfo>>,
+    prefixes: BTreeMap<(String, String), Vec<ObjectInfo>>,
     // the listings that were stopped at their bound: no listing of the prefix, but the answer for that bound
     over: BTreeMap<(String, String, usize), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
@@ -67,19 +69,18 @@ impl Round {
     /// The listing of `prefix` that the round already has; `exact` for the one object of that key.
     #[must_use]
     pub fn listing(&self, connection: &str, prefix: &str, exact: bool) -> Option<Vec<ObjectInfo>> {
-        self.lists
-            .get(&(connection.to_owned(), prefix.to_owned(), exact))
+        let lists = if exact { &self.objects } else { &self.prefixes };
+        lists
+            .get(&(connection.to_owned(), prefix.to_owned()))
             .cloned()
     }
 
     /// The entry of `key` when a listing of a prefix of the round covers it: empty when that listing does not hold it.
     #[must_use]
     pub fn covering(&self, connection: &str, key: &str) -> Option<Vec<ObjectInfo>> {
-        self.lists
+        self.prefixes
             .iter()
-            .filter(|((from, prefix, exact), _)| {
-                !exact && from == connection && key.starts_with(prefix.as_str())
-            })
+            .filter(|((from, prefix), _)| from == connection && key.starts_with(prefix.as_str()))
             .map(|(_, found)| {
                 found
                     .iter()
@@ -141,10 +142,12 @@ impl Round {
 
     /// Keep a listing that ended.
     pub fn keep(&mut self, connection: &str, prefix: &str, exact: bool, found: &[ObjectInfo]) {
-        self.lists.insert(
-            (connection.to_owned(), prefix.to_owned(), exact),
-            found.to_vec(),
-        );
+        let lists = if exact {
+            &mut self.objects
+        } else {
+            &mut self.prefixes
+        };
+        lists.insert((connection.to_owned(), prefix.to_owned()), found.to_vec());
     }
 
     /// The start of a listing of `prefix` that holds more than `bound` keys, when the round was told so.
@@ -194,10 +197,15 @@ impl Round {
 
     /// The object was read at `version`: a kept listing that says another one must not have it read again.
     pub fn read_at(&mut self, connection: &str, key: &str, version: &Version) {
-        for ((from, ..), found) in &mut self.lists {
-            if from != connection {
-                continue;
-            }
+        let object = self
+            .objects
+            .get_mut(&(connection.to_owned(), key.to_owned()));
+        let under = self
+            .prefixes
+            .iter_mut()
+            .filter(|((from, _), _)| from == connection)
+            .map(|(_, found)| found);
+        for found in object.into_iter().chain(under) {
             for info in found.iter_mut().filter(|info| info.key == key) {
                 info.version = version.clone();
             }
@@ -237,7 +245,8 @@ impl Round {
     }
 
     fn clear(&mut self) {
-        self.lists.clear();
+        self.objects.clear();
+        self.prefixes.clear();
         self.over.clear();
         self.answers.clear();
         self.passes = 0;
