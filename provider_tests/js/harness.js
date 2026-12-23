@@ -286,16 +286,26 @@ function checkedSequences() {
   return file;
 }
 
-// startFixtureRelay serves flags.yaml, to the key API_KEY, and returns the relay.
+// startFixtureRelay serves flags.yaml, to the key API_KEY, and returns the relay. The store is closed when the relay
+// does not start and when it does not stop.
 async function startFixtureRelay() {
   const store = new LiveStore({ fixture: loadFlagsYAML() });
-  store.publish([{ name: 'integration', document: 'fixture', keys: [API_KEY] }]);
-  const relay = await startRelay(store, { poll: '1h' });
+  let relay;
+  try {
+    store.publish([{ name: 'integration', document: 'fixture', keys: [API_KEY] }]);
+    relay = await startRelay(store, { poll: '1h' });
+  } catch (err) {
+    store.close();
+    throw err;
+  }
   return {
     url: relay.url,
     stop: async () => {
-      await relay.stop();
-      store.close();
+      try {
+        await relay.stop();
+      } finally {
+        store.close();
+      }
     },
   };
 }

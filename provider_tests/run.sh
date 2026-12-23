@@ -65,6 +65,11 @@ if have node && have npm; then
 fi
 
 if have python3; then
+  # the hashed lock is made for the Python of the CI job: an older one needs packages the lock does not hold
+  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 14))'; then
+    echo "the Python suite needs Python 3.14 or newer, python3 is $(python3 --version)" >&2
+    exit 1
+  fi
   venv=$(mktemp -d)
   trap 'rm -rf "$venv"' EXIT
   python3 -m venv "$venv"
