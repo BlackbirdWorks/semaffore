@@ -850,10 +850,11 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
         }
     }
     let store = Arc::new(MemoryStore::new());
+    let shared: Arc<dyn Store> = store.clone();
     store.put_set("a", &["1", "2", "3"]);
     store.put_set("b", &["1", "2"]);
     let setup = SegmentSetup {
-        stores: BTreeMap::from([("v".to_owned(), Arc::clone(&store) as Arc<dyn Store>)]),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
@@ -864,8 +865,8 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
     let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets", "more"]
         .into_iter()
         .map(|name| {
-            let files = FileSource::new(dir.path().to_path_buf());
-            (name.to_owned(), Arc::new(files) as Arc<dyn Source>)
+            let files: Arc<dyn Source> = Arc::new(FileSource::new(dir.path().to_path_buf()));
+            (name.to_owned(), files)
         })
         .collect();
     let status = Arc::new(Status::new());
@@ -889,11 +890,10 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
     };
     tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
     let mut seen = status.subscribe();
-    let passed = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= lanes)).await;
-    assert!(
-        passed.is_ok_and(|waited| waited.is_ok()),
-        "the pass did not end"
-    );
+    let passed = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= lanes))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(passed, "the pass did not end");
     for set in registry.load().sets() {
         set.segments.as_ref().unwrap().0.refresh().await;
     }

@@ -532,7 +532,13 @@ impl PassLine {
 
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
-pub(crate) type FileId = Arc<((String, String), Option<ContentDigest>)>;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum FileId {
+    /// A file that a source gave.
+    Object(Arc<((String, String), Option<ContentDigest>)>),
+    /// A document that came with no name: the document itself, by address.
+    Document(usize),
+}
 
 /// One check of the store of a connection (semaphore `segBinding.probe`).
 ///

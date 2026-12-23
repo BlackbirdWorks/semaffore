@@ -136,10 +136,24 @@ impl std::fmt::Debug for SegmentSetup {
 
 impl Segments {
     /// Check the store once for each segments file and connection, shared with every flag set that holds the same
-    /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are the files
-    /// in the order of their definitions: a later one defines a name that an earlier one has too.
+    /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
+    /// order of their definitions: a later one defines a name that an earlier one has too.
     #[must_use]
-    pub(crate) fn checked_by_file(
+    pub fn checked_by_file<'a>(
+        self,
+        setup: &SegmentSetup,
+        files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+    ) -> Self {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (FileId::Document(Arc::as_ptr(file).addr()), Arc::clone(file)))
+            .collect();
+        self.checked_by_object(setup, &files)
+    }
+
+    /// [`Segments::checked_by_file`] for files whose object is known: the same object and content is one file wherever
+    /// it was parsed, which is what `/info` counts.
+    pub(crate) fn checked_by_object(
         mut self,
         setup: &SegmentSetup,
         files: &[(FileId, Arc<SegmentsDocument>)],
@@ -148,7 +162,7 @@ impl Segments {
         for (id, file) in files {
             for def in &file.segments {
                 if let Some(snap) = self.snapshots.get_mut(&def.name) {
-                    snap.file = Some(Arc::clone(id));
+                    snap.file = Some(id.clone());
                 }
             }
             if !checked.insert(id) {
@@ -168,7 +182,7 @@ impl Segments {
             });
             self.checks
                 .extend(checks.into_iter().map(|check| StoreCheck {
-                    file: Some(Arc::clone(id)),
+                    file: Some(id.clone()),
                     ..check
                 }));
         }

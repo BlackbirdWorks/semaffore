@@ -45,7 +45,7 @@ use crate::report::{
     ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
 };
 use crate::round::{Long, Round};
-use crate::segments::SegmentSetup;
+use crate::segments::{FileId, SegmentSetup};
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -722,6 +722,19 @@ async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Obj
         return Err(SourceError::Empty);
     }
     Ok(object)
+}
+
+/// The saved segments files of a flag set, each with its identity.
+fn identified(
+    files: &[(ObjectId, DatedBody, Arc<SegmentsDocument>)],
+) -> Vec<(FileId, Arc<SegmentsDocument>)> {
+    files
+        .iter()
+        .map(|(id, (body, _), doc)| {
+            let file = FileId::Object(Arc::new((id.clone(), Some(ContentDigest::of(body)))));
+            (file, Arc::clone(doc))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -1647,14 +1660,8 @@ impl Loader {
         let documented = record.objects.iter().any(|object| object.segments);
         let segments = match self.segment_setup.clone().filter(|_| documented) {
             Some(setup) => {
-                let files: Vec<_> = segment_files
-                    .iter()
-                    .map(|(id, (body, _), doc)| {
-                        let file = Arc::new((id.clone(), Some(ContentDigest::of(body))));
-                        (file, Arc::clone(doc))
-                    })
-                    .collect();
-                let built = setup.build(&definitions).checked_by_file(&setup, &files);
+                let files = identified(&segment_files);
+                let built = setup.build(&definitions).checked_by_object(&setup, &files);
                 built.declare_uses();
                 // a store that does not answer is left to the first pass, as one that fails
                 tokio::select! {
@@ -3379,10 +3386,10 @@ impl Loader {
             .filter_map(|id| {
                 let doc = Arc::clone(&self.segment_files.get(&id)?.1);
                 let digest = self.segment_digests.get(&id).cloned();
-                Some((Arc::new((id, digest)), doc))
+                Some((FileId::Object(Arc::new((id, digest))), doc))
             })
             .collect();
-        let built = setup.build(&definitions).checked_by_file(&setup, &files);
+        let built = setup.build(&definitions).checked_by_object(&setup, &files);
         let rejected = built.rejected().count();
         if rejected > 0 {
             // no segment name: it is user data
