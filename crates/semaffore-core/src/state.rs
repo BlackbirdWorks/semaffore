@@ -283,12 +283,21 @@ impl FlagSetState {
     }
 }
 
+/// A flag set key of the lookup table.
+#[derive(Debug, Clone)]
+struct KeyEntry {
+    key: ApiKey,
+    set: Arc<FlagSetState>,
+    /// The key is an admin key too, so it grants nothing (semaphore `deriveRouting`). Marked at publication.
+    admin: bool,
+}
+
 /// Everything the requests read, as of one load.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
-    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    by_key: HashMap<u64, Vec<KeyEntry>>,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
     longest_key: usize,
     hasher: RandomState,
@@ -322,7 +331,7 @@ impl Snapshot {
     pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
-        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
+        let mut by_key: HashMap<u64, Vec<KeyEntry>> = HashMap::new();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         let mut longest_key = 0_usize;
         // the public flag set tells its failures into the log of the flag sets it is made of
@@ -341,8 +350,12 @@ impl Snapshot {
             for key in &set.api_keys {
                 longest_key = longest_key.max(key.expose().len());
                 let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
-                if !bucket.iter().any(|(known, _)| known == key) {
-                    bucket.push((key.clone(), Arc::clone(&set)));
+                if !bucket.iter().any(|known| known.key == *key) {
+                    bucket.push(KeyEntry {
+                        key: key.clone(),
+                        set: Arc::clone(&set),
+                        admin: false,
+                    });
                 }
             }
             named.entry(set.name.clone()).or_insert(set);
@@ -467,7 +480,7 @@ impl Snapshot {
 
     /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
     fn attach_counters(&self, ledger: &UsageLedger, before: &Self) {
-        let routed = self.by_key.values().flatten().map(|(_, set)| set);
+        let routed = self.by_key.values().flatten().map(|entry| &entry.set);
         for set in self.sets.values().chain(routed).chain(&self.keyless) {
             set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));
         }
@@ -476,27 +489,28 @@ impl Snapshot {
         }
     }
 
-    /// The flag set of an API key.
+    /// The flag set of an API key. An admin key is answered as an unknown one: this relay has no admin route.
     #[must_use]
     pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
         if key.len() > self.longest_key {
             return None;
         }
-        // semaphore `deriveRouting`: a key that is also an admin key grants nothing
-        if self.is_admin(key) {
-            return None;
-        }
         self.by_key
             .get(&self.hasher.hash_one(key))?
             .iter()
-            .find(|(known, _)| constant_time_eq(known.expose(), key))
-            .map(|(_, set)| Arc::clone(set))
+            .find(|known| constant_time_eq(known.key.expose(), key))
+            .filter(|known| !known.admin)
+            .map(|known| Arc::clone(&known.set))
     }
 
-    fn is_admin(&self, key: &str) -> bool {
-        self.admin
-            .iter()
-            .any(|admin| constant_time_eq(admin.expose(), key))
+    /// Take the admin keys of a publication. The flag set keys among them are marked here, so that a request makes one
+    /// lookup and never reads the admin keys: its time cannot tell their number or lengths.
+    fn guard(&mut self, admin: Arc<Vec<ApiKey>>) {
+        let held: HashSet<&str> = admin.iter().map(ApiKey::expose).collect();
+        for entry in self.by_key.values_mut().flatten() {
+            entry.admin = held.contains(entry.key.expose());
+        }
+        self.admin = admin;
     }
 
     /// The flag sets that lost a key to the admin keys, and how many admin keys are disabled.
@@ -717,7 +731,7 @@ impl Registry {
     }
 
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
-        snapshot.admin = Arc::clone(&writer.admin);
+        snapshot.guard(Arc::clone(&writer.admin));
         self.tell_collisions(&mut writer.told, &snapshot);
         if let Some(ledger) = &writer.usage {
             snapshot.attach_counters(ledger, &self.load());
