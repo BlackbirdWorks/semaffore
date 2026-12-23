@@ -74,6 +74,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    path. Three exceptions, none held across a wait: the segment LRU (sharded locks, as semaphore has them), the table
    of segment lookups in flight (`segments/flight.rs`) and the config-sync check's slot per flag set (`refresh.rs`),
    both a concurrent `DashMap`, which locks its shards inside.
+   With tracing on, the two `Mutex`es of a round of that check (`refresh.rs`) are excepted too: held only to hand over
+   a span or its links, never across a wait.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
