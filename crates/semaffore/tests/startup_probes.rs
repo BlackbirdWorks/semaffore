@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, Settings, router, serve};
+use semaffore_http::server::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::serve;
 use tokio::net::TcpListener;
 
 async fn start(status: Arc<Status>) -> (String, tokio::sync::oneshot::Sender<()>) {

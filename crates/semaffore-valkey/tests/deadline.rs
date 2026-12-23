@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_config::{Bootstrap, Connection};
+use semaffore_config::Connection;
 use semaffore_core::poll::Class;
 use semaffore_core::segments::{Command, Store, StoreError};
 use semaffore_testhelpers::{ManualWaiter, wait_until};
@@ -51,7 +51,7 @@ async fn store_within(port: u16, lookup_timeout: &str, extra: &str) -> ValkeySto
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: {lookup_timeout}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -195,7 +195,7 @@ async fn both_client_configurations_carry_the_reconnect_strategy() {
     let want = semaffore_valkey::RECONNECT_STRATEGY;
     for (name, cluster) in [("standalone", false), ("cluster", true)] {
         let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
-        let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
         let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
             panic!("no valkey connection");
         };
@@ -283,7 +283,7 @@ async fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], timeouts: {{connect: 30s}}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };

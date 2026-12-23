@@ -29,7 +29,7 @@ fn bootstrap(api: &str, ops: &str) -> Bootstrap {
     } else {
         format!("    - {{name: o, role: ops, address: \"127.0.0.2:{ops_port}\", {ops}}}\n")
     };
-    Bootstrap::from_yaml(&format!(
+    semaffore_testhelpers::bootstrap(&format!(
         "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}server:\n  listeners:\n    - {{name: a, address: \"127.0.0.1:{api_port}\", {api}}}\n{ops_listener}"
     ))
     .expect("bootstrap")

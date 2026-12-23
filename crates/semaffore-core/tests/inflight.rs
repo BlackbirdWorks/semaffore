@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
@@ -113,7 +112,8 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
     (Arc::new(setup.build(&doc.segments)), inner, gated)
 }
 

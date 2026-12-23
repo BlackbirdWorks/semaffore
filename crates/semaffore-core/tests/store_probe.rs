@@ -13,7 +13,7 @@ use std::time::Duration;
 use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{MetaWatch, run_holder_traced, run_meta_watch};
 use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
@@ -46,7 +46,10 @@ fn segments(yaml: &str, store: &Arc<MemoryStore>) -> Segments {
 }
 
 fn file(yaml: &str) -> Arc<SegmentsDocument> {
-    Arc::new(SegmentsDocument::from_yaml(&semaffore_testhelpers::segments_file(yaml)).unwrap())
+    Arc::new(
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap(),
+    )
 }
 
 /// The segments of a flag set that reads `files`, as the loader makes them.
@@ -283,7 +286,7 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
         }
         let registry = Arc::new(Registry::new());
         registry.store(Snapshot::new(vec![
-            FlagSetState::new(
+            semaffore_testhelpers::flag_set(
                 "set".to_owned(),
                 Vec::new(),
                 (BTreeMap::new(), Queries::default()),
@@ -357,7 +360,7 @@ async fn the_watcher_checks_each_flag_set_at_its_ticks_until_it_passes() {
         .iter()
         .enumerate()
         .map(|(at, handle)| {
-            FlagSetState::new(
+            semaffore_testhelpers::flag_set(
                 format!("set{at}"),
                 Vec::new(),
                 (BTreeMap::new(), Queries::default()),
@@ -420,7 +423,7 @@ impl Watched {
             .into_iter()
             .enumerate()
             .map(|(at, segments)| {
-                FlagSetState::new(
+                semaffore_testhelpers::flag_set(
                     format!("set{at}"),
                     Vec::new(),
                     (BTreeMap::new(), Queries::default()),

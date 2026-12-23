@@ -1,6 +1,6 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_config::SegmentsDocument::from_yaml`.
+//! Fuzz target for `semaffore_config::SegmentsDocument::from_yaml_noting`.
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::SegmentsDocument;
@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let first = SegmentsDocument::from_yaml(text);
-    let second = SegmentsDocument::from_yaml(text);
+    let first = SegmentsDocument::from_yaml_noting(text);
+    let second = SegmentsDocument::from_yaml_noting(text);
     assert_eq!(first.is_ok(), second.is_ok());
 });

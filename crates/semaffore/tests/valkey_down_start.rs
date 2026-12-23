@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, free_port, scaled};
 use tokio::net::TcpListener;
 
@@ -55,7 +55,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     );
     let began = Instant::now();
     let parts = Box::pin(from_bootstrap(
-        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
     ))
     .await

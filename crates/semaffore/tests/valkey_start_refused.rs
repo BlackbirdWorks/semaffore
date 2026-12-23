@@ -18,7 +18,6 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_config::Bootstrap;
 use semaffore_core::poll::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
@@ -313,7 +312,7 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     write_flag_set(dir.path());
     let log = capture_logs();
     let yaml = bootstrap(dir.path(), server.port, ", atomic: true");
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
         .unwrap();

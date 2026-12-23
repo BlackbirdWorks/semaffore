@@ -56,20 +56,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use axum::extract::Request;
+use axum::response::Response;
 use jiff::Timestamp;
-use semaffore_config::SegmentsDocument;
+use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
 use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::ratelimit::{Limit, Limited};
 use semaffore_core::refresh::Places;
+use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
 use semaffore_core::segments::{Due, FileId, PassLines, SegmentSetup, Segments};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::state::{FlagMap, FlagSetState};
 use semaffore_core::trace::SharedTracer;
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
+use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use tokio::net::TcpListener;
+use tower::Service;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -486,8 +496,8 @@ impl MemoryUsageSink {
 
     /// The sum of the counts of the batches the sink took, by flag set and flag.
     #[must_use]
-    pub fn totals(&self) -> std::collections::BTreeMap<(String, String), i64> {
-        let mut out = std::collections::BTreeMap::new();
+    pub fn totals(&self) -> BTreeMap<(String, String), i64> {
+        let mut out = BTreeMap::new();
         for record in lock(&self.batches).iter().flatten() {
             let total = out
                 .entry((record.flag_set.clone(), record.flag.clone()))
@@ -782,9 +792,107 @@ pub fn end_place(places: &Places, place: usize, failures: &[usize]) {
 ///
 /// ```
 /// let file = semaffore_testhelpers::segments_file("segments: []\n");
-/// assert!(semaffore_config::SegmentsDocument::from_yaml(&file).is_ok());
+/// assert!(semaffore_config::SegmentsDocument::from_yaml_noting(&file).is_ok());
 /// ```
 #[must_use]
 pub fn segments_file(body: &str) -> String {
     format!("apiVersion: semaphore/v1\nkind: Segments\n{body}")
+}
+
+/// A bootstrap file read as the relay reads it, with no command line flag and no variable applied over it.
+///
+/// ```
+/// assert!(semaffore_testhelpers::bootstrap("version: 1").is_err());
+/// ```
+///
+/// # Errors
+/// As [`Bootstrap::from_yaml_with`].
+pub fn bootstrap(text: &str) -> Result<Bootstrap, ConfigError> {
+    Bootstrap::from_yaml_with(text, &Overrides::default())
+}
+
+/// The flags of a flag file, read as the relay reads it.
+///
+/// ```
+/// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}}");
+/// assert!(flags.is_ok_and(|flags| flags.0.contains_key("f")));
+/// ```
+///
+/// # Errors
+/// As [`Flags::from_yaml_noting`].
+pub fn flags(text: &str) -> Result<Flags, ConfigError> {
+    Flags::from_yaml_noting(text).map(|(flags, _)| flags)
+}
+
+/// A segments document, read and checked as the relay reads it: the header must be there.
+///
+/// ```
+/// assert!(semaffore_testhelpers::segments_document("segments: []").is_err());
+/// ```
+///
+/// # Errors
+/// As [`SegmentsDocument::from_yaml_noting`].
+pub fn segments_document(text: &str) -> Result<SegmentsDocument, ConfigError> {
+    SegmentsDocument::from_yaml_noting(text).map(|(document, _)| document)
+}
+
+/// A flag set as one load makes it: no segments yet, and a rule failure log of its own, counting into `counter`.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// let set = semaffore_testhelpers::flag_set(
+///     "a".to_owned(),
+///     Vec::new(),
+///     (BTreeMap::new(), Default::default()),
+///     "v1".to_owned(),
+///     Default::default(),
+/// );
+/// assert_eq!(set.name, "a");
+/// ```
+#[must_use]
+pub fn flag_set(
+    name: String,
+    api_keys: Vec<ApiKey>,
+    (flags, queries): (BTreeMap<String, Flag>, Queries),
+    version: String,
+    counter: Arc<AtomicU64>,
+) -> FlagSetState {
+    let failures = Arc::new(RuleFailureLog::new(counter));
+    let flags: FlagMap = flags
+        .into_iter()
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+        .collect();
+    FlagSetState::shared(
+        name,
+        api_keys,
+        (Arc::new(flags), Arc::new(queries)),
+        version,
+        failures,
+    )
+}
+
+/// The service in cleartext HTTP/1.1 with the limits the relay gives a main listener that sets none.
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+/// let served = semaffore_testhelpers::serve(listener, axum::Router::new(), async {}).await;
+/// assert!(served.is_ok());
+/// # });
+/// ```
+///
+/// # Errors
+/// The I/O error of the listener.
+pub async fn serve<S>(
+    listener: TcpListener,
+    service: S,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()>
+where
+    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    let limits = Limits::api(false, DEFAULT_DRAIN);
+    serve_any(listener, service, None, limits, shutdown).await
 }

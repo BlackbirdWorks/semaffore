@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use jiff::Timestamp;
-use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
+use semaffore_config::{ApiKey, UnknownKeys, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
@@ -120,30 +120,6 @@ impl PartialEq for SegmentsHandle {
 }
 
 impl FlagSetState {
-    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log of its
-    /// own, counting into `counter`.
-    #[must_use]
-    pub fn new(
-        name: String,
-        api_keys: Vec<ApiKey>,
-        (flags, queries): (BTreeMap<String, Flag>, Queries),
-        version: String,
-        counter: Arc<AtomicU64>,
-    ) -> Self {
-        let failures = Arc::new(RuleFailureLog::new(counter));
-        let flags: FlagMap = flags
-            .into_iter()
-            .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
-            .collect();
-        Self::shared(
-            name,
-            api_keys,
-            (Arc::new(flags), Arc::new(queries)),
-            version,
-            failures,
-        )
-    }
-
     /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log of the
     /// relay.
     #[must_use]
@@ -234,18 +210,19 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::usage::UsageLedger;
     ///
     /// let registry = Registry::new();
     /// registry.count_into(Arc::new(UsageLedger::new()));
     /// let set = || {
-    ///     FlagSetState::new(
+    ///     FlagSetState::shared(
     ///         "a".to_owned(),
     ///         Vec::new(),
     ///         Default::default(),
     ///         "1".to_owned(),
-    ///         Default::default(),
+    ///         Arc::new(RuleFailureLog::new(Default::default())),
     ///     )
     /// };
     /// assert!(set().counters().is_none());
@@ -673,6 +650,7 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::usage::UsageLedger;
     ///
@@ -682,7 +660,8 @@ impl Registry {
     /// registry.count_into(Arc::clone(&second));
     /// let (name, version) = ("a".to_owned(), "1".to_owned());
     /// let content = Default::default();
-    /// let set = FlagSetState::new(name, Vec::new(), content, version, Arc::default());
+    /// let failures = Arc::new(RuleFailureLog::new(Default::default()));
+    /// let set = FlagSetState::shared(name, Vec::new(), content, version, failures);
     /// registry.store(Snapshot::new(vec![set]));
     /// // the flag set, and the public set made of it
     /// assert_eq!(first.registrations(), 2);
