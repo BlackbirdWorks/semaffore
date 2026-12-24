@@ -66,6 +66,11 @@ async fn keys_that_ask_for_nothing_are_not_named() {
             &[],
         ),
         case(
+            "the bounds of in-process evaluation are applied",
+            "server: {inProcessEvaluation: {maxInlinedSegmentSize: {ids: 5, bytes: 1KiB}, maxInlinedFlagBytes: 2KiB, maxInlinedFlagSetBytes: 3KiB}}\n",
+            &[],
+        ),
+        case(
             "an applied client key",
             "  s: {type: s3, region: us-east-1, bucket: b, client: {retryMode: adaptive}}\n",
             &[],
