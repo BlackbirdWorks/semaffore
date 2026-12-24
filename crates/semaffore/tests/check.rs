@@ -165,7 +165,7 @@ fn file_cases() -> Vec<Case> {
             name: "unknown key of a flag is a warning",
             files: one(&format!("{FLAG}  colour: red\n")),
             code: 0,
-            err: &["warning: flags/a.yaml: unknown key f.(name not shown) is ignored"],
+            err: &["warning: flags/a.yaml: unknown key f.colour is ignored"],
         },
         Case {
             name: "every finding of every flag, with line and path",
@@ -188,7 +188,7 @@ fn file_cases() -> Vec<Case> {
             code: 1,
             err: &[
                 "error: control/flagsets/a.yaml: ",
-                "unknown field, expected one of",
+                "unknown field `colour`, expected one of",
             ],
         },
         Case {
@@ -330,18 +330,6 @@ fn refusal_cases() -> Vec<Case> {
             code: 1,
             err: &[
                 "error: flags/a.json: flags/a.json (only YAML is read): not supported by semaffore",
-            ],
-        },
-        Case {
-            name: "a key pasted as a field name beside the API keys is not shown",
-            files: vec![(
-                "flagsets/a.yaml",
-                format!("public: false\napiKeys:\n{}:\n", marker()),
-            )],
-            code: 1,
-            err: &[
-                "error: control/flagsets/a.yaml: ",
-                "unknown field, expected one of",
             ],
         },
     ]
@@ -519,12 +507,6 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
             bootstrap: "version: 2\nconnections:\n  one: {type: s3, bucket: b, region: eu-west-1, credentials: {type: static, accessKeyId: {fromEnv: NOT_SET}, secretAccessKey: {fromEnv: NOT_SET_EITHER}}}\nflagSets:\n  sources:\n    - {connection: one, prefix: flagsets/}\n".to_owned(),
             code: 0,
             err: "",
-        },
-        Row {
-            name: "a key pasted beside the API keys of the flags block is not shown",
-            bootstrap: format!("version: 2\nflags:\n  apiKeys:\n  {marker}:\n"),
-            code: 1,
-            err: "flags: unknown field, expected one of",
         },
         Row {
             name: "a value that does not fit is not shown",
@@ -719,7 +701,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
             ran.err
         );
         if name.starts_with("a mistyped key") {
-            assert!(ran.err.contains("unknown field, expected"), "{}", ran.err);
+            assert!(ran.err.contains("unknown field `colour`"), "{}", ran.err);
         }
     }
 }

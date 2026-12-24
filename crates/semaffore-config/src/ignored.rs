@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use yaml_serde::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
-use crate::{client_key, shown_key};
+use crate::shown_key;
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,17 +134,16 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                     key,
                 }),
         );
-        let Some(client) = connection.client_block() else {
+        let Some((client, applied)) = connection.client_block() else {
             continue;
         };
         out.extend(
             client
-                .written
                 .keys()
-                .filter(|key| !client.applied.contains(&key.as_str()))
+                .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
                     name: shown_key(name),
-                    key: client_key(key, client.known.iter().copied()),
+                    key: shown_key(key),
                 }),
         );
     }

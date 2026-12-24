@@ -1,30 +1,16 @@
 //! The `s3` connection: its settings and every rule of the bootstrap file about them.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
+use yaml_serde::Value;
 
 use super::{ClientBlock, Serves};
-use crate::ClientKeys;
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
 use crate::error::ConfigError;
 use crate::rules::{
     MAX_ATTEMPTS, MIN_ATTEMPTS, SourceEntry, credentials, http_url, invalid, require,
 };
-
-/// The keys semaphore takes in the `client` block of an AWS connection: the fields of `connection.ClientSettings`
-/// (`internal/connection/clientsection.go`) in the lowerCamel form of `optyaml`, and its `http` section. Sorted.
-pub(super) const CLIENT_SETTINGS: &[&str] = &[
-    "disableMultiRegionAccessPoints",
-    "disableRequestCompression",
-    "http",
-    "requestMinCompressSizeBytes",
-    "retryMaxAttempts",
-    "retryMode",
-    "useARNRegion",
-    "useAccelerate",
-    "useDualStackEndpoint",
-    "useFIPSEndpoint",
-    "usePathStyle",
-];
 
 /// An `s3` connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -109,11 +95,7 @@ impl S3Connection {
         entry.refuse_key(errs);
     }
 
-    pub(super) fn client_block(&self) -> ClientKeys<'_> {
-        ClientKeys {
-            written: &self.client,
-            applied: Self::APPLIED_CLIENT,
-            known: CLIENT_SETTINGS,
-        }
+    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+        (&self.client, Self::APPLIED_CLIENT)
     }
 }

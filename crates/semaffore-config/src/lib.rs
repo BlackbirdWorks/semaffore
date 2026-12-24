@@ -59,57 +59,6 @@ pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams};
 
-/// The most bytes of a written name that is compared with the expected ones.
-const COMPARED: usize = 64;
-
-/// The one of `expected` that `written` is a typo of: the same but for case, or within two edits (and a third of the
-/// length) with nothing but letters, `-` and `_`.
-///
-/// This is the only rule by which a name that no field knows is ever told: anything else may be a password or a key
-/// written where a name belongs.
-fn meant<'a>(written: &str, expected: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    if written.len() > COMPARED {
-        return None;
-    }
-    let word = written
-        .bytes()
-        .all(|b| b.is_ascii_alphabetic() || b == b'-' || b == b'_');
-    let lower = written.to_ascii_lowercase();
-    expected
-        .into_iter()
-        .filter_map(|name| {
-            if name.eq_ignore_ascii_case(written) {
-                return Some((0, name));
-            }
-            let most = (lower.len().min(name.len()) / 3).min(2);
-            let distance = strsim::damerau_levenshtein(&lower, &name.to_ascii_lowercase());
-            (word && distance <= most).then_some((distance, name))
-        })
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, name)| name)
-}
-
-/// The keys of a `client` block, with what its connection kind makes of them.
-struct ClientKeys<'a> {
-    /// The block as written.
-    written: &'a std::collections::BTreeMap<String, yaml_serde::Value>,
-    /// The keys that are applied here.
-    applied: &'static [&'static str],
-    /// The keys semaphore takes, the only ones that may be told.
-    known: &'static [&'static str],
-}
-
-/// A key of a `client` block as it may be told: only when it is, or is a typo of, one of the `known` settings of its
-/// connection kind. Any other may be a secret.
-fn client_key<'a>(key: &str, known: impl IntoIterator<Item = &'a str>) -> String {
-    let key = shown_key(key);
-    if meant(&key, known).is_some() {
-        key
-    } else {
-        "(name not shown)".to_owned()
-    }
-}
-
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
 /// # Errors

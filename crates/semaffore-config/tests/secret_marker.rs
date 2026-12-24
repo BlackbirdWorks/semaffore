@@ -1,7 +1,7 @@
 //! A secret written into the bootstrap file, in its place or in a wrong shape, shows in nothing the reading tells: no
 //! error, no `Debug` of an accepted document, no name of an ignored key.
 
-use semaffore_config::{Flags, SegmentsDocument, SetFile};
+use semaffore_config::{Flags, SegmentsDocument};
 
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
@@ -321,7 +321,7 @@ const NAMED: &[Named] = &[
     Named {
         name: "an exporter that does not decode",
         connection: "",
-        rest: "exporters: {a:b: {x: 1}}",
+        rest: "exporters: {a:b: x}",
         want: &["exporters.a"],
     },
     Named {
@@ -430,46 +430,18 @@ fn a_glued_key_is_told_up_to_its_colon() {
         ),
         Err(error) => error.to_string(),
     };
-    let set_file = |yaml: &str| match SetFile::from_yaml(yaml) {
-        Ok(_) => "read".to_owned(),
-        Err(error) => error.to_string(),
-    };
     let cases = [
         Case {
             name: "an unknown field",
             told: bootstrap,
             yaml: "version: 2\nflags: {password:{M}}\n",
-            want: "unknown field, expected one of",
+            want: "unknown field `password`",
         },
         Case {
             name: "a control character and a long name",
             told: bootstrap,
-            yaml: "version: 2\n\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x\n",
-            want: "unknown field, expected one of",
-        },
-        Case {
-            name: "a key pasted beside the API keys of the flags block",
-            told: bootstrap,
-            yaml: "version: 2\nflags:\n  apiKeys:\n  {M}:\n",
-            want: "flags: unknown field, expected one of",
-        },
-        Case {
-            name: "a key pasted beside the API keys of a flag set file",
-            told: set_file,
-            yaml: "public: false\napiKeys:\n{M}:\n",
-            want: "unknown field, expected one of",
-        },
-        Case {
-            name: "a pasted text that is no identifier",
-            told: bootstrap,
-            yaml: "version: 2\n\"{M} {M}\": x\n",
-            want: "unknown field, expected one of",
-        },
-        Case {
-            name: "a plain mistyped name",
-            told: bootstrap,
-            yaml: "version: 2\nstartTimout: 1s\n",
-            want: "unknown field `startTimout` (did you mean `startTimeout`?), expected one of",
+            yaml: "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
+            want: "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`",
         },
         Case {
             name: "an ignored key",
@@ -488,19 +460,17 @@ fn a_glued_key_is_told_up_to_its_colon() {
     }
 }
 
-/// Flag and segments files follow the same rule: a key that is no typo of a field of its place is not told.
+/// Flag and segments files hold no secret, and a key with a `:` is a legitimate one: an unknown field is told in full, as
+/// semaphore tells it (`walkMapping`, `sanitizeUnknownFieldPath`).
 #[test]
-fn an_unknown_key_of_a_flag_or_segments_file_is_not_told() {
+fn an_unknown_field_of_a_flag_or_segments_file_keeps_its_colon() {
     let flags = "ns:f: {variations: {a: 1}, defaultRule: {variation: a}, 'a:1': x, 'a:2': y}\n";
     let (_, unknown) = Flags::from_yaml_noting(flags).expect("the file is read");
-    assert_eq!(
-        unknown.paths(),
-        ["ns:f.(name not shown)", "ns:f.(name not shown)"]
-    );
+    assert_eq!(unknown.paths(), ["ns:f.a:1", "ns:f.a:2"]);
 
-    let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n'a:1': x\n";
+    let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n'a:1': x\n'a:2': y\n";
     let (_, unknown) = SegmentsDocument::from_yaml_noting(segments).expect("the document is read");
-    assert_eq!(unknown.paths(), ["(name not shown)"]);
+    assert_eq!(unknown.paths(), ["a:1", "a:2"]);
 }
 
 #[test]
@@ -515,202 +485,5 @@ fn a_long_variable_name_is_cut_in_debug() {
             told.contains(&"A".repeat(64)) && !told.contains(MARKER),
             "{key}: {told}"
         );
-    }
-}
-
-/// Secrets as they are written by mistake, held as base64: a password of letters and digits, the shape of an AWS access
-/// key id, a UUID, and a password of letters alone.
-const PASSWORD_LIKE: &str = "aFVudGVyVHdvWnEwOVhsNw==";
-const ACCESS_KEY_LIKE: &str = "QUtJQVFIN1pNTlQ0VlI4QkQyS0w=";
-const UUID_LIKE: &str = "M2Y5YzFiN2UtNGEyZC00ZThmLTliMTYtNWQwYzJhNzdlNDEx";
-const LETTERS_ONLY: &str = "Y29ycmVjdGhvcnNlYmF0dGVyeQ==";
-
-/// A name that no field knows is not told anywhere, whatever it stands beside: it may be a secret.
-#[test]
-fn a_secret_written_where_a_name_belongs_is_never_told() {
-    use base64::Engine as _;
-    struct Case {
-        name: &'static str,
-        told: fn(&str) -> String,
-        yaml: &'static str,
-    }
-    let bootstrap = |yaml: &str| format!("{:?}", semaffore_testhelpers::bootstrap(yaml));
-    let set_file = |yaml: &str| format!("{:?}", SetFile::from_yaml(yaml).map(|_| "read"));
-    let segments = |yaml: &str| {
-        format!(
-            "{:?}",
-            SegmentsDocument::from_yaml_noting(yaml).map(|(_, unknown)| unknown)
-        )
-    };
-    let flags = |yaml: &str| {
-        format!(
-            "{:?}",
-            Flags::from_yaml_noting(yaml).map(|(_, unknown)| unknown)
-        )
-    };
-    let case = |name, told, yaml| Case { name, told, yaml };
-    let cases = [
-        case(
-            "a valkey connection",
-            bootstrap,
-            "version: 2\nconnections:\n  v:\n    type: valkey\n    addresses: ['h:1']\n    password:\n    {S}:\n",
-        ),
-        case(
-            "s3 credentials",
-            bootstrap,
-            "version: 2\nconnections:\n  s:\n    type: s3\n    region: r\n    credentials:\n      accessKeyId:\n      {S}:\n",
-        ),
-        case(
-            "the top of the bootstrap file",
-            bootstrap,
-            "version: 2\n{S}:\n",
-        ),
-        case(
-            "a value at the depth of the connections",
-            bootstrap,
-            "version: 2\nconnections:\n  v: {type: valkey, addresses: ['h:1']}\n  {S}:\n",
-        ),
-        case(
-            "a value at the depth of the exporters",
-            bootstrap,
-            "version: 2\nexporters:\n  {S}:\n",
-        ),
-        case(
-            "a key of a client block",
-            bootstrap,
-            "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {{S}: x}}}\n",
-        ),
-        case(
-            "a connection name of a source",
-            bootstrap,
-            "version: 2\nflags: {sources: [{connection: '{S}', key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1']}}\n",
-        ),
-        case(
-            "a flag set file",
-            set_file,
-            "public: false\napiKeys:\n{S}:\n",
-        ),
-        case(
-            "a segments file",
-            segments,
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: a, members: [u], {S}: 1}]\n{S}:\n",
-        ),
-        case(
-            "a flag file",
-            flags,
-            "f: {variations: {a: 1}, defaultRule: {variation: a, {S}: 1}, {S}: 1}\n",
-        ),
-    ];
-    for encoded in [PASSWORD_LIKE, ACCESS_KEY_LIKE, UUID_LIKE, LETTERS_ONLY] {
-        let secret = String::from_utf8(
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .expect("base64"),
-        )
-        .expect("text");
-        for case in &cases {
-            let told = (case.told)(&case.yaml.replace("{S}", &secret));
-            assert!(
-                !told
-                    .to_ascii_lowercase()
-                    .contains(&secret.to_ascii_lowercase()),
-                "{}: {told}",
-                case.name
-            );
-        }
-    }
-}
-
-/// A typo of a real setting is told, with the setting.
-#[test]
-fn a_mistyped_setting_is_named_with_the_one_that_was_meant() {
-    struct Case {
-        yaml: &'static str,
-        want: &'static str,
-    }
-    let cases = [
-        Case {
-            yaml: "version: 2\nserver: {listeners: [{adress: ':1'}]}\n",
-            want: "unknown field `adress` (did you mean `address`?)",
-        },
-        Case {
-            yaml: "version: 2\nstartTimout: 1s\n",
-            want: "unknown field `startTimout` (did you mean `startTimeout`?), expected one of",
-        },
-        Case {
-            yaml: "version: 2\nexporters: {u: {kind: valkey, connection: v, maxbytes: 1}}\n",
-            want: "unknown field `maxbytes` (did you mean `maxBytes`?)",
-        },
-    ];
-    for case in cases {
-        let told = format!("{:?}", semaffore_testhelpers::bootstrap(case.yaml));
-        assert!(told.contains(case.want), "{}: {told}", case.yaml);
-    }
-    let (_, unknown) =
-        Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRul: {variation: a}}")
-            .expect("the file is read");
-    assert_eq!(
-        unknown.paths(),
-        ["f.defaultRul (did you mean `defaultRule`?)"]
-    );
-}
-
-/// `q7Kd0zPr4mVx`: the shape of a password, held as base64.
-const SECRET_SHAPED_B64: &str = "cTdLZDB6UHI0bVZ4";
-
-/// The names semaphore knows under `client` are told, of each kind of connection that reads the block; a name that is
-/// none of them is not.
-#[test]
-fn the_client_settings_of_semaphore_are_named_among_the_ignored_keys() {
-    use base64::Engine as _;
-    struct Row {
-        name: &'static str,
-        connection: &'static str,
-        told: &'static [&'static str],
-    }
-    let rows = [
-        Row {
-            name: "valkey",
-            connection: "type: valkey, addresses: ['h:1'], client: {maxFlushDelay: 20us, blockingPoolSize: 32, PipelineMultiplex: 2, {S}: x}",
-            told: &["maxFlushDelay", "blockingPoolSize", "PipelineMultiplex"],
-        },
-        Row {
-            name: "s3",
-            connection: "type: s3, region: r, bucket: b, client: {useFIPSEndpoint: true, requestMinCompressSizeBytes: 1, http: {maxIdleConns: 2}, {S}: x}",
-            told: &["useFIPSEndpoint", "requestMinCompressSizeBytes", "http"],
-        },
-    ];
-    let secret = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(SECRET_SHAPED_B64)
-            .expect("base64"),
-    )
-    .expect("text");
-    for row in rows {
-        let yaml = format!("{HEAD}connections:\n  {FS}\n  v: {{{}}}\n", row.connection)
-            .replace("{S}", &secret);
-        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).expect(row.name);
-        let told = format!(
-            "{:?} {:?}",
-            bootstrap
-                .ignored
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-            bootstrap.connections
-        );
-        for key in row.told {
-            assert!(
-                told.contains(&format!("connections.v.client.{key}\"")),
-                "{}: {key}: {told}",
-                row.name
-            );
-        }
-        assert!(
-            told.contains("connections.v.client.(name not shown)\""),
-            "{}: {told}",
-            row.name
-        );
-        assert!(!told.contains(&secret), "{}: {told}", row.name);
     }
 }

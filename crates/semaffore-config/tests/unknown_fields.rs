@@ -1,5 +1,5 @@
-//! The keys no document knows are listed with their path, never their value, and the key itself only when it is a typo
-//! of a field. Order, count and caps are what the Go relay logged for the same files (`unknown fields in flag files and segments files`).
+//! The keys no document knows are listed with their path, never their value. The rows are what the Go relay logged for
+//! the same files (`unknown fields in flag files and segments files`).
 
 use semaffore_config::{Flags, SegmentsDocument};
 
@@ -23,11 +23,11 @@ fn flag_files_list_unknown_keys_in_the_order_of_semaphore() {
             want: (
                 5,
                 owned(&[
-                    "f.(name not shown)",
-                    "f.defaultRule.(name not shown)",
-                    "f.targeting[0].(name not shown)",
-                    "f.targeting[1].(name not shown)",
-                    "f.targeting[1].(name not shown)",
+                    "f.bogusFlag",
+                    "f.defaultRule.bogusDefault",
+                    "f.targeting[0].bogusRule",
+                    "f.targeting[1].aa",
+                    "f.targeting[1].zz",
                 ]),
             ),
         },
@@ -39,12 +39,12 @@ fn flag_files_list_unknown_keys_in_the_order_of_semaphore() {
         Case {
             name: "the first ten in the order of the names, not of the file",
             input: flag(&(0..14).rev().fold(String::new(), |text, n| format!("{text}  x{n:02}: 1\n"))),
-            want: (14, vec!["f.(name not shown)".to_owned(); 10]),
+            want: (14, (0..10).map(|n| format!("f.x{n:02}")).collect()),
         },
         Case {
             name: "a long path is cut at 128 bytes",
-            input: format!("{long}: {{variations: {{a: 1}}, defaultRule: {{variation: a}}, z: 1}}\n"),
-            want: (1, vec!["n".repeat(128)]),
+            input: flag(&format!("  {long}: 1\n")),
+            want: (1, vec![format!("f.{}", "n".repeat(126))]),
         },
         Case {
             name: "a long path is cut at a character boundary and nothing follows it",
@@ -53,8 +53,8 @@ fn flag_files_list_unknown_keys_in_the_order_of_semaphore() {
         },
         Case {
             name: "a control character is a space",
-            input: "\"a\\tb\": {variations: {a: 1}, defaultRule: {variation: a}, z: 1}\n".to_owned(),
-            want: (1, vec!["a b.(name not shown)".to_owned()]),
+            input: flag("  \"a\\tb\": 1\n"),
+            want: (1, vec!["f.a b".to_owned()]),
         },
     ];
     for case in cases {
@@ -73,13 +73,7 @@ fn segments_files_list_unknown_keys() {
     let yaml = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: one, members: [a], onEror: member}\n  - {name: two, members: [b]}\nextra: 1\n";
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     assert_eq!(got.count(), 2);
-    assert_eq!(
-        got.paths(),
-        [
-            "(name not shown)",
-            "segments[0].onEror (did you mean `onError`?)"
-        ]
-    );
+    assert_eq!(got.paths(), ["extra", "segments[0].onEror"]);
 }
 
 #[test]
@@ -87,7 +81,7 @@ fn a_merge_key_of_a_segments_file_brings_its_unknown_keys() {
     let yaml = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - <<: {qq: 1}\n    name: beta\n    members: [u]\n";
     let (_, got) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     assert_eq!(got.count(), 1);
-    assert_eq!(got.paths(), ["segments[0].(name not shown)"]);
+    assert_eq!(got.paths(), ["segments[0].qq"]);
 }
 
 /// The mark in front of a later line is read as `yaml.v3` reads it, and one inside a value stays the mark it was.
@@ -101,5 +95,5 @@ fn a_byte_order_mark_inside_a_value_of_a_segments_file_is_kept() {
     let (got, unknown) = SegmentsDocument::from_yaml_noting(yaml).unwrap();
     let members: Vec<_> = got.segments.iter().map(|s| s.members.clone()).collect();
     assert_eq!(members, [Some(vec!["x \u{feff}y".to_owned()])]);
-    assert_eq!(unknown.paths(), ["(name not shown)"]);
+    assert_eq!(unknown.paths(), ["\u{feff}unused"]);
 }

@@ -14,8 +14,6 @@ semaffore-yaml = { path = "../semaffore-yaml" }
 # constant-time comparison of API keys, a word or a vector at a time behind an optimisation barrier
 constant_time_eq = "0.6"
 serde.workspace = true
-# edit distance for "did you mean" on a mistyped key
-strsim = "0.11"
 yaml_serde.workspace = true
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

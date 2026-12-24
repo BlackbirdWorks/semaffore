@@ -1,6 +1,6 @@
 //! Errors of the document model.
 
-use crate::meant;
+use crate::shown_key;
 
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
@@ -100,6 +100,10 @@ impl Location {
 
 const UNKNOWN_FIELD: &str = "unknown field";
 
+/// The fields of the blocks where an unknown key can be a secret, as the reader lists them: a secret reference and
+/// `auth`, where a mis-indented admin key is a key (semaphore tells no name there either).
+const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`", "`adminKeys`"];
+
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
@@ -126,7 +130,7 @@ impl YamlError {
         self.location
     }
 
-    /// The part of a decode message that holds no value: a mistyped field name or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
@@ -147,22 +151,21 @@ impl YamlError {
         // the last one: the value stands before what was expected and may hold the same words
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {
-            // first: with no fields there is nothing the name could be a typo of
-            if tail.contains(", there are no fields") {
-                return format!("{path}{UNKNOWN_FIELD}, there are no fields");
-            }
-            let Some((field, expected)) = parts else {
-                return format!("{path}{UNKNOWN_FIELD}");
+            // a key is a name the author wrote and is told, but not where a secret may stand as that name
+            let (field, rest) = match parts {
+                Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
+                    return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
+                }
+                Some((field, expected)) => (field, format!(", expected {expected}")),
+                None => match tail.rsplit_once(", there are no fields") {
+                    Some((field, _)) => (field, ", there are no fields".to_owned()),
+                    None => return format!("{path}{UNKNOWN_FIELD}"),
+                },
             };
             let name = field
                 .split_once('`')
                 .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            // the expected names stand between backticks
-            let told = meant(name, expected.split('`').skip(1).step_by(2))
-                .map_or_else(String::new, |meant| {
-                    format!(" `{name}` (did you mean `{meant}`?)")
-                });
-            return format!("{path}{UNKNOWN_FIELD}{told}, expected {expected}");
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
