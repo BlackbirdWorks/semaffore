@@ -1,0 +1,8 @@
+---
+c82_f:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+---
+c82_g:
+  variations: {a: 1}
+  defaultRule: {variation: a}

@@ -1,0 +1,6 @@
+f:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  metadata:
+    m: { "k"
+      :"v"}

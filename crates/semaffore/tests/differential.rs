@@ -67,6 +67,11 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
+    (
+        &["int/match-float-context"],
+        &["body"],
+        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the pinned Go relay still truncates. Remove when the pin moves to a release that has the change",
+    ),
 ];
 
 fn decode(b64: &str) -> String {
