@@ -1032,6 +1032,13 @@ enum SetRead {
     StoreFailed { held: bool, throttled: bool },
 }
 
+impl SetRead {
+    fn store_failed(held: bool, err: &SourceError) -> Self {
+        let throttled = *err == SourceError::Throttled;
+        Self::StoreFailed { held, throttled }
+    }
+}
+
 /// Counters of the loader, for tests and operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LoaderStats {
@@ -2729,10 +2736,7 @@ impl Loader {
                     return Some(claimed);
                 }
                 self.note_set(&id, kind, reason, kept);
-                self.set_read = SetRead::StoreFailed {
-                    held: kept,
-                    throttled: err == SourceError::Throttled,
-                };
+                self.set_read = SetRead::store_failed(kept, &err);
                 return previous;
             }
         };
