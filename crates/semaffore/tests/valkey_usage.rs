@@ -967,7 +967,8 @@ fn not_exported(exported: &std::sync::Mutex<Vec<u8>>) -> Vec<&'static str> {
     .collect()
 }
 
-// the `want` of each row is what semaphore served for the same files and the same store
+// the `want` of each row is what semaphore served for the same files and the same store, but for the names under
+// `unknownFields`: a name that is no typo of a known field may be a secret, so it is not told here
 #[tokio::test]
 async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does() {
     struct Case {
