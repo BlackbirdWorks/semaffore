@@ -140,8 +140,8 @@ mod rows {
                 answered(&mut second).await;
             }
             assert_eq!(server.connections.open(), case.want_open, "{name}");
-            let served = server.late.load(Ordering::SeqCst);
-            assert_eq!(served, case.want_served, "{name}");
+            let answers = server.late.load(Ordering::SeqCst);
+            assert_eq!(answers, case.want_served, "{name}");
             drop(first);
             answered(&mut third).await;
             assert!(server.becomes_open(2).await, "{name}: the first is gone");

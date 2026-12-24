@@ -1,5 +1,7 @@
 //! A bulk evaluation gives its worker back between flags, and its answer does not change by it.
 
+#![cfg(test)]
+
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -146,7 +148,7 @@ async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
     let mut alone = Vec::new();
     for name in &names {
         let mut one = ask(relay.clone(), "", &[name]).await;
-        alone.extend(one["flags"].as_array_mut().unwrap().drain(..));
+        alone.append(one["flags"].as_array_mut().unwrap());
     }
     assert_eq!(whole["flags"], Value::Array(alone));
     let got: Vec<_> = whole["flags"].as_array().unwrap()[1..=HEAVY]
