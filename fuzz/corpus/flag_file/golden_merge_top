@@ -1,0 +1,2 @@
+<<: [{c7_g: {variations: {a: 2}, defaultRule: {variation: a}}}, {c7_h: {variations: {a: 3}, defaultRule: {variation: a}}}]
+c7_f: {variations: {a: 9}, defaultRule: {variation: a}}
