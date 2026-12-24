@@ -1753,6 +1753,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         "  streams: {zzqqbanana: 1}\n",
         "  streams: {sse: true, sse: false}\n",
         "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+        "  inProcessEvaluation: []\n",
         // URLs that `url.Parse` of Go refuses
         "  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
         "  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",

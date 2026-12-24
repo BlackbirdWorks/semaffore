@@ -347,6 +347,11 @@ fn every_value_that_does_not_read_is_told_at_once() {
             ],
         ),
         (
+            "a list for the block with two shapes",
+            "  inProcessEvaluation: []",
+            vec!["server.inProcessEvaluation: expected struct".to_owned()],
+        ),
+        (
             "a key written twice",
             "  streams: {sse: true, sse: false}",
             vec![format!("server.streams.sse: {TWICE}")],

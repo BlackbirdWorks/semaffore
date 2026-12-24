@@ -198,7 +198,16 @@ impl Walk {
             // the one block with a second shape, a boolean
             if key == "inProcessEvaluation" && pairs(&self.tree, value).is_none() {
                 if InProcess::deserialize(reader(&self.tree, value)).is_ok_and(InProcess::refused) {
-                    let reason = "expected a boolean or an object";
+                    // Go hands a scalar to the type's own reader, and names the kind of the type for a list
+                    let list = matches!(
+                        self.tree.nodes.get(self.tree.target(value)),
+                        Some(Node::Seq(..))
+                    );
+                    let reason = if list {
+                        "expected struct"
+                    } else {
+                        "expected a boolean or an object"
+                    };
                     self.faults.push(ConfigError::invalid(path, reason));
                 }
                 continue;
