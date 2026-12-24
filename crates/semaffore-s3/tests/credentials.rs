@@ -323,6 +323,29 @@ fn explicit_rows() -> Vec<Row> {
                 signed(ISSUED_ID, true),
             ],
         },
+        Row {
+            name: "a token service endpoint written as a block scalar",
+            credentials: format!(
+                "    credentials:\n      type: assumeRole\n      roleArn: {ROLE}\n      \
+                 externalId: {{fromEnv: EXTERNAL}}\n      \
+                 stsEndpoint: |\n        {SCRIPTED}\n"
+            ),
+            environment: chain(),
+            region_only: None,
+            answers: vec![issued("AssumeRole"), object()],
+            read: Ok(()),
+            want: vec![
+                call(
+                    Some(CHAIN_ID),
+                    &[
+                        "Action=AssumeRole".to_owned(),
+                        format!("ExternalId={}", decoded(EXTERNAL)),
+                        "RoleSessionName=semaffore".to_owned(),
+                    ],
+                ),
+                signed(ISSUED_ID, true),
+            ],
+        },
     ]
 }
 

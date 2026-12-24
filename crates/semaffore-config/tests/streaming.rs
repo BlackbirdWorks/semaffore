@@ -13,7 +13,7 @@ const UNKNOWN_STREAMS: &str = "yaml: server.streams.maxConnection: unknown key: 
 const UNKNOWN_BOUND: &str =
     "yaml: server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: \"count\"";
 
-/// `https://user:pw@a.example.com`
+/// An origin with a user name and a password.
 const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
 
 fn read(server: &str) -> Result<Bootstrap, ConfigError> {
@@ -551,7 +551,7 @@ fn the_keys_are_still_named_as_not_applied() {
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),
-        (Some("https://f.example.com"), Some(3))
+        (Some("https://f.example.com/"), Some(3))
     );
 }
 
@@ -570,6 +570,106 @@ fn a_size_below_one_byte_is_refused() {
                 .is_some_and(|text| text.contains("invalid size: the size is below one byte")),
             "{server}: {got:?}"
         );
+    }
+}
+
+/// `http://a\USER:PASSWORD@h`: the library ends the host at the backslash, so the password would be part of the path.
+const BACKSLASH_CREDENTIALS: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
+
+// review of pull request 288: a user written `DOMAIN\name` must not slip past the credentials rule
+#[test]
+fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_setting() {
+    let url = String::from_utf8(STANDARD.decode(BACKSLASH_CREDENTIALS).unwrap()).unwrap();
+    let url = format!("'{url}'");
+    let s3 = |settings: &str| {
+        format!(
+            "  apiAddress: \":1031\"\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}"
+        )
+    };
+    let server = format!("  ofrepEventStream: {{baseUrl: {url}}}");
+    assert_eq!(
+        refusals(&server),
+        ["server.ofrepEventStream.baseUrl: expected an http or https URL"]
+    );
+    let server = format!("  streams: {{allowedOrigins: [{url}]}}");
+    assert_eq!(refusals(&server).len(), 1, "allowedOrigins");
+    for (path, settings) in [
+        ("connections.s.endpoint", format!("endpoint: {url}")),
+        (
+            "connections.s.credentials.stsEndpoint",
+            format!("credentials: {{type: assumeRole, roleArn: a, stsEndpoint: {url}}}"),
+        ),
+    ] {
+        let file = format!(
+            "version: 2\n{}\n",
+            s3(&settings).replace("  apiAddress: \":1031\"\n", "")
+        );
+        let got = semaffore_testhelpers::bootstrap(&file)
+            .err()
+            .map(|err| err.to_string());
+        assert_eq!(
+            got,
+            Some(format!("{path}: expected an http or https URL")),
+            "{path}"
+        );
+    }
+}
+
+// what was judged is what is used: every setting holds the library's serialisation, never the text of the file
+#[test]
+fn a_url_setting_holds_what_the_url_library_read() {
+    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\n  s:\n    type: s3\n    bucket: b\n    region: r\n    \
+        endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
+        stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
+        ofrepEventStream:\n    baseUrl: |\n      HTTPS://Flags.Example.com:443/base\n  \
+        streams: {allowedOrigins: [\"*\", \" HTTPS:App.Example.com:443\"]}\n";
+    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
+    let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
+        panic!("no S3 connection");
+    };
+    let sts = s3
+        .credentials
+        .as_ref()
+        .and_then(|c| c.sts_endpoint.as_deref());
+    assert_eq!(
+        (
+            s3.endpoint.as_deref(),
+            sts,
+            file.server.ofrep_event_stream.base_url(),
+        ),
+        (
+            Some("http://minio.local/"),
+            Some("https://sts.local/"),
+            Some("https://flags.example.com/base"),
+        )
+    );
+    assert_eq!(
+        file.server.streams.allowed_origins(),
+        ["*", "https://app.example.com"]
+    );
+}
+
+#[test]
+fn an_unquoted_date_is_told_as_the_wrong_value_of_its_key() {
+    for (server, want) in [
+        (
+            "  streams: {sse: 2030-01-01}",
+            "server.streams.sse: expected a boolean",
+        ),
+        (
+            "  streams: {reconnectMin: 2030-01-01}",
+            "server.streams.reconnectMin: invalid duration: write it as a string such as \"10s\"",
+        ),
+        (
+            "  collector: {maxBodySize: 2030-01-01}",
+            "server.collector.maxBodySize: invalid size: write it as a string such as \"64KiB\"",
+        ),
+    ] {
+        let got: Vec<String> = refusals(server)
+            .iter()
+            .map(|line| line.trim_start_matches("yaml: ").to_owned())
+            .collect();
+        assert_eq!(got, [want], "{server}");
     }
 }
 

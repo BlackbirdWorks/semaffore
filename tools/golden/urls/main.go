@@ -28,6 +28,23 @@ const (
 	originsPath   = "server.streams.allowedOrigins"
 )
 
+// URLs with a password, as base64 so that the code holds no literal credential.
+const (
+	userPart       = "dTpwQA=="                                 // a user part
+	wholeURL       = "aHR0cHM6Ly91c2VyOnB3QHMzLmV4YW1wbGUuY29t" // a whole URL
+	afterBackslash = "aHR0cDovL2FcdTpwQGg="                     // a password after a backslash
+)
+
+// decoded gives the text of one of the constants above.
+func decoded(b64 string) string {
+	text, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(text)
+}
+
 type source struct {
 	Semaphore string `json:"semaphore"`
 }
@@ -74,7 +91,7 @@ func urls() []string {
 	}
 
 	// user parts
-	for _, user := range []string{"@", "u@", "u:p@", "é@", "u v@"} {
+	for _, user := range []string{"@", "u@", decoded(userPart), "é@", "u v@"} {
 		for _, host := range []string{"h", "999.1.1.1", ""} {
 			add("http://" + user + host)
 		}
@@ -101,10 +118,11 @@ func urls() []string {
 		"http://[::1]:4566", "http://[::1]:9000/", "http://[fd00::1]:9000/path", "http://[fe80::1%25eth0]:9000",
 		"HTTPS://Flags.Example.com", "https://flags.example.com/", "https://flags.example.com/base/path",
 		"https://s3.eu-west-1.amazonaws.com", "https://s3.eu-west-1.amazonaws.com:443", "http://minio:80",
-		"https://sts.amazonaws.com", "https://user:pw@s3.example.com",
+		"https://sts.amazonaws.com", decoded(wholeURL),
 		"localhost:9000", " http://localhost:9000", "http://localhost:9000 ", "http://::1:9000",
 		"http://[fe80::1%eth0]:9000", "http://{host}:9000", "http://${HOST}:9000", "http://ex%20ample.com",
 		"http://a|b:9000", `http://a\b:9000`, "https://:80", "https://app.example.com:8443",
+		decoded(afterBackslash),
 	)
 
 	return out
