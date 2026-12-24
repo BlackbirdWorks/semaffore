@@ -19,10 +19,13 @@ semaffore-otel = { path = "../semaffore-otel" }
 semaffore-s3 = { path = "../semaffore-s3" }
 semaffore-valkey = { path = "../semaffore-valkey" }
 thiserror.workspace = true
+http = "1"
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing.workspace = true
 serde_json.workspace = true
+# the endpoint that `/info` and the start line show; already in the tree through the S3 client
+url = "2"
 # the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
 socket2 = "0.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std"] }
