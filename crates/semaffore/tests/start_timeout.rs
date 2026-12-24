@@ -38,7 +38,7 @@ struct Silent {
 }
 
 impl Silent {
-    fn new(api: &str) -> Self {
+    fn new(api: &str, start_timeout: &str) -> Self {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = endpoint.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
@@ -49,7 +49,7 @@ impl Silent {
         std::fs::write(
             silent.config(),
             format!(
-                "version: 2\nstartTimeout: {CONFIGURED}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
+                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
             ),
         )
         .unwrap();
@@ -64,7 +64,10 @@ impl Silent {
 /// The process: exit code, the one line and the value on it.
 #[tokio::test]
 async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
-    let silent = Silent::new(&format!("127.0.0.1:{}", semaffore_testhelpers::free_port()));
+    let silent = Silent::new(
+        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
+        CONFIGURED,
+    );
     let log = silent.dir.path().join("relay.log");
     let out = File::create(&log).unwrap();
     let started = Instant::now();
@@ -101,6 +104,57 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     assert!(lines[0].contains(FIELD), "{text}");
 }
 
+/// A relay process that ends with the test, however the test ends.
+struct Relay(std::process::Child);
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `/startupz` is 200 while the first look of a source still runs; `/readyz` waits for it.
+#[tokio::test]
+async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
+    let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    // far past the ceiling of the wait below: the start does not fail first
+    let silent = Silent::new(&api, "10m");
+    let _relay = Relay(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", silent.config())
+            .env("AK", ACCESS_KEY)
+            .env("SK", SECRET_KEY)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::Client::new();
+    let started = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(120),
+        async || {
+            let answer = client.get(format!("http://{api}/startupz")).send().await;
+            answer.is_ok_and(|answer| answer.status() == 200)
+        },
+    )
+    .await;
+    assert!(started, "/startupz never answered 200");
+    let ready = client
+        .get(format!("http://{api}/readyz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ready.status(), 503);
+    // the look has not ended: a 200 of `/startupz` after it would read `flag-source-unread` here
+    assert_eq!(
+        ready.text().await.unwrap(),
+        r#"{"reason":"waiting-for-flag-sets","ready":false}"#
+    );
+}
+
 /// The `startTimeout` value of each line of the bound, with the time at which it was logged.
 #[derive(Clone, Default)]
 struct BoundLines(Arc<Mutex<Vec<(tokio::time::Instant, String)>>>);
@@ -128,7 +182,10 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
     // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    let silent = Silent::new(&format!("127.0.0.1:{}", semaffore_testhelpers::free_port()));
+    let silent = Silent::new(
+        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
+        CONFIGURED,
+    );
     let started = tokio::time::Instant::now();
     let result = Box::pin(run_with(
         &silent.config(),

@@ -19,7 +19,7 @@ use crate::loader::{
     tell_unknown,
 };
 use crate::refresh::PlaceMap;
-use crate::report::{Counter, InvalidFile, PlaceReport, ServedObject};
+use crate::report::{Counter, InvalidFile, LoadReport, PlaceReport, ServedObject};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
@@ -310,7 +310,7 @@ impl<'a> Claims<'a> {
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
 /// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from, and
-/// the builds it serves that their lanes have not kept, as place and token.
+/// the builds it serves that their lanes have not kept, as place and token, with who serves each claim.
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
@@ -321,7 +321,7 @@ type Merged = (
         // the file and the name of each flag set served without a key
         Vec<(String, String)>,
     ),
-    Vec<(usize, u64)>,
+    (Vec<(usize, u64)>, BTreeMap<Claim, Holder>),
 );
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
@@ -440,6 +440,99 @@ struct Slots {
     stood: Vec<(usize, u64, String)>,
     /// Wakes the lane of a place that has a build to keep.
     notices: BTreeMap<usize, Arc<Notify>>,
+    /// Who serves each claim while the first pull is open, and how many claims changed hands.
+    claimed: BTreeMap<Claim, Holder>,
+    claim_moves: u64,
+}
+
+/// A claim of a flag set (semaphore `claimsOfVariant`). No `Debug`: it holds API keys.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Claim {
+    Name(String),
+    Key(String),
+    PublicFlag(String),
+}
+
+impl Claim {
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Name(_) => "name",
+            Self::Key(_) => "API key",
+            Self::PublicFlag(_) => "public flag key",
+        }
+    }
+}
+
+/// The flag set that serves a claim and its file (none: the `flags` block of the bootstrap file).
+#[derive(Clone)]
+struct Holder {
+    set: String,
+    file: Option<(String, String)>,
+}
+
+/// A claim that another file serves than before (semaphore `claimMove`).
+struct Move {
+    claim: &'static str,
+    holder: Holder,
+    from: Option<(String, String)>,
+}
+
+/// The claims of the entries that are served.
+fn holders<'a>(served: impl Iterator<Item = &'a LaneEntry>) -> BTreeMap<Claim, Holder> {
+    let mut holders = BTreeMap::new();
+    for entry in served {
+        let Some(state) = &entry.state else {
+            continue;
+        };
+        let holder = Holder {
+            set: entry.name.clone(),
+            file: entry.file.clone(),
+        };
+        let keys = state
+            .api_keys
+            .iter()
+            .map(|key| Claim::Key(key.expose().to_owned()));
+        let public = state
+            .flags
+            .keys()
+            .filter(|_| state.api_keys.is_empty())
+            .map(|flag| Claim::PublicFlag(flag.clone()));
+        for claim in std::iter::once(Claim::Name(entry.name.clone()))
+            .chain(keys)
+            .chain(public)
+        {
+            holders.insert(claim, holder.clone());
+        }
+    }
+    holders
+}
+
+/// semaphore `maxWaiting`.
+const MAX_WAITING: usize = 10;
+
+/// The places of `order` that have not answered, as `/info` names them.
+fn waiting_for<'a>(places: impl Iterator<Item = (&'a LaneKey, bool)>) -> Vec<String> {
+    let mut waiting: Vec<String> = places
+        .filter(|(_, answered)| !answered)
+        .filter_map(|(key, _)| match key {
+            LaneKey::Source(source) => Some(format!(
+                "{}/{}",
+                source.connection,
+                source
+                    .key
+                    .as_deref()
+                    .or(source.prefix.as_deref())
+                    .unwrap_or_default()
+            )),
+            LaneKey::Default(_) => None,
+        })
+        .collect();
+    let more = waiting.len().saturating_sub(MAX_WAITING);
+    if more > 0 {
+        waiting.truncate(MAX_WAITING);
+        waiting.push(format!("and {more} more"));
+    }
+    waiting
 }
 
 impl Slots {
@@ -516,6 +609,30 @@ impl LaneLink {
     }
 }
 
+/// semaphore `noteMoves`: the claims that moved with the merge that completed the first pull, one line each.
+fn tell_moves(moved: Vec<Move>) {
+    let label = |file: Option<(String, String)>| {
+        file.map_or_else(
+            || "the flags section of the bootstrap file".to_owned(),
+            |(connection, key)| format!("{connection}/{key}"),
+        )
+    };
+    for Move {
+        claim,
+        holder,
+        from,
+    } in moved
+    {
+        tracing::warn!(
+            claim,
+            flagSet = %holder.set,
+            from = %label(from),
+            to = %label(holder.file),
+            "flag data: a claim moved to the file of an earlier source while the first pull was open"
+        );
+    }
+}
+
 /// semaphore `notePublic`: one line per flag set that is served without an API key.
 fn tell_public(public: Vec<(String, String)>) {
     for (file, name) in public {
@@ -534,6 +651,14 @@ impl Gather {
     ) -> Self {
         let outs = order.iter().map(|_| None).collect();
         let held = order.iter().map(|_| Vec::new()).collect();
+        // `/info` names the places the start waits for before any of them has answered
+        status.publish_report(LoadReport {
+            place: PlaceReport {
+                waiting_for: waiting_for(order.iter().map(|(key, _)| (key, false))),
+                ..PlaceReport::default()
+            },
+            ..LoadReport::default()
+        });
         Self {
             registry,
             status,
@@ -552,6 +677,8 @@ impl Gather {
                 told_restored: BTreeSet::new(),
                 stood: Vec::new(),
                 notices: BTreeMap::new(),
+                claimed: BTreeMap::new(),
+                claim_moves: 0,
             }),
         }
     }
@@ -773,8 +900,8 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, ((lost, losers), served, mut public), stood) =
-            Self::merge(&slots, &self.registry.load());
+        let (snapshot, where_is, ((lost, losers), served, mut public), (stood, _)) =
+            Self::merge(&slots, &self.registry.load(), false);
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(&mut slots, &snapshot.0, served, losers);
@@ -929,6 +1056,8 @@ impl Gather {
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
         let mut notices = std::mem::take(&mut slots.notices);
         notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
+        let claimed = std::mem::take(&mut slots.claimed);
+        let claim_moves = slots.claim_moves;
         *slots = Slots {
             order,
             outs,
@@ -942,6 +1071,8 @@ impl Gather {
             told_restored,
             stood,
             notices,
+            claimed,
+            claim_moves,
         };
         Self::confirm(&mut slots);
         self.store(&mut slots);
@@ -958,9 +1089,12 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, ((mut lost, losers), served, mut public), stood) =
-            Self::merge(slots, &self.registry.load());
+        // semaphore `firstPullOpen`: asked before this merge is told to the readiness
+        let open = !self.status.flag_sources_read();
+        let (snapshot, where_is, ((mut lost, losers), served, mut public), (stood, claimed)) =
+            Self::merge(slots, &self.registry.load(), open);
         slots.serve(stood);
+        let moved = Self::track_claims(slots, claimed);
         for out in slots.outs.iter().flatten() {
             lost.extend(out.twice.iter().cloned());
         }
@@ -994,6 +1128,11 @@ impl Gather {
                 .outs
                 .iter()
                 .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
+        if open && !unread {
+            tell_moves(moved);
+        }
+        self.status
+            .unread_only_waits(!slots.outs.iter().flatten().any(|out| out.unread));
         self.status
             .pass_done(unread, degraded, snapshot.1 && !invalid);
         // against a read of every place only; a place that failed later keeps what it read last
@@ -1025,6 +1164,15 @@ impl Gather {
             objects: served,
             ..PlaceReport::default()
         };
+        place.waiting_for = waiting_for(
+            slots
+                .order
+                .iter()
+                .zip(&slots.outs)
+                .map(|((key, _), out)| (key, out.is_some())),
+        );
+        place.restored_unconfirmed = slots.ghosts.len();
+        place.start_claim_moves = slots.claim_moves;
         for out in slots.outs.iter().flatten() {
             place.invalid.extend(out.report.invalid.iter().cloned());
             place
@@ -1070,9 +1218,29 @@ impl Gather {
         slots.told_unknown = told;
     }
 
+    /// semaphore `trackClaims`: count the claims that another file serves than at the merge before, and give them.
+    fn track_claims(slots: &mut Slots, claimed: BTreeMap<Claim, Holder>) -> Vec<Move> {
+        let moved: Vec<_> = claimed
+            .iter()
+            .filter_map(|(claim, holder)| {
+                let was = slots.claimed.get(claim)?;
+                (was.file != holder.file).then(|| Move {
+                    claim: claim.kind(),
+                    holder: holder.clone(),
+                    from: was.file.clone(),
+                })
+            })
+            .collect();
+        slots.claim_moves = slots
+            .claim_moves
+            .saturating_add(u64::try_from(moved.len()).unwrap_or(u64::MAX));
+        slots.claimed = claimed;
+        moved
+    }
+
     /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
     /// and the flag sets that lost a claim.
-    fn merge(slots: &Slots, previous: &Snapshot) -> Merged {
+    fn merge(slots: &Slots, previous: &Snapshot, open: bool) -> Merged {
         let placed = slots
             .outs
             .iter()
@@ -1104,6 +1272,17 @@ impl Gather {
             Some((&ghost.entry, (ghost.modified, place)))
         });
         let (kept, lost, losers) = resolve(placed, unconfirmed, |(_, place)| *place);
+        // a restored flag set holds no claim of a file (semaphore: `ghost`); after the first pull nothing is tracked
+        let claimed = if open {
+            holders(kept.iter().map(|(entry, _)| *entry).filter(|entry| {
+                !slots
+                    .ghosts
+                    .iter()
+                    .any(|ghost| std::ptr::eq(&raw const ghost.entry, *entry))
+            }))
+        } else {
+            BTreeMap::new()
+        };
         let mut served = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
@@ -1152,7 +1331,7 @@ impl Gather {
             ),
             where_is,
             ((lost, losers), served, public),
-            stood,
+            (stood, claimed),
         )
     }
 }

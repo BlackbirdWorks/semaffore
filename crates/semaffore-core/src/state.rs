@@ -784,6 +784,10 @@ pub struct Collisions {
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
+    bootstrapped: AtomicBool,
+    /// The unread places only wait for their first look: none has failed.
+    only_waiting: AtomicBool,
+    start_timed_out: AtomicBool,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -854,6 +858,9 @@ pub struct CacheState {
 impl Default for Status {
     fn default() -> Self {
         Self {
+            bootstrapped: AtomicBool::new(false),
+            only_waiting: AtomicBool::new(false),
+            start_timed_out: AtomicBool::new(false),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1019,6 +1026,46 @@ impl Status {
         self.collisions.store(Arc::new(collisions));
     }
 
+    /// The bootstrap file is applied: the start is complete (`/startupz`), and until the first pull is, `/readyz`
+    /// says `waiting-for-flag-sets`.
+    ///
+    /// ```
+    /// use semaffore_core::state::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.bootstrapped();
+    /// assert!(status.started());
+    /// assert_eq!(status.readiness(), Readiness::NotReady("waiting-for-flag-sets"));
+    /// ```
+    pub fn bootstrapped(&self) {
+        self.bootstrapped.store(true, Ordering::Release);
+    }
+
+    /// Say, before [`Status::pass_done`] with `unread`, whether no unread place has failed and they only wait for
+    /// their first look.
+    pub(crate) fn unread_only_waits(&self, only_waits: bool) {
+        self.only_waiting.store(only_waits, Ordering::Release);
+    }
+
+    /// `startTimeout` passed before every flag source was read once.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.time_out_start();
+    /// assert!(status.start_timed_out());
+    /// ```
+    pub fn time_out_start(&self) {
+        self.start_timed_out.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Status::time_out_start`] was called.
+    #[must_use]
+    pub fn start_timed_out(&self) -> bool {
+        self.start_timed_out.load(Ordering::Acquire)
+    }
+
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
     pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
         self.unread.store(unread, Ordering::Release);
@@ -1069,10 +1116,19 @@ impl Status {
         // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
         // wait lasts, so both orders are reached in the running relay
         if !self.first_pass.load(Ordering::Acquire) {
-            return Readiness::NotReady("starting");
+            return Readiness::NotReady(if self.bootstrapped.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "starting"
+            });
         }
         if self.unread.load(Ordering::Acquire) {
-            return Readiness::NotReady("flag-source-unread");
+            // semaphore `waitingReason`: a source that only waits for its first look has not failed
+            return Readiness::NotReady(if self.only_waiting.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "flag-source-unread"
+            });
         }
         if self.is_waiting() {
             return Readiness::NotReady("waiting-for-connections");
@@ -1096,9 +1152,11 @@ impl Status {
         self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
     }
 
-    /// `/startupz`: the first pass has ended.
+    /// `/startupz`: the bootstrap file is applied, whatever the flag sources do (semaphore `Readiness.Started`).
     #[must_use]
     pub fn started(&self) -> bool {
-        !self.is_waiting() && self.first_pass.load(Ordering::Acquire)
+        !self.is_waiting()
+            && (self.bootstrapped.load(Ordering::Acquire)
+                || self.first_pass.load(Ordering::Acquire))
     }
 }
