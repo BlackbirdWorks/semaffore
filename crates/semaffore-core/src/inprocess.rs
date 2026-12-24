@@ -3,17 +3,30 @@
 //!
 //! Both are made by the first request that asks for them and live as long as the state of the flag set. An evaluation
 //! never touches them, and the configuration is not made at all while its route is off.
+//!
+//! With in-process evaluation on, both follow the members of the loaded snapshot segments: the first request after a
+//! segment got other members makes them again.
 
-use std::collections::BTreeMap;
+mod held;
+mod inline;
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_rules::number_literals;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
+
+use held::Held;
+use inline::Inliner;
+
+pub use inline::InlineLimits;
 
 use crate::segments::Segments;
 use crate::state::FlagSetState;
@@ -26,6 +39,7 @@ const FNV32_PRIME: u32 = 0x0100_0193;
 
 const CONFIG_SCHEME: &str = "config-v2";
 const REFUSED_FORM: &str = "in-process-refused-v3";
+const INLINED_FORM: &str = "in-process-inlined-v1";
 /// The metadata key that holds why a flag is not served to an in-process provider.
 const REFUSED_KEY: &str = "semaphore_in_process_refused";
 
@@ -125,15 +139,43 @@ impl ShownEnrichment {
     }
 }
 
+/// What `server.inProcessEvaluation` says of the flags that the in-process providers read.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::inprocess::InProcess;
+///
+/// assert_eq!(InProcess::default().limits.segment_ids, 1000);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InProcess {
+    /// The enrichment that the configuration shows.
+    pub enrichment: ShownEnrichment,
+    /// The bounds of the segments that are written into the rules.
+    pub limits: InlineLimits,
+}
+
 /// How a flag of the configuration uses segments.
 #[derive(Debug)]
 struct SegmentUse {
     /// Sorted, each once.
     names: Vec<String>,
     kind: Kind,
-    refusal: &'static str,
+    /// Why it is refused whatever the segments hold.
+    fixed: Option<&'static str>,
     /// One of them is in a store, or nothing defines it.
     remote: bool,
+    /// Nothing defines one of them.
+    unresolved: bool,
+}
+
+/// How a flag with segments is served.
+#[derive(Debug)]
+enum Form {
+    /// With the members in its rules; the signature of its segments.
+    Written(u64),
+    Refused(Cow<'static, str>),
 }
 
 /// The kind of the segments of a flag; of several the last one here counts.
@@ -165,29 +207,35 @@ impl Kind {
 impl SegmentUse {
     fn new(names: Vec<String>, segments: Option<&Arc<Segments>>, public: bool) -> Self {
         let mut kind = Kind::Generic;
-        let (mut remote, mut unserved) = (false, false);
+        let (mut remote, mut unserved, mut unresolved) = (false, false, false);
         for name in &names {
             let definition = segments.and_then(|segments| segments.definition(name));
             match definition.map(|definition| definition.mode) {
                 Some(None) => continue,
                 Some(Some(Mode::Snapshot)) => kind = kind.max(Kind::Snapshot),
                 Some(Some(Mode::Lookup)) => kind = Kind::Lookup,
-                None => unserved = true,
+                None => unresolved = true,
             }
             remote = true;
             unserved |= segments.is_some_and(|segments| segments.is_rejected(name));
         }
-        let refusal = if public && !unserved && kind != Kind::Lookup {
-            PUBLIC_REFUSAL
+        let fixed = if unserved || unresolved || kind == Kind::Lookup {
+            Some(kind.refusal())
         } else {
-            kind.refusal()
+            public.then_some(PUBLIC_REFUSAL)
         };
         Self {
             names,
             kind,
-            refusal,
+            fixed,
             remote,
+            unresolved,
         }
+    }
+
+    /// Does only the relay evaluate the flag? A static segment over a bound does not say so, as in semaphore.
+    const fn needs_server(&self, form: &Form) -> bool {
+        self.fixed.is_some() || (self.remote && matches!(form, Form::Refused(_)))
     }
 }
 
@@ -200,7 +248,7 @@ struct Entry {
     plain: u64,
     /// Why its numbers are refused.
     wide: Option<String>,
-    segments: Option<SegmentUse>,
+    segments: Option<(SegmentUse, Form)>,
 }
 
 impl Entry {
@@ -209,12 +257,19 @@ impl Entry {
         if let Some(reason) = &self.wide {
             sum = mix_text(mix_text(sum, REFUSED_FORM), reason);
         }
-        let Some(used) = &self.segments else {
+        let Some((used, form)) = &self.segments else {
             return mix_number(sum, 0);
         };
-        sum = mix_number(mix_text(sum, REFUSED_FORM), used.kind.code());
-        if used.refusal != used.kind.refusal() {
-            sum = mix_text(sum, used.refusal);
+        match form {
+            Form::Written(signature) => {
+                sum = mix_number(mix_text(sum, INLINED_FORM), *signature);
+            }
+            Form::Refused(reason) => {
+                sum = mix_number(mix_text(sum, REFUSED_FORM), used.kind.code());
+                if reason != used.kind.refusal() {
+                    sum = mix_text(sum, reason);
+                }
+            }
         }
         sum = used.names.iter().fold(sum, |sum, name| mix_text(sum, name));
         if used.remote {
@@ -231,13 +286,24 @@ fn count(len: usize) -> u64 {
 const BODY_START: &[u8] = b"{\"flags\":{";
 
 /// The flag configuration of one flag set: every flag as an in-process provider gets it, encoded once.
-#[derive(Debug)]
 pub struct Configuration {
     enrichment: ShownEnrichment,
     /// The body that lists every flag.
     whole: Arc<[u8]>,
     whole_tag: String,
     entries: BTreeMap<String, Entry>,
+    /// The snapshot segments whose first load would let a flag be served with their members.
+    awaited: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for Configuration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the body holds members of segments, which are user data
+        f.debug_struct("Configuration")
+            .field("tag", &self.whole_tag)
+            .field("flags", &self.entries.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The two last members a flag with segments has.
@@ -249,31 +315,60 @@ struct Marks<'a> {
 }
 
 impl Configuration {
-    fn new(set: &FlagSetState, enrichment: &ShownEnrichment) -> Result<Self, EncodeError> {
+    fn new(set: &FlagSetState, shown: &InProcess, held: &Held) -> Result<Self, EncodeError> {
         let mut body = BODY_START.to_vec();
         let mut entries = BTreeMap::new();
+        let mut awaited = BTreeSet::new();
+        // the flag sets that may be written have keys, and so one table of segments
+        let segments = set.segments.as_ref().map(|handle| &handle.0);
+        let mut inliner = segments.map(|segments| Inliner::new(segments, held, &shown.limits));
         for (key, prepared) in set.flags.iter() {
             let flag = prepared.flag();
             let wide = wide_refusal(flag);
-            let segments = set
+            let used = set
                 .segment_names(key)
                 .map(|names| SegmentUse::new(names, set.segments_of(key), set.api_keys.is_empty()));
+            let mut written = None;
+            let used = used.map(|used| {
+                let form = match (used.fixed, inliner.as_mut()) {
+                    (Some(reason), _) => Form::Refused(reason.into()),
+                    (None, None) => Form::Refused(used.kind.refusal().into()),
+                    (None, Some(inliner)) => match inliner.write(flag) {
+                        Ok(flag) => {
+                            written = Some(flag);
+                            Form::Written(set.segment_signature(key, held).unwrap_or_default())
+                        }
+                        Err(reason) => Form::Refused(reason.into()),
+                    },
+                };
+                (used, form)
+            });
+            if let (Some((used, Form::Refused(_))), None, Some(inliner)) = (&used, &wide, &inliner)
+                && inliner.has_room()
+                && !set.api_keys.is_empty()
+            {
+                awaited.extend(inliner.awaited(used).cloned());
+            }
             if !entries.is_empty() {
                 body.push(b',');
             }
             let start = body.len();
             body.append(&mut encode(key)?);
             body.push(b':');
-            let reason = segments
-                .as_ref()
-                .map_or(wide.as_deref(), |used| Some(used.refusal));
-            body.append(&mut encode(&served(flag, reason))?);
-            if let Some(used) = &segments {
+            let reason = match &used {
+                Some((_, Form::Refused(reason))) => Some(reason.as_ref()),
+                Some((_, Form::Written(_))) | None => wide.as_deref(),
+            };
+            body.append(&mut encode(&served(
+                written.as_ref().unwrap_or(flag),
+                reason,
+            ))?);
+            if let Some((used, form)) = &used {
                 let marks = encode(&Marks {
                     segments: &used.names,
-                    requires_server_evaluation: true,
+                    requires_server_evaluation: used.needs_server(form),
                 })?;
-                // a refused flag has members, so the two follow a comma in the place of its closing brace
+                // a flag has members, so the two follow a comma in the place of its closing brace
                 body.pop();
                 body.push(b',');
                 body.extend(marks.iter().skip(1));
@@ -282,16 +377,17 @@ impl Configuration {
                 member: start..body.len(),
                 plain: mix(FNV_OFFSET, &encode(flag)?),
                 wide,
-                segments,
+                segments: used,
             };
             entries.insert(key.clone(), entry);
         }
-        finish(&mut body, enrichment);
+        finish(&mut body, &shown.enrichment);
         let mut made = Self {
-            enrichment: enrichment.clone(),
+            enrichment: shown.enrichment.clone(),
             whole: body.into(),
             whole_tag: String::new(),
             entries,
+            awaited,
         };
         made.whole_tag = made.tag_of(made.entries.iter());
         Ok(made)
@@ -471,7 +567,7 @@ struct ChangeBody<'a> {
     hash: u32,
 }
 
-fn change_of(set: &FlagSetState) -> Result<FlagChange, EncodeError> {
+fn change_of(set: &FlagSetState, held: &Held) -> Result<FlagChange, EncodeError> {
     // the hash of the JSON object that holds every flag, taken as it is written: nothing holds the whole text
     let mut table = mix32(FNV32_OFFSET, b"{");
     let mut flags = BTreeMap::new();
@@ -484,7 +580,7 @@ fn change_of(set: &FlagSetState) -> Result<FlagChange, EncodeError> {
         table = mix32(mix32(table, &encode(key)?), b":");
         table = mix32(table, &text);
         let mut own = mix32(FNV32_OFFSET, &text);
-        if let Some(signature) = set.segment_signature(key) {
+        if let Some(signature) = set.segment_signature(key, held) {
             own = mix32(own, format!("#{signature:x}").as_bytes());
             let mixed = mix_number(mix_text(FNV_OFFSET, key), signature);
             signatures = Some(signatures.unwrap_or(0).wrapping_add(mixed));
@@ -504,21 +600,50 @@ fn change_of(set: &FlagSetState) -> Result<FlagChange, EncodeError> {
     })
 }
 
-#[derive(Debug, Default)]
+/// What the first request made, of the members that the snapshot segments held then.
+#[derive(Debug)]
 struct Forms {
-    change: OnceLock<Result<FlagChange, EncodeError>>,
+    held: Held,
+    made: Arc<Made>,
+}
+
+#[derive(Debug, Default)]
+struct Made {
+    change: OnceLock<Result<Arc<FlagChange>, EncodeError>>,
     configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
 }
 
 /// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
 /// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
 #[derive(Debug, Default)]
-pub(crate) struct InProcessForms(Arc<Forms>);
+pub(crate) struct InProcessForms(Arc<ArcSwapOption<Forms>>);
 
 impl InProcessForms {
     /// The same forms, for a flag set of the same content.
     pub(crate) fn share(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+
+    /// The forms of the members that the segments of `set` hold now. Members that were read again and are the same
+    /// keep what was made of them.
+    fn current(&self, set: &FlagSetState, limits: Option<&InlineLimits>) -> Arc<Forms> {
+        loop {
+            let last = self.0.load_full();
+            if let Some(forms) = last.as_ref().filter(|forms| forms.held.is_current(limits)) {
+                return Arc::clone(forms);
+            }
+            let held = Held::now(set, limits);
+            let made = last
+                .as_ref()
+                .filter(|forms| forms.held.same_members(&held))
+                .map_or_else(Arc::default, |forms| Arc::clone(&forms.made));
+            let next = Arc::new(Forms { held, made });
+            // of several requests that come at once one wins, and the others use its forms
+            let before = self.0.compare_and_swap(&last, Some(Arc::clone(&next)));
+            if before.as_ref().map(Arc::as_ptr) == last.as_ref().map(Arc::as_ptr) {
+                return next;
+            }
+        }
     }
 }
 
@@ -549,17 +674,22 @@ impl FlagSetState {
     }
 
     /// The hash of the segments a flag uses: another one when the definition or a written member of one changes. None
-    /// for a flag that uses none and for a flag set without a segments file.
-    fn segment_signature(&self, flag: &str) -> Option<u64> {
+    /// for a flag that uses none and for a flag set without a segments file. With in-process evaluation on, the loaded
+    /// members of a snapshot segment count too.
+    fn segment_signature(&self, flag: &str, held: &Held) -> Option<u64> {
         let segments = self.segments_of(flag)?;
         let names = self.segment_names(flag)?;
         Some(names.iter().fold(FNV_OFFSET, |sum, name| {
             let hash = segments.definition(name).map_or(0, |known| known.hash);
+            let hash = held
+                .hash(segments, name)
+                .map_or(hash, |members| mix_number(hash, members));
             mix_number(mix_text(sum, name), hash)
         }))
     }
 
-    /// The answer of the flag change route, made by the first call.
+    /// The answer of the flag change route, made by the first call; `in_process` as `server.inProcessEvaluation` says,
+    /// none while it is off.
     ///
     /// # Errors
     /// [`EncodeError`] when a flag has no JSON form.
@@ -579,19 +709,20 @@ impl FlagSetState {
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
-    /// let change = set.flag_change().expect("no flag to encode");
+    /// let change = set.flag_change(None).expect("no flag to encode");
     /// assert!(change.body.starts_with(b"{\"flags\":{},\"hash\":"));
     /// ```
-    pub fn flag_change(&self) -> Result<&FlagChange, EncodeError> {
-        self.forms
-            .0
-            .change
-            .get_or_init(|| change_of(self))
-            .as_ref()
-            .map_err(Clone::clone)
+    pub fn flag_change(
+        &self,
+        in_process: Option<&InProcess>,
+    ) -> Result<Arc<FlagChange>, EncodeError> {
+        let forms = self.forms.current(self, in_process.map(|on| &on.limits));
+        let make = || change_of(self, &forms.held).map(Arc::new);
+        forms.made.change.get_or_init(make).clone()
     }
 
-    /// The flag configuration that shows `enrichment`, made by the first call: a relay has one enrichment.
+    /// The flag configuration, made by the first call and again once a snapshot segment holds other members: a relay has
+    /// one `in_process`.
     ///
     /// # Errors
     /// [`EncodeError`] when a flag has no JSON form.
@@ -601,7 +732,7 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::ShownEnrichment;
+    /// use semaffore_core::inprocess::InProcess;
     /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::FlagSetState;
     ///
@@ -612,18 +743,52 @@ impl FlagSetState {
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
-    /// let configuration = set.flag_configuration(&ShownEnrichment::default()).expect("no flag to encode");
+    /// let configuration = set.flag_configuration(&InProcess::default()).expect("no flag to encode");
     /// assert_eq!(&*configuration.body(&[]).0, b"{\"flags\":{}}\n");
     /// ```
     pub fn flag_configuration(
         &self,
-        enrichment: &ShownEnrichment,
+        in_process: &InProcess,
     ) -> Result<Arc<Configuration>, EncodeError> {
-        let make = || Configuration::new(self, enrichment).map(Arc::new);
-        let held = self.forms.0.configuration.get_or_init(make).clone()?;
-        if held.enrichment == *enrichment {
-            return Ok(held);
+        let forms = self.forms.current(self, Some(&in_process.limits));
+        let make = || Configuration::new(self, in_process, &forms.held).map(Arc::new);
+        let kept = forms.made.configuration.get_or_init(make).clone()?;
+        if kept.enrichment == in_process.enrichment {
+            return Ok(kept);
         }
         make()
+    }
+
+    /// How many snapshot segments the readiness waits for: those whose first load would let the configuration serve a
+    /// flag with their members, unless the dial of their store has failed. The configuration is made by this call, so
+    /// it is there when the wait ends.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::inprocess::InProcess;
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::state::FlagSetState;
+    ///
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
+    /// );
+    /// assert_eq!(set.awaited_snapshots(&InProcess::default()), 0);
+    /// ```
+    #[must_use]
+    pub fn awaited_snapshots(&self, in_process: &InProcess) -> usize {
+        let (Some(handle), Ok(made)) = (&self.segments, self.flag_configuration(in_process)) else {
+            return 0;
+        };
+        made.awaited
+            .iter()
+            .filter(|name| handle.0.is_awaited(name))
+            .count()
     }
 }

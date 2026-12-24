@@ -11,7 +11,7 @@ use semaffore_config::{
 use thiserror::Error;
 
 use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-use semaffore_core::inprocess::ShownEnrichment;
+use semaffore_core::inprocess::{InProcess, InlineLimits, ShownEnrichment};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
@@ -525,6 +525,7 @@ fn settings_of(
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
+        snapshot_wait: Arc::new(start_wait(bootstrap)),
         ..defaults
     })
 }
@@ -538,6 +539,11 @@ fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
     if off {
         return StoreWait::off();
     }
+    start_wait(bootstrap)
+}
+
+/// A wait of the readiness that ends at the start bound.
+fn start_wait(bootstrap: &Bootstrap) -> StoreWait {
     StoreWait::new(
         bootstrap
             .start_timeout
@@ -564,14 +570,22 @@ fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
 }
 
 /// What the flag configuration shows, when `server.inProcessEvaluation` turns its route on.
-fn in_process(bootstrap: &Bootstrap) -> Result<Option<Arc<ShownEnrichment>>, WireError> {
-    if !bootstrap.server.in_process_evaluation.enabled() {
+fn in_process(bootstrap: &Bootstrap) -> Result<Option<Arc<InProcess>>, WireError> {
+    let setting = &bootstrap.server.in_process_evaluation;
+    if !setting.enabled() {
         return Ok(None);
     }
     let shown = configured_enrichment(&bootstrap.evaluation)?;
-    ShownEnrichment::new(&shown)
-        .map(|shown| Some(Arc::new(shown)))
-        .map_err(|_| WireError::Enrichment)
+    let bound = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
+    Ok(Some(Arc::new(InProcess {
+        enrichment: ShownEnrichment::new(&shown).map_err(|_| WireError::Enrichment)?,
+        limits: InlineLimits {
+            segment_ids: bound(setting.max_inlined_segment_ids()),
+            segment_bytes: bound(setting.max_inlined_segment_bytes()),
+            flag_bytes: bound(setting.max_inlined_flag_bytes()),
+            flag_set_bytes: bound(setting.max_inlined_flag_set_bytes()),
+        },
+    })))
 }
 
 /// `evaluation.contextEnrichment` as JSON attributes.

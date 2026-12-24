@@ -1,0 +1,133 @@
+//! The sets of the snapshot segments that one answer is made of, so that its flags, its tag and its hashes tell of the
+//! same members (port of semaphore `captureSnapshots` and `snapshotsMoved`).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::inline::InlineLimits;
+use super::{FNV_OFFSET, count, mix_text};
+use crate::segments::{HeldMembers, Segments};
+use crate::state::FlagSetState;
+
+/// The sets of the snapshot segments that the flags of a flag set use, as they were at one time.
+#[derive(Default)]
+pub(super) struct Held {
+    /// None while in-process evaluation is off: then no set is looked at.
+    limits: Option<InlineLimits>,
+    groups: Vec<Group>,
+}
+
+struct Group {
+    segments: Arc<Segments>,
+    sets: BTreeMap<String, HeldSet>,
+}
+
+struct HeldSet {
+    members: Arc<HeldMembers>,
+    hash: u64,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the members are user data
+        f.debug_struct("Held").finish_non_exhaustive()
+    }
+}
+
+impl Held {
+    pub(super) fn now(set: &FlagSetState, limits: Option<&InlineLimits>) -> Self {
+        let mut out = Self {
+            limits: limits.cloned(),
+            groups: Vec::new(),
+        };
+        let Some(limits) = limits else {
+            return out;
+        };
+        for (flag, terms) in set.terms.iter() {
+            let Some(segments) = set.segments_of(flag) else {
+                continue;
+            };
+            for term in terms {
+                if out.find(segments, &term.name).is_some() {
+                    continue;
+                }
+                let Some(members) = segments.held_members(&term.name) else {
+                    continue;
+                };
+                let hash = members_hash(&members, limits.segment_ids);
+                let set = HeldSet { members, hash };
+                let group = out
+                    .groups
+                    .iter_mut()
+                    .find(|group| Arc::ptr_eq(&group.segments, segments));
+                if let Some(group) = group {
+                    group.sets.insert(term.name.clone(), set);
+                } else {
+                    out.groups.push(Group {
+                        segments: Arc::clone(segments),
+                        sets: [(term.name.clone(), set)].into(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Does every segment still hold the set it held then?
+    pub(super) fn is_current(&self, limits: Option<&InlineLimits>) -> bool {
+        self.limits.as_ref() == limits
+            && self.groups.iter().all(|group| {
+                group.sets.iter().all(|(name, then)| {
+                    group
+                        .segments
+                        .held_members(name)
+                        .is_some_and(|now| Arc::ptr_eq(&now, &then.members))
+                })
+            })
+    }
+
+    /// Are the members the same, whether or not they were read again since?
+    pub(super) fn same_members(&self, other: &Self) -> bool {
+        self.limits == other.limits
+            && self.groups.len() == other.groups.len()
+            && self.groups.iter().zip(&other.groups).all(|(a, b)| {
+                Arc::ptr_eq(&a.segments, &b.segments)
+                    && a.sets.len() == b.sets.len()
+                    && a.sets.iter().zip(&b.sets).all(|((name, x), (other, y))| {
+                        name == other && x.hash == y.hash && x.members == y.members
+                    })
+            })
+    }
+
+    fn find(&self, segments: &Arc<Segments>, name: &str) -> Option<&HeldSet> {
+        self.groups
+            .iter()
+            .find(|group| Arc::ptr_eq(&group.segments, segments))?
+            .sets
+            .get(name)
+    }
+
+    /// The set of a snapshot segment; none for another segment.
+    pub(super) fn members(&self, segments: &Arc<Segments>, name: &str) -> Option<&HeldMembers> {
+        self.find(segments, name).map(|set| set.members.as_ref())
+    }
+
+    /// The hash of the set of a snapshot segment; none for another segment.
+    pub(super) fn hash(&self, segments: &Arc<Segments>, name: &str) -> Option<u64> {
+        self.find(segments, name).map(|set| set.hash)
+    }
+}
+
+/// The hash of a set, in no order. A set over the bound is never written, so its size alone tells it.
+fn members_hash(members: &HeldMembers, bound: usize) -> u64 {
+    let Some(members) = members else {
+        return 0;
+    };
+    let size = mix_text(FNV_OFFSET, &count(members.len()).to_string());
+    if members.len() > bound {
+        return size;
+    }
+    members
+        .iter()
+        .fold(size, |sum, id| sum.wrapping_add(mix_text(FNV_OFFSET, id)))
+}

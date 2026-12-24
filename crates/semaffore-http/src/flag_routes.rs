@@ -70,7 +70,11 @@ pub async fn flag_change(State(state): State<AppState>, request: Request) -> Res
         Ok(admitted) => admitted,
         Err(refusal) => return refused(refusal),
     };
-    let change = admitted.set.as_deref().map(|set| set.flag_change());
+    let in_process = state.settings.in_process.as_deref();
+    let change = admitted
+        .set
+        .as_deref()
+        .map(|set| set.flag_change(in_process));
     let Some(Ok(change)) = change else {
         return internal_error();
     };
