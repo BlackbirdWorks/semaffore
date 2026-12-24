@@ -113,10 +113,31 @@ jobs:
           run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
           run -p semaffore-valkey --test valkey
 
+  # The recorded rows of the data contract with the Go SDK (and of the rules) against semaphore `main`. A difference is a
+  # change of semaphore to look at: it fails here and never a pull request.
+  drift:
+    name: drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/golden/data_contract/go.mod
+          cache-dependency-path: tools/golden/*/go.sum
+      - name: Record the rows at semaphore main and compare
+        run: tools/golden/drift.sh main
+
   # One issue, "Nightly checks failed", is opened or updated when a job above fails. Only this job may write issues.
   notify:
     name: notify
-    needs: [miri, asan, tsan]
+    needs: [miri, asan, tsan, drift]
     if: failure()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

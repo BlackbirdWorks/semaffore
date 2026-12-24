@@ -44,7 +44,7 @@ tasks:
       RUSTFLAGS: -Cllvm-args=-runtime-counter-relocation
       LLVM_PROFILE_FILE_NAME: semaffore-%p-%m%c.profraw
     cmds:
-      # the differential test skips itself without the image of the Go relay (semaphore v1.13.0, as CI pulls it)
+      # the differential and SDK data tests skip themselves without the image of the Go relay (semaphore v1.13.0, as CI pulls it)
       - docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
       - .github/ci-scripts/coverage.sh target/plain.info
       - python3 .github/ci-scripts/coverage-report.py lcov.info target/plain.info
