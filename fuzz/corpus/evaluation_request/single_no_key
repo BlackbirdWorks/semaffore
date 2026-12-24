@@ -1,0 +1,4 @@
+static
+content-type: application/json
+
+{"context":{"targetingKey":"user-1","email":"john@example.com","age":42,"company":{"id":"x"},"country":"FR"}}

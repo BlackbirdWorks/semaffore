@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use super::Serves;
+use super::{ClientBlock, Serves};
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
 use crate::error::ConfigError;
 use crate::rules::{
@@ -25,7 +25,7 @@ pub struct S3Connection {
     pub retry: Option<Retry>,
     /// More options of the AWS client, as semaphore documents them.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub client: BTreeMap<String, Value>,
+    pub client: ClientBlock,
     /// Endpoint override.
     pub endpoint: Option<String>,
     /// AWS region (required).
@@ -95,7 +95,7 @@ impl S3Connection {
         entry.refuse_key(errs);
     }
 
-    pub(super) const fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
         (&self.client, Self::APPLIED_CLIENT)
     }
 }

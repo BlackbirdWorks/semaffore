@@ -38,7 +38,7 @@ MIX = [
 
 def add_public_set(run):
     with open(compare.p(run, "data/sets", "public.yaml"), "w") as f:
-        f.write("flags:\n  - key: flags/public.yaml\n")
+        f.write("public: true\nflags:\n  - key: flags/public.yaml\n")
     with open(compare.p(run, "data/flags", "public.yaml"), "w") as f:
         for i in range(PUBLIC_FLAGS):
             f.write(f"public-{i:02d}:\n  variations: {{enabled: true, disabled: false}}\n"

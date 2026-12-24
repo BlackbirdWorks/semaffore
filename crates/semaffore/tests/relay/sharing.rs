@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use semaffore_core::state::FlagSetState;
+use semaffore_core::state::{FlagSetState, Readiness};
 
 use crate::{Prepared, Rig, decode};
 
@@ -107,7 +107,7 @@ async fn the_public_set_of_one_keyless_set_shares_its_flags() {
             .map(|set| {
                 (
                     format!("flagsets/{set}.yaml"),
-                    format!("flags:\n  - key: {set}.yaml\n"),
+                    format!("public: true\nflags:\n  - key: {set}.yaml\n"),
                 )
             })
             .collect();
@@ -285,8 +285,14 @@ async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
         },
     ];
     let files = [
-        ("flagsets/one.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
-        ("flagsets/two.yaml", "flags:\n  - key: b.yaml\n".to_owned()),
+        (
+            "flagsets/one.yaml",
+            "public: true\nflags:\n  - key: a.yaml\n".to_owned(),
+        ),
+        (
+            "flagsets/two.yaml",
+            "public: true\nflags:\n  - key: b.yaml\n".to_owned(),
+        ),
         ("flagsets/keyed.yaml", set_of_files(KEY_ONE, &["c.yaml"])),
         ("a.yaml", file_of("f", "1")),
         ("b.yaml", file_of("g", "2")),
@@ -326,7 +332,10 @@ async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
     let files = [
         ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
         ("flagsets/two.yaml", set_file(KEY_TWO, "a.yaml")),
-        ("flagsets/open.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        (
+            "flagsets/open.yaml",
+            "public: true\nflags:\n  - key: a.yaml\n".to_owned(),
+        ),
         ("a.yaml", flag_file("1")),
     ];
     let mut rig = Rig::start(&files, "").await;
@@ -520,6 +529,78 @@ async fn a_pass_publishes_only_what_changed() {
         assert!(after.sets_reused > before.sets_reused, "{}", case.name);
         let counted = rig.status.report().tally.passes;
         assert!(counted >= passes + 3, "/info counts: {}", case.name);
+    }
+}
+
+// a pass that publishes nothing still tells what it found beside the flags
+#[tokio::test]
+async fn a_pass_that_publishes_nothing_still_tells_of_an_unusable_file() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        text: String,
+        // the text that makes all well again, none when the file is removed
+        back: Option<String>,
+        // snapshots published by the pass that finds the file, and by the one that finds all well again
+        published: (u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "a new flag set file claims a taken API key",
+            file: "flagsets/zz.yaml",
+            text: set_file(KEY_ONE, "two.yaml"),
+            back: None,
+            published: (0, 0),
+        },
+        // the file that is written back has a new date, which alone publishes
+        Case {
+            name: "a flag file is broken and its last good content stays",
+            file: "one.yaml",
+            text: "f: [".to_owned(),
+            back: Some(flag_file("1")),
+            published: (0, 1),
+        },
+    ];
+    for case in cases {
+        let mut rig = Rig::prepare(&files(), "").await;
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let path = rig.dir.path().join(case.file);
+        let seen = |rig: &Prepared| {
+            (
+                rig.status.report().place.invalid.len(),
+                rig.status.readiness(),
+                rig.registry.publications().snapshots,
+            )
+        };
+        let start = rig.registry.publications().snapshots;
+        let mut passes = rig.status.subscribe();
+        passes.mark_unchanged();
+
+        std::fs::write(&path, &case.text).unwrap();
+        rig.loader.pass().await;
+        let found = seen(&rig);
+        rig.loader.pass().await;
+        let stays = seen(&rig);
+        match &case.back {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        rig.loader.pass().await;
+
+        let (broke, mended) = (start + case.published.0, case.published.1);
+        let degraded = (1, Readiness::Ready("degraded"), broke);
+        assert_eq!(
+            [found, stays, seen(&rig)],
+            [
+                degraded,
+                degraded,
+                (0, Readiness::Ready("serving"), broke + mended)
+            ],
+            "{}",
+            case.name
+        );
+        assert!(passes.has_changed().unwrap(), "{}", case.name);
     }
 }
 

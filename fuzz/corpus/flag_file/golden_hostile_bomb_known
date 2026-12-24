@@ -1,0 +1,13 @@
+c157_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b0 [x]}
+c157_d2: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b1 [*b0, *b0, *b0, *b0, *b0, *b0, *b0, *b0, *b0]}
+c157_d3: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b2 [*b1, *b1, *b1, *b1, *b1, *b1, *b1, *b1, *b1]}
+c157_d4: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b3 [*b2, *b2, *b2, *b2, *b2, *b2, *b2, *b2, *b2]}
+c157_d5: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b4 [*b3, *b3, *b3, *b3, *b3, *b3, *b3, *b3, *b3]}
+c157_d6: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b5 [*b4, *b4, *b4, *b4, *b4, *b4, *b4, *b4, *b4]}
+c157_d7: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b6 [*b5, *b5, *b5, *b5, *b5, *b5, *b5, *b5, *b5]}
+c157_d8: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b7 [*b6, *b6, *b6, *b6, *b6, *b6, *b6, *b6, *b6]}
+c157_d9: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b8 [*b7, *b7, *b7, *b7, *b7, *b7, *b7, *b7, *b7]}
+c157_d10: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b9 [*b8, *b8, *b8, *b8, *b8, *b8, *b8, *b8, *b8]}
+c157_d11: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b10 [*b9, *b9, *b9, *b9, *b9, *b9, *b9, *b9, *b9]}
+c157_d12: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b11 [*b10, *b10, *b10, *b10, *b10, *b10, *b10, *b10, *b10]}
+c157_f: {variations: {a: 1}, defaultRule: {variation: a}, metadata: {m: *b11}}

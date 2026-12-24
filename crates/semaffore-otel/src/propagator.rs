@@ -10,7 +10,8 @@ use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
 ///
 /// An absent or blank specification defaults to W3C `tracecontext` and `baggage`, matching Go
 /// `autoprop.NewTextMapPropagator`. Supports `tracecontext`, `baggage`, `b3`, `b3multi`, and
-/// `none`; duplicate entries are deduplicated and unsupported names are logged and skipped.
+/// `none`; duplicate entries are deduplicated and unsupported names are skipped
+/// ([`supported_propagators`] tells whether there is one).
 ///
 /// ```
 /// use opentelemetry::propagation::TextMapPropagator;
@@ -45,16 +46,29 @@ pub fn build_propagator(spec: Option<&str>) -> TextMapCompositePropagator {
             "b3multi" => list.push(Box::new(
                 opentelemetry_propagator_b3::Propagator::with_encoding(B3Encoding::MultipleHeader),
             )),
-            "none" => {}
-            _ => {
-                tracing::warn!(
-                    propagator = %name,
-                    "unsupported OTEL_PROPAGATORS entry ignored"
-                );
-            }
+            // the start of the relay names the variable for an entry that is not supported
+            _ => {}
         }
     }
     TextMapCompositePropagator::new(list)
+}
+
+/// Whether every entry of `OTEL_PROPAGATORS` is one that [`build_propagator`] takes.
+///
+/// ```
+/// use semaffore_otel::supported_propagators;
+///
+/// assert!(supported_propagators("tracecontext, b3"));
+/// assert!(!supported_propagators("jaeger"));
+/// ```
+#[must_use]
+pub fn supported_propagators(spec: &str) -> bool {
+    spec.split(',').all(|token| {
+        matches!(
+            token.trim().to_ascii_lowercase().as_str(),
+            "" | "tracecontext" | "baggage" | "b3" | "b3multi" | "none"
+        )
+    })
 }
 
 /// Return the sorted, deduplicated header field names of [`build_propagator`].

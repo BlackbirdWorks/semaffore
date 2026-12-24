@@ -7,11 +7,13 @@ use std::time::Duration;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
     FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
+    shown_name,
 };
 use thiserror::Error;
 
 use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use semaffore_core::inprocess::{InProcess, InlineLimits, ShownEnrichment};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, ReloadedPlaces, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
@@ -24,7 +26,8 @@ use semaffore_core::source::Source;
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::server::{Settings, StoreWait};
+use semaffore_http::listen::Connections;
+use semaffore_http::server::{ListenerConnections, Settings, StoreWait};
 use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -61,9 +64,6 @@ pub enum WireError {
     /// An exporter setting that is wrong. The text never holds a value.
     #[error("exporter {0:?}: {1}")]
     Exporter(String, &'static str),
-    /// The OpenTelemetry exporter could not be built. The text names no endpoint.
-    #[error("opentelemetry: {0}")]
-    Telemetry(String),
     /// A Valkey connection that cannot be built.
     #[error(transparent)]
     Valkey(#[from] ValkeyBuildError),
@@ -150,15 +150,15 @@ pub struct Parts {
 pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKey>, WireError> {
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
-        let text = match key {
-            AdminKey::Plain(text) => Some(text.clone()),
+        match key {
+            AdminKey::Plain(plain) => keys.push(plain.clone()),
             AdminKey::Secret(secret) => {
-                semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                let text = semaffore_core::secret::resolve_secret_with(Some(secret), var)
                     .await
-                    .map_err(|_| WireError::AdminKey(index))?
+                    .map_err(|_| WireError::AdminKey(index))?;
+                keys.extend(text.map(ApiKey::from));
             }
-        };
-        keys.extend(text.map(ApiKey::from));
+        }
     }
     Ok(keys)
 }
@@ -289,6 +289,9 @@ async fn build_valkey(
     options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
+    if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable) {
+        tracing::warn!(connection = %name, "valkey password is sent without TLS");
+    }
     let store = Arc::new(
         Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
@@ -455,7 +458,7 @@ fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
 }
 
 /// The set sources of the `flagSets` block, in order.
-pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
+fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
     bootstrap
         .flag_sets
         .iter()
@@ -480,9 +483,8 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
     }
 }
 
-/// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let set_sources = set_sources(bootstrap);
+/// The places of the bootstrap file: the set sources and the flag set of the `flags` block.
+pub(crate) fn places(bootstrap: &Bootstrap) -> ReloadedPlaces {
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
         segments: flags
             .segments
@@ -497,6 +499,18 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
         api_keys: flags.api_keys.clone(),
         connection: String::new(),
     });
+    ReloadedPlaces {
+        set_sources: set_sources(bootstrap),
+        default_set,
+    }
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let ReloadedPlaces {
+        set_sources,
+        default_set,
+    } = places(bootstrap);
     LoaderConfig {
         unusable: bootstrap.unusable_connections.clone(),
         set_sources,
@@ -520,9 +534,19 @@ fn settings_of(
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
         context_enrichment: enrichment_of(&bootstrap.evaluation)?,
+        in_process: in_process(bootstrap)?,
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
+        snapshot_wait: Arc::new(start_wait(bootstrap)),
+        collector: semaffore_http::collect::Limits {
+            body_bytes: server.collector.max_body_size(),
+            events: server.collector.max_events(),
+        },
+        connections: ListenerConnections {
+            api: connections_of(bootstrap, Role::Api),
+            ops: connections_of(bootstrap, Role::Ops),
+        },
         ..defaults
     })
 }
@@ -536,6 +560,11 @@ fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
     if off {
         return StoreWait::off();
     }
+    start_wait(bootstrap)
+}
+
+/// A wait of the readiness that ends at the start bound.
+fn start_wait(bootstrap: &Bootstrap) -> StoreWait {
     StoreWait::new(
         bootstrap
             .start_timeout
@@ -561,16 +590,45 @@ fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
     }
 }
 
-/// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
+/// What the flag configuration shows, when `server.inProcessEvaluation` turns its route on.
+fn in_process(bootstrap: &Bootstrap) -> Result<Option<Arc<InProcess>>, WireError> {
+    let setting = &bootstrap.server.in_process_evaluation;
+    if !setting.enabled() {
+        return Ok(None);
+    }
+    let shown = configured_enrichment(&bootstrap.evaluation)?;
+    let bound = |value: u64| usize::try_from(value).unwrap_or(usize::MAX);
+    Ok(Some(Arc::new(InProcess {
+        enrichment: ShownEnrichment::new(&shown).map_err(|_| WireError::Enrichment)?,
+        limits: InlineLimits {
+            segment_ids: bound(setting.max_inlined_segment_ids()),
+            segment_bytes: bound(setting.max_inlined_segment_bytes()),
+            flag_bytes: bound(setting.max_inlined_flag_bytes()),
+            flag_set_bytes: bound(setting.max_inlined_flag_set_bytes()),
+        },
+    })))
+}
+
+/// `evaluation.contextEnrichment` as JSON attributes.
+fn configured_enrichment(
+    evaluation: &semaffore_config::Evaluation,
+) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
+    evaluation
+        .context_enrichment
+        .iter()
+        .map(|(key, value)| {
+            let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
+            Ok((key.clone(), json))
+        })
+        .collect()
+}
+
+/// [`configured_enrichment`], with the environment under `env` when it is not empty (Go
 /// `flagruntime.newEnrichment`).
 fn enrichment_of(
     evaluation: &semaffore_config::Evaluation,
 ) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
-    let mut values = serde_json::Map::new();
-    for (key, value) in &evaluation.context_enrichment {
-        let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
-        values.insert(key.clone(), json);
-    }
+    let mut values = configured_enrichment(evaluation)?;
     if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
         values.insert(
             "env".to_owned(),
@@ -856,7 +914,9 @@ fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions)
     (pass_trace, options)
 }
 
-fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
+/// Whether a flag set file or a segments file is read from the connection `name`: it needs a flag source. The start
+/// and the reload ask the same.
+pub(crate) fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
     bootstrap
         .flag_sets
         .iter()
@@ -865,7 +925,8 @@ fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
             bootstrap
                 .flags
                 .iter()
-                .flat_map(|f| f.sources.iter().map(|e| e.connection.as_str())),
+                .flat_map(|f| f.sources.iter().chain(&f.segments))
+                .map(|e| e.connection.as_str()),
         )
         .any(|c| c == name)
 }
@@ -889,6 +950,12 @@ async fn identities(
 /// Whether the listener of `role` lists the protocol `h2c`.
 fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
     listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
+}
+
+/// The connections of the listener of `role`, none open yet, with its `maxConnections`.
+fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
+    let cap = listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap());
+    Arc::new(Connections::new(cap))
 }
 
 /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
@@ -998,16 +1065,18 @@ fn pem_secret(
         (None, Some(name)) => (name, true),
         (None, None) => return Err(fail("not set".to_owned())),
     };
-    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
+    let shown = shown_name(name);
+    let value =
+        var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
     let text = if encoded {
         // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
         semaffore_core::secret::decode_base64(&value)
-            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
+            .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
     } else {
         value
     };
     if text.trim().is_empty() {
-        return Err(fail(format!("environment variable {name} is empty")));
+        return Err(fail(format!("environment variable {shown} is empty")));
     }
     Ok(text.into_bytes())
 }

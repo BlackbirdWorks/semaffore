@@ -63,6 +63,7 @@ struct FlagSources {
     passes_seen: u64,
     flag_sets: usize,
     flags: usize,
+    invalid_count: usize,
 }
 
 #[derive(Serialize)]
@@ -188,6 +189,13 @@ struct SegmentStore {
     name: String,
     kind: &'static str,
     state: &'static str,
+    /// Lookups refused at once while the connection was being dialled; left out while there are none, so `/info` reads as
+    /// semaphore's until then.
+    #[serde(
+        rename = "refusedWhileDialing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    refused_while_dialing: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -285,6 +293,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
             } else {
                 "idle"
             },
+            refused_while_dialing: Some(store.refused_while_dialing()).filter(|count| *count > 0),
         })
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
@@ -444,6 +453,7 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
             .filter(|object| object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
+        invalid_count: report.place.invalid_count,
     }
 }
 

@@ -1,0 +1,9 @@
+version: 2
+connections:
+  c: {type: file, path: /x}
+flagSets:
+  sources: [{connection: c}]
+server:
+  inProcessEvaluation:
+    enabled: true
+    maxInlinedFlagSetBytes: 64MiB

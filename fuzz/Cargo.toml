@@ -22,6 +22,10 @@ semaffore-eval = { path = "../crates/semaffore-eval" }
 semaffore-http = { path = "../crates/semaffore-http" }
 semaffore-otel = { path = "../crates/semaffore-otel" }
 semaffore-rules = { path = "../crates/semaffore-rules" }
+# the in-memory store that dynamic segments are built over
+semaffore-testhelpers = { path = "../crates/semaffore-testhelpers" }
+semaffore-yaml = { path = "../crates/semaffore-yaml" }
+semaffore-valkey = { path = "../crates/semaffore-valkey" }
 # build HTTP requests for the bulk route header fuzz target
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # collect response bodies in the bulk route header fuzz target
@@ -30,8 +34,16 @@ http-body-util = "0.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 # evaluation context maps for rule_expression fuzz target
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# decode the flag key of a request path beside the relay
+percent-encoding = "2"
+# check JSON without building a value
+serde = { version = "1", default-features = false }
+# the order of versions as an independent library sees it
+semver = "1"
 # single-threaded runtime for the HTTP header fuzz target
 tokio = { version = "1", features = ["rt"] }
+# place a marker in a document, and write a document in another spelling
+yaml_serde = "0.10"
 # oneshot requests against the public axum router
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
@@ -45,6 +57,13 @@ bench = false
 [[bin]]
 name = "flag_file"
 path = "fuzz_targets/flag_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flag_json"
+path = "fuzz_targets/flag_json.rs"
 test = false
 doc = false
 bench = false
@@ -78,8 +97,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "collector_body"
+path = "fuzz_targets/collector_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flag_list_json"
+path = "fuzz_targets/flag_list_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "config_sync_query"
 path = "fuzz_targets/config_sync_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_key_query"
+path = "fuzz_targets/stream_key_query.rs"
 test = false
 doc = false
 bench = false
@@ -101,6 +141,83 @@ bench = false
 [[bin]]
 name = "otel_parsers"
 path = "fuzz_targets/otel_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inlined_rule"
+path = "fuzz_targets/inlined_rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yaml_events"
+path = "fuzz_targets/yaml_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "valkey_reply"
+path = "fuzz_targets/valkey_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dates_durations"
+path = "fuzz_targets/dates_durations.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "progressive_rollout"
+path = "fuzz_targets/progressive_rollout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evaluation_request"
+path = "fuzz_targets/evaluation_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "segment_keys"
+path = "fuzz_targets/segment_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonlogic_structured"
+path = "fuzz_targets/jsonlogic_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query_structured"
+path = "fuzz_targets/query_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rule_compile"
+path = "fuzz_targets/rule_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonlogic_recorded"
+path = "fuzz_targets/jsonlogic_recorded.rs"
 test = false
 doc = false
 bench = false

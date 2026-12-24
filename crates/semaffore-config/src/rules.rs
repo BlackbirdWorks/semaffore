@@ -12,6 +12,7 @@ use crate::bootstrap::{
 };
 use crate::error::ConfigError;
 use crate::scalar::ByteSize;
+use crate::shown_key;
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
 pub(crate) const MIN_ATTEMPTS: i64 = 1;
@@ -41,7 +42,8 @@ pub(crate) fn invalid(path: impl Into<String>, reason: impl Into<String>) -> Con
     ConfigError::invalid(path, reason)
 }
 
-/// A size written as a YAML string (`"64KiB"`); a bare number is refused (semaphore `ErrInvalidByteSize`).
+/// A size written as a YAML string (`"64KiB"`); a bare number is refused, and so is a size written as non-zero that is
+/// no whole byte (semaphore `ErrInvalidByteSize`).
 ///
 /// # Errors
 /// The deserializer's error for a number, a boolean or a text that is not a size.
@@ -55,7 +57,11 @@ pub fn strict_size<'de, D: Deserializer<'de>>(
             f.write_str("a size written as a string such as \"64KiB\"")
         }
         fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-            value.parse().map(Some).map_err(E::custom)
+            let size: ByteSize = value.parse().map_err(E::custom)?;
+            if size.bytes() == 0 && value.contains(|c: char| matches!(c, '1'..='9')) {
+                return Err(E::custom("invalid size: the size is below one byte"));
+            }
+            Ok(Some(size))
         }
         fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
             Ok(None)
@@ -637,7 +643,7 @@ fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
 /// exporter takes usage records only.
 fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     for (name, exporter) in &boot.exporters {
-        let path = format!("exporters.{name}");
+        let path = format!("exporters.{}", shown_key(name));
         if exporter.connection.as_deref().is_none_or(str::is_empty) {
             errs.push(invalid(
                 format!("{path}.connection"),
@@ -840,7 +846,7 @@ impl Bootstrap {
     /// The sections that are checked by value, after the typed read.
     pub(crate) fn validate_sections(&self, errs: &mut Vec<ConfigError>) {
         for (name, connection) in &self.connections {
-            connection.check(name, errs);
+            connection.check(&shown_key(name), errs);
         }
         if let Some(flags) = &self.flags {
             default_flag_set(flags, errs);

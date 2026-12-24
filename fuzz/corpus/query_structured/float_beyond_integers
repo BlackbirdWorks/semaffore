@@ -1,0 +1,1 @@
+{"rule": "score gt 5 and score ne 9223372036854775807", "context": {"score": 1e+30}}

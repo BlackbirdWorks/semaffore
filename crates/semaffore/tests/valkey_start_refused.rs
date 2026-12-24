@@ -116,7 +116,7 @@ fn write_flag_set(dir: &Path) {
     for (path, text) in [
         (
             "flagsets/s.yaml",
-            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+            "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         ("flags.yaml", FLAGS),
         (

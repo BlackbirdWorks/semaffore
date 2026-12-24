@@ -9,12 +9,13 @@ use semaffore_config::{
     SegmentsDocument,
 };
 
+use crate::inprocess::definition_hash;
 use crate::poll::{TimerWaiter, Waiter};
 
 use super::lru::DEFAULT_SHARDS;
 use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, Segments, SnapshotSpec,
-    SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize, Segments,
+    SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -183,7 +184,8 @@ impl Segments {
                 continue;
             }
             let checks = self.states.file_checks(file, || {
-                let own = setup.build(&file.segments);
+                // only the reads are wanted: `build` of the whole has hashed the definitions
+                let own = setup.bind(&effective(&file.segments));
                 own.plans()
                     .into_iter()
                     .map(|(connection, plan)| StoreCheck {
@@ -204,20 +206,41 @@ impl Segments {
     }
 }
 
+/// The definition that stands for each name: the later one, whatever the two are.
+fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
+    definitions.iter().map(|d| (d.name.as_str(), d)).collect()
+}
+
 impl SegmentSetup {
     /// The segments of a set of definitions; a later definition of a name replaces an earlier one.
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
+        let effective = effective(definitions);
+        let mut segments = self.bind(&effective);
+        for def in effective.into_values() {
+            segments.definitions.insert(
+                def.name.clone(),
+                Definition {
+                    hash: definition_hash(def),
+                    mode: def
+                        .connection
+                        .is_some()
+                        .then(|| def.mode.unwrap_or(Mode::Snapshot)),
+                },
+            );
+        }
+        segments
+    }
+
+    /// The members and the store reads of the definitions, without what tells one definition from another.
+    fn bind(&self, effective: &BTreeMap<&str, &SegmentDefinition>) -> Segments {
         let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id);
         segments.set_states(self.states.clone());
         segments.set_call_bound(self.call.clone());
         for (name, store) in &self.stores {
             segments.add_store(name, Arc::clone(store));
         }
-        // the later definition of a name stands, whatever the two are
-        let effective: BTreeMap<&str, &SegmentDefinition> =
-            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
-        for def in effective.into_values() {
+        for def in effective.values() {
             self.add(&mut segments, def);
         }
         segments

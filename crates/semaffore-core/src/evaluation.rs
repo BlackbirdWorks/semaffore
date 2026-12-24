@@ -4,6 +4,7 @@
 //! request, as semaphore's `segprefetch.go`) and runs the engine. Driving adapters only decode a request, call this
 //! and encode the answer.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
@@ -158,9 +159,17 @@ pub async fn evaluate_one_in<'a>(
     Some(outcome)
 }
 
+/// The steps after which a bulk evaluation lets the other tasks of its worker run, at the next flag. A tenth of what one
+/// JSON Logic rule may take, and more than the flags of an ordinary set take together.
+const YIELD_STEPS: usize = 10_000;
+
+/// What a flag counts beside the steps of its rules: a set of many flags without a rule is work too.
+const FLAG_STEPS: usize = 10;
+
 /// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order.
 ///
-/// ONE segment prefetch serves all of them, under the span of the bulk evaluation.
+/// ONE segment prefetch serves all of them, under the span of the bulk evaluation. Between two flags it yields to the
+/// runtime once enough steps are spent, so other requests and the probes are answered meanwhile; the steps limit nothing.
 pub async fn evaluate_many_in<'a>(
     set: &'a FlagSetState,
     wanted: &std::collections::BTreeSet<String>,
@@ -181,15 +190,18 @@ pub async fn evaluate_many_in<'a>(
     } else {
         wanted.len().min(set.flags.len())
     });
-    out.extend(chosen().map(|(key, flag)| {
-        let outcome = evaluate(
-            flag,
-            key,
-            ctx,
-            EvalInputs::new(clock, batches.lookup(set, key)),
-        );
+    let mut spent = 0_usize;
+    for (key, flag) in chosen() {
+        if spent >= YIELD_STEPS {
+            spent = 0;
+            tokio::task::yield_now().await;
+        }
+        let steps = Cell::new(FLAG_STEPS);
+        let inputs = EvalInputs::new(clock, batches.lookup(set, key)).counting(&steps);
+        let outcome = evaluate(flag, key, ctx, inputs);
+        spent = spent.saturating_add(steps.get());
         set.failures.note(&set.name, key, &outcome.rule_failures);
-        (key.as_str(), outcome)
-    }));
+        out.push((key.as_str(), outcome));
+    }
     out
 }

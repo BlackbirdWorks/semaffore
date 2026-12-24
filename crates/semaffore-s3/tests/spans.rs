@@ -222,6 +222,23 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
             SourceError::NotFound,
             SourceError::failed("bucket not found"),
         ),
+        case(
+            "a bucket of another region",
+            301,
+            "PermanentRedirect",
+            denied(),
+            denied(),
+        ),
+        case("a 301 without that code", 301, "Other", denied(), denied()),
+        case("a 308", 308, "Other", denied(), denied()),
+        case(
+            "the redirect code with another status",
+            307,
+            "PermanentRedirect",
+            denied(),
+            denied(),
+        ),
+        case("a temporary redirect", 307, "Other", failed(), failed()),
         case("an expired token", 400, "ExpiredToken", failed(), failed()),
         case(
             "a skewed clock",

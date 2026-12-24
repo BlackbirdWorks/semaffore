@@ -12,7 +12,7 @@ use crate::{capture, decode};
 use jiff::Timestamp;
 use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::lanes::LaneKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{Loader, LoaderConfig, LoaderStats, PassReport, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections_refreshable,
@@ -475,7 +475,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Put("a.yaml", named("fa", 2)), broken("b.yaml")]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -488,7 +488,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: Some(1),
             want_b: None,
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -501,7 +501,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: None,
             want_b: None,
-            want: Readiness::Ready("empty"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -523,7 +523,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Delete("b.yaml"), Put("a.yaml", named("fa", 2))]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -532,7 +532,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![broken("a.yaml"), Delete("b.yaml")]],
             want_a: Some(1),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -541,7 +541,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: None,
             want_b: None,
-            want: Readiness::Ready("empty"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
     ];
@@ -571,8 +571,8 @@ async fn a_bad_flag_file_holds_only_itself() {
 }
 
 /// A flag set file is read up to 1 MiB (`polling.DefaultMaxSetFileBytes`): at exactly the limit it is served, one byte
-/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `empty` at the first load, and at
-/// a reload the last good set stays and the relay says `serving`. Rows of a run of the Go relay.
+/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `degraded` at the first load,
+/// and at a reload the last good set stays and the relay says `degraded` (semaphore `Readiness.state`).
 #[tokio::test]
 async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
     struct Row {
@@ -602,17 +602,17 @@ async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
             name: "one byte over",
             size: MIB + 1,
             first: None,
-            first_readiness: Readiness::Ready("empty"),
+            first_readiness: Readiness::Ready("degraded"),
             reload: Some(1),
-            reload_readiness: Readiness::Ready("serving"),
+            reload_readiness: Readiness::Ready("degraded"),
         },
         Row {
             name: "1.5 MiB",
             size: MIB + MIB / 2,
             first: None,
-            first_readiness: Readiness::Ready("empty"),
+            first_readiness: Readiness::Ready("degraded"),
             reload: Some(1),
-            reload_readiness: Readiness::Ready("serving"),
+            reload_readiness: Readiness::Ready("degraded"),
         },
     ];
     for row in rows {
@@ -763,7 +763,7 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
                 ("f.yaml", flag_file(1)),
             ],
             want: vec![
-                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: apiKeys holds an empty entry",
+                "apiKeys must not contain an empty key",
             ],
         },
     ];
@@ -848,7 +848,8 @@ async fn readiness_after_a_first_read_that_failed() {
     mem.put("sets/a.yaml", "not: [a set");
     let mut rig = rig_over(&mem);
     rig.loader.pass().await;
-    assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
+    // semaphore, `Readiness.state`: an invalid flag set file is `degraded`, before `empty`
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 const FLAGS_PER_FILE: i64 = 5;
@@ -1406,13 +1407,13 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     rig.loader.pass().await;
     assert!(defines_beta(&rig), "the segment is still defined");
     assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
-/// A segments file that no longer decodes keeps its last good document, and the readiness stays `serving` on every
-/// pass: a refused file is not a source in trouble (the flag files and the flag set files behave so).
+/// A segments file that no longer decodes keeps its last good document, and the readiness says `degraded` on every
+/// pass: its flag set file is not served as it is (semaphore `Readiness.state`).
 #[tokio::test]
-async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
+async fn a_refused_segments_file_leaves_the_readiness_degraded_on_every_pass() {
     let mem = segments_bucket();
     let mut rig = segments_rig(&mem);
     rig.loader.pass().await;
@@ -1425,7 +1426,7 @@ async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
         );
         assert_eq!(
             rig.status.readiness(),
-            Readiness::Ready("serving"),
+            Readiness::Ready("degraded"),
             "pass {pass}"
         );
     }
@@ -1519,12 +1520,14 @@ async fn a_build_that_is_not_served_keeps_the_segment_provider() {
             ),
         );
         mem.put("f.yaml", &flag_file(2));
-        mem.put("cut.yaml", BROKEN);
+        // valid, so a pass that reads it serves another value
+        mem.put("cut.yaml", &flag_file(2));
         *mem.throttled.lock().unwrap() = case.throttled.map(str::to_owned);
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{}: refused", case.name);
         if mem.throttled.lock().unwrap().take().is_some() {
             // the round of a cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+            mem.put("cut.yaml", BROKEN);
             rig.loader.pass().await;
             assert_eq!(value(&rig, "f").await, Some(1), "{}: read", case.name);
         }
@@ -1916,12 +1919,14 @@ async fn a_cut_build_keeps_the_served_segments_file() {
     rig.loader.pass().await;
     mem.put("sets/s.yaml", &SET.replace("f.yaml", "cut.yaml"));
     mem.put("f.yaml", &flag_file(2));
-    mem.put("cut.yaml", BROKEN);
+    // valid, so a pass that reads it serves another value
+    mem.put("cut.yaml", &flag_file(2));
     *mem.throttled.lock().unwrap() = Some("cut.yaml".to_owned());
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "cut");
     *mem.throttled.lock().unwrap() = None;
     // the round of the cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+    mem.put("cut.yaml", BROKEN);
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "the rest is refused");
     mem.put("sets/s.yaml", SEGMENTS_SET);
@@ -2020,6 +2025,66 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
     assert!(!defines_beta(&rig), "the file of the other connection");
 }
 
+/// A build that lost a claim is kept by its lane as soon as a pass of another place releases it, before its own next
+/// pass, as a lane that waits in the relay is told to: the provider of the build it served before is dropped.
+#[tokio::test]
+async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
+    let mem = Arc::new(Mem::default());
+    let set = |name: &str, key: &str, segments: &str| {
+        format!(
+            "name: {name}\napiKeys: [{key}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}.yaml\n"
+        )
+    };
+    mem.put("f.yaml", &flag_file(1));
+    for name in ["before", "after"] {
+        mem.put(&format!("{name}.yaml"), STATIC_SEGMENTS);
+    }
+    mem.put("one/s.yaml", &set("first", KEY, "before"));
+    mem.put("two/s.yaml", &set("second", "second-key", "before"));
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: ["one/", "two/"]
+            .map(|prefix| SetSource {
+                connection: "mem".to_owned(),
+                prefix: Some(prefix.to_owned()),
+                key: None,
+            })
+            .into(),
+        default_set: None,
+    };
+    let registry = Arc::new(Registry::new());
+    let loader = Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    );
+    let mut loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+    }));
+    loader.pass().await;
+    // the new build of the second claims the key of the first, which keeps it
+    mem.put("two/s.yaml", &set("second", KEY, "after"));
+    loader.pass_of(1).await.unwrap();
+    assert_eq!(
+        loader.stats().segment_providers_held,
+        3,
+        "the loser is not kept: the served one and its own are held"
+    );
+    mem.put("one/s.yaml", &set("first", "another-key", "before"));
+    loader.pass_of(0).await.unwrap();
+    assert!(registry.load().resolve(KEY).is_some(), "released");
+    assert_eq!(loader.stats().segment_providers_held, 2, "and kept");
+}
+
 /// The listing of an entry that a served set file no longer has is not held.
 #[tokio::test]
 async fn the_listing_of_a_removed_entry_is_not_held() {
@@ -2037,6 +2102,52 @@ async fn the_listing_of_a_removed_entry_is_not_held() {
     mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
     rig.loader.pass().await;
     assert_eq!(held(&rig), (1, 0, 1), "one entry");
+}
+
+/// Every lane reads the one registry: a parse that the lanes share is counted once.
+#[tokio::test]
+async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("one/s.yaml", &SET.replace("reload-key", "one-key"));
+    mem.put(
+        "two/s.yaml",
+        &SET.replace("name: s", "name: t")
+            .replace("reload-key", "two-key"),
+    );
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let spec = |prefix: &str| SetSource {
+        connection: "mem".to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    };
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![spec("one/"), spec("two/")],
+        default_set: None,
+    };
+    let mut steps = semaffore_testhelpers::Steps::new(Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    assert_eq!(steps.pass().await.sets, 2);
+    assert_eq!(steps.stats().flag_parses_held, 1);
+}
+
+/// A loader that is not a lane has nowhere to publish: its pass reads nothing and holds nothing.
+#[tokio::test]
+async fn a_pass_of_a_loader_that_is_not_a_lane_holds_nothing() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("sets/s.yaml", SET);
+    let mut loader = rig_over(&mem).loader.into_loader();
+    for _ in 0..2 {
+        let report = loader.marked_pass(&AtomicBool::new(false)).await;
+        assert_eq!(report, PassReport::default());
+    }
+    assert_eq!(loader.stats(), LoaderStats::default());
 }
 
 /// Lanes share their sources: a place is forgotten only when no lane names it any more.
@@ -2134,8 +2245,7 @@ async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
 }
 
 /// `flagspec.UnmarshalSegments`: a segments file names its `apiVersion` and its `kind`; without either the file is
-/// refused and, as nothing was ever read from it, the flag set is not served (Go answers 401 and `empty`, run on each
-/// of these files). A document built in memory may leave them empty; a file may not.
+/// refused and, as nothing was ever read from it, the flag set is not served (Go answers 401 and `degraded`). A document built in memory may leave them empty; a file may not.
 #[tokio::test]
 async fn a_segments_file_without_its_header_is_refused() {
     struct Case {
@@ -2180,7 +2290,7 @@ async fn a_segments_file_without_its_header_is_refused() {
         );
         assert_eq!(
             rig.status.readiness(),
-            Readiness::Ready(if case.served { "serving" } else { "empty" }),
+            Readiness::Ready(if case.served { "serving" } else { "degraded" }),
             "{}",
             case.name
         );
@@ -2295,7 +2405,11 @@ async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
         rig.loader.pass().await;
         rig.loader.pass().await;
         assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
-        assert_eq!(rig.status.readiness(), Readiness::Ready("empty"), "{name}");
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{name}"
+        );
         let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
         assert!(
             all.contains("the flag set is not served until the file is fixed"),
@@ -2452,7 +2566,8 @@ async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     assert_eq!(sink.count("store-one"), 1);
 }
 
-const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENT_SET: &str =
+    "name: s\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
 const SNAPSHOT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
 const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
 
@@ -2704,7 +2819,7 @@ async fn what_is_served_across_a_partial_pass_and_then_a_full_one() {
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(2), "the full pass applies a");
     assert_eq!(value(&rig, "fb").await, Some(1), "and holds the old b");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 /// Low 4: while a flag set file is unusable and held whole, a flag file of it that was failing and reads again is not

@@ -1,0 +1,1 @@
+{"rule": {"and": [{"!": [{"inSegment": [{"var": "key"}, "beta"]}]}, {"or": [{"inSegment": [{"var": "a"}, "gamma"]}, {"==": [1, 1]}]}]}, "context": {"a": "x"}}

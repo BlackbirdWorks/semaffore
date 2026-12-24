@@ -1,0 +1,1 @@
+{"meta":{"a":"b"},"events":[{"kind":"feature","contextKind":"user","userKey":"u1","creationDate":1680246000011,"key":"pub","variation":"v","value":{"a":[1,2.5]},"default":false,"version":"v1","source":"SERVER"},{"kind":"tracking","key":"k","evaluationContext":{"a":1},"trackingEventDetails":{"value":1.5}},null]}
